@@ -4,6 +4,17 @@ A web application built with Balise, a Rust web framework designed for coding ag
 Its API is not in your training data: never guess it.{{#if example}} `src/orders/` is an example
 resource that uses most of it: read it before writing a resource.{{/if}}
 
+## Looking up
+
+Look up what you are about to use; never guess a name:
+
+- `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
+  name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
+- `balise introspect`: the routes of the project by resource, with where each handler is.
+
+These, and the commands below, are also the tools of the `balise` MCP server (`.mcp.json`),
+under the same names: use the tools when you have them.
+
 ## Working loop
 
 1. After each coherent change, run `balise check` instead of `cargo check`: it also runs the
@@ -41,7 +52,8 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
   `#[error(status = 404, code = "ORD0001", message = "…", fix = "…")]`.
 - Shared state: a `#[balise::state]` function returning `Shared<T>`, read with
   `State<Shared<T>>` and `.read().await` or `.write().await`.
-- Logs: `balise::log::info!("Order paid", order_id = id)`, and `debug!`, `warn!`, `error!`.
+- Logs: `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`,
+  `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`.
 
 ## Rules

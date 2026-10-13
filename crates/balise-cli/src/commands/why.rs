@@ -3,7 +3,7 @@
 
 use balise_core::json::Value;
 
-use crate::args::Parsed;
+use crate::args::{Arg, Parsed};
 use crate::commands::routes::{as_text, limits};
 use crate::style::Painter;
 use crate::value::get;
@@ -15,6 +15,13 @@ pub const COMMAND: Command = Command {
     arguments: "<METHOD> <path>",
     options: &[],
     for_agents: true,
+    tool: Some(&[
+        Arg::required("method", "the request's method: `GET`, `POST`…"),
+        Arg::required(
+            "path",
+            "the request's path, with the API prefix: `/api/orders/5`",
+        ),
+    ]),
     exclusive: &[],
     run,
 };

@@ -2,7 +2,7 @@
 //!
 //! Each command is declared once in [`COMMANDS`]: its options, and a function that returns
 //! data without printing anything. The terminal shows the data as compact text, `--json` as
-//! JSON; the MCP server will serve the same commands as tools.
+//! JSON; `balise mcp` serves the same commands as MCP tools.
 
 mod app;
 pub mod args;
@@ -11,10 +11,12 @@ pub mod check;
 mod commands;
 pub mod dev;
 mod journal;
+pub mod mcp;
 mod project;
 pub mod style;
 mod template;
 mod tools;
+mod traps;
 mod value;
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -24,7 +26,7 @@ use balise_core::error_codes::{CLI0001, CLI0003, ErrorCode};
 use balise_core::json::{self, Value};
 use balise_core::text::closest;
 
-use args::{GLOBAL, Opt, Parsed};
+use args::{Arg, GLOBAL, Opt, Parsed};
 pub use tools::{Machine, System};
 
 /// One command of the CLI.
@@ -39,6 +41,9 @@ pub struct Command {
     /// Whether agents use it in a project: the generated `AGENTS.md` must say so, which a
     /// test checks.
     pub for_agents: bool,
+    /// Its positional arguments, for a command that is also an MCP tool of the same name.
+    /// Commands that change the project or need a person are not tools.
+    pub tool: Option<&'static [Arg]>,
     pub run: fn(&Parsed, &mut Context) -> Result<Report, Failure>,
 }
 
@@ -47,6 +52,8 @@ pub const COMMANDS: &[&Command] = &[
     &commands::new::COMMAND,
     &commands::dev::COMMAND,
     &commands::check::COMMAND,
+    &commands::introspect::COMMAND,
+    &commands::search::COMMAND,
     &commands::routes::COMMAND,
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
@@ -54,6 +61,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::config::COMMAND,
     &commands::explain::COMMAND,
     &commands::policy::COMMAND,
+    &mcp::COMMAND,
 ];
 
 /// What a command works with: where it runs, whether it may ask questions, and the machine.

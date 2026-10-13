@@ -2,8 +2,8 @@
 //!
 //! Files ending in `.tpl` are rendered: `{{name}}` takes a value, `{{#if flag}}…{{/if}}` keeps
 //! its content when the flag is set. Other files are copied as they are. Names that would
-//! change how the template is packaged are written differently: `gitignore` is
-//! `.gitignore`, `dockerignore` is `.dockerignore`, `claude/` is `.claude/`, and
+//! change how the template is packaged are written differently: `gitignore` is `.gitignore`,
+//! `dockerignore` is `.dockerignore`, `mcp.json` is `.mcp.json`, `claude/` is `.claude/`, and
 //! `Cargo.toml.tpl` and `Cargo.lock.tpl` are not a package of their own.
 //!
 //! `Cargo.lock.tpl` pins every third-party crate as Balise is tested; a test keeps it equal
@@ -52,6 +52,7 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
             let path = match path {
                 "gitignore" => ".gitignore",
                 "dockerignore" => ".dockerignore",
+                "mcp.json" => ".mcp.json",
                 "claude/settings.json" => ".claude/settings.json",
                 path => path,
             };
@@ -256,6 +257,35 @@ mod tests {
         let check = crate::COMMANDS.iter().find(|c| c.name == "check").unwrap();
         assert!(text.contains("\"command\": \"balise check --hook\""));
         assert!(check.options.iter().any(|option| option.name == "--hook"));
+    }
+
+    /// `.mcp.json` starts `balise mcp`, and Claude Code enables that server without asking.
+    #[test]
+    fn the_mcp_server_is_configured() {
+        let choices = Choices {
+            name: "shop",
+            dependency: "\"=0.1.0\"",
+            checkout: None,
+            example: false,
+        };
+        let files = render(&choices);
+        let file = |name: &str| {
+            let (_, content) = files.iter().find(|(path, _)| path == name).unwrap();
+            balise_core::json::parse(content).unwrap()
+        };
+        let mcp = file(".mcp.json");
+        let server = crate::value::get(&mcp, "mcpServers")
+            .and_then(|servers| crate::value::get(servers, "balise"))
+            .unwrap();
+        assert_eq!(crate::value::text(server, "command"), Some("balise"));
+        let args = crate::value::array(server, "args");
+        let [balise_core::json::Value::String(name)] = args else {
+            panic!("`.mcp.json` runs one command: {args:?}");
+        };
+        assert!(crate::COMMANDS.iter().any(|command| command.name == name));
+        let settings = file(".claude/settings.json");
+        let enabled = crate::value::array(&settings, "enabledMcpjsonServers");
+        assert_eq!(enabled, [balise_core::json::Value::String("balise".into())]);
     }
 
     /// A plain YAML value cannot hold `: `: the messages of `compose.yaml`'s variables, in

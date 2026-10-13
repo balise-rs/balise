@@ -130,6 +130,8 @@ fn install(version: &str, root: &Path) -> Result<(), String> {
         .arg(format!("={version}"))
         .arg("--root")
         .arg(root)
+        // Standard output is the command's own: MCP messages for `balise mcp`.
+        .stdout(std::io::stderr())
         .status()
         .map_err(|error| format!("cannot run cargo: {error}"))?;
     match status.success() {

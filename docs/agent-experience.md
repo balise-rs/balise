@@ -25,7 +25,7 @@ Almost every command depends on the project's Balise version: `explain` reads it
 
 What reads the project itself (routes, models, configuration) is answered by the project's dev build, as subcommands of the app's binary built with `dev`, like `./app config check` already: `./app routes`, `./app why GET /orders/5`. The CLI calls them, so one implementation serves every version. `logs` and `trace` read the dev journal, where the app built by `balise dev` and the supervisor write every event and what routing decided for each request ([environments.md](environments.md#dev-with-docker)): they answer whether the app runs or not, across its restarts.
 
-**One implementation for the CLI and MCP.** Each command is a function that takes typed arguments and returns structured data; it prints nothing itself. Commands are declared in one registry, from which both the CLI's arguments and the MCP tools' schemas are derived. The terminal shows compact text, `--json` the data; an MCP tool answers with the same text as `content` and the same data as `structuredContent`. Every MCP tool is a command (`search_api` is `balise search`); commands that need a human (`policy`, `approve` in `human` mode) are not MCP tools.
+**One implementation for the CLI and MCP.** Each command is a function that takes typed arguments and returns structured data; it prints nothing itself. Commands are declared in one registry, from which both the CLI's arguments and the MCP tools' schemas are derived. The terminal shows compact text, `--json` the data; an MCP tool answers with the same text as `content` and the same data as `structuredContent`. Every MCP tool is a command of the same name; commands that need a human (`policy`, `approve` in `human` mode) are not MCP tools.
 
 Errors of the CLI itself have codes in the `CLI` area, with their fix and explanation, like every other error. Exit codes: `0` success, `1` a problem found, `2` wrong usage.
 
@@ -43,7 +43,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise audit` | run tests or a scenario and report performance problems |
 | `balise explain <CODE>` | explain an error code, Balise's or Rust's (`E0308`, explained by rustc); `balise explain config` lists every setting and its default, `balise explain budgets` how default budgets are chosen |
 | `balise search <name>` | find a name in Balise's API, or what to write instead of a name from another framework |
-| `balise introspect` | print the project map as JSON |
+| `balise introspect` | the project map: routes by resource, with where each handler is; served from the last build that succeeded while the code does not compile |
 | `balise routes` | list routes and handlers |
 | `balise why <METHOD> <path>` | explain a `404` or `405` |
 | `balise trace <request_id>` | what happened to a request in dev: its route, parameters, limits and events |
@@ -119,23 +119,21 @@ The agent is configured with one command, whatever the setup:
 { "mcpServers": { "balise": { "command": "balise", "args": ["mcp"] } } }
 ```
 
-`balise mcp` speaks stdio to the agent and relays to the dev server, in Docker or native. The dev server can also expose MCP over HTTP for agents that support it. The MCP server exists only in dev builds ([engine.md](engine.md#the-dev-feature)).
+`balise mcp` speaks stdio to the agent (JSON-RPC, one message per line) and serves each tool itself, by running the command of the same name: what reads the project goes through its dev build or the dev journal, as the command does, in Docker or native. Nothing needs the dev server to run. A tool that needs it (`mails`) will be relayed to it; the dev server may then also expose MCP over HTTP for agents that support it.
 
-### Resources (read)
-
-- **Project map**: routes and their handlers, inputs and outputs, models, database schema, enabled modules, configuration (secrets hidden).
-- **Error codes**: the explanation of each code, as `balise explain` shows it.
-- **API reference**: the same content as `llms.txt`.
+`balise new` writes `.mcp.json` for the agents that read it, and `.claude/settings.json` enables that server and allows its tools, which only read.
 
 ### Tools
 
+The tools are the commands for agents that only read, under the same names, with their arguments and options as parameters (`why(method: "GET", path: "/api/orders/5")`); options for a person or a hook (`check --hook`) are not parameters. Each one answers as its command: its failures are tool errors with the same code, fix and `more` line.
+
 | Tool | Writes | MVP |
 | --- | --- | --- |
-| `project_map` | no | yes |
-| `search_api` | no | yes |
+| `introspect` | no | yes |
+| `search` | no | yes |
 | `explain` | no | yes |
 | `check` | no | yes |
-| `routes`, `why`, `trace` | no | |
+| `routes`, `why`, `trace`, `config` (`config check`) | no | yes |
 | `logs` (recent events, filterable by code, level and period) | no | yes |
 | `mails` (emails captured in dev, with their links) | no | |
 | `audit` | no | |
@@ -147,21 +145,22 @@ Each tool is served by what it really needs, so the agent keeps its tools when t
 
 | Tool | Served by | Without a successful build |
 | --- | --- | --- |
-| `search_api`, `explain` | `balise mcp` itself, with the index and the registry of the project's Balise version | yes |
+| `search`, `explain` | the CLI of the project's Balise version, with its index and registry | yes |
 | `check` | the CLI | yes |
-| `project_map` | the map of the last successful build, cached in `.balise/` | yes, with a `stale_since` field and a line saying the code does not compile |
+| `routes`, `why`, `config` | the project's dev build | no: `DEV0009` says to run `check` |
+| `introspect` | the project's dev build; the map of the last build that succeeded, kept in `.balise/dev/` | yes, with a `stale_since` field and a line saying the code does not compile |
 | `logs`, `trace` | the dev journal, a file in the project | yes, with what the app logged while it ran |
 | `mails` | the dev server | no: the answer gives the command to start it (`balise dev --detach`) |
 
-The CLI reads the project's Balise version in `Cargo.lock` and downloads the matching index once, cached in `~/.balise/`. The first use of a version needs the network, and the CLI says so plainly when there is none.
+The index of `search` is embedded in the CLI: since the launcher runs the CLI of the project's Balise version, the index is always that version's, with nothing to download.
 
 Every tool answers in two parts: `content`, compact text written for a model (what the agent reads), and `structuredContent`, the same data as JSON for programs. Text is 1.5 to 2 times smaller than the same data in JSON.
 
-- **`project_map` has two levels.** Without argument, one line per route and per model, about 2,000 tokens for a project of 50 routes; beyond about 3,000 tokens, one line per resource (`orders: 6 routes, model Order`). It also lists what modules add for the agent (the `mails` tool, the `/_balise/mails` page). With `resource`, the details of one resource: fields and rules, owner, budgets with their origin, possible errors, tests, front-end pages. Every item points to a file and a line.
-- **`explain` takes a code or a topic**: `explain(code: "DB0042")`, `explain(topic: "budgets")`. Topics cover what an error code does not: pagination, responses, writes, budgets, configuration. They live in the same registry as codes, one file per topic.
-- **`search_api` answers invented names**: it says the name does not exist in Balise, which framework it comes from, and what to write instead, with an example. A search with no result says so, and suggests related names.
+- **`introspect` has two levels.** Today it lists the routes by resource, each with its handler, file and line; the rest comes with introspection. Without argument, one line per route and per model, about 2,000 tokens for a project of 50 routes; beyond about 3,000 tokens, one line per resource (`orders: 6 routes, model Order`). It also lists what modules add for the agent (the `mails` tool, the `/_balise/mails` page). With `resource`, the details of one resource: fields and rules, owner, budgets with their origin, possible errors, tests, front-end pages. Every item points to a file and a line.
+- **`explain` takes a code or a topic**, as `balise explain` does: `explain(code: "DB0042")`, `explain(code: "budgets")`. Topics cover what an error code does not: pagination, responses, writes, budgets, configuration. They live in the same registry as codes, one file per topic.
+- **`search` answers invented names**: it says the name does not exist in Balise, which framework it comes from, and what to write instead, with an example. A search with no result says so, and suggests related names.
 
-`search_api` searches an index built from Balise's source at release time. It also knows the names agents commonly invent (from the hallucination traps) and maps them to the right API.
+`search` searches an index generated from the facade's source: every public name with its doc (`crates/balise-cli/src/api.json`, which a test keeps equal to the source). It also knows the names agents commonly invent (the hallucination traps) and maps them to the right API. A name is found as code writes it (`#[derive(Input)]`, `balise::spawn()`); otherwise the names whose doc has a word that starts alike (`paginate` finds `PageParams`), then the settings and error codes about it.
 
 ### Prompts
 
@@ -255,7 +254,7 @@ Each finding is a `PERF` event with its location and expected fix ([errors-and-l
 
 - Every route has a default budget (maximum queries, maximum response size, maximum body size), deduced from its shape: return type (`Page<T>`, `T`, `Created<T>`, `NoContent`) and HTTP method. Defaults live in Balise, not in the project, so improving them reaches every project.
 - `budgets.toml` holds only overrides, one entry per handler (`orders::list`), so changing the API prefix does not touch them.
-- `balise routes` and the `project_map` MCP tool show each route's effective budget, and whether it is a default or an override.
+- `balise routes` and the `introspect` MCP tool show each route's effective budget, and whether it is a default or an override.
 - `body_size` and `timeout` are the budgets enforced at runtime: a larger body answers `413` (`HTTP0011`), a longer request `503` (`HTTP0013`) or `408` (`HTTP0012`). `budgets.toml` is embedded in the binary, so a deployment cannot leave it behind; it is required, even with only comments, so that cargo notices every change. An entry naming no handler (`CFG0009`) or an unknown budget (`CFG0010`) stops the startup.
 - Only deterministic budgets fail tests. Latency varies between machines, so it is reported in the audit, never enforced: a flaky test teaches an agent to retry, not to fix.
 - Every request made in a test checks its route's budget automatically. There is no per-test assertion: budgets live only in `budgets.toml`. Lowering a value is free; raising one is a [sensitive decision](#sensitive-decisions), so an agent cannot raise the limit to make a test pass.
@@ -287,11 +286,10 @@ The agent experience is measured, not assumed.
 
 - A set of tasks ("add a paginated list of orders", "add an image upload", "fix the N+1 on this page") run by agents on fresh projects.
 - Metrics: compile errors before the first green build, invented API names, iterations to green, audit warnings left at the end.
-- Invented names feed the hallucination traps and the `search_api` index.
+- Invented names feed the hallucination traps and the `search` index.
 - Runs on every release, so a change that hurts agents is caught like a failing test.
 
 ## Open questions
 
-- Final list of MCP tools for the MVP.
 - How `balise audit` builds a scenario when the project has few tests.
 - Which agents get pre-configured hooks beyond Claude Code and Cursor.

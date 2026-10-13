@@ -1,0 +1,312 @@
+//! The index of `balise search` is generated from the facade's source: every public name of
+//! `balise`, with its doc. It is kept in the repository, embedded in the CLI of each version,
+//! and must follow the source: `BALISE_UPDATE_API_INDEX=1 cargo test -p balise-cli`.
+
+use std::path::{Path, PathBuf};
+
+use balise_core::json::{Value, write_value};
+use syn::{Attribute, Expr, Item, Lit, Meta, UseTree, Visibility};
+
+const INDEX: &str = "src/api.json";
+
+/// A public name of `balise`.
+struct Entry {
+    name: String,
+    path: String,
+    kind: &'static str,
+    prelude: bool,
+    doc: String,
+}
+
+#[test]
+fn the_api_index_follows_the_source() {
+    let expected = render(&entries());
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(INDEX);
+    if std::env::var_os("BALISE_UPDATE_API_INDEX").is_some() {
+        std::fs::write(&path, &expected).unwrap();
+    }
+    let actual = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        actual == expected,
+        "{INDEX} is out of date: BALISE_UPDATE_API_INDEX=1 cargo test -p balise-cli"
+    );
+}
+
+fn crates() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn entries() -> Vec<Entry> {
+    let facade = parse(&crates().join("balise/src/lib.rs"));
+    let prelude: Vec<String> = facade
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Mod(module) if module.ident == "prelude" => module.content.as_ref(),
+            _ => None,
+        })
+        .map(|(_, items)| items.iter().flat_map(used_names).collect())
+        .unwrap_or_default();
+    let mut entries = Vec::new();
+    for item in &facade.items {
+        match item {
+            Item::Use(item) if is_pub(&item.vis) => {
+                for (name, target) in uses(&item.tree, Vec::new()) {
+                    let (kind, doc) = resolve(&target, &name);
+                    entries.push(Entry {
+                        prelude: prelude.contains(&name),
+                        path: format!("balise::{name}"),
+                        name,
+                        kind,
+                        doc,
+                    });
+                }
+            }
+            Item::Macro(item) if exported(&item.attrs) => {
+                let name = item.ident.as_ref().unwrap().to_string();
+                entries.push(Entry {
+                    path: format!("balise::{name}!"),
+                    name,
+                    kind: "macro",
+                    prelude: false,
+                    doc: doc(&item.attrs),
+                });
+            }
+            Item::Mod(module) if is_pub(&module.vis) && !hidden(&module.attrs) => {
+                let name = module.ident.to_string();
+                let module_doc = doc(&module.attrs);
+                if name == "prelude" {
+                    entries.push(Entry {
+                        path: "balise::prelude".into(),
+                        name,
+                        kind: "module",
+                        prelude: false,
+                        doc: module_doc,
+                    });
+                    continue;
+                }
+                // `log::info!`: what the module re-exports, with the module's doc when the
+                // item itself is hidden.
+                let items = module.content.as_ref().map(|(_, items)| items.as_slice());
+                for item in items.unwrap_or_default() {
+                    let Item::Use(item) = item else { continue };
+                    for (inner, _) in uses(&item.tree, Vec::new()) {
+                        entries.push(Entry {
+                            path: format!("balise::{name}::{inner}!"),
+                            name: format!("{name}::{inner}"),
+                            kind: "macro",
+                            prelude: false,
+                            doc: module_doc.clone(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    entries
+}
+
+/// The names a `use` brings, with the path each one comes from.
+fn uses(tree: &UseTree, prefix: Vec<String>) -> Vec<(String, Vec<String>)> {
+    match tree {
+        UseTree::Path(path) => {
+            let mut prefix = prefix;
+            prefix.push(path.ident.to_string());
+            uses(&path.tree, prefix)
+        }
+        UseTree::Name(name) => {
+            let mut target = prefix;
+            target.push(name.ident.to_string());
+            vec![(name.ident.to_string(), target)]
+        }
+        UseTree::Rename(rename) => {
+            let mut target = prefix;
+            target.push(rename.ident.to_string());
+            vec![(rename.rename.to_string(), target)]
+        }
+        UseTree::Group(group) => group
+            .items
+            .iter()
+            .flat_map(|tree| uses(tree, prefix.clone()))
+            .collect(),
+        UseTree::Glob(_) => Vec::new(),
+    }
+}
+
+fn used_names(item: &Item) -> Vec<String> {
+    match item {
+        Item::Use(item) => uses(&item.tree, Vec::new())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The kind and doc of what `target` names (`balise_core::extract::Body`), following the
+/// re-exports of its crate.
+fn resolve(target: &[String], name: &str) -> (&'static str, String) {
+    let (krate, rest) = target.split_first().unwrap();
+    let src = crates().join(krate.replace('_', "-")).join("src");
+    let (item, modules) = rest.split_last().unwrap();
+    find(&src, modules, item).unwrap_or_else(|| {
+        panic!(
+            "`{}` (for `balise::{name}`) is not found",
+            target.join("::")
+        )
+    })
+}
+
+/// Looks for `name` in the module `modules` of the crate whose source is `src`.
+fn find(src: &Path, modules: &[String], name: &str) -> Option<(&'static str, String)> {
+    let mut file = src.join("lib.rs");
+    for (i, module) in modules.iter().enumerate() {
+        let dir = src.join(modules[..i].join("/"));
+        file = match dir.join(format!("{module}.rs")) {
+            path if path.is_file() => path,
+            _ => dir.join(module).join("mod.rs"),
+        };
+    }
+    let parsed = parse(&file);
+    for item in &parsed.items {
+        let found = match item {
+            Item::Struct(item) if item.ident == name => Some(("struct", &item.attrs)),
+            Item::Enum(item) if item.ident == name => Some(("enum", &item.attrs)),
+            Item::Trait(item) if item.ident == name => Some(("trait", &item.attrs)),
+            Item::Type(item) if item.ident == name => Some(("type", &item.attrs)),
+            Item::Fn(item) => macro_kind(&item.attrs, &item.sig.ident.to_string(), name)
+                .map(|kind| (kind, &item.attrs)),
+            _ => None,
+        };
+        if let Some((kind, attrs)) = found {
+            return Some((kind, doc(attrs)));
+        }
+        if let Item::Use(item) = item {
+            for (used, target) in uses(&item.tree, Vec::new()) {
+                if used != name {
+                    continue;
+                }
+                let (first, rest) = target.split_first().unwrap();
+                let (inner, path) = rest.split_last().map_or((first, &[][..]), |(i, p)| (i, p));
+                let mut modules: Vec<String> = match first.as_str() {
+                    "crate" => Vec::new(),
+                    "self" => modules.to_vec(),
+                    _ => [modules, std::slice::from_ref(first)].concat(),
+                };
+                if rest.is_empty() {
+                    modules.pop();
+                }
+                modules.extend(path.iter().cloned());
+                return find(src, &modules, inner);
+            }
+        }
+    }
+    None
+}
+
+/// A function's kind: `function`, or the macro it declares (`#[proc_macro_derive(Input)]`
+/// on `derive_input` declares `Input`); `None` when it does not declare `name`.
+fn macro_kind(attrs: &[Attribute], ident: &str, name: &str) -> Option<&'static str> {
+    for attr in attrs {
+        let path = attr.path();
+        if path.is_ident("proc_macro_attribute") && ident == name {
+            return Some("attribute");
+        }
+        if path.is_ident("proc_macro") && ident == name {
+            return Some("macro");
+        }
+        if path.is_ident("proc_macro_derive")
+            && let Meta::List(list) = &attr.meta
+            && list.tokens.to_string().split(',').next().map(str::trim) == Some(name)
+        {
+            return Some("derive");
+        }
+    }
+    (ident == name).then_some("function")
+}
+
+fn doc(attrs: &[Attribute]) -> String {
+    let lines: Vec<String> = attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("doc"))
+        .filter_map(|attr| match &attr.meta {
+            Meta::NameValue(value) => match &value.value {
+                Expr::Lit(lit) => match &lit.lit {
+                    Lit::Str(text) => Some(text.value()),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        })
+        .map(|line| line.strip_prefix(' ').unwrap_or(&line).to_string())
+        .collect();
+    clean(&lines.join("\n"))
+}
+
+/// The doc as a reader sees it: links as plain names, code blocks without their hidden
+/// lines and test markers.
+fn clean(doc: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_code = false;
+    for line in doc.lines() {
+        if line.starts_with("```") {
+            in_code = !in_code;
+            out.push("```".to_string());
+            continue;
+        }
+        if in_code {
+            if line != "#" && !line.starts_with("# ") {
+                out.push(line.to_string());
+            }
+            continue;
+        }
+        out.push(line.replace("[`", "`").replace("`]", "`"));
+    }
+    out.join("\n").trim().to_string()
+}
+
+fn exported(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("macro_export"))
+        && !hidden(attrs)
+}
+
+fn hidden(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("doc")
+            && matches!(&attr.meta, Meta::List(list) if list.tokens.to_string() == "hidden")
+    })
+}
+
+fn is_pub(vis: &Visibility) -> bool {
+    matches!(vis, Visibility::Public(_))
+}
+
+fn parse(file: &Path) -> syn::File {
+    let text =
+        std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    syn::parse_file(&text).unwrap_or_else(|error| panic!("{}: {error}", file.display()))
+}
+
+/// One entry per line, so that a change of the API is a readable diff.
+fn render(entries: &[Entry]) -> String {
+    let lines: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let value = Value::Object(vec![
+                ("name".into(), Value::String(entry.name.clone())),
+                ("path".into(), Value::String(entry.path.clone())),
+                ("kind".into(), Value::String(entry.kind.into())),
+                ("prelude".into(), Value::Bool(entry.prelude)),
+                ("doc".into(), Value::String(entry.doc.clone())),
+            ]);
+            let mut out = String::new();
+            write_value(&mut out, &value);
+            format!("  {out}")
+        })
+        .collect();
+    format!("[\n{}\n]\n", lines.join(",\n"))
+}

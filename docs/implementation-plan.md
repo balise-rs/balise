@@ -92,25 +92,22 @@ Done !
 ## 5. Agent experience
 
 ### 5.1 MCP server (read-only)
-Implement `balise mcp` as a stdio relay to the dev server, with `project_map`, `search_api`, `explain` and `check`. Write tools come later.
-- More: [agent-experience.md](agent-experience.md#mcp)
-- Each tool served by what it needs: `search_api`, `explain`, `check` without the dev server, `project_map` from the last successful build; `logs` and `approve` are in the MVP ([agent-experience.md](agent-experience.md#mcp))
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Done !
 
 ### 5.2 Introspection
-Expose routes, inputs, outputs, models, schema and enabled modules as JSON, from the project's dev build. MCP and `balise introspect` share it.
+Expose routes, inputs, outputs, models, schema and enabled modules as JSON, from the project's dev build, in `balise introspect` and its MCP tool (routes only since 5.1), with `resource` for the details of one.
 - More: [agent-experience.md](agent-experience.md#a-launcher-and-a-cli-per-version)
 
 ### 5.3 `llms.txt` and error pages
-Generate the API reference and one page per error code at each release. Nothing is written by hand.
+Generate the API reference and one page per error code at each release. Nothing is written by hand. `llms.txt` comes from the index of `balise search` (`crates/balise-cli/src/api.json`, since 5.1).
 - More: [agent-experience.md](agent-experience.md#docs-for-models)
 - Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
 ### 5.4 Hallucination traps
-Extend the list of traps (`CMP0021`, rewritten by `balise check` since 4.3) with the names agents invent in evaluations, the ORM's included. Feed the `search_api` index with them.
+Extend the list of traps (`CMP0021`, rewritten by `balise check` since 4.3, and answered by `balise search` since 5.1) with the names agents invent in evaluations, the ORM's included.
 - More: [errors-and-logs.md](errors-and-logs.md#hallucination-traps)
 - Traps are rewritten by `balise check` from rustc's JSON, plus `on_unimplemented` for trait-bound cases ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))
-- Also: `balise search`, the CLI side of `search_api`, on the same index
+- Also: words people use for a name that its doc does not say (`upload` for `File`), so that `balise search` finds it
 
 ### 5.5 First agent evaluation
 Run a set of tasks with agents on fresh projects and record the metrics. This is the baseline every later change is compared to.

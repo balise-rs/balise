@@ -15,6 +15,7 @@ pub const COMMAND: Command = Command {
     arguments: "preset <preset> | set <type> human|agent",
     options: &[],
     for_agents: false,
+    tool: None,
     exclusive: &[],
     run,
 };

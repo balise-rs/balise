@@ -174,6 +174,73 @@ fn a_project_that_does_not_build_cannot_answer() {
     );
 }
 
+/// What `balise mcp` answers to one call, in `root`.
+fn mcp_call(root: &Path, tool: &str, arguments: &str) -> Value {
+    let input = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+    );
+    let mut output = Vec::new();
+    balise_cli::mcp::serve(&mut input.as_bytes(), &mut output, root, &Rust);
+    let answer = json_of(String::from_utf8(output).unwrap().trim());
+    field(&answer, "result").unwrap().clone()
+}
+
+fn mcp_text(result: &Value) -> String {
+    let Some(Value::Array(content)) = field(result, "content") else {
+        panic!("{result:?}")
+    };
+    match field(&content[0], "text") {
+        Some(Value::String(text)) => text.clone(),
+        _ => panic!("{result:?}"),
+    }
+}
+
+/// The tools answer from the project's dev build, as the commands; `introspect` keeps the
+/// map of the last build that succeeded for when the code does not compile.
+#[test]
+fn mcp_tools_answer_from_the_project() {
+    let root = project("mcp");
+    let result = mcp_call(&root, "introspect", "{}");
+    let text = mcp_text(&result);
+    assert!(
+        text.starts_with("app_mcp · Balise ") && text.contains(" · 5 routes under /api\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n  orders  GET     /api/orders       list    src/orders/mod.rs:"),
+        "{text}"
+    );
+    let data = field(&result, "structuredContent").unwrap();
+    assert_eq!(field(data, "stale_since"), Some(&Value::Null));
+
+    let result = mcp_call(&root, "why", r#"{"method":"GET","path":"/api/orders/5"}"#);
+    assert!(
+        mcp_text(&result).starts_with("GET /api/orders/5 → orders::get"),
+        "{result:?}"
+    );
+
+    std::fs::write(
+        root.join("src/main.rs"),
+        "mod orders;\n\nfn main() {\n    balise::run!(\n}\n",
+    )
+    .unwrap();
+    let result = mcp_call(&root, "introspect", "{}");
+    let text = mcp_text(&result);
+    assert!(text.contains("GET     /api/orders"), "{text}");
+    assert!(
+        text.contains("The code does not compile: this map is from the last build that did, "),
+        "{text}"
+    );
+    let data = field(&result, "structuredContent").unwrap();
+    assert!(
+        matches!(field(data, "stale_since"), Some(Value::String(_))),
+        "{data:?}"
+    );
+    let result = mcp_call(&root, "routes", "{}");
+    assert_eq!(field(&result, "isError"), Some(&Value::Bool(true)));
+    assert!(mcp_text(&result).starts_with("DEV0009"), "{result:?}");
+}
+
 #[test]
 fn every_setting_is_explained_with_its_default_and_variable() {
     let (out, code) = balise(Path::new("."), &["explain", "config"], false);

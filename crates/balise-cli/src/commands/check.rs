@@ -22,9 +22,11 @@ pub const COMMAND: Command = Command {
         Opt::flag(
             "--hook",
             "run by an agent's hook at the end of a task: reads the hook's JSON, blocks on what is left",
-        ),
+        )
+        .cli_only(),
     ],
     for_agents: true,
+    tool: Some(&[]),
     exclusive: &[&["--ci", "--hook"]],
     run,
 };

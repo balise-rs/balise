@@ -12,10 +12,14 @@
       }
     ]
   },
+  "enabledMcpjsonServers": ["balise"],
   "permissions": {
     "allow": [
+      "mcp__balise",
       "Bash(balise check)",
       "Bash(balise check:*)",
+      "Bash(balise introspect)",
+      "Bash(balise search:*)",
       "Bash(balise routes)",
       "Bash(balise why:*)",
       "Bash(balise trace:*)",

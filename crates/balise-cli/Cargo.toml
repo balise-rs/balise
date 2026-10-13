@@ -18,3 +18,7 @@ balise-core = { workspace = true, features = ["dev"] }
 # Sending SIGTERM to the app and catching Ctrl-C in `balise dev`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"
+
+[dev-dependencies]
+# Reading Balise's source, to keep the index of `balise search` up to date.
+syn.workspace = true

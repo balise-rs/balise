@@ -11,7 +11,7 @@ The environments differ from compile time, not only through a variable: dev tool
 | | Dev | Test | Prod |
 | --- | --- | --- | --- |
 | Build | debug, feature `dev` | debug, feature `test` | release, without `dev` |
-| MCP server | yes | no | absent from the binary |
+| Introspection for the CLI and MCP (`routes`, `why`) | yes | no | absent from the binary |
 | Instrumentation | full (N+1, query plans, blocked event loop) | counters for budgets | lightweight metrics |
 | Logs | readable, colored | JSON | JSON on stdout |
 | HTTP errors | detailed page, cause and fix | detailed | generic message and request ID |
@@ -73,10 +73,10 @@ Practical points:
 - The container runs as the user of the machine, so that what the app writes in the project belongs to them.
 - `balise dev` relays the container's logs until Ctrl-C, which stops the app cleanly; a second Ctrl-C forces it; a third leaves without waiting for Docker, when it does not answer. `--detach` runs it in the background: `balise dev status` says whether the app answers, `balise dev stop` stops it, and `balise dev stop --volumes` also removes the volumes of `target/` and the registry, for a start from scratch. Before starting, `balise dev` checks that Docker is installed (`DEV0004`) and running (`DEV0005`), and that the port is free (`DEV0006`).
 - With `balise new --balise-path`, to work on Balise itself, the container mounts the local checkout at the same path and builds its CLI from it at each start, instead of installing a published one.
-- The agent reaches MCP through `balise mcp` on the host, which relays to the dev server in the container. The agent never deals with Docker ([agent-experience.md](agent-experience.md#mcp)).
+- The agent reaches MCP through `balise mcp` on the host, whose tools ask the app's dev build in the container when there is no Rust on the host, as the commands do. The agent never deals with Docker ([agent-experience.md](agent-experience.md#mcp)).
 - `balise dev --native` skips Docker when Rust is installed on the host.
 - `balise check` compiles on the host when Rust is installed there, and in the dev container otherwise: the running one (`docker compose exec`), or a temporary one. It says so, since it is slower.
-- One supervisor, wherever the app runs: inside the container, the `dev` stage runs `balise dev --inside`, the same CLI at the project's version. It watches files, rebuilds, restarts the app, runs Vite and merges every log into one stream. On the host, `balise dev` only starts `docker compose` and relays logs and MCP. `balise dev --native` runs the same supervisor directly on the host.
+- One supervisor, wherever the app runs: inside the container, the `dev` stage runs `balise dev --inside`, the same CLI at the project's version. It watches files, rebuilds, restarts the app, runs Vite and merges every log into one stream. On the host, `balise dev` only starts `docker compose` and relays logs. `balise dev --native` runs the same supervisor directly on the host.
 - The supervisor reads the files' dates every 300 ms, which works through the mount between the machine and a container, where notifications from the system do not always arrive. A change rebuilds with `--features dev`; while the build runs, or when it fails (`DEV0002`), the last version that built keeps answering. Once built, the app is stopped as an orchestrator stops it (`SIGTERM`, then its graceful shutdown) and started again. Once it accepts connections, the supervisor says `Ready:` with the API's address, at each start.
 - An app that stops on its own is reported (`DEV0001`) and started again, unless it stopped right after starting: then the supervisor waits for a change instead of failing in a loop.
 - The dev journal: an app built with `dev`, and the supervisor, append every event, and what routing decided for each request (route, parameters, limits), to `.balise/dev/journal.jsonl` in the project, ignored by git. `balise logs` and `balise trace` read it, whether the app runs or not; on the machine, also when the app runs in the container. It keeps the last few megabytes. A production build does not compile its writer.

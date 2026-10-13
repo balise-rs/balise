@@ -7,7 +7,7 @@ use balise_core::error_codes::DEV0008;
 use balise_core::json::Value;
 use balise_core::text::{format_duration, format_size};
 
-use crate::args::Parsed;
+use crate::args::{Arg, Parsed};
 use crate::style::Painter;
 use crate::value::{get, number, text};
 use crate::{Command, Context, Failure, Report, journal, missing, project};
@@ -18,6 +18,10 @@ pub const COMMAND: Command = Command {
     arguments: "<request_id>",
     options: &[],
     for_agents: true,
+    tool: Some(&[Arg::required(
+        "request_id",
+        "the request's id, from its response or the logs: `req_7f3a2c`",
+    )]),
     exclusive: &[],
     run,
 };

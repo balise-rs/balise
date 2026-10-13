@@ -15,4 +15,4 @@ Override one route in budgets.toml, by handler:
 
 Lowering a value is free. Raising one is a sensitive decision: .balise/policy.toml says
 whether you or the user takes it.
-See each route's budget and where it comes from: project_map(resource: "orders"), or `balise routes`.
+See each route's budget and where it comes from: introspect(resource: "orders"), or `balise routes`.

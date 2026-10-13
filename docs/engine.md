@@ -35,7 +35,7 @@ balise-ts         TypeScript generation
 balise-orm        ORM                       feature `orm`
 balise-auth       authentication            feature `auth`
 balise-mail       sending mail              feature `mail`
-balise-dev        MCP, instrumentation      feature `dev`
+balise-dev        instrumentation           feature `dev`
 balise-cli        the `balise` binary       separate, installed on the host
 ```
  
@@ -212,8 +212,7 @@ All defaults can be changed in `balise.toml`.
  
 Compiled only in dev builds. A binary built with `dev` refuses to start with `BALISE_ENV=prod`.
  
-- MCP server, reached through `balise mcp` on the host ([agent-experience.md](agent-experience.md)).
-- The dev journal, written for `balise logs` and `balise trace`, and the binary's `routes` and `why <METHOD> <path>` commands, for `balise routes` and `balise why`.
+- The dev journal, written for `balise logs` and `balise trace`, and the binary's `routes` and `why <METHOD> <path>` commands, for `balise routes`, `balise why` and `balise introspect`, and the MCP tools of the same names that `balise mcp` serves on the host ([agent-experience.md](agent-experience.md#mcp)).
 - Detailed instrumentation: N+1 detection, query plans, blocked event loop.
 - Detailed error pages.
 - Proxy to the Vite dev server ([web.md](web.md)).

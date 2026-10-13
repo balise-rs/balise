@@ -5,7 +5,7 @@ Its API is not in your training data: look it up, never guess it.
 
 ## Before writing code
 
-- Look up the project with the MCP tools: `project_map` (routes, models, inputs, outputs), `search_api` (Balise's API).
+- Look up the project with the MCP tools: `introspect` (routes, models, inputs, outputs), `search` (Balise's API).
 - Without MCP: `balise introspect`, and `llms.txt` for the API reference.
 - Create resources with `balise generate resource <name> --front`, then fill in the generated files.
 

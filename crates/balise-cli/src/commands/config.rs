@@ -3,7 +3,7 @@
 
 use balise_core::json::Value;
 
-use crate::args::{Opt, Parsed};
+use crate::args::{Arg, Opt, Parsed};
 use crate::{Command, Context, Failure, Report, app, missing, project};
 
 pub const COMMAND: Command = Command {
@@ -17,6 +17,7 @@ pub const COMMAND: Command = Command {
         "the environment to check (default: dev)",
     )],
     for_agents: true,
+    tool: Some(&[Arg::fixed(&["check"])]),
     exclusive: &[],
     run,
 };

@@ -22,4 +22,4 @@ Enums: OrderStatus = pending | cancelled
 Seeds: dev
 From modules: mails tool and /_balise/mails page (mail), captured mails in dev
 
-Details of a resource: project_map(resource: "orders")
+Details of a resource: introspect(resource: "orders")

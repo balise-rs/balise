@@ -3,7 +3,7 @@
 use balise_core::error_codes::{self, CLI0004};
 use balise_core::json::Value;
 
-use crate::args::Parsed;
+use crate::args::{Arg, Parsed};
 use crate::{Command, Context, Failure, Report, missing};
 
 pub const COMMAND: Command = Command {
@@ -12,6 +12,10 @@ pub const COMMAND: Command = Command {
     arguments: "<CODE>",
     options: &[],
     for_agents: true,
+    tool: Some(&[Arg::required(
+        "code",
+        "an error code, Balise's (`HTTP0003`) or Rust's (`E0308`), or `config` for every setting",
+    )]),
     exclusive: &[],
     run,
 };

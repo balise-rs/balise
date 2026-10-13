@@ -190,7 +190,7 @@ Agents often write names they know from other frameworks (Axum's `Json`, Django'
 - The same rewriting covers predictable mistakes on Balise's own types: `NewOrder { status: OrderStatus::Paid, … }` gives rustc's E0560 ("no field `status`"), rewritten as "`status` has a default: use `.with_status(OrderStatus::Paid)`".
 - **`#[diagnostic::on_unimplemented]`**, stable in Rust, for a few targeted cases where a trait bound is involved: a handler parameter or return type Balise does not accept, a model returned from a handler. Those messages show up in `cargo check` and in the editor too.
 
-The list of traps is built from agent evaluations ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience)) and feeds `search_api`.
+The list of traps is built from agent evaluations ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience)) and feeds `search`.
 
 ## Production findings
 

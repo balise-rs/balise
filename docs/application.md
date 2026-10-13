@@ -343,7 +343,7 @@ async fn create_order_returns_201(app: TestApp) {
 - `cargo test` works as is; `balise test` also starts the test database.
 ## Working loop
  
-1. Before writing code, look up the project with the MCP tools (`project_map`, `search_api`), or `balise introspect`.
+1. Before writing code, look up the project and the API with the MCP tools `introspect` and `search`, or the commands of the same name.
 2. After each change, run `balise check`.
 3. After each feature, run `balise audit` and fix every warning.
 4. If an error code is unclear, run `balise explain <CODE>`.
@@ -354,7 +354,7 @@ Investigate through Balise, never in the framework's dependencies. Everything be
 | Problem | Tool |
 | --- | --- |
 | A route returns `404` or `405` | `balise why GET /orders/5`: lists the routes that almost match and why they don't |
-| Unsure which routes exist | `balise routes`, or the `project_map` MCP tool |
+| Unsure which routes exist | `balise routes`, or the `introspect` MCP tool |
 | A request misbehaves | `balise trace <request_id>`: routing decision, extracted parameters, limits, its events |
 | What happened earlier | `balise logs`, filtered with `--code`, `--level`, `--request` or `--since` |
 | A network or connection error | its `HTTP` or `EXT` code, then `balise explain <CODE>` |

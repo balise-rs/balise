@@ -432,7 +432,7 @@ fn time_of_day(time_ms: u64) -> String {
 }
 
 /// `2026-10-11T12:02:11.478Z`.
-pub(crate) fn rfc3339(time_ms: u64) -> String {
+pub fn rfc3339(time_ms: u64) -> String {
     let days = (time_ms / 86_400_000) as i64;
     let (year, month, day) = civil_from_days(days);
     format!(

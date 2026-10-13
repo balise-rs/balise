@@ -16,6 +16,8 @@ pub struct Opt {
     /// The values accepted, when they are a fixed list.
     pub values: &'static [&'static str],
     pub help: &'static str,
+    /// Only for a person or a hook at the command line: not a parameter of the MCP tool.
+    pub cli_only: bool,
 }
 
 impl Opt {
@@ -25,6 +27,7 @@ impl Opt {
             value: None,
             values: &[],
             help,
+            cli_only: false,
         }
     }
 
@@ -39,6 +42,47 @@ impl Opt {
             value: Some(value),
             values,
             help,
+            cli_only: false,
+        }
+    }
+
+    /// The same option, left out of the MCP tool.
+    pub const fn cli_only(self) -> Opt {
+        Opt {
+            cli_only: true,
+            ..self
+        }
+    }
+}
+
+/// A positional argument of a command that is an MCP tool: the tool's parameter of the same
+/// name. Arguments are given in order; an optional one is left out with every one after it.
+pub struct Arg {
+    pub name: &'static str,
+    pub help: &'static str,
+    /// The values accepted, when they are a fixed list. A single value is a subcommand the
+    /// tool always runs (`config check`): not a parameter.
+    pub values: &'static [&'static str],
+    pub required: bool,
+}
+
+impl Arg {
+    pub const fn required(name: &'static str, help: &'static str) -> Arg {
+        Arg {
+            name,
+            help,
+            values: &[],
+            required: true,
+        }
+    }
+
+    /// The subcommand a tool always runs: `config` runs `config check`.
+    pub const fn fixed(value: &'static [&'static str]) -> Arg {
+        Arg {
+            name: "",
+            help: "",
+            values: value,
+            required: true,
         }
     }
 }
