@@ -9,7 +9,7 @@ use balise_core::handler::Method;
 use balise_core::json::{Number, Value, write_value};
 use balise_core::limits::{Limits, RouteLimits};
 use balise_core::registry::{self, Route};
-use balise_core::router::{Router, Why};
+use balise_core::router::{HEALTH_PATHS, Router, Why};
 
 /// `routes`: every route, with its handler and limits.
 pub fn routes(files: Files, build: Environment, variables: &[(String, String)]) -> i32 {
@@ -52,6 +52,21 @@ pub fn why(
         ("method".into(), text(&method)),
         ("path".into(), text(&path)),
     ];
+    // Balise answers these before routing, as the server does.
+    let [health, ready] = HEALTH_PATHS;
+    let builtin = match path.as_str() {
+        p if p == health => Some("200 while the process runs, for orchestrators"),
+        p if p == ready => {
+            Some("200 while it accepts traffic, 503 once it shuts down, for orchestrators")
+        }
+        _ => None,
+    };
+    if let (Some(answer), Some(Method::Get)) = (builtin, Method::parse(&method)) {
+        fields.push(("result".into(), text("health")));
+        fields.push(("answer".into(), text(answer)));
+        print(&Value::Object(fields));
+        return 0;
+    }
     match router.why(Method::parse(&method), &path) {
         Why::Found { route, params } => {
             fields.push(("result".into(), text("found")));

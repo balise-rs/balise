@@ -37,6 +37,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let request = format!("{} {}", text(&value, "method"), text(&value, "path"));
     let mut lines = Vec::new();
     match text(&value, "result").as_str() {
+        "health" => lines.push(format!(
+            "{} → {} {}",
+            p.bold(&request),
+            p.success("Balise"),
+            p.dim(&format!("({})", text(&value, "answer")))
+        )),
         "found" => {
             let route = get(&value, "route").cloned().unwrap_or(Value::Null);
             lines.push(format!(

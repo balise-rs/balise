@@ -107,6 +107,17 @@ fn routes_and_why_answer_as_the_app_routes() {
     );
     assert!(out.contains("  params  id = 5\n"), "{out}");
 
+    let (out, _) = balise(&root, &["why", "GET", "/health"], false);
+    assert_eq!(
+        out,
+        "GET /health → Balise (200 while the process runs, for orchestrators)"
+    );
+    let (out, _) = balise(&root, &["why", "GET", "/ready"], false);
+    assert!(
+        out.starts_with("GET /ready → Balise (200 while it accepts traffic"),
+        "{out}"
+    );
+
     let (out, code) = balise(&root, &["why", "get", "/orders/5"], false);
     assert_eq!(code, 0);
     assert_eq!(
