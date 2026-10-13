@@ -92,7 +92,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let p = Painter(context.color);
     if context.interactive {
         let _ = writeln!(context.output, "\n{}", summary(&plan, p));
-        if !ask::confirm(context, "\nCreate the project?", true) {
+        if !ask::confirm(context, "\nCreate the project with these settings?", true) {
             return Ok(crate::text("Nothing was created.".into()));
         }
     }
@@ -431,7 +431,10 @@ fn report(
     let mut text = match interactive {
         true => format!(
             "\n{} {}\n",
-            p.success(&format!("✔ Created {}/", plan.name)),
+            p.success(&format!(
+                "✔ Your project \"{}\" has been created in {}/",
+                plan.name, plan.name
+            )),
             p.dim(&format!("(Balise {VERSION})"))
         ),
         false => format!("Created {}/ (Balise {VERSION})\n", plan.name),
@@ -455,7 +458,7 @@ fn report(
     if interactive {
         text.push_str(&format!(
             "\n{}\n  {}\n",
-            p.bold("The same project without questions:"),
+            p.bold("To create the same project again without the questions (in a script, or by an agent):"),
             p.command(&equivalent_command(plan))
         ));
     }
@@ -499,7 +502,7 @@ fn report(
     let url = format!("http://localhost:{}{}", config.port, config.api_base());
     text.push_str(&format!(
         "\n{}\n  {}\n  {}     {}\n",
-        p.bold("Next:"),
+        p.bold("Start the dev environment:"),
         p.command(&format!("cd {}", plan.name)),
         p.command("balise dev"),
         p.dim(&format!("# the API on {url}"))

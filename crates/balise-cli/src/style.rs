@@ -97,7 +97,7 @@ fn colorize_line(line: &str) -> String {
         let (code, rest) = content.split_at(code_end);
         return format!("{indent}{}{}", paint(code, BOLD), inline(rest));
     }
-    // `Next:`, `Defaults applied:`: headings.
+    // `Defaults applied:`, `Start the dev environment:`: headings.
     if indent.is_empty() && content.ends_with(':') && !content.contains('`') {
         return paint(content, BOLD);
     }

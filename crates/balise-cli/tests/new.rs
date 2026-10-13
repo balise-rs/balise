@@ -185,11 +185,19 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
     );
     assert!(
         out.contains(
-            "The same project without questions:\n  balise new shop --no-front --no-example"
+            "To create the same project again without the questions (in a script, or by an agent):\n  balise new shop --no-front --no-example"
         ),
         "{out}"
     );
     assert!(!out.contains("Defaults applied"), "{out}");
+    assert!(
+        out.starts_with("\n✔ Your project \"shop\" has been created in shop/ (Balise "),
+        "{out}"
+    );
+    assert!(
+        asked.contains("Create the project with these settings?"),
+        "{asked}"
+    );
     let root = cwd.join("shop");
     assert!(!root.join("src/orders").exists());
     assert!(root.join(".git").exists());
