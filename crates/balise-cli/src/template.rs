@@ -213,6 +213,39 @@ mod tests {
         }
     }
 
+    /// The names of Balise that "API in brief" gives exist in the API of this version.
+    #[test]
+    fn agents_md_names_only_balise_names_that_exist() {
+        let text = agents(false);
+        let start = text.find("## API in brief").unwrap();
+        let end = start + text[start..].find("\n## Rules").unwrap();
+        let items = crate::api::items(crate::api::INDEX);
+        // Rust's own names, and the `T` of the examples.
+        let known = ["Vec", "Option", "T"];
+        let mut checked = 0;
+        for code in text[start..end].split('`').skip(1).step_by(2) {
+            // Without its string literals: `"/orders/{id}"`, `code = "ORD0001"`.
+            let code: String = code.split('"').step_by(2).collect();
+            let words = code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':');
+            for word in words {
+                let path = word.strip_prefix("balise::");
+                let word = path.unwrap_or(word).trim_matches(':');
+                // A type (`PageParams`), or a path of Balise (`balise::spawn`).
+                let is_name = path.is_some() || word.starts_with(|c: char| c.is_ascii_uppercase());
+                if word.is_empty() || !is_name || known.contains(&word) {
+                    continue;
+                }
+                checked += 1;
+                assert!(
+                    items.iter().any(|item| item.name == word
+                        || item.members.iter().any(|m| m.trim_end_matches('!') == word)),
+                    "AGENTS.md names `{word}` (in `{code}`), which is not in Balise's API"
+                );
+            }
+        }
+        assert!(checked > 10, "only {checked} names checked");
+    }
+
     /// Every path `clippy.toml` disallows is a rule of `AGENTS.md`.
     #[test]
     fn agents_md_states_what_clippy_disallows() {

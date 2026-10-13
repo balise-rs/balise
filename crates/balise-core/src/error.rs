@@ -106,11 +106,13 @@ impl Error {
 
     /// The response to a request. The error travels with it, outside the body, so that the
     /// engine logs it with the request's summary.
+    #[doc(hidden)]
     pub fn respond(self, request: &Request) -> Response {
         self.into_response(&request.request_id, request.error_details)
     }
 
     /// Like [`respond`](Self::respond), outside a handler: for the router's own errors.
+    #[doc(hidden)]
     pub fn into_response(self, request_id: &str, details: bool) -> Response {
         let mut response = self.render(request_id, details);
         response.error = Some(self);
@@ -128,6 +130,7 @@ impl Error {
     /// The response: `{"error": {"code", "message", "fields"?, "location"?, "fix"?, "cause"?,
     /// "request_id"}}`. `details` adds location, fix and cause, and keeps a `5xx` as it is;
     /// without it, a `5xx` keeps its status with a generic `HTTP0500` body.
+    #[doc(hidden)]
     pub fn render(&self, request_id: &str, details: bool) -> Response {
         let hidden = self.0.status >= 500 && !details;
         let (code, message) = match hidden {
@@ -173,6 +176,7 @@ impl Error {
     }
 
     /// The event logged for a `5xx`, before the request's summary.
+    #[doc(hidden)]
     pub fn event(&self) -> Event {
         let mut event = Event {
             location: self.location_text(),
@@ -204,6 +208,7 @@ impl Error {
 
     /// Adds the error to its request's summary: its code always; for a `4xx`, which has no
     /// event of its own, also what happened, where, and the fix.
+    #[doc(hidden)]
     pub fn summarize(&self, summary: &mut Event) {
         summary.code = Some(self.0.code);
         if self.0.status < 500 {

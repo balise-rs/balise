@@ -8,6 +8,8 @@ resource that uses most of it: read it before writing a resource.{{/if}}
 
 Look up what you are about to use; never guess a name:
 
+- `balise explain api`: Balise's whole API, each name with its signature and doc. Read it
+  once before writing code that uses Balise.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the routes of the project by resource, with where each handler is.

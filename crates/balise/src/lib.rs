@@ -33,10 +33,9 @@ pub use balise_macros::{AppError, Input, Output, delete, get, patch, post, put};
 /// }
 /// ```
 ///
-/// It embeds the project's configuration (`balise.toml`, next to `Cargo.toml`) and its
-/// budgets (`budgets.toml`, optional) in the binary, so that a deployment needs nothing else;
-/// environment variables override the configuration. It never
-/// returns: if the app cannot start (an invalid setting, the port is taken…), the error is
+/// It embeds the project's configuration (`balise.toml`) and its budgets (`budgets.toml`),
+/// both required next to `Cargo.toml`, in the binary, so that a deployment needs nothing
+/// else; environment variables override the configuration. It never returns: if the app cannot start (an invalid setting, the port is taken…), the error is
 /// reported with its code and the process exits.
 ///
 /// The binary also answers `config check [--env NAME]`, which checks the configuration of an

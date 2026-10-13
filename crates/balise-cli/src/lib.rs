@@ -4,6 +4,7 @@
 //! data without printing anything. The terminal shows the data as compact text, `--json` as
 //! JSON; `balise mcp` serves the same commands as MCP tools.
 
+mod api;
 mod app;
 pub mod args;
 mod ask;
@@ -279,6 +280,29 @@ fn help(command: Option<&str>) -> Report {
         }
     }
     text(out.trim_end().to_string())
+}
+
+/// `llms.txt` at the root of Balise's repository, for a model that reads about Balise outside
+/// a project: the API of the index `index`, the names from other frameworks, the settings,
+/// the error codes and the commands. Rendered by a test, never written by hand.
+pub fn llms_txt(index: &str) -> String {
+    let items = api::items(index);
+    let mut out = String::from(
+        "# Balise\n\n> A Rust web framework designed for AI coding agents: an `async fn` with a route attribute is a handler, its parameters and return type say what it reads and answers, and every error has a code, a location and a fix.\n\nIn a project, the `balise` command answers for the project's version: `balise explain api` prints this API, `balise search <name>` looks up one name, `balise explain <CODE>` explains an error code. `balise mcp` serves the same as MCP tools.\n\n## API\n\n",
+    );
+    out.push_str(&api::reference(&items, 3));
+    out.push_str("\n## Configuration\n\n");
+    out.push_str(&commands::explain::config().text);
+    out.push_str("\n\n## Error codes\n\n`balise explain <CODE>` explains each one: cause, fix, and what to do.\n\n");
+    for code in balise_core::error_codes::all() {
+        out.push_str(&format!("- `{}` {}\n", code.code(), code.title()));
+    }
+    out.push_str("\n## Commands\n\n");
+    for command in COMMANDS {
+        let usage = format!("balise {} {}", command.name, command.arguments);
+        out.push_str(&format!("- `{}`: {}\n", usage.trim_end(), command.summary));
+    }
+    out
 }
 
 /// A required argument is missing.

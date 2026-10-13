@@ -41,7 +41,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise policy preset <preset>` | choose who decides sensitive decisions, for all types at once; needs a terminal |
 | `balise policy set <type> human\|agent` | change who decides one type of sensitive decision; needs a terminal |
 | `balise audit` | run tests or a scenario and report performance problems |
-| `balise explain <CODE>` | explain an error code, Balise's or Rust's (`E0308`, explained by rustc); `balise explain config` lists every setting and its default, `balise explain budgets` how default budgets are chosen |
+| `balise explain <CODE>` | explain an error code, Balise's or Rust's (`E0308`, explained by rustc); `balise explain api` prints Balise's whole API, `balise explain config` lists every setting and its default, `balise explain budgets` how default budgets are chosen |
 | `balise search <name>` | find a name in Balise's API, or what to write instead of a name from another framework |
 | `balise introspect` | the project map: routes by resource, with where each handler is; served from the last build that succeeded while the code does not compile |
 | `balise routes` | list routes and handlers |
@@ -160,7 +160,7 @@ Every tool answers in two parts: `content`, compact text written for a model (wh
 - **`explain` takes a code or a topic**, as `balise explain` does: `explain(code: "DB0042")`, `explain(code: "budgets")`. Topics cover what an error code does not: pagination, responses, writes, budgets, configuration. They live in the same registry as codes, one file per topic.
 - **`search` answers invented names**: it says the name does not exist in Balise, which framework it comes from, and what to write instead, with an example. A search with no result says so, and suggests related names.
 
-`search` searches an index generated from the facade's source: every public name with its doc (`crates/balise-cli/src/api.json`, which a test keeps equal to the source). It also knows the names agents commonly invent (the hallucination traps) and maps them to the right API. A name is found as code writes it (`#[derive(Input)]`, `balise::spawn()`); otherwise the names whose doc has a word that starts alike (`paginate` finds `PageParams`), then the settings and error codes about it.
+`search` searches an index generated from the facade's source: every public name and every public method of its types, with its signature and doc (`crates/balise-cli/src/api.json`, which a test keeps equal to the source). It also knows the names agents commonly invent (the hallucination traps) and maps them to the right API. A name is found as code writes it (`#[derive(Input)]`, `balise::spawn()`); otherwise the names whose doc has a word that starts alike (`paginate` finds `PageParams`), then the settings and error codes about it.
 
 ### Prompts
 
@@ -169,7 +169,8 @@ Guided recipes, such as "add a CRUD resource" or "fix all audit warnings", which
 ## Docs for models
 
 - **`AGENTS.md`**, generated in every project: conventions, commands, the working loop, the API in brief, the rule to debug through Balise and never inside dependencies, and the project's enabled modules. Short enough to stay in context. The mock-up's (`mockup/AGENTS.md`) is the target for the MVP; the generated one names only what exists ([Hooks](#hooks)).
-- **`llms.txt`**: a compact reference of the whole public API, generated from the source for each release.
+- **`balise explain api`** (the `explain` tool with `api`): the whole public API of the project's version, each name and method with its signature, how it is reached and its doc, then the names agents bring from other frameworks. Read once before writing code; `search` then checks one name. It comes from the index embedded in the CLI, so it always matches the project's version, with no file in the project to keep up to date.
+- **`llms.txt`**, at the root of Balise's repository, for a model that reads about Balise outside a project: the same API, the settings, the error codes on one line each, and the commands. A test renders it from the same index, so it cannot drift from the source.
 - **Error explanations**: read from the error registry by `balise explain` and MCP ([errors-and-logs.md](errors-and-logs.md#codes)).
 
 Docs are generated, never written by hand, so they cannot drift from the code.

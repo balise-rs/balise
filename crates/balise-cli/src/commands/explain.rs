@@ -1,4 +1,4 @@
-//! `balise explain <CODE>`: the explanation of an error code.
+//! `balise explain <CODE>`: the explanation of an error code, or of a topic: `api`, `config`.
 
 use balise_core::error_codes::{self, CLI0004};
 use balise_core::json::Value;
@@ -8,13 +8,13 @@ use crate::{Command, Context, Failure, Report, missing};
 
 pub const COMMAND: Command = Command {
     name: "explain",
-    summary: "Explain an error code, Balise's (`HTTP0003`) or Rust's (`E0308`): why it happens and how to fix it. `balise explain config` lists every setting.",
+    summary: "Explain an error code, Balise's (`HTTP0003`) or Rust's (`E0308`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting.",
     arguments: "<CODE>",
     options: &[],
     for_agents: true,
     tool: Some(&[Arg::required(
         "code",
-        "an error code, Balise's (`HTTP0003`) or Rust's (`E0308`), or `config` for every setting",
+        "an error code, Balise's (`HTTP0003`) or Rust's (`E0308`); `api` for Balise's whole API, `config` for every setting",
     )]),
     exclusive: &[],
     run,
@@ -30,6 +30,9 @@ fn run(parsed: &Parsed, _: &mut Context) -> Result<Report, Failure> {
     };
     if code.eq_ignore_ascii_case("config") {
         return Ok(config());
+    }
+    if code.eq_ignore_ascii_case("api") {
+        return Ok(api());
     }
     let code = code.to_ascii_uppercase();
     if crate::check::is_rustc_code(&code) {
@@ -101,9 +104,40 @@ fn rustc(code: &str) -> Result<Report, Failure> {
     })
 }
 
+/// `balise explain api`: Balise's whole API, from the index of this version.
+fn api() -> Report {
+    let items = crate::api::items(crate::api::INDEX);
+    let text = format!(
+        "# Balise {}: the API\n\nHandlers `use balise::prelude::*;`; the rest is reached as `balise::…`. One name: `balise search <name>`. Every setting: `balise explain config`. An error code: `balise explain <CODE>`.\n\n{}",
+        env!("CARGO_PKG_VERSION"),
+        crate::api::reference(&items, 2)
+    );
+    let traps = crate::traps::TRAPS
+        .iter()
+        .map(|(name, origin, instead)| {
+            Value::Object(vec![
+                ("instead".into(), Value::String((*instead).into())),
+                ("name".into(), Value::String((*name).into())),
+                ("origin".into(), Value::String((*origin).into())),
+            ])
+        })
+        .collect();
+    Report {
+        text: text.trim_end().to_string(),
+        data: Value::Object(vec![
+            (
+                "items".into(),
+                Value::Array(items.iter().map(crate::api::Item::to_value).collect()),
+            ),
+            ("traps".into(), Value::Array(traps)),
+        ]),
+        exit: 0,
+    }
+}
+
 /// `balise explain config`: every setting, its default in each environment, and its
 /// variables.
-fn config() -> Report {
+pub(crate) fn config() -> Report {
     use balise_core::config::load::variable_name;
     use balise_core::config::{Config, Environment, SETTINGS};
 

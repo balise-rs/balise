@@ -153,9 +153,11 @@ converted first, usually with `.to_string()`.
 deployment needs nothing but the binary: the production image never misses its
 configuration. Both are read next to `Cargo.toml`, nowhere else:
 
-- `balise.toml`, the configuration, is required;
-- `budgets.toml`, the per-handler budgets, is optional, but one in another folder would be
-  ignored silently, so it is an error.
+- `balise.toml`, the configuration;
+- `budgets.toml`, the per-handler budgets.
+
+Both are required, even with only comments: cargo rebuilds only for files that already
+exist, so a file created later would be ignored silently.
 
 When a file with a close name, or one in another folder, exists, the message names it.
 Values that differ between deployments (ports, secrets) come from environment variables,

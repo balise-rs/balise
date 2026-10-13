@@ -3,12 +3,12 @@
 //! from the facade's source, it holds every public name with its doc.
 
 use balise_core::error_codes;
-use balise_core::json::{self, Value};
+use balise_core::json::Value;
 use balise_core::text::closest;
 
+use crate::api::{self, Item};
 use crate::args::{Arg, Parsed};
 use crate::style::Painter;
-use crate::value::text;
 use crate::{Command, Context, Failure, Report, missing, traps};
 
 pub const COMMAND: Command = Command {
@@ -25,90 +25,27 @@ pub const COMMAND: Command = Command {
     run,
 };
 
-/// The index: one entry per public name of `balise`.
-const INDEX: &str = include_str!("../api.json");
-
 /// At most this many related names.
 const SHOWN: usize = 5;
-
-struct Item {
-    name: String,
-    path: String,
-    kind: String,
-    prelude: bool,
-    doc: String,
-}
-
-impl Item {
-    /// As code writes it: `#[get]`, `#[derive(Input)]`, `run!`, `Body`.
-    fn written(&self) -> String {
-        match self.kind.as_str() {
-            "attribute" => format!("#[{}]", self.name),
-            "derive" => format!("#[derive({})]", self.name),
-            "macro" => format!("{}!", self.name),
-            _ => self.name.clone(),
-        }
-    }
-
-    /// How it is reached from a module of the project.
-    fn reached(&self) -> String {
-        match (self.prelude, self.kind.as_str()) {
-            (true, _) => "in the prelude".to_string(),
-            (false, "module") => format!("`use {}::*;`", self.path),
-            (false, "macro") => format!("`{}`", self.path),
-            (false, _) => format!("`use {};`", self.path),
-        }
-    }
-
-    /// The first paragraph of its doc, on one line.
-    fn summary(&self) -> String {
-        let first = self.doc.split("\n\n").next().unwrap_or_default();
-        first.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-
-    fn to_value(&self) -> Value {
-        Value::Object(vec![
-            ("doc".into(), Value::String(self.doc.clone())),
-            ("kind".into(), Value::String(self.kind.clone())),
-            ("name".into(), Value::String(self.name.clone())),
-            ("path".into(), Value::String(self.path.clone())),
-            ("prelude".into(), Value::Bool(self.prelude)),
-        ])
-    }
-}
-
-fn index() -> Vec<Item> {
-    let Ok(Value::Array(entries)) = json::parse(INDEX.as_bytes()) else {
-        return Vec::new();
-    };
-    entries
-        .iter()
-        .map(|entry| {
-            let field = |key| text(entry, key).unwrap_or_default().to_string();
-            Item {
-                name: field("name"),
-                path: field("path"),
-                kind: field("kind"),
-                prelude: matches!(crate::value::get(entry, "prelude"), Some(Value::Bool(true))),
-                doc: field("doc"),
-            }
-        })
-        .collect()
-}
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let Some(query) = parsed.positionals.first() else {
         return Err(missing("search", "a name", "balise search Json"));
     };
     let p = Painter(context.color);
-    let items = index();
+    let items = api::items(api::INDEX);
     let name = bare(query);
     let version = env!("CARGO_PKG_VERSION");
 
     // The name itself: its whole doc.
     let exact: Vec<&Item> = {
+        // The name, or what a module holds: `info` is in `log`.
         let same = |item: &&Item, eq: fn(&str, &str) -> bool| {
-            eq(&item.name, &name) || eq(item.name.rsplit("::").next().unwrap_or_default(), &name)
+            let names = std::iter::once(item.name.as_str())
+                .chain(item.members.iter().map(|m| m.trim_end_matches('!')));
+            names
+                .flat_map(|full| [full, full.rsplit("::").next().unwrap_or_default()])
+                .any(|candidate| eq(candidate, &name))
         };
         let found: Vec<&Item> = items.iter().filter(|item| same(item, str::eq)).collect();
         match found.is_empty() {
@@ -123,13 +60,19 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         let text = exact
             .iter()
             .map(|item| {
-                format!(
-                    "{} · {} · {}\n\n{}",
+                let mut text = format!(
+                    "{} · {} · {}",
                     p.bold(&item.written()),
                     item.kind,
-                    item.reached(),
-                    item.doc
-                )
+                    item.reached()
+                );
+                if !item.signature.is_empty() {
+                    text.push_str(&format!("\n{}", item.signature));
+                }
+                if !item.doc.is_empty() {
+                    text.push_str(&format!("\n\n{}", item.doc));
+                }
+                text
             })
             .collect::<Vec<_>>()
             .join("\n\n");
@@ -154,46 +97,51 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         return Ok(answer(query, "trap", text, &related, Some(trap)));
     }
 
-    if !related.is_empty() {
-        let count = match related.len() {
-            1 => "1 result".to_string(),
-            n => format!("{n} results"),
-        };
-        let text = format!(
-            "{count} for \"{query}\" in Balise {version}:\n\n{}\n\nThe whole doc of one: `balise search <name>`.",
-            list(&related, p)
-        );
-        return Ok(answer(query, "related", text, &related, None));
-    }
-
-    // An error code's title says what went wrong: `balise explain` says more.
+    // Settings and error codes about it: `balise explain` says more.
     let codes = codes(&name);
     let settings = settings(&name);
-    let mut text = format!("Nothing named \"{query}\" in Balise {version}.");
+    let mut about = String::new();
     if !settings.is_empty() {
-        text.push_str("\n\nSettings of `balise.toml` about it:\n");
+        about.push_str("\n\nSettings of `balise.toml` about it:\n");
         for (key, expected) in &settings {
-            text.push_str(&format!("  {key}  {expected}\n"));
+            about.push_str(&format!("  {key}  {expected}\n"));
         }
-        text.push_str("more: `balise explain config`");
+        about.push_str("more: `balise explain config`");
     }
     if !codes.is_empty() {
-        text.push_str("\n\nError codes about it:\n");
+        about.push_str("\n\nError codes about it:\n");
         for (code, title) in &codes {
-            text.push_str(&format!("  {code}  {title}\n"));
+            about.push_str(&format!("  {code}  {title}\n"));
         }
-        text.push_str("more: `balise explain <CODE>`");
+        about.push_str("more: `balise explain <CODE>`");
     }
-    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
-    if let Some(close) = closest(&name, &names) {
-        text.push_str(&format!(
-            "\n\nDid you mean `{close}`? `balise search {close}`"
-        ));
-    }
-    text.push_str(
-        "\n\nSearch one name (`Body`, `spawn`), or one word of what to do (`page`, `file`, `state`, `log`).",
-    );
-    let mut report = answer(query, "none", text, &[], None);
+    let (result, text) = match related.is_empty() {
+        false => {
+            let count = match related.len() {
+                1 => "1 result".to_string(),
+                n => format!("{n} results"),
+            };
+            let text = format!(
+                "{count} for \"{query}\" in Balise {version}:\n\n{}\n\nThe whole doc of one: `balise search <name>`.{about}",
+                list(&related, p)
+            );
+            ("related", text)
+        }
+        true => {
+            let mut text = format!("Nothing named \"{query}\" in Balise {version}.{about}");
+            let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+            if let Some(close) = closest(&name, &names) {
+                text.push_str(&format!(
+                    "\n\nDid you mean `{close}`? `balise search {close}`"
+                ));
+            }
+            text.push_str(
+                "\n\nSearch one name (`Body`, `spawn`), or one word of what to do (`page`, `file`, `state`, `log`).",
+            );
+            ("none", text)
+        }
+    };
+    let mut report = answer(query, result, text, &related, None);
     if let Value::Object(fields) = &mut report.data {
         let pairs = |pairs: &[(&str, &str)], key: &str, value: &str| {
             let items = pairs.iter().map(|(a, b)| {
@@ -241,6 +189,18 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_ascii_lowercase)
 }
 
+/// A name with its words apart: `PageParams` is `Page Params`.
+fn camel_spaced(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.char_indices() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The names whose name or doc speaks of `query`, best first: a part of their name, then a
 /// word of their doc that starts like it (`paginate` finds `page`).
 fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
@@ -253,7 +213,7 @@ fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
                 || name.len() >= 3 && query.contains(&name)
             {
                 3
-            } else if words(&name).any(|word| alike(&word, &query)) {
+            } else if words(&camel_spaced(&item.name)).any(|word| alike(&word, &query)) {
                 2
             } else if words(&item.doc).any(|word| alike(&word, &query)) {
                 1
@@ -263,7 +223,8 @@ fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
             Some((score, item))
         })
         .collect();
-    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    // A type or a function before a method, at the same score.
+    scored.sort_by_key(|(score, item)| (std::cmp::Reverse(*score), item.kind == "method"));
     scored
         .into_iter()
         .take(SHOWN)
@@ -327,6 +288,7 @@ fn answer(query: &str, result: &str, text: String, items: &[&Item], trap: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::text;
 
     fn search(query: &str) -> (String, String) {
         let parsed = Parsed {
@@ -354,7 +316,7 @@ mod tests {
             let (result, text) = search(query.trim_end_matches("<T>"));
             assert_eq!(result, "found", "{query}");
             assert!(
-                text.starts_with("Body · struct · in the prelude\n\n"),
+                text.starts_with("Body · struct · in the prelude\npub struct Body<T>\n\n"),
                 "{text}"
             );
         }
@@ -368,9 +330,14 @@ mod tests {
             text.starts_with("spawn · function · `use balise::spawn;`"),
             "{text}"
         );
+        let (_, text) = search("store");
+        assert!(
+            text.starts_with("File::store · method · method of `File`\npub async fn store(mut self, folder: &str)"),
+            "{text}"
+        );
         let (_, text) = search("info!");
         assert!(
-            text.starts_with("log::info! · macro · `balise::log::info!`"),
+            text.starts_with("log · module · `balise::log::debug!`, `balise::log::error!`, `balise::log::info!`, `balise::log::warn!`"),
             "{text}"
         );
     }
@@ -398,8 +365,11 @@ mod tests {
             text.contains("\n1. PageParams · in the prelude\n"),
             "{text}"
         );
-        let (result, text) = search("timeout");
-        assert_eq!(result, "none");
+        assert!(
+            text.contains("\n2. PageParams::per_page · method of `PageParams`\n"),
+            "{text}"
+        );
+        let (_, text) = search("timeout");
         assert!(text.contains("\n  limits.timeout  "), "{text}");
         assert!(text.contains("\n  HTTP0013  Handler timed out\n"), "{text}");
         let (_, text) = search("Bdy");

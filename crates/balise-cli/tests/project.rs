@@ -258,6 +258,23 @@ fn every_setting_is_explained_with_its_default_and_variable() {
 }
 
 #[test]
+fn the_whole_api_is_explained_with_signatures() {
+    let (out, code) = balise(Path::new("."), &["explain", "api"], false);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("# Balise "), "{out}");
+    assert!(
+        out.contains("\n## File::store\n\n`pub async fn store(mut self, folder: &str) -> Result<StoredFile, Error>` · method of `File`\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\n## #[derive(Input)]\n\nderive, in the prelude\n"),
+        "{out}"
+    );
+    assert!(out.contains("\n## Names from other frameworks\n"), "{out}");
+    assert!(out.contains("\n- `Json` (Axum and Actix Web): "), "{out}");
+}
+
+#[test]
 fn policy_set_changes_one_type_in_a_terminal_only() {
     let cwd = std::env::temp_dir().join("balise-project-tests/policy");
     let _ = std::fs::remove_dir_all(&cwd);

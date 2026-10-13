@@ -1,0 +1,498 @@
+# Balise
+
+> A Rust web framework designed for AI coding agents: an `async fn` with a route attribute is a handler, its parameters and return type say what it reads and answers, and every error has a code, a location and a fix.
+
+In a project, the `balise` command answers for the project's version: `balise explain api` prints this API, `balise search <name>` looks up one name, `balise explain <CODE>` explains an error code. `balise mcp` serves the same as MCP tools.
+
+## API
+
+### prelude
+
+module, `use balise::prelude::*;`
+
+Everything a resource needs: `use balise::prelude::*;`.
+
+### Error
+
+`pub struct Error` · in the prelude
+
+An error with a status and a code: from Balise, from an application's `AppError`, or any
+other error converted by `?`.
+
+It does not implement `std::error::Error`, so that `?` converts every error into it. Boxed,
+so that a `Result` stays as small as its value.
+
+### Error::status
+
+`pub fn status(&self) -> u16` · method of `Error`
+
+The HTTP status: `409`.
+
+### Error::code
+
+`pub fn code(&self) -> &'static str` · method of `Error`
+
+The code: `ORD0001`.
+
+### Error::message
+
+`pub fn message(&self) -> &str` · method of `Error`
+
+### Result
+
+`pub type Result<T, E = Error> = std::result::Result<T, E>` · in the prelude
+
+What a handler returns when it can fail: `Result<OrderView>`.
+
+### Body
+
+`pub struct Body<T>` · in the prelude
+
+The body, read into an `Input`: JSON, or `multipart/form-data` when it has `File` fields.
+It is read after every other parameter, so a request they reject is never read.
+
+### Path
+
+`pub struct Path<T>` · in the prelude
+
+Path parameters: `Path<OrderId>` for one, `Path<(ShopId, OrderId)>` for several, in order.
+
+### Query
+
+`pub struct Query<T>` · in the prelude
+
+The query string, read into an `Input`.
+
+### RequestId
+
+`pub struct RequestId` · in the prelude
+
+The request's identifier, as it appears in logs: `req_7f3a2c`.
+
+### RequestId::as_str
+
+`pub fn as_str(&self) -> &str` · method of `RequestId`
+
+### File
+
+`pub struct File` · in the prelude
+
+A file received by a `File` field, already on disk. It is deleted at the end of the
+request unless it is stored with `File::store`.
+
+### File::name
+
+`pub fn name(&self) -> &str` · method of `File`
+
+The name the client gave it, as information only: it is never used for a path.
+
+### File::content_type
+
+`pub fn content_type(&self) -> &'static str` · method of `File`
+
+The declared type its content matched, never the type the client claimed.
+
+### File::size
+
+`pub fn size(&self) -> u64` · method of `File`
+
+Its size in bytes.
+
+### File::store
+
+`pub async fn store(mut self, folder: &str) -> Result<StoredFile, Error>` · method of `File`
+
+Moves it into `storage.dir/<folder>`, under a name Balise generates:
+`input.photo.store("shops/logos").await?`.
+
+### File::read
+
+`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `File`
+
+Its content, loaded in memory: for files read once, such as an import. Prefer
+`File::store` for files kept.
+
+### StoredFile
+
+`pub struct StoredFile` · `use balise::StoredFile;`
+
+A file moved into storage by `File::store`.
+
+### StoredFile::path
+
+`pub fn path(&self) -> &str` · method of `StoredFile`
+
+Its path within `storage.dir`: `shops/logos/3f9c….png`. Save it to find the file again.
+
+### Patch
+
+`pub enum Patch<T>` · in the prelude
+
+A field of a partial update: absent leaves it unchanged, a value sets it. On a nullable
+field (`Patch<Option<T>>`), `null` sets it to `None`; elsewhere, `null` is an error.
+
+### PageParams
+
+`pub struct PageParams` · in the prelude
+
+Which page a client asks for, and how large: `?per_page=50&cursor=…`, or `?page=3` for
+numbered pages. Read with `page: PageParams`, and passed to the query that pages.
+
+### PageParams::per_page
+
+`pub fn per_page(&self) -> u32` · method of `PageParams`
+
+Items per page: what the client asked for, lowered to the route's maximum, or the
+route's default.
+
+### PageParams::cursor
+
+`pub fn cursor(&self) -> Option<&str>` · method of `PageParams`
+
+Where the next page starts, for cursor pagination.
+
+### PageParams::page
+
+`pub fn page(&self) -> Option<u32>` · method of `PageParams`
+
+The page number from 1, for numbered pagination.
+
+### Created
+
+`pub struct Created<T>` · in the prelude
+
+`201 Created`, with the created resource: `Ok(Created(order.into()))`.
+
+### NoContent
+
+`pub struct NoContent` · in the prelude
+
+`204 No Content`: the request succeeded and there is nothing to send back.
+
+### Redirect
+
+`pub struct Redirect` · in the prelude
+
+`303 See Other`: the client goes to another page.
+
+### Redirect::to
+
+`pub fn to(location: impl Into<String>) -> Redirect` · method of `Redirect`
+
+Sends the client to `location`, such as `/orders`.
+
+### State
+
+`pub struct State<T>` · in the prelude
+
+A value of shared state, read by a handler or a task: `cache: State<PriceCache>`. It is
+used like a `&PriceCache`.
+
+### Shared
+
+`pub struct Shared<T>` · in the prelude
+
+Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
+`State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
+it is held does not break the requests that follow.
+
+### Shared::new
+
+`pub fn new(value: T) -> Shared<T>` · method of `Shared`
+
+### Shared::read
+
+`pub async fn read(&self) -> SharedRead<'_, T>` · method of `Shared`
+
+Reads the value; several readers at once, never while it is written.
+
+### Shared::write
+
+`pub async fn write(&self) -> SharedWrite<'_, T>` · method of `Shared`
+
+Changes the value; one writer at a time. Keep the guard for the change only.
+
+### SharedRead
+
+`pub struct SharedRead<'a, T>` · `use balise::SharedRead;`
+
+A read of a `Shared` value, used like a `&T`.
+
+### SharedWrite
+
+`pub struct SharedWrite<'a, T>` · `use balise::SharedWrite;`
+
+A write to a `Shared` value, used like a `&mut T`.
+
+### blocking
+
+`pub async fn blocking<F, T>(work: F) -> T where F: FnOnce() -> T + Send + 'static, T: Send + 'static` · `use balise::blocking;`
+
+Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
+Logs from inside keep the request they belong to.
+
+### spawn
+
+`pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
+
+Starts a background task: an `async move` closure whose parameters are services.
+
+It runs to the end even after the request that started it has answered, and a shutdown
+waits for it. Its logs carry that request's ID. An error or a panic is logged with the
+line of this call.
+
+### #[state]
+
+attribute, `use balise::state;`
+
+`#[balise::state]`: a function that creates one value of shared state at startup, read
+with `State<T>` by handlers and tasks.
+
+### #[derive(AppError)]
+
+derive, in the prelude
+
+`#[derive(AppError)]`: an application's errors, each variant with its status, code,
+message and fix. `?` converts them into `balise::Error`.
+
+### #[derive(Input)]
+
+derive, in the prelude
+
+`#[derive(Input)]`: the struct is read from a JSON body (`Body<T>`) or a query string
+(`Query<T>`), with the rules declared on its fields.
+
+### #[derive(Output)]
+
+derive, in the prelude
+
+`#[derive(Output)]`: the struct is sent as JSON when a handler returns it.
+
+### #[delete]
+
+attribute, in the prelude
+
+`#[delete("/orders/{id}")]`: a handler for `DELETE` requests on this path.
+
+### #[get]
+
+attribute, in the prelude
+
+`#[get("/orders/{id}")]`: a handler for `GET` requests on this path.
+
+### #[patch]
+
+attribute, in the prelude
+
+`#[patch("/orders/{id}")]`: a handler for `PATCH` requests on this path.
+
+### #[post]
+
+attribute, in the prelude
+
+`#[post("/orders")]`: a handler for `POST` requests on this path.
+
+### #[put]
+
+attribute, in the prelude
+
+`#[put("/orders/{id}")]`: a handler for `PUT` requests on this path.
+
+### run!
+
+macro, `balise::run!`
+
+Starts the app: the server listens and serves until the process stops. The whole of
+`main.rs`, after the module declarations:
+
+```
+fn main() {
+    balise::run!();
+}
+```
+
+It embeds the project's configuration (`balise.toml`) and its budgets (`budgets.toml`),
+both required next to `Cargo.toml`, in the binary, so that a deployment needs nothing
+else; environment variables override the configuration. It never returns: if the app cannot start (an invalid setting, the port is taken…), the error is
+reported with its code and the process exits.
+
+The binary also answers `config check [--env NAME]`, which checks the configuration of an
+environment with the strictest rules and exits.
+
+### log
+
+module, `balise::log::debug!`, `balise::log::error!`, `balise::log::info!`, `balise::log::warn!`
+
+Logs from application code, in the same format as Balise's own events, with the
+request's ID and handler when it runs inside a request.
+
+```
+balise::log::info!(order_id = id, "Order {id} cancelled");
+balise::log::warn!("Stock is low");
+```
+
+Fields come first, as `name = value`, then the message, written like `format!`. Fields
+whose name contains `password`, `token` or `secret` are written `***`.
+
+### Names from other frameworks
+
+None of these exists in Balise; write what follows instead.
+
+- `axum` (Axum), `actix_web` (Actix Web), `rocket` (Rocket), `warp` (warp): Use `balise::prelude::*`: a route is an `async fn` with `#[get("/path")]`, `#[post("/path")]`…, found on its own.
+- `tokio` (Tokio, which Balise runs for you): `balise::run!()` starts the runtime; run background work with `balise::spawn`, and blocking code with `balise::blocking`.
+- `Json` (Axum and Actix Web): Take a request's body as `Body<T>`, where `T` derives `Input`; return a struct that derives `Output`. Balise reads and writes the JSON.
+- `Router` (Axum): Routes are not registered: `#[get("/path")]` on an `async fn` is enough, in a module declared in `main.rs`.
+- `IntoResponse` (Axum), `HttpResponse` (Actix Web), `Responder` (Actix Web): Return a struct that derives `Output`, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these.
+- `StatusCode` (Axum and the `http` crate): Return `Created<T>` or `NoContent` for success statuses; an error's status comes from its `#[derive(AppError)]` declaration.
+- `Serialize` (serde), `Deserialize` (serde), `serde` (serde): Derive `Input` for what a request sends and `Output` for what a response returns.
+- `serde_json` (serde_json): Derive `Input` for what a request sends and `Output` for what a response returns: Balise reads and writes the JSON.
+
+## Configuration
+
+Settings of `balise.toml`, at the top for every environment or in `[env.dev]`, `[env.test]`, `[env.prod]`. Each one can also come from its variable, which wins.
+
+host = "0.0.0.0"
+  an IP address or a host name, such as `0.0.0.0`; variable BALISE_HOST
+port = 3000
+  a port number from 1 to 65535; variable BALISE_PORT or PORT
+api.prefix = "/api"
+  a path that starts with `/`, such as `/api`; variable BALISE_API_PREFIX
+api.version = (not set)
+  a whole number from 1, such as `1` for `/api/v1`; variable BALISE_API_VERSION
+limits.body_size = "2MB"
+  a size such as `2MB` or `512KB`; variable BALISE_LIMITS_BODY_SIZE
+limits.timeout = "30s"
+  a duration such as `30s`, `2m` or `500ms`; variable BALISE_LIMITS_TIMEOUT
+shutdown.timeout = "10s"
+  a duration such as `10s` or `500ms`; variable BALISE_SHUTDOWN_TIMEOUT
+storage.dir = "storage"
+  a folder path, such as `storage` or `/data/storage`; variable BALISE_STORAGE_DIR
+pagination.per_page = 20
+  a whole number from 1, such as `20`; variable BALISE_PAGINATION_PER_PAGE
+pagination.max_per_page = 100
+  a whole number from 1, such as `100`; variable BALISE_PAGINATION_MAX_PER_PAGE
+log.format = "text" in dev; "json" in test, prod
+  `text` or `json`; variable BALISE_LOG_FORMAT
+log.level = "info"
+  `trace`, `debug`, `info`, `warn` or `error`; variable BALISE_LOG_LEVEL
+
+## Error codes
+
+`balise explain <CODE>` explains each one: cause, fix, and what to do.
+
+- `CFG0001` Unknown setting
+- `CFG0002` Invalid setting value
+- `CFG0003` Unknown environment
+- `CFG0004` Dev build in production
+- `CFG0005` Secret in balise.toml
+- `CFG0006` Secret file unreadable
+- `CFG0007` Secret set twice
+- `CFG0008` Unknown command
+- `CFG0009` Budget for an unknown handler
+- `CFG0010` Invalid budget
+- `CFG0011` Body budget below the declared files
+- `CFG0012` Default page size above the maximum
+- `CLI0001` Unknown command
+- `CLI0002` Unknown option
+- `CLI0003` Missing argument
+- `CLI0004` Invalid value
+- `CLI0005` Conflicting options
+- `CLI0006` Not available yet
+- `CLI0007` Invalid project name
+- `CLI0008` Folder not empty
+- `CLI0009` Needs a terminal
+- `CLI0010` Not in a Balise project
+- `CLI0011` Cannot get the CLI of this version
+- `CLI0012` Cannot create the project
+- `CLI0013` Nothing to compile with
+- `CMP0001` Handler is not async
+- `CMP0002` Two request bodies
+- `CMP0003` Path parameters do not match the route
+- `CMP0004` Invalid route path
+- `CMP0005` Invalid route attribute
+- `CMP0006` Not a handler parameter
+- `CMP0007` Not a handler result
+- `CMP0008` Invalid Input or Output declaration
+- `CMP0009` Validation rule on the wrong type
+- `CMP0010` Field type not supported
+- `CMP0011` Invalid AppError declaration
+- `CMP0012` Log field value not supported
+- `CMP0013` Project file not found
+- `CMP0014` Project file is not valid TOML
+- `CMP0015` Invalid state declaration
+- `CMP0016` Not a task
+- `CMP0017` Invalid file field
+- `CMP0018` Invalid page declaration
+- `CMP0019` Panics abort the process
+- `CMP0020` Resource folder not declared
+- `CMP0021` Name from another framework
+- `CMP0022` Value kept across an await cannot move between threads
+- `CMP0023` Private item
+- `CMP0024` Mutable state outside Balise
+- `CMP0025` Printing outside the logs
+- `CMP0026` Work started outside Balise
+- `CMP0027` Cargo stopped before compiling
+- `DEV0001` The app stopped
+- `DEV0002` The build failed
+- `DEV0003` Cannot build the app
+- `DEV0004` Docker is not installed
+- `DEV0005` Docker is not running
+- `DEV0006` The port is taken
+- `DEV0007` Docker failed
+- `DEV0008` Request not in the journal
+- `DEV0009` The app does not build
+- `DEV0010` The app did not answer
+- `EXT0001` Unclassified error
+- `FILE0001` File too large
+- `FILE0002` Wrong file type
+- `FILE0003` Too many files
+- `FILE0004` Malformed multipart body
+- `FILE0005` Cannot write file
+- `FILE0006` Invalid storage folder
+- `HTTP0001` Port already in use
+- `HTTP0002` Connection error from the client
+- `HTTP0003` No route
+- `HTTP0004` Not allowed to listen
+- `HTTP0005` Address not available
+- `HTTP0006` Cannot listen
+- `HTTP0007` Too many open files
+- `HTTP0008` Method not allowed
+- `HTTP0009` Duplicate route
+- `HTTP0010` Invalid path parameter
+- `HTTP0011` Request body too large
+- `HTTP0012` Request body too slow
+- `HTTP0013` Handler timed out
+- `HTTP0014` Reserved path
+- `HTTP0500` Internal error
+- `PERF0002` Event loop blocked
+- `RUN0001` Cannot start the server
+- `RUN0002` Application error code declared twice
+- `RUN0003` State not declared
+- `RUN0004` State declared twice
+- `RUN0005` State cannot be created
+- `RUN0006` Panic
+- `RUN0007` The previous run crashed
+- `RUN0008` Shutdown timeout reached
+- `VAL0001` Invalid input
+- `VAL0002` Invalid JSON body
+- `VAL0003` Unsupported content type
+- `VAL0004` Missing field
+- `VAL0005` Wrong type
+- `VAL0006` Rule not met
+- `VAL0007` Unknown field
+
+## Commands
+
+- `balise new <name>`: Create a project. In a terminal, it asks what its options do not say.
+- `balise dev [status|stop]`: Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev status` and `balise dev stop` for a detached one.
+- `balise check`: Compile and lint the project: each problem with its code, where to fix it and how.
+- `balise introspect`: Show the map of the project: its routes by resource, with their handler and where it is. Answers from the last build that succeeded while the code does not compile.
+- `balise search <name>`: Find a name in Balise's API, with its doc, or what to write instead of a name from another framework: `balise search Json`.
+- `balise routes`: List the routes, with their handler, where it is, and their limits.
+- `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
+- `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
+- `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
+- `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
+- `balise explain <CODE>`: Explain an error code, Balise's (`HTTP0003`) or Rust's (`E0308`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting.
+- `balise policy preset <preset> | set <type> human|agent`: Choose who takes sensitive decisions: `balise policy preset autonomous|strict|full-auto`, or one type at a time with `balise policy set <type> human|agent`. Needs a terminal.
+- `balise mcp`: Serve Balise's tools to an agent over MCP (stdio): the commands for agents, under the same names.
