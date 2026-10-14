@@ -17,30 +17,35 @@ mod state;
 use route::route;
 
 /// `#[get("/orders/{id}")]`: a handler for `GET` requests on this path.
+#[doc(alias("route", "endpoint", "handler"))]
 #[proc_macro_attribute]
 pub fn get(attr: TokenStream, item: TokenStream) -> TokenStream {
     route("Get", attr, item)
 }
 
 /// `#[post("/orders")]`: a handler for `POST` requests on this path.
+#[doc(alias("route", "endpoint", "handler"))]
 #[proc_macro_attribute]
 pub fn post(attr: TokenStream, item: TokenStream) -> TokenStream {
     route("Post", attr, item)
 }
 
 /// `#[put("/orders/{id}")]`: a handler for `PUT` requests on this path.
+#[doc(alias("route", "endpoint", "handler"))]
 #[proc_macro_attribute]
 pub fn put(attr: TokenStream, item: TokenStream) -> TokenStream {
     route("Put", attr, item)
 }
 
 /// `#[patch("/orders/{id}")]`: a handler for `PATCH` requests on this path.
+#[doc(alias("route", "endpoint", "handler"))]
 #[proc_macro_attribute]
 pub fn patch(attr: TokenStream, item: TokenStream) -> TokenStream {
     route("Patch", attr, item)
 }
 
 /// `#[delete("/orders/{id}")]`: a handler for `DELETE` requests on this path.
+#[doc(alias("route", "endpoint", "handler"))]
 #[proc_macro_attribute]
 pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
     route("Delete", attr, item)
@@ -48,12 +53,14 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// `#[derive(Input)]`: the struct is read from a JSON body (`Body<T>`) or a query string
 /// (`Query<T>`), with the rules declared on its fields.
+#[doc(alias("validation", "validate", "deserialize", "form", "request"))]
 #[proc_macro_derive(Input, attributes(input))]
 pub fn derive_input(item: TokenStream) -> TokenStream {
     derive(item, input::expand)
 }
 
 /// `#[derive(Output)]`: the struct is sent as JSON when a handler returns it.
+#[doc(alias("response", "serialize", "dto"))]
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
     derive(item, output::expand)
@@ -61,6 +68,7 @@ pub fn derive_output(item: TokenStream) -> TokenStream {
 
 /// `#[derive(AppError)]`: an application's errors, each variant with its status, code,
 /// message and fix. `?` converts them into `balise::Error`.
+#[doc(alias("errors", "exception"))]
 #[proc_macro_derive(AppError, attributes(error))]
 pub fn derive_app_error(item: TokenStream) -> TokenStream {
     derive(item, app_error::expand)
@@ -68,6 +76,7 @@ pub fn derive_app_error(item: TokenStream) -> TokenStream {
 
 /// `#[balise::state]`: a function that creates one value of shared state at startup, read
 /// with `State<T>` by handlers and tasks.
+#[doc(alias("singleton", "global", "startup"))]
 #[proc_macro_attribute]
 pub fn state(attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = proc_macro2::TokenStream::from(item);

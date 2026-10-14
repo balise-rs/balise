@@ -19,6 +19,8 @@ pub struct Item {
     pub doc: String,
     /// For a module, what it holds, as code writes it: `log::info!`.
     pub members: Vec<String>,
+    /// Words people use for it: `upload` for `File`.
+    pub aliases: Vec<String>,
 }
 
 impl Item {
@@ -90,14 +92,19 @@ pub fn items(index: &str) -> Vec<Item> {
                 prelude: matches!(get(entry, "prelude"), Some(Value::Bool(true))),
                 signature: field("signature"),
                 doc: field("doc"),
-                members: crate::value::array(entry, "members")
-                    .iter()
-                    .filter_map(|member| match member {
-                        Value::String(member) => Some(member.clone()),
-                        _ => None,
-                    })
-                    .collect(),
+                members: strings(entry, "members"),
+                aliases: strings(entry, "aliases"),
             }
+        })
+        .collect()
+}
+
+fn strings(entry: &Value, key: &str) -> Vec<String> {
+    crate::value::array(entry, key)
+        .iter()
+        .filter_map(|value| match value {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
         })
         .collect()
 }
@@ -123,17 +130,46 @@ pub fn reference(items: &[Item], level: usize) -> String {
         "{heading} Names from other frameworks\n\nNone of these exists in Balise; write what follows instead.\n\n"
     );
     // Names with the same answer together: `axum` (Axum), `rocket` (Rocket): …
-    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
-    for (name, origin, instead) in crate::traps::TRAPS {
-        let named = format!("`{name}` ({origin})");
-        match groups.iter_mut().find(|(text, _)| text == instead) {
-            Some((_, names)) => names.push(named),
-            None => groups.push((instead, vec![named])),
-        }
-    }
-    for (instead, names) in groups {
-        traps.push_str(&format!("- {}: {instead}\n", names.join(", ")));
+    for (instead, names) in crate::traps::grouped() {
+        traps.push_str(&format!("- {names}: {instead}\n"));
     }
     out.push(traps);
     out.join("\n")
+}
+
+/// The names of Balise a text gives in its code (`PageParams`, `balise::spawn`): how many,
+/// and those that are not in the API of this version. For tests: what Balise writes for
+/// agents never names an API that does not exist.
+#[cfg(test)]
+pub fn names_in(text: &str) -> (usize, Vec<String>) {
+    let items = items(INDEX);
+    // Rust's own names, and the `T` of the examples.
+    let known = ["Vec", "Option", "T"];
+    let mut checked = 0;
+    let mut unknown = Vec::new();
+    for code in text.split('`').skip(1).step_by(2) {
+        // Without its string literals: `"/orders/{id}"`, `code = "ORD0001"`.
+        let code: String = code.split('"').step_by(2).collect();
+        let words = code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':');
+        for word in words {
+            let path = word.strip_prefix("balise::");
+            let word = path.unwrap_or(word).trim_matches(':');
+            // A type (`PageParams`), or a path of Balise (`balise::spawn`); not a constant
+            // or a variable (`BALISE_PORT`).
+            let is_name = path.is_some()
+                || word.starts_with(|c: char| c.is_ascii_uppercase())
+                    && word.chars().any(|c| c.is_ascii_lowercase());
+            if word.is_empty() || !is_name || known.contains(&word) {
+                continue;
+            }
+            checked += 1;
+            let exists = items.iter().any(|item| {
+                item.name == word || item.members.iter().any(|m| m.trim_end_matches('!') == word)
+            });
+            if !exists {
+                unknown.push(format!("{word} (in `{code}`)"));
+            }
+        }
+    }
+    (checked, unknown)
 }

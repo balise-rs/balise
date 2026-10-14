@@ -81,20 +81,17 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 
     let related = related(&items, &name);
     // A name from another framework: what to write instead.
-    if let Some((trap, origin, instead)) = traps::find_any_case(&name.replace('.', "::")) {
+    if let Some(trap) = traps::find_any_case(&name.replace('.', "::")) {
         let mut text = format!(
-            "Balise has no `{trap}`: it comes from {origin}.\n\n{}",
-            instead
+            "Balise has no `{}`: it comes from {}.\n\n{}",
+            trap.written(),
+            trap.origin,
+            trap.instead
         );
         if !related.is_empty() {
             text.push_str(&format!("\n\nRelated:\n{}", list(&related, p)));
         }
-        let trap = Value::Object(vec![
-            ("instead".into(), Value::String(instead.into())),
-            ("name".into(), Value::String(trap.into())),
-            ("origin".into(), Value::String(origin.into())),
-        ]);
-        return Ok(answer(query, "trap", text, &related, Some(trap)));
+        return Ok(answer(query, "trap", text, &related, Some(trap.to_value())));
     }
 
     // Settings and error codes about it: `balise explain` says more.
@@ -209,7 +206,13 @@ fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
         .iter()
         .filter_map(|item| {
             let name = item.name.to_ascii_lowercase();
-            let score = if query.len() >= 3 && name.contains(&query)
+            let score = if item
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(&query))
+            {
+                4
+            } else if query.len() >= 3 && name.contains(&query)
                 || name.len() >= 3 && query.contains(&name)
             {
                 3

@@ -21,6 +21,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ///
 /// It does not implement `std::error::Error`, so that `?` converts every error into it. Boxed,
 /// so that a `Result` stays as small as its value.
+#[doc(alias("exception"))]
 pub struct Error(Box<Details>);
 
 struct Details {

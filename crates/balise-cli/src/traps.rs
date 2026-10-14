@@ -1,107 +1,275 @@
 //! The hallucination traps: names agents bring from other frameworks, and what to write in
 //! Balise instead. `balise check` rewrites the compiler's error on one of them, and
 //! `balise search` answers with it.
+//!
+//! A trap says what kind of name it is, read from the compiler's message: `info` is a trap as
+//! a macro (`info!`), never as a variable of the project.
 
-/// Names agents bring from other frameworks: the name, where it comes from, and the Balise
-/// way. Built from agent evaluations; a name is a crate, a type, a trait or a macro.
-pub const TRAPS: &[(&str, &str, &str)] = &[
-    (
-        "axum",
-        "Axum",
-        "Use `balise::prelude::*`: a route is an `async fn` with `#[get(\"/path\")]`, `#[post(\"/path\")]`…, found on its own.",
+/// What the compiler could not find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A crate or a module: `tracing`, `web`.
+    Crate,
+    /// A type, a trait, or a tuple struct used as a function: `Json`, `Json(x)`.
+    Type,
+    Derive,
+    Attribute,
+    Macro,
+    Method,
+    Field,
+}
+
+impl Kind {
+    /// What the compiler could not find, from its message; `None` for any other message.
+    pub fn of(message: &str) -> Option<Kind> {
+        const KINDS: &[(&str, Kind)] = &[
+            ("cannot find derive macro", Kind::Derive),
+            ("cannot find attribute", Kind::Attribute),
+            ("cannot find macro", Kind::Macro),
+            ("cannot find module or crate", Kind::Crate),
+            ("unresolved import", Kind::Crate),
+            ("cannot find type", Kind::Type),
+            ("cannot find trait", Kind::Type),
+            ("cannot find struct", Kind::Type),
+            ("cannot find function, tuple struct", Kind::Type),
+            ("failed to resolve: use of undeclared type", Kind::Type),
+            ("failed to resolve", Kind::Crate),
+            ("no method named", Kind::Method),
+            ("no field", Kind::Field),
+        ];
+        KINDS
+            .iter()
+            .find(|(start, _)| message.starts_with(start))
+            .map(|(_, kind)| *kind)
+    }
+
+    /// `name` as code writes it: `info!`, `#[validate]`, `into_inner()`.
+    pub fn written(self, name: &str) -> String {
+        match self {
+            Kind::Derive => format!("#[derive({name})]"),
+            Kind::Attribute => format!("#[{name}]"),
+            Kind::Macro => format!("{name}!"),
+            Kind::Method => format!("{name}()"),
+            Kind::Field => format!(".{name}"),
+            Kind::Crate | Kind::Type => name.to_string(),
+        }
+    }
+}
+
+/// A name from another framework, and what to write in Balise instead.
+pub struct Trap {
+    pub name: &'static str,
+    /// What it is a trap as: `Serialize` as a type and as a derive.
+    pub kinds: &'static [Kind],
+    pub origin: &'static str,
+    pub instead: &'static str,
+}
+
+impl Trap {
+    /// As code writes it, for its first kind.
+    pub fn written(&self) -> String {
+        self.kinds[0].written(self.name)
+    }
+
+    pub fn to_value(&self) -> balise_core::json::Value {
+        use balise_core::json::Value;
+        Value::Object(vec![
+            ("instead".into(), Value::String(self.instead.into())),
+            ("name".into(), Value::String(self.written())),
+            ("origin".into(), Value::String(self.origin.into())),
+        ])
+    }
+}
+
+const fn trap(
+    name: &'static str,
+    kinds: &'static [Kind],
+    origin: &'static str,
+    instead: &'static str,
+) -> Trap {
+    Trap {
+        name,
+        kinds,
+        origin,
+        instead,
+    }
+}
+
+use Kind::{Attribute, Crate, Derive, Field, Macro, Method, Type};
+
+const ROUTES: &str = "Use `balise::prelude::*`: a route is an `async fn` with `#[get(\"/path\")]`, `#[post(\"/path\")]`…, found on its own once its module is declared in `main.rs`; nothing is registered.";
+const ROUTE_ATTRIBUTE: &str = "One attribute per method, on an `async fn`: `#[get(\"/orders/{id}\")]`, `#[post(…)]`, `#[put(…)]`, `#[patch(…)]` or `#[delete(…)]`.";
+const MAIN: &str = "`main.rs` declares one module per resource, then calls `balise::run!()`, which starts the runtime and the server.";
+const RESPONSES: &str = "Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these: the status comes from the type, an error's from its `#[derive(AppError)]` declaration.";
+const BODY: &str = "Take a request's body as `Body<T>`, where `T` derives `Input`; return a struct that derives `Output`. Balise reads and writes the JSON.";
+const REQUEST: &str = "A handler reads a request through its typed parameters: `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `page: PageParams`.";
+const FORM: &str = "A form or an upload is a `Body<T>` whose `T` derives `Input`; a file is a `File` field, read from `multipart/form-data`.";
+const UNWRAPPED: &str = "Balise gives `Path<T>`, `Query<T>` and `Body<T>` unwrapped: write `id: Path<u32>` and use `id` itself, without `.0`, `.into_inner()` or a `Path(id)` pattern.";
+const STATE: &str = "Shared state is a `#[balise::state]` function, read by a handler with `State<T>`; when it changes, return `Shared<T>` and read it with `State<Shared<T>>`.";
+const SERDE: &str = "Derive `Input` for what a request sends and `Output` for what a response returns: Balise reads and writes the JSON.";
+const SERDE_ATTRIBUTE: &str = "Fields are read and written under their Rust name; a default is `#[input(default = …)]` on a field of an `Input`.";
+const VALIDATION: &str = "Declare rules on the fields of an `Input`: `#[input(min = 1, max = 100)]`, `#[input(length(max = 500))]`, `#[input(email)]`, `#[input(one_of(\"a\", \"b\"))]`. Balise checks them before the handler runs, and answers `422` with every field in error.";
+const ERRORS: &str = "Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`; return `Result<T>`, and `?` converts any error.";
+const LOGS: &str = "Log with `balise::log::info!(order_id = id, \"Order {id} paid\")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.";
+const CONFIG: &str = "Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.";
+
+/// Names agents bring from other frameworks. Built from what agents write; each `instead`
+/// names only what exists in Balise, which a test checks.
+pub const TRAPS: &[Trap] = &[
+    trap("axum", &[Crate], "Axum", ROUTES),
+    trap("actix_web", &[Crate], "Actix Web", ROUTES),
+    trap("rocket", &[Crate], "Rocket", ROUTES),
+    trap("warp", &[Crate], "warp", ROUTES),
+    trap("poem", &[Crate], "Poem", ROUTES),
+    trap("salvo", &[Crate], "Salvo", ROUTES),
+    trap(
+        "hyper",
+        &[Crate],
+        "hyper, which Balise runs for you",
+        ROUTES,
     ),
-    (
-        "actix_web",
-        "Actix Web",
-        "Use `balise::prelude::*`: a route is an `async fn` with `#[get(\"/path\")]`, `#[post(\"/path\")]`…, found on its own.",
+    trap("Router", &[Type], "Axum", ROUTES),
+    trap("App", &[Type], "Actix Web", ROUTES),
+    trap("HttpServer", &[Type], "Actix Web", MAIN),
+    trap("handler", &[Attribute], "Poem and Salvo", ROUTES),
+    trap("debug_handler", &[Attribute], "Axum", ROUTES),
+    trap(
+        "route",
+        &[Attribute],
+        "Actix Web and Rocket",
+        ROUTE_ATTRIBUTE,
     ),
-    (
-        "rocket",
-        "Rocket",
-        "Use `balise::prelude::*`: a route is an `async fn` with `#[get(\"/path\")]`, `#[post(\"/path\")]`…, found on its own.",
-    ),
-    (
-        "warp",
-        "warp",
-        "Use `balise::prelude::*`: a route is an `async fn` with `#[get(\"/path\")]`, `#[post(\"/path\")]`…, found on its own.",
-    ),
-    (
+    trap("launch", &[Attribute], "Rocket", MAIN),
+    trap(
         "tokio",
+        &[Crate],
         "Tokio, which Balise runs for you",
         "`balise::run!()` starts the runtime; run background work with `balise::spawn`, and blocking code with `balise::blocking`.",
     ),
-    (
-        "Json",
-        "Axum and Actix Web",
-        "Take a request's body as `Body<T>`, where `T` derives `Input`; return a struct that derives `Output`. Balise reads and writes the JSON.",
-    ),
-    (
-        "Router",
-        "Axum",
-        "Routes are not registered: `#[get(\"/path\")]` on an `async fn` is enough, in a module declared in `main.rs`.",
-    ),
-    (
-        "IntoResponse",
-        "Axum",
-        "Return a struct that derives `Output`, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these.",
-    ),
-    (
-        "HttpResponse",
+    trap(
+        "web",
+        &[Crate],
         "Actix Web",
-        "Return a struct that derives `Output`, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these.",
+        "`web::Json`, `web::Path`, `web::Data`: take `Body<T>`, `Path<T>` or `State<T>`, from `balise::prelude::*`.",
     ),
-    (
-        "Responder",
-        "Actix Web",
-        "Return a struct that derives `Output`, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these.",
-    ),
-    (
+    trap("Json", &[Type], "Axum and Actix Web", BODY),
+    trap("Form", &[Type], "Axum and Actix Web", FORM),
+    trap("Multipart", &[Type], "Axum and Actix Web", FORM),
+    trap("HttpRequest", &[Type], "Actix Web", REQUEST),
+    trap("Request", &[Type], "Axum and the `http` crate", REQUEST),
+    trap("HeaderMap", &[Type], "Axum and the `http` crate", REQUEST),
+    trap("TypedHeader", &[Type], "Axum", REQUEST),
+    trap("into_inner", &[Method], "Axum and Actix Web", UNWRAPPED),
+    trap("0", &[Field], "Axum and Actix Web", UNWRAPPED),
+    trap("IntoResponse", &[Type], "Axum", RESPONSES),
+    trap("Response", &[Type], "Axum and the `http` crate", RESPONSES),
+    trap("HttpResponse", &[Type], "Actix Web", RESPONSES),
+    trap("Responder", &[Type], "Actix Web", RESPONSES),
+    trap(
         "StatusCode",
+        &[Type],
         "Axum and the `http` crate",
-        "Return `Created<T>` or `NoContent` for success statuses; an error's status comes from its `#[derive(AppError)]` declaration.",
+        RESPONSES,
     ),
-    (
-        "Serialize",
-        "serde",
-        "Derive `Input` for what a request sends and `Output` for what a response returns.",
-    ),
-    (
-        "Deserialize",
-        "serde",
-        "Derive `Input` for what a request sends and `Output` for what a response returns.",
-    ),
-    (
-        "serde",
-        "serde",
-        "Derive `Input` for what a request sends and `Output` for what a response returns.",
-    ),
-    (
-        "serde_json",
-        "serde_json",
-        "Derive `Input` for what a request sends and `Output` for what a response returns: Balise reads and writes the JSON.",
-    ),
+    trap("http", &[Crate], "the `http` crate", RESPONSES),
+    trap("json", &[Macro], "serde_json", RESPONSES),
+    trap("Extension", &[Type], "Axum", STATE),
+    trap("Data", &[Type], "Actix Web", STATE),
+    trap("lazy_static", &[Macro, Crate], "lazy_static", STATE),
+    trap("once_cell", &[Crate], "once_cell", STATE),
+    trap("Serialize", &[Derive, Type], "serde", SERDE),
+    trap("Deserialize", &[Derive, Type], "serde", SERDE),
+    trap("serde", &[Crate], "serde", SERDE),
+    trap("serde", &[Attribute], "serde", SERDE_ATTRIBUTE),
+    trap("serde_json", &[Crate], "serde_json", SERDE),
+    trap("Validate", &[Derive, Type], "validator", VALIDATION),
+    trap("validate", &[Attribute], "validator", VALIDATION),
+    trap("validator", &[Crate], "validator", VALIDATION),
+    trap("anyhow", &[Crate, Macro], "anyhow", ERRORS),
+    trap("bail", &[Macro], "anyhow", ERRORS),
+    trap("thiserror", &[Crate], "thiserror", ERRORS),
+    trap("tracing", &[Crate], "tracing", LOGS),
+    trap("log", &[Crate], "the `log` crate", LOGS),
+    trap("instrument", &[Attribute], "tracing", LOGS),
+    trap("info", &[Macro], "tracing and the `log` crate", LOGS),
+    trap("warn", &[Macro], "tracing and the `log` crate", LOGS),
+    trap("error", &[Macro], "tracing and the `log` crate", LOGS),
+    trap("debug", &[Macro], "tracing and the `log` crate", LOGS),
+    trap("trace", &[Macro], "tracing and the `log` crate", LOGS),
+    trap("dotenv", &[Crate], "dotenv", CONFIG),
+    trap("dotenvy", &[Crate], "dotenvy", CONFIG),
 ];
 
-/// The trap for a name, whole or by its last or first segment: `axum::Json` is Axum's `Json`. The
-/// case counts: `router` may well be a variable of the project.
-pub fn find(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    find_in(name, str::eq)
+/// The trap for a name the compiler could not find as `kind`: the name whole, or its last or
+/// first segment (`axum::Json` is Axum's `Json`). The case counts: `router` may well be a
+/// variable of the project.
+pub fn find(name: &str, kind: Kind) -> Option<&'static Trap> {
+    candidates(name).find_map(|candidate| {
+        TRAPS
+            .iter()
+            .find(|trap| trap.name == candidate && trap.kinds.contains(&kind))
+    })
 }
 
-/// [`find`], in any case: for a name someone searches.
-pub fn find_any_case(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    find_in(name, str::eq_ignore_ascii_case)
+/// The trap for a name someone searches, of any kind, in any case.
+pub fn find_any_case(name: &str) -> Option<&'static Trap> {
+    candidates(name).find_map(|candidate| {
+        TRAPS
+            .iter()
+            .find(|trap| trap.name.eq_ignore_ascii_case(candidate))
+    })
 }
 
-fn find_in(
-    name: &str,
-    same: fn(&str, &str) -> bool,
-) -> Option<(&'static str, &'static str, &'static str)> {
+fn candidates(name: &str) -> impl Iterator<Item = &str> {
     let first = name.split("::").next().unwrap_or(name);
-    [name, name.rsplit("::").next().unwrap_or(name), first]
-        .iter()
-        .find_map(|candidate| TRAPS.iter().find(|(trap, _, _)| same(trap, candidate)))
-        .copied()
+    [name, name.rsplit("::").next().unwrap_or(name), first].into_iter()
+}
+
+/// Names of one origin, as code writes them.
+type ByOrigin = (&'static str, Vec<String>);
+
+/// Traps that share their answer, together, each with its names by origin: `Form`,
+/// `Multipart` (Axum and Actix Web). An origin that is the name itself is not repeated:
+/// `serde`.
+pub fn grouped() -> Vec<(&'static str, String)> {
+    let mut groups: Vec<(&str, Vec<ByOrigin>)> = Vec::new();
+    for trap in TRAPS {
+        let group = match groups
+            .iter_mut()
+            .position(|(instead, _)| *instead == trap.instead)
+        {
+            Some(i) => &mut groups[i].1,
+            None => {
+                groups.push((trap.instead, Vec::new()));
+                &mut groups.last_mut().expect("just pushed").1
+            }
+        };
+        let written = format!("`{}`", trap.written());
+        match group.iter_mut().find(|(origin, _)| *origin == trap.origin) {
+            Some((_, names)) => names.push(written),
+            None => group.push((trap.origin, vec![written])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(instead, origins)| {
+            let names = origins
+                .into_iter()
+                .map(|(origin, names)| {
+                    let alone = names.len() == 1
+                        && names[0]
+                            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .eq_ignore_ascii_case(origin);
+                    match alone {
+                        true => names[0].clone(),
+                        false => format!("{} ({origin})", names.join(", ")),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            (instead, names)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -109,14 +277,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn traps_match_the_most_precise_segment() {
-        assert_eq!(find("axum::Json").map(|t| t.0), Some("Json"));
-        assert_eq!(find("axum::serve").map(|t| t.0), Some("axum"));
-        assert_eq!(find("Json").map(|t| t.1), Some("Axum and Actix Web"));
-        assert_eq!(find("serde::Serialize").map(|t| t.0), Some("Serialize"));
-        assert!(find("Order").is_none());
+    fn traps_match_the_most_precise_segment_of_their_kind() {
+        let name = |name, kind| find(name, kind).map(|t| t.name);
+        assert_eq!(name("axum::Json", Type), Some("Json"));
+        assert_eq!(name("axum", Crate), Some("axum"));
+        assert_eq!(name("serde::Serialize", Derive), Some("Serialize"));
+        assert_eq!(
+            find("Json", Type).map(|t| t.origin),
+            Some("Axum and Actix Web")
+        );
+        assert!(find("Order", Type).is_none());
         // A variable of the project, for `balise check`; a name searched, for `balise search`.
-        assert!(find("router").is_none());
-        assert_eq!(find_any_case("router").map(|t| t.0), Some("Router"));
+        assert!(find("router", Type).is_none());
+        assert_eq!(find_any_case("router").map(|t| t.name), Some("Router"));
+        // `error` is a trap as a macro only: a value named `error` is the project's.
+        assert!(find("error", Type).is_none());
+        assert_eq!(name("error", Macro), Some("error"));
+        assert_eq!(
+            find("serde", Attribute).map(|t| t.instead),
+            Some(SERDE_ATTRIBUTE)
+        );
+    }
+
+    /// What a trap says to write exists in Balise.
+    #[test]
+    fn traps_name_only_what_exists() {
+        for trap in TRAPS {
+            let (_, unknown) = crate::api::names_in(trap.instead);
+            assert!(
+                unknown.is_empty(),
+                "the trap `{}` names {unknown:?}",
+                trap.name
+            );
+        }
+    }
+
+    #[test]
+    fn the_kind_comes_from_the_compilers_message() {
+        for (message, kind) in [
+            ("cannot find derive macro `Validate` in this scope", Derive),
+            ("cannot find attribute `validate` in this scope", Attribute),
+            ("cannot find macro `info` in this scope", Macro),
+            ("cannot find module or crate `tracing` in this scope", Crate),
+            ("cannot find type `Extension` in this scope", Type),
+            ("cannot find trait `IntoResponse` in this scope", Type),
+            (
+                "no method named `into_inner` found for type `u32` in the current scope",
+                Method,
+            ),
+            ("no field `0` on type `OrderId`", Field),
+        ] {
+            assert_eq!(Kind::of(message), Some(kind), "{message}");
+        }
+        assert_eq!(Kind::of("mismatched types"), None);
     }
 }

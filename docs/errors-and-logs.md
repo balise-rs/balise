@@ -177,20 +177,25 @@ error CMP0201  This query on Order does not say which user's rows it reads
 
 Agents often write names they know from other frameworks (Axum's `Json`, Django's `objects.filter`, Laravel's `response()->json`, Rails' `save`). Two mechanisms catch them:
 
-- **`balise check` rewrites the compiler's errors.** rustc reports an unknown method or type as E0599 or E0412, with no room for a custom message. `balise check` reads its JSON output, recognizes the names in its list of traps, and replaces the error with a Balise one: where the name comes from, and what to write instead, with an example.
+- **`balise check` rewrites the compiler's errors.** rustc reports an unknown name, method or attribute with no room for a custom message. `balise check` reads its JSON output, recognizes the names in its list of traps, and replaces the error with `CMP0021`: where the name comes from, and what to write instead.
 
   ```
-  error CMP0107  Balise has no `save()`: it comes from Active Record frameworks
-        at src/orders/mod.rs:42 in orders::cancel
-        fix: Change fields with `order.update(db, |o| o.status = OrderStatus::Cancelled).await?`:
-             only the fields that changed are written.
-        more: balise explain CMP0107
+  error CMP0021  Balise has no `into_inner()`: it comes from Axum and Actix Web
+        at src/orders/mod.rs:24 in orders::get
+        fix: Balise gives `Path<T>`, `Query<T>` and `Body<T>` unwrapped: write `id: Path<u32>`
+             and use `id` itself, without `.0`, `.into_inner()` or a `Path(id)` pattern.
+        more: balise explain CMP0021
   ```
+
+  Each trap says what kind of name it is, read from rustc's message: a crate (`tracing`), a type (`Json`), a derive (`Validate`), an attribute (`#[validate]`), a macro (`info!`), a method (`into_inner()`), a field (`.0`). `info!` is a trap as a macro, never as a variable of the project. Two mistakes rustc reports without a name are recognized by what they underline: a `Path(id)` pattern (E0532) and `.0` on a parameter (E0610). Every name a trap's fix gives exists in Balise, which a test checks.
+- When the crate of another framework is a dependency, its types resolve: a handler parameter or return type from it keeps its code (`CMP0006`, `CMP0007`), with the trap's fix.
 
 - The same rewriting covers predictable mistakes on Balise's own types: `NewOrder { status: OrderStatus::Paid, … }` gives rustc's E0560 ("no field `status`"), rewritten as "`status` has a default: use `.with_status(OrderStatus::Paid)`".
 - **`#[diagnostic::on_unimplemented]`**, stable in Rust, for a few targeted cases where a trait bound is involved: a handler parameter or return type Balise does not accept, a model returned from a handler. Those messages show up in `cargo check` and in the editor too.
 
-The list of traps is built from agent evaluations ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience)) and feeds `search`.
+The list of traps started from what agents trained on other frameworks write (Axum, Actix Web, Rocket, Poem, Salvo, serde, validator, tracing, anyhow, thiserror, lazy_static, dotenv), and grows with agent evaluations ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience)). The ORM's traps (`save`, `objects.filter`…) come with the ORM, since their fix must name an API that exists. `balise search` answers with the same traps, and `balise explain api` and `llms.txt` list them.
+
+Words people use for a name that its doc does not say (`upload` for `File`, `mutex` for `Shared`) are `#[doc(alias = …)]` on the item, rustdoc's own mechanism: the index of `balise search` reads them.
 
 ## Production findings
 

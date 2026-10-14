@@ -7,10 +7,19 @@ use balise_core::error_codes::{CMP0021, CMP0022, CMP0023, CMP0024, CMP0025, CMP0
 use balise_core::json::Value;
 
 use super::diagnostic::{Diagnostic, Severity, array, is_local, message_children, text};
+use crate::traps::{self, Kind, Trap};
 
 /// Rewrites `diagnostic`, read from `message`, when Balise knows better.
 pub fn rustc(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
     if diagnostic.code.starts_with("CMP") {
+        // A parameter or a return type from another framework, its crate a dependency: what
+        // to write instead says more than the list of what Balise accepts.
+        if matches!(diagnostic.code.as_str(), "CMP0006" | "CMP0007")
+            && let Some(ty) = quoted(&diagnostic.message)
+            && let Some(trap) = traps::find(type_name(ty), Kind::Type)
+        {
+            diagnostic.fix = Some(trap.instead.to_string());
+        }
         return;
     }
     let first_name = quoted(&diagnostic.message).map(str::to_string);
@@ -42,16 +51,53 @@ pub fn rustc(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
         not_send(root, message, diagnostic);
         return;
     }
-    let unknown = ["cannot find", "unresolved import", "failed to resolve"]
-        .iter()
-        .any(|start| diagnostic.message.starts_with(start));
-    if unknown && let Some((trap, origin, instead)) = crate::traps::find(name) {
+    if let Some((written, trap)) = trap(diagnostic, name) {
         diagnostic.recode(
             CMP0021,
-            &[("name", trap), ("origin", origin)],
-            &[("instead", instead)],
+            &[("name", &written), ("origin", trap.origin)],
+            &[("instead", trap.instead)],
         );
     }
+}
+
+/// The trap the diagnostic falls in, with the name as the code wrote it.
+fn trap(diagnostic: &Diagnostic, name: &str) -> Option<(String, &'static Trap)> {
+    if let Some(kind) = Kind::of(&diagnostic.message) {
+        let trap = traps::find(name, kind)?;
+        return Some((kind.written(trap.name), trap));
+    }
+    // A parameter Balise gives unwrapped, read as Axum's: `Path(id): Path<u32>` matches a
+    // struct whose field is private (E0532), `id.0` reads a field of a number (E0610).
+    let (before, underlined, after) = underlined(diagnostic)?;
+    let unwrapped = traps::find("0", Kind::Field)?;
+    match diagnostic.code.as_str() {
+        "E0532"
+            if ["Path", "Query", "Body"].contains(&underlined.as_str())
+                && after.starts_with('(') =>
+        {
+            Some((format!("{underlined}(…)"), unwrapped))
+        }
+        "E0610" if underlined == "0" && before.ends_with('.') => {
+            Some((".0".to_string(), unwrapped))
+        }
+        _ => None,
+    }
+}
+
+/// The first line the diagnostic underlines: before, underlined, after.
+fn underlined(diagnostic: &Diagnostic) -> Option<(String, String, String)> {
+    let line = diagnostic.snippet.first()?;
+    let chars: Vec<char> = line.text.chars().collect();
+    let start = line.start.saturating_sub(1).min(chars.len());
+    let end = line.end.saturating_sub(1).clamp(start, chars.len());
+    let text = |range: std::ops::Range<usize>| chars[range].iter().collect::<String>();
+    Some((text(0..start), text(start..end), text(end..chars.len())))
+}
+
+/// The type's own name: `axum::Json<u32>` is `Json`.
+fn type_name(ty: &str) -> &str {
+    let ty = ty.split('<').next().unwrap_or(ty);
+    last_segment(ty.trim_start_matches('&').trim())
 }
 
 /// E0603 (`function `secret` is private`) and E0616 (`field `x` of struct `Y` is private`):

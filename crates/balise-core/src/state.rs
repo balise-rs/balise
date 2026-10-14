@@ -19,6 +19,7 @@ use crate::registry::Route;
 
 /// A value of shared state, read by a handler or a task: `cache: State<PriceCache>`. It is
 /// used like a `&PriceCache`.
+#[doc(alias("dependency", "injection", "context", "service"))]
 pub struct State<T>(Arc<T>);
 
 impl<T> Deref for State<T> {

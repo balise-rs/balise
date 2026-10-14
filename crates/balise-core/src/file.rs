@@ -271,6 +271,7 @@ pub(crate) fn uploads() -> PathBuf {
 
 /// A file received by a `File` field, already on disk. It is deleted at the end of the
 /// request unless it is stored with [`File::store`].
+#[doc(alias("upload", "attachment", "multipart"))]
 pub struct File {
     path: PathBuf,
     name: String,
@@ -335,6 +336,7 @@ impl fmt::Debug for File {
 }
 
 /// A file moved into storage by [`File::store`].
+#[doc(alias("storage"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
     path: String,

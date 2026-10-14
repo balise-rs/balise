@@ -62,13 +62,16 @@ impl FieldError {
 pub type FieldErrors = Vec<FieldError>;
 
 /// Path parameters: `Path<OrderId>` for one, `Path<(ShopId, OrderId)>` for several, in order.
+#[doc(alias("params", "url"))]
 pub struct Path<T>(T);
 
 /// The query string, read into an `Input`.
+#[doc(alias("querystring", "filters"))]
 pub struct Query<T>(T);
 
 /// The body, read into an `Input`: JSON, or `multipart/form-data` when it has `File` fields.
 /// It is read after every other parameter, so a request they reject is never read.
+#[doc(alias("json", "payload"))]
 pub struct Body<T>(T);
 
 macro_rules! unwrap_value {
@@ -259,6 +262,7 @@ pub(crate) fn query_pairs(query: &str) -> Vec<(String, String)> {
 }
 
 /// The request's identifier, as it appears in logs: `req_7f3a2c`.
+#[doc(alias("correlation", "traceid"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestId(String);
 

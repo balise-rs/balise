@@ -5,12 +5,15 @@ use crate::handler::{IntoResponse, Request, Response};
 use crate::output::{Output, OutputValue};
 
 /// `201 Created`, with the created resource: `Ok(Created(order.into()))`.
+#[doc(alias("201", "status"))]
 pub struct Created<T>(pub T);
 
 /// `204 No Content`: the request succeeded and there is nothing to send back.
+#[doc(alias("204", "empty"))]
 pub struct NoContent;
 
 /// `303 See Other`: the client goes to another page.
+#[doc(alias("303", "location"))]
 pub struct Redirect {
     location: String,
 }

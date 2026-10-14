@@ -114,13 +114,7 @@ fn api() -> Report {
     );
     let traps = crate::traps::TRAPS
         .iter()
-        .map(|(name, origin, instead)| {
-            Value::Object(vec![
-                ("instead".into(), Value::String((*instead).into())),
-                ("name".into(), Value::String((*name).into())),
-                ("origin".into(), Value::String((*origin).into())),
-            ])
-        })
+        .map(crate::traps::Trap::to_value)
         .collect();
     Report {
         text: text.trim_end().to_string(),

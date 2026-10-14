@@ -29,6 +29,7 @@ pub struct PageLimits {
 
 /// Which page a client asks for, and how large: `?per_page=50&cursor=…`, or `?page=3` for
 /// numbered pages. Read with `page: PageParams`, and passed to the query that pages.
+#[doc(alias("pagination", "paginate", "cursor", "limit", "offset"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageParams {
     per_page: u32,

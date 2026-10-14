@@ -98,10 +98,7 @@ Done !
 Done !
 
 ### 5.3 Hallucination traps
-Extend the list of traps (`CMP0021`, rewritten by `balise check` since 4.3, and answered by `balise search` since 5.1) with the names agents invent in evaluations, the ORM's included.
-- More: [errors-and-logs.md](errors-and-logs.md#hallucination-traps)
-- Traps are rewritten by `balise check` from rustc's JSON, plus `on_unimplemented` for trait-bound cases ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))
-- Also: words people use for a name that its doc does not say (`upload` for `File`), so that `balise search` finds it
+Done !
 
 ### 5.4 First agent evaluation
 Run a set of tasks with agents on fresh projects and record the metrics. This is the baseline every later change is compared to.
@@ -130,6 +127,7 @@ Implement the closure-based query builder, the terminal methods and the `.limit(
 - To decide: the verbs to read one row (`get`, `find`, `one`, `first`, `list`) ([data.md](data.md#open-questions))
 - The typestate tracks only boundedness; filters keep the type ([decisions.md](decisions.md))
 - The response files of `mockup/outputs/` (`DB0003`, `DB0042`), checked at the renderer level so far, are checked end to end on the mock-up's routes
+- Also: the traps of other ORMs' queries (`objects.filter`, `where`, `find_by`, `sqlx::query!`, Diesel's `filter`), and `#[doc(alias)]` on the query API ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))
 
 ```rust
 let orders = Order::query()
@@ -155,6 +153,7 @@ Implement the lazy transaction per request, deferred side effects, patch inputs,
 - More: [data.md](data.md#writes-and-transactions)
 - `Patch<T>` exists; the `Input` derive generates `apply_to` for inputs with `#[input(model = …)]`
 - `Db` and `Mailer` become task services (`FromTask`), each task with its own connection
+- Also: the traps of other ORMs' writes (`save`, `create!`, `insert_into`), and the rewriting of E0560 on a field with a default (`.with_status(…)`) ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))
 - Also: `Locked<Order>` from `.for_update()`, the deadlock code, `db.independent()` (queued on SQLite), the mail outbox, `db.after_commit`, `spawn(|db| …)` ([data.md](data.md#writes-and-transactions))
 
 ### 6.7 Pagination

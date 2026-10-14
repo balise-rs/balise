@@ -160,7 +160,7 @@ Every tool answers in two parts: `content`, compact text written for a model (wh
 - **`explain` takes a code or a topic**, as `balise explain` does: `explain(code: "DB0042")`, `explain(code: "budgets")`. Topics cover what an error code does not: pagination, responses, writes, budgets, configuration. They live in the same registry as codes, one file per topic.
 - **`search` answers invented names**: it says the name does not exist in Balise, which framework it comes from, and what to write instead, with an example. A search with no result says so, and suggests related names.
 
-`search` searches an index generated from the facade's source: every public name and every public method of its types, with its signature and doc (`crates/balise-cli/src/api.json`, which a test keeps equal to the source). It also knows the names agents commonly invent (the hallucination traps) and maps them to the right API. A name is found as code writes it (`#[derive(Input)]`, `balise::spawn()`); otherwise the names whose doc has a word that starts alike (`paginate` finds `PageParams`), then the settings and error codes about it.
+`search` searches an index generated from the facade's source: every public name and every public method of its types, with its signature and doc (`crates/balise-cli/src/api.json`, which a test keeps equal to the source). It also knows the names agents commonly invent (the hallucination traps) and maps them to the right API, and the words people use for a name (`#[doc(alias)]`: `upload` finds `File`). A name is found as code writes it (`#[derive(Input)]`, `balise::spawn()`); otherwise the names whose doc has a word that starts alike (`paginate` finds `PageParams`), then the settings and error codes about it.
 
 ### Prompts
 

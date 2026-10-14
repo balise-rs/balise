@@ -176,6 +176,90 @@ mod private {
     assert!(out.ends_with("✗ 4 errors · 0 warnings"), "{out}");
 }
 
+/// Names from other frameworks, by kind: each one says what to write instead, and nothing
+/// else in the file is mistaken for one.
+#[test]
+fn names_from_other_frameworks_say_what_to_write() {
+    let root = project("traps");
+    add(
+        &root,
+        r#"use balise::prelude::*;
+
+#[derive(Output)]
+struct Hello {
+    n: u32,
+}
+
+#[derive(Input, Validate)]
+struct New {
+    #[validate(length(min = 1))]
+    name: String,
+}
+
+#[get("/a/{id}")]
+async fn a(Path(id): Path<u32>) -> Hello {
+    tracing::info!("x");
+    info!("y");
+    Hello { n: id }
+}
+
+#[get("/b/{id}")]
+async fn b(id: Path<u32>, ext: Extension<u32>) -> Hello {
+    let n = id.into_inner();
+    let m = id.0;
+    Hello { n: n + m }
+}
+
+#[handler]
+#[post("/c")]
+async fn c(_body: Body<New>) -> Hello {
+    let error = 1;
+    Hello { n: error }
+}
+
+// As if Axum were a dependency: its types exist, and Balise does not take them.
+mod axum {
+    pub struct Json<T>(pub T);
+}
+
+#[post("/d")]
+async fn d(_body: axum::Json<u32>) -> Hello {
+    Hello { n: 1 }
+}
+"#,
+    );
+    let found = found(&root);
+    for line in [8, 10, 15, 16, 17, 22, 23, 24, 28] {
+        let expected = ("CMP0021".to_string(), line);
+        assert!(found.contains(&expected), "{expected:?} in {found:?}");
+    }
+    let (out, _) = balise(&root, &["check"], &RUST);
+    for expected in [
+        "error CMP0021  Balise has no `#[derive(Validate)]`: it comes from validator\n",
+        "error CMP0021  Balise has no `#[validate]`: it comes from validator\n",
+        "error CMP0021  Balise has no `Path(…)`: it comes from Axum and Actix Web\n",
+        "error CMP0021  Balise has no `tracing`: it comes from tracing\n",
+        "error CMP0021  Balise has no `info!`: it comes from tracing and the `log` crate\n",
+        "error CMP0021  Balise has no `Extension`: it comes from Axum\n",
+        "error CMP0021  Balise has no `into_inner()`: it comes from Axum and Actix Web\n",
+        "error CMP0021  Balise has no `.0`: it comes from Axum and Actix Web\n",
+        "error CMP0021  Balise has no `#[handler]`: it comes from Poem and Salvo\n",
+    ] {
+        assert!(out.contains(expected), "{expected} in {out}");
+    }
+    // A type Balise does not take keeps its code, with the trap's fix.
+    assert!(
+        out.contains("error CMP0006  `bad::axum::Json<u32>` cannot be a handler parameter\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fix: Take a request's body as `Body<T>`, where `T` derives `Input`"),
+        "{out}"
+    );
+    // Nothing else: `error` is a variable of the handler, never the trap `error!`.
+    assert!(out.ends_with("✗ 10 errors · 0 warnings"), "{out}");
+}
+
 #[test]
 fn state_logs_and_threads_go_through_balise() {
     let root = project("lints");

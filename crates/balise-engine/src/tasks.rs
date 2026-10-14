@@ -22,6 +22,7 @@ use crate::{REQUEST, current_request};
 /// Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
 /// `State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
 /// it is held does not break the requests that follow.
+#[doc(alias("mutex", "rwlock", "lock", "mutable"))]
 pub struct Shared<T>(RwLock<T>);
 
 impl<T> Shared<T> {
@@ -68,6 +69,7 @@ impl<T> DerefMut for SharedWrite<'_, T> {
 
 /// Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
 /// Logs from inside keep the request they belong to.
+#[doc(alias("cpu", "thread", "spawn_blocking"))]
 pub async fn blocking<F, T>(work: F) -> T
 where
     F: FnOnce() -> T + Send + 'static,
@@ -93,6 +95,7 @@ where
 /// It runs to the end even after the request that started it has answered, and a shutdown
 /// waits for it. Its logs carry that request's ID. An error or a panic is logged with the
 /// line of this call.
+#[doc(alias("background", "job", "task"))]
 #[track_caller]
 pub fn spawn<Params>(task: impl Task<Params>) {
     let spawned_at = Location::caller();

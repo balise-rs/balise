@@ -40,6 +40,7 @@ pub use balise_macros::{AppError, Input, Output, delete, get, patch, post, put};
 ///
 /// The binary also answers `config check [--env NAME]`, which checks the configuration of an
 /// environment with the strictest rules and exits.
+#[doc(alias("main", "server", "start"))]
 #[macro_export]
 macro_rules! run {
     () => {
@@ -58,6 +59,7 @@ macro_rules! run {
 ///
 /// Fields come first, as `name = value`, then the message, written like `format!`. Fields
 /// whose name contains `password`, `token` or `secret` are written `***`.
+#[doc(alias("logging", "tracing", "print"))]
 pub mod log {
     pub use crate::{
         __log_debug as debug, __log_error as error, __log_info as info, __log_warn as warn,

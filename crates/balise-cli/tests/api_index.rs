@@ -25,6 +25,8 @@ struct Entry {
     doc: String,
     /// For a module, what it holds: `log::info`.
     members: Vec<String>,
+    /// Words people use for it, from `#[doc(alias = "upload")]`.
+    aliases: Vec<String>,
 }
 
 /// What a name of the facade is, where it is defined.
@@ -32,6 +34,7 @@ struct Found {
     kind: &'static str,
     signature: String,
     doc: String,
+    aliases: Vec<String>,
     /// The crate's source, and the name it is defined under: its methods are there.
     src: PathBuf,
     ident: String,
@@ -84,6 +87,7 @@ fn entries() -> Vec<Entry> {
                         signature: found.signature,
                         doc: found.doc,
                         members: Vec::new(),
+                        aliases: found.aliases,
                     });
                     if matches!(found.kind, "struct" | "enum" | "type" | "trait") {
                         entries.extend(methods(&found.src, &found.ident, &name));
@@ -100,6 +104,7 @@ fn entries() -> Vec<Entry> {
                     signature: String::new(),
                     doc: doc(&item.attrs),
                     members: Vec::new(),
+                    aliases: aliases(&item.attrs),
                 });
             }
             Item::Mod(module) if is_pub(&module.vis) && !hidden(&module.attrs) => {
@@ -114,6 +119,7 @@ fn entries() -> Vec<Entry> {
                         signature: String::new(),
                         doc: module_doc,
                         members: Vec::new(),
+                        aliases: aliases(&module.attrs),
                     });
                     continue;
                 }
@@ -153,6 +159,7 @@ fn entries() -> Vec<Entry> {
                     signature: String::new(),
                     doc: module_doc,
                     members,
+                    aliases: aliases(&module.attrs),
                 });
             }
             _ => {}
@@ -275,6 +282,7 @@ fn find(src: &Path, modules: &[String], name: &str) -> Option<Found> {
                 kind,
                 signature,
                 doc: doc(attrs),
+                aliases: aliases(attrs),
                 src: src.to_path_buf(),
                 ident: name.to_string(),
             });
@@ -364,6 +372,30 @@ fn clean(doc: &str) -> String {
     out.join("\n").trim().to_string()
 }
 
+/// The words of `#[doc(alias = "upload")]` and `#[doc(alias("a", "b"))]`.
+fn aliases(attrs: &[Attribute]) -> Vec<String> {
+    let mut found = Vec::new();
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("doc")) {
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("alias") {
+                if meta.input.peek(syn::Token![=]) {
+                    found.push(meta.value()?.parse::<syn::LitStr>()?.value());
+                } else {
+                    let content;
+                    syn::parenthesized!(content in meta.input);
+                    let words = content.parse_terminated(
+                        |input: syn::parse::ParseStream| input.parse::<syn::LitStr>(),
+                        syn::Token![,],
+                    )?;
+                    found.extend(words.iter().map(syn::LitStr::value));
+                }
+            }
+            Ok(())
+        });
+    }
+    found
+}
+
 fn exported(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
@@ -419,6 +451,7 @@ fn methods(src: &Path, ident: &str, name: &str) -> Vec<Entry> {
                                 ),
                                 doc: doc(&method.attrs),
                                 members: Vec::new(),
+                                aliases: aliases(&method.attrs),
                             },
                         ));
                     }
@@ -501,6 +534,10 @@ fn render(entries: &[Entry]) -> String {
                 (
                     "members".into(),
                     Value::Array(entry.members.iter().cloned().map(Value::String).collect()),
+                ),
+                (
+                    "aliases".into(),
+                    Value::Array(entry.aliases.iter().cloned().map(Value::String).collect()),
                 ),
             ]);
             let mut out = String::new();
