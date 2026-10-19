@@ -90,9 +90,20 @@ where
     }
 }
 
-/// Starts a background task: an `async move` closure whose parameters are services.
+/// Starts a background task: an `async move` closure whose parameters are services, and whose
+/// body returns a `Result`, so that `?` works in it.
 ///
-/// It runs to the end even after the request that started it has answered, and a shutdown
+/// ```ignore
+/// let product_id = product.id;
+/// balise::spawn(async move |prices: State<PriceCache>| {
+///     prices.refresh(product_id).await?;
+///     balise::log::info!(product_id = product_id, "Prices refreshed");
+///     Ok(())
+/// });
+/// ```
+///
+/// Values from the handler are captured with `move`; services come as parameters. It runs to
+/// the end even after the request that started it has answered, and a shutdown
 /// waits for it. Its logs carry that request's ID. An error or a panic is logged with the
 /// line of this call.
 #[doc(alias("background", "job", "task"))]

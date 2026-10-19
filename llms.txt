@@ -235,9 +235,20 @@ Logs from inside keep the request they belong to.
 
 `pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
 
-Starts a background task: an `async move` closure whose parameters are services.
+Starts a background task: an `async move` closure whose parameters are services, and whose
+body returns a `Result`, so that `?` works in it.
 
-It runs to the end even after the request that started it has answered, and a shutdown
+```
+let product_id = product.id;
+balise::spawn(async move |prices: State<PriceCache>| {
+    prices.refresh(product_id).await?;
+    balise::log::info!(product_id = product_id, "Prices refreshed");
+    Ok(())
+});
+```
+
+Values from the handler are captured with `move`; services come as parameters. It runs to
+the end even after the request that started it has answered, and a shutdown
 waits for it. Its logs carry that request's ID. An error or a panic is logged with the
 line of this call.
 
@@ -301,7 +312,8 @@ The rules of a field, in `#[input(…)]`:
 - `default = …`: the value when the field is absent;
 - `secret`: the value is never repeated in messages;
 - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
-  `max_count = …` on a `Vec<File>`.
+  `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
+  sizes on their own: `budgets.toml` needs nothing for them.
 
 `Option<T>` makes a field optional; `Patch<T>` tells an absent field from `null`. A field
 the struct does not declare is an error, unless the struct has
@@ -500,6 +512,8 @@ log.level = "info"
 - `DEV0008` Request not in the journal
 - `DEV0009` The app does not build
 - `DEV0010` The app did not answer
+- `DEV0011` The app does not build in the dev container
+- `DEV0012` The app stopped before it answered
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type

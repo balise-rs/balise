@@ -1,0 +1,240 @@
+//! Whether the app started by `balise dev --detach` answers, and why not: read from the dev
+//! journal, where the supervisor in the container writes each build, how it ended, and the
+//! app's errors. `--detach` and `status` wait with it, so that nobody polls.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use balise_core::error_codes::{DEV0001, DEV0002, DEV0011, DEV0012};
+
+use super::{BUILDING, BUILT, READY, REBUILDING, RESTARTING};
+use crate::Failure;
+use crate::journal::{self, Record};
+use crate::value::text;
+
+/// How long a command waits for the app: under the two minutes after which agents stop
+/// waiting for a command.
+pub const WAIT: Duration = Duration::from_secs(90);
+const POLL: Duration = Duration::from_millis(500);
+
+/// Where the app is.
+pub enum State {
+    /// It answers; `failed` holds the errors of a later build that failed, while the last
+    /// version that built keeps answering.
+    Answers { failed: Option<String> },
+    /// It builds, or starts.
+    Building,
+    /// It does not build, or it stopped: nothing will answer until a change.
+    Failed(Failure),
+}
+
+/// The app's state now: `answers` asks it, the journal says why it does not. Only what was
+/// written from `since` (milliseconds since the Unix epoch) counts.
+pub fn state(root: &Path, since: u64, answers: &dyn Fn() -> bool) -> State {
+    let records = journal::read(root).unwrap_or_default();
+    let records: Vec<&Record> = records
+        .iter()
+        .filter(|record| record.kind() == "event" && record.ms() >= since)
+        .collect();
+    let (mut last, at) = last_outcome(&records);
+    // A file saved after the last build: the supervisor has not seen it yet, and builds soon.
+    if at > 0 && super::watch::newest(root) > at {
+        last = Outcome::Building;
+    }
+    // While a build runs, what answers is the version before it.
+    if !matches!(last, Outcome::Building) && answers() {
+        let failed = match last {
+            Outcome::BuildFailed(errors) => Some(errors),
+            _ => None,
+        };
+        return State::Answers { failed };
+    }
+    match last {
+        Outcome::BuildFailed(errors) => {
+            State::Failed(Failure::problem(DEV0011, &[("errors", &errors)], &[]))
+        }
+        Outcome::Stopped(cause) => {
+            State::Failed(Failure::problem(DEV0012, &[("cause", &cause)], &[]))
+        }
+        Outcome::Building | Outcome::Ready => State::Building,
+    }
+}
+
+/// Waits until the app answers or fails, [`WAIT`] at most.
+pub fn wait(root: &Path, since: u64, answers: &dyn Fn() -> bool) -> State {
+    let started = Instant::now();
+    loop {
+        let state = state(root, since, answers);
+        if !matches!(state, State::Building) || started.elapsed() >= WAIT {
+            return state;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// How the last build ended, from the journal.
+enum Outcome {
+    /// The app said it is ready, or nothing is written: a journal from before `since`.
+    Ready,
+    /// A build runs, or it built and the app starts.
+    Building,
+    /// `1 error`: what the build failed with.
+    BuildFailed(String),
+    /// Why the app stopped after it built: its last error.
+    Stopped(String),
+}
+
+/// The outcome, and when the journal said it; `0` when it says nothing.
+fn last_outcome(records: &[&Record]) -> (Outcome, u64) {
+    for (i, record) in records.iter().enumerate().rev() {
+        let Some(event) = record.event() else {
+            continue;
+        };
+        let message = text(event, "message").unwrap_or_default();
+        match text(event, "code") {
+            Some(code) if code == DEV0002.code() => {
+                let errors = DEV0002.message().split('{').next().unwrap_or_default();
+                let errors = message.trim_start_matches(errors).to_string();
+                return (Outcome::BuildFailed(errors), record.ms());
+            }
+            Some(code) if code == DEV0001.code() => {
+                // The app's own error, written before it stopped, says why better.
+                let cause = records[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|record| !starts_built(record))
+                    .filter_map(|record| record.event())
+                    .find(|event| text(event, "level") == Some("error"))
+                    .map(|event| {
+                        let message = text(event, "message").unwrap_or_default();
+                        match text(event, "code") {
+                            Some(code) => format!("{code} {message}"),
+                            None => message.to_string(),
+                        }
+                    });
+                let cause = cause.unwrap_or_else(|| message.to_string());
+                return (Outcome::Stopped(cause), record.ms());
+            }
+            _ => {}
+        }
+        if message.starts_with(READY) {
+            return (Outcome::Ready, record.ms());
+        }
+        if [BUILDING, REBUILDING, BUILT, RESTARTING]
+            .iter()
+            .any(|start| message.starts_with(start))
+        {
+            return (Outcome::Building, record.ms());
+        }
+    }
+    (Outcome::Ready, 0)
+}
+
+fn starts_built(record: &Record) -> bool {
+    record
+        .event()
+        .and_then(|event| text(event, "message"))
+        .is_some_and(|message| message.starts_with(BUILT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project whose journal holds these events, as `(level, code, message)`.
+    fn journal(test: &str, events: &[(&str, &str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join("balise-ready-tests").join(test);
+        let dir = root.join(balise_core::journal::DIR);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines: Vec<String> = events
+            .iter()
+            .enumerate()
+            .map(|(i, (level, code, message))| {
+                let code = match code.is_empty() {
+                    true => String::new(),
+                    false => format!(r#","code":"{code}""#),
+                };
+                format!(
+                    r#"{{"kind":"event","ms":{},"text":"{message}","event":{{"level":"{level}","message":"{message}"{code}}}}}"#,
+                    1000 + i
+                )
+            })
+            .collect();
+        std::fs::write(dir.join(balise_core::journal::FILE), lines.join("\n")).unwrap();
+        root
+    }
+
+    fn failure(state: State) -> String {
+        match state {
+            State::Failed(failure) => failure.report(),
+            State::Answers { .. } => "answers".into(),
+            State::Building => "building".into(),
+        }
+    }
+
+    #[test]
+    fn a_failed_build_is_said_until_the_next_one() {
+        let root = journal(
+            "failed",
+            &[
+                ("info", "", "Building shop"),
+                ("warn", "DEV0002", "The build failed with 2 errors"),
+            ],
+        );
+        assert!(
+            failure(state(&root, 0, &|| false))
+                .starts_with("DEV0011: The app does not build: 2 errors")
+        );
+        // The last version that built answers; the failure is said with it.
+        let State::Answers { failed } = state(&root, 0, &|| true) else {
+            panic!()
+        };
+        assert_eq!(failed.as_deref(), Some("2 errors"));
+        // Events from before the start do not count.
+        assert_eq!(failure(state(&root, 2000, &|| false)), "building");
+        assert_eq!(failure(state(&root, 2000, &|| true)), "answers");
+
+        let root = journal(
+            "rebuilding",
+            &[
+                ("warn", "DEV0002", "The build failed with 1 error"),
+                ("info", "", "Rebuilding: src/main.rs changed"),
+            ],
+        );
+        assert_eq!(failure(state(&root, 0, &|| false)), "building");
+        // The version before the change answers: not the one asked for yet.
+        assert_eq!(failure(state(&root, 0, &|| true)), "building");
+
+        let root = journal(
+            "ready",
+            &[
+                ("info", "", "Rebuilding: src/main.rs changed"),
+                ("info", "", "Built in 0.4 s; restarting the app"),
+                ("info", "", "Ready: http://localhost:3000/api"),
+            ],
+        );
+        assert_eq!(failure(state(&root, 0, &|| true)), "answers");
+    }
+
+    #[test]
+    fn a_stopped_app_says_its_own_error() {
+        let root = journal(
+            "stopped",
+            &[
+                ("info", "", "Built in 1.2 s"),
+                ("error", "CFG0002", "`port` must be a number"),
+                (
+                    "error",
+                    "DEV0001",
+                    "The app stopped on its own (exit status 1)",
+                ),
+            ],
+        );
+        assert!(
+            failure(state(&root, 0, &|| false)).starts_with(
+                "DEV0012: The app built, then stopped: CFG0002 `port` must be a number"
+            ),
+        );
+    }
+}

@@ -69,9 +69,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             }
             lines.push(format!("  route   {}", text(&route, "path")));
             lines.push(format!("  limits  {}", limits(&route)));
-            lines.push(p.dim(
-                "  Path parameters are converted when the handler reads them: a value of the wrong type answers `400` (HTTP0010).",
-            ));
+            // Only for a route with parameters, which a value of the wrong type fails.
+            if text(&route, "path").contains('{') {
+                lines.push(p.dim(
+                    "  Path parameters are converted when the handler reads them: a value of the wrong type answers `404` (HTTP0010).",
+                ));
+            }
         }
         "method_not_allowed" => {
             let allowed: Vec<&str> = match get(&value, "allowed") {

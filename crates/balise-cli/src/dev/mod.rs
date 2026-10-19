@@ -5,6 +5,7 @@
 mod app;
 mod build;
 pub mod docker;
+pub mod ready;
 mod signal;
 mod watch;
 
@@ -56,7 +57,7 @@ pub fn supervise(
     let grace = config.shutdown_timeout + GRACE_MARGIN;
     // In a container, the port is published on the machine as it is.
     let ready = format!(
-        "Ready: http://localhost:{}{}",
+        "{READY}http://localhost:{}{}",
         config.port,
         config.api_base()
     );
@@ -72,7 +73,7 @@ pub fn supervise(
     let mut generation = 0;
     // Whether the app started and does not listen yet.
     let mut starting = false;
-    let mut rebuild = Some(format!("Building {name}"));
+    let mut rebuild = Some(format!("{BUILDING}{name}"));
     loop {
         if stop() {
             if let Some(app) = app.take() {
@@ -94,7 +95,7 @@ pub fn supervise(
                         out,
                         Event::new(
                             Level::Info,
-                            format!("Built in {seconds:.1} s{warnings}{restart}"),
+                            format!("{BUILT}{seconds:.1} s{warnings}{restart}"),
                         ),
                     );
                     if let Some(old) = app.take() {
@@ -138,7 +139,7 @@ pub fn supervise(
                 [one] => format!("{} changed", one.display()),
                 many => format!("{} files changed", many.len()),
             };
-            rebuild = Some(format!("Rebuilding: {what}"));
+            rebuild = Some(format!("{REBUILDING}{what}"));
         }
 
         if let Some(running) = app.as_mut()
@@ -151,7 +152,7 @@ pub fn supervise(
                 Event::coded(Level::Error, DEV0001, &[("status", &app::describe(status))]),
             );
             if uptime > STARTUP && rebuild.is_none() {
-                say(out, Event::new(Level::Info, "Starting the app again"));
+                say(out, Event::new(Level::Info, RESTARTING));
                 generation += 1;
                 app = Some(start(&binary, root, &runs, generation)?);
                 starting = true;
@@ -159,6 +160,13 @@ pub fn supervise(
         }
     }
 }
+
+/// How the supervisor's messages start, which [`ready`] reads back from the journal.
+pub const BUILDING: &str = "Building ";
+pub const REBUILDING: &str = "Rebuilding: ";
+pub const BUILT: &str = "Built in ";
+pub const READY: &str = "Ready: ";
+pub const RESTARTING: &str = "Starting the app again";
 
 /// Whether the app accepts connections: a connection alone, which the app does not log.
 fn listens(port: u16) -> bool {

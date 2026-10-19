@@ -1,7 +1,7 @@
 //! What the application's binary does when it starts: serve, or run `config check`.
 
 use balise_core::config::load::{self, Files, Mode};
-use balise_core::config::{Config, Environment};
+use balise_core::config::{Config, Environment, Kind, SETTINGS};
 use balise_core::error_codes::CFG0008;
 use balise_core::event::{Event, Level};
 use balise_core::limits::RouteLimits;
@@ -102,6 +102,7 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
         Err(_) => Config::defaults(environment),
     };
     let budgets = RouteLimits::resolve(registry::routes(), &config, files.budgets).err();
+    let valid = loaded.is_ok();
     let errors: Vec<Event> = loaded
         .err()
         .into_iter()
@@ -111,6 +112,9 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
     match errors.is_empty() {
         true => {
             println!("✓ The configuration is valid for {}", environment.name());
+            if valid {
+                println!("{}", values(&config, environment, variables));
+            }
             0
         }
         false => {
@@ -126,6 +130,44 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
             1
         }
     }
+}
+
+/// Each setting's value in `config`, and where it comes from: a variable, `balise.toml`, or
+/// the default. A secret's value is never shown.
+fn values(config: &Config, environment: Environment, variables: &[(String, String)]) -> String {
+    let defaults = Config::defaults(environment);
+    let rows: Vec<(String, String)> = SETTINGS
+        .iter()
+        .map(|setting| {
+            let value = (setting.value)(config);
+            let mut names = vec![load::variable_name(setting.key)];
+            names.extend(setting.also.iter().map(|name| name.to_string()));
+            let variable = names
+                .into_iter()
+                .find(|name| variables.iter().any(|(set, _)| set == name));
+            let origin = match variable {
+                Some(name) => format!("variable {name}"),
+                None if value != (setting.value)(&defaults) => "balise.toml".to_string(),
+                None => "default".to_string(),
+            };
+            let shown = match (&value, matches!(setting.kind, Kind::Secret)) {
+                (None, _) => "(not set)".to_string(),
+                (Some(_), true) => "***".to_string(),
+                (Some(value), false) if value.parse::<i64>().is_ok() => value.clone(),
+                (Some(value), false) => format!("\"{value}\""),
+            };
+            (format!("{} = {shown}", setting.key), origin)
+        })
+        .collect();
+    let width = rows
+        .iter()
+        .map(|(row, _)| row.chars().count())
+        .max()
+        .unwrap_or(0);
+    rows.iter()
+        .map(|(row, origin)| format!("  {row:<width$}  {origin}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Colors for a person at a terminal, never with `NO_COLOR`.

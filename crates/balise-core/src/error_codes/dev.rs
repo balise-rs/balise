@@ -111,4 +111,24 @@ feature, run it with a command, and read its answer. The app ran, but its answer
 be read.
 "#,
     }
+    DEV0011 {
+        title: "The app does not build in the dev container",
+        message: "The app does not build: {errors}",
+        fix: "Run `balise check`: it shows each error, where and how to fix it. The app rebuilds at each change; `balise dev status` waits for it.",
+        explanation: r#"
+`balise dev --detach` and `balise dev status` wait for the app to answer. The container
+runs, but its last build failed, so there is no app to answer. Fix the errors: the
+supervisor in the container rebuilds at each change, and starts the app once it builds.
+"#,
+    }
+    DEV0012 {
+        title: "The app stopped before it answered",
+        message: "The app built, then stopped: {cause}",
+        fix: "Run `balise logs --level error` to see why. Fix it and save: the app rebuilds and starts again.",
+        explanation: r#"
+The app built, then stopped before it answered, or while it ran: a setting it rejects, a
+port it cannot open, a panic at startup. Its last error says why. `balise dev` restarts an
+app that ran for a while; one that stops at once waits for the next change.
+"#,
+    }
 }

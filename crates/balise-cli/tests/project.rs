@@ -106,6 +106,13 @@ fn routes_and_why_answer_as_the_app_routes() {
         "{out}"
     );
     assert!(out.contains("  params  id = 5\n"), "{out}");
+    assert!(
+        out.ends_with("a value of the wrong type answers `404` (HTTP0010)."),
+        "{out}"
+    );
+    // A route without parameters has nothing to convert.
+    let (out, _) = balise(&root, &["why", "GET", "/api/orders"], false);
+    assert!(!out.contains("HTTP0010"), "{out}");
 
     let (out, _) = balise(&root, &["why", "GET", "/health"], false);
     assert_eq!(
@@ -143,11 +150,18 @@ fn routes_and_why_answer_as_the_app_routes() {
 #[test]
 fn config_check_is_the_apps() {
     let root = project("config");
+    std::fs::write(root.join("balise.toml"), "[env.prod]\nport = 4000\n").unwrap();
     let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
-    assert_eq!(
-        (out.as_str(), code),
-        ("✓ The configuration is valid for prod", 0)
+    assert_eq!(code, 0, "{out}");
+    // Each value, and where it comes from.
+    assert!(
+        out.starts_with("✓ The configuration is valid for prod\n  host = \"0.0.0.0\""),
+        "{out}"
     );
+    assert!(out.contains("\n  port = 4000 "), "{out}");
+    assert!(out.contains(" balise.toml\n"), "{out}");
+    assert!(out.contains("\n  api.prefix = \"/api\""), "{out}");
+    assert!(out.lines().nth(3).unwrap().ends_with(" default"), "{out}");
     std::fs::write(root.join("balise.toml"), "port = \"many\"\n").unwrap();
     let (out, code) = balise(&root, &["config", "check"], false);
     assert_eq!(code, 1, "{out}");

@@ -51,6 +51,16 @@ impl Watcher {
     }
 }
 
+/// When the newest of the watched files changed, in milliseconds since the Unix epoch.
+pub fn newest(root: &Path) -> u64 {
+    scan(root)
+        .values()
+        .filter_map(|(modified, _)| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|age| age.as_millis() as u64)
+        .max()
+        .unwrap_or(0)
+}
+
 fn scan(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     let mut files = BTreeMap::new();
     let mut paths: Vec<PathBuf> = FILES.iter().map(|name| root.join(name)).collect();

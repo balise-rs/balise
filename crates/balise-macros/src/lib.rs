@@ -75,7 +75,8 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `default = …`: the value when the field is absent;
 /// - `secret`: the value is never repeated in messages;
 /// - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
-///   `max_count = …` on a `Vec<File>`.
+///   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
+///   sizes on their own: `budgets.toml` needs nothing for them.
 ///
 /// `Option<T>` makes a field optional; `Patch<T>` tells an absent field from `null`. A field
 /// the struct does not declare is an error, unless the struct has
