@@ -436,4 +436,51 @@ change once applied, so a release build refuses the draft:
     balise migrate freeze    # migrations/draft/ becomes migrations/0002_…/
 "#,
     }
+    CMP0032 {
+        title: "A query without a bound",
+        message: "`.all(db)` reads every row the query matches, and this query says neither how many nor why all",
+        fix: "Page it with `.page(db, page)`, bound it with `.limit(n).all(db)`, or say why every row is needed: `.unbounded(\"nightly export\").all(db)`.",
+        explanation: r#"
+A list that grows with the data is read a page at a time. A query that reads every row
+says how many it expects, or why it needs them all:
+
+    Shop::query().page(db, page).await?                           // a page, with a cursor
+    Shop::query().limit(10).all(db).await?                        // at most 10
+    Shop::query().unbounded("nightly export").all(db).await?      // all, on purpose
+
+The reason of `.unbounded()` is required: every unbounded query is listed in the audit.
+"#,
+    }
+    CMP0033 {
+        title: "Whose rows?",
+        message: "The rows of `{model}` belong to their owners: say whose before reading them",
+        fix: "Start with `{model}::owned_by(owner)` to read one owner's rows, or with `{model}::all_owners(\"reason\")` for an admin screen or a job.",
+        explanation: r#"
+A model declared `owned_by` or `owned_through` keeps each owner's rows to them. Every read
+says whose rows it reads first, or it does not compile:
+
+    Order::owned_by(owner).get(db, id).await?            // another owner's row: 404
+    Order::owned_by(owner).query().page(db, page).await?
+    Order::all_owners("monthly report").query().limit(100).all(db).await?
+
+Until the `auth` module gives `CurrentUser`, an owner comes from
+`Owner::trusted(user_id, "reason")`, never from an id a client sent.
+"#,
+    }
+    CMP0034 {
+        title: "A public model has no owner",
+        message: "The rows of `{model}` are everyone's: there is no owner to choose",
+        fix: "Read them directly: `{model}::get(db, id)`, `{model}::query()`.",
+        explanation: r#"
+`owned_by` and `all_owners` choose whose rows a read sees, on a model declared
+`#[model(owned_by = User)]` or `#[model(owned_through = …)]`. A public model's rows are
+everyone's, and are read directly:
+
+    Shop::get(db, id).await?
+    Shop::query().page(db, page).await?
+
+If the rows of this model do belong to users, declare it: `#[model(owned_by = User)]`, with
+a field `user: BelongsTo<User>`.
+"#,
+    }
 }

@@ -1,5 +1,6 @@
 // src/orders/mod.rs, lines 13 to 21: `list` written without the owner.
-// The agent forgot `user: CurrentUser` and `.owned_by(&user)`.
+// The agent forgot `user: CurrentUser`, and wrote `Order::query()` instead of
+// `Order::owned_by(&user).query()`.
 
 #[get("/orders")]
 async fn list(filters: Query<OrderFilters>, page: PageParams, db: Db) -> Result<Page<OrderView>> {

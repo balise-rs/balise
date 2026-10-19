@@ -104,8 +104,12 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let private = quote!(::balise::__private);
     let mut infos = Vec::new();
+    let mut columns_fields = Vec::new();
+    let mut columns_values = Vec::new();
+    let mut column_names = Vec::new();
+    let mut reads = Vec::new();
     let mut user_field = None;
-    for field in fields.iter() {
+    for (index, field) in fields.iter().enumerate() {
         let ident = field.ident.as_ref().expect("named fields");
         let field_name = ident.unraw().to_string();
         let ty = &field.ty;
@@ -153,6 +157,20 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 shape: <#ty as #private::Shaped>::shape(),
             }
         });
+        // What a query compares the column with: the id for a `BelongsTo`, the value inside
+        // an `Option`.
+        let optional = generic_of(ty, "Option");
+        let inner = optional.unwrap_or(ty);
+        let nullable = optional.is_some();
+        let compared = match generic_of(inner, "BelongsTo") {
+            Some(target) => quote!(#private::orm::Id<#target>),
+            None => quote!(#inner),
+        };
+        columns_fields.push(quote! { pub #ident: #private::orm::Column<#name, #compared> });
+        columns_values
+            .push(quote! { #ident: #private::orm::Column::new(#column, #index, #nullable) });
+        column_names.push(column.clone());
+        reads.push(quote! { #ident: #private::orm::field(&mut values, #field_name)? });
     }
 
     let field_type = |field: &Ident| {
@@ -214,9 +232,55 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             )
         }
     };
-    let owned = match owner {
-        Owner::By(_) | Owner::Through(_) => quote!(impl #private::orm::Owned for #name {}),
+    let column_of = |field: &Ident| {
+        fields
+            .iter()
+            .zip(&column_names)
+            .find(|(f, _)| f.ident.as_ref().is_some_and(|i| i.unraw() == field.unraw()))
+            .map(|(_, column)| column.clone())
+    };
+    let owned = match &owner {
+        Owner::By(user) => {
+            let field = fields
+                .iter()
+                .find(|f| generic_of(&f.ty, "BelongsTo").and_then(last_ident) == Some(user))
+                .and_then(|f| f.ident.clone())
+                .expect("checked above");
+            let column = column_of(&field).expect("a field of the model");
+            quote! {
+                impl #private::orm::HasOwners for #name {}
+                impl #private::orm::Owned for #name {
+                    type Owner = #user;
+                    fn owner_filter(owner: #private::Stored) -> #private::orm::Condition {
+                        #private::orm::Condition::owner(#column, owner)
+                    }
+                }
+            }
+        }
+        Owner::Through(field) => {
+            let parent = field_type(field)
+                .and_then(|ty| generic_of(ty, "BelongsTo"))
+                .expect("checked above");
+            let column = column_of(field).expect("a field of the model");
+            quote! {
+                impl #private::orm::HasOwners for #name {}
+                impl #private::orm::Owned for #name {
+                    type Owner = <#parent as #private::orm::Owned>::Owner;
+                    fn owner_filter(owner: #private::Stored) -> #private::orm::Condition {
+                        #private::orm::Condition::through::<#parent>(
+                            #column,
+                            <#parent as #private::orm::Owned>::owner_filter(owner),
+                        )
+                    }
+                }
+            }
+        }
         _ => quote!(),
+    };
+    // A public model reads its rows directly; an owned one says whose first.
+    let public = match owner {
+        Owner::By(_) | Owner::Through(_) => quote!(),
+        _ => quote!(impl #private::orm::Public for #name {}),
     };
 
     let vis = &input.vis;
@@ -226,6 +290,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let registration = format_ident!("__BALISE_MODEL_{}", snake.to_uppercase());
     let fields_fn = format_ident!("__balise_fields_{}", snake);
     let id_doc = format!("The id of a `{name}`: `{prefix}_01jb8xk3m2f7q9t0v5n6c4d2ha`.");
+    let columns_struct = format_ident!("{}Columns", name);
+    let columns_doc =
+        format!("The columns of `{name}`, as the closures of its queries receive them.");
     Ok(quote! {
         #[doc = #id_doc]
         #vis type #id_alias = #private::orm::Id<#name>;
@@ -234,8 +301,28 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             const TABLE: &'static str = #table;
             const PREFIX: &'static str = #prefix;
             const NAME: &'static str = #words;
+            const RUST_NAME: &'static str = #model_name;
             const ID_EXPECTED: &'static str = #id_expected;
+            const COLUMNS: &'static [&'static str] = &[#(#column_names),*];
+            type Columns = #columns_struct;
+            fn columns() -> #columns_struct {
+                #columns_struct { #(#columns_values),* }
+            }
+            fn from_row(
+                values: ::std::vec::Vec<#private::Stored>,
+            ) -> ::core::result::Result<Self, ::std::string::String> {
+                let mut values = values.into_iter();
+                ::core::result::Result::Ok(#name { #(#reads),* })
+            }
         }
+
+        #[doc = #columns_doc]
+        #[doc(hidden)]
+        #vis struct #columns_struct {
+            #(#columns_fields),*
+        }
+
+        #public
 
         // A model is never sent as it is: deriving `Output` on it too conflicts here.
         impl #private::AModelIsNeverAnOutput for #name {}

@@ -2,7 +2,7 @@
 //!
 //! Pages hold `pagination.per_page` items by default and `pagination.max_per_page` at most;
 //! a route that needs other limits declares them: `#[get("/exports", page(default = 500,
-//! max = 5000))]`. The pages themselves (`Page<T>`, cursors) come with the ORM.
+//! max = 5000))]`. A query of the ORM fills a [`Page`], which a handler returns.
 
 use std::future::Future;
 
@@ -117,6 +117,74 @@ impl FromRequest for PageParams {
         let value = PageParams::read(&request.query, limits);
         async move { value }
     }
+}
+
+/// One page of a list, as a handler returns it: `{ "items": […], "next_cursor": "…",
+/// "has_more": true }`. The client asks for the next one with `?cursor=` and `next_cursor`.
+/// A query fills it with `.page(db, page)`; `.map(f)` turns a page of rows into a page of
+/// views.
+///
+/// ```ignore
+/// #[get("/shops")]
+/// async fn list(db: Db, page: PageParams) -> Result<Page<ShopView>> {
+///     let shops = Shop::query().page(db, page).await?;
+///     Ok(shops.map(ShopView::from))
+/// }
+/// ```
+#[doc(alias("paginated", "pagination", "cursor", "next_page", "list"))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// What `?cursor=` takes for the next page; `None` on the last one.
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+impl<T> Page<T> {
+    /// The same page, each item converted: `.map(ShopView::from)`.
+    pub fn map<U>(self, f: impl FnMut(T) -> U) -> Page<U> {
+        Page {
+            items: self.items.into_iter().map(f).collect(),
+            next_cursor: self.next_cursor,
+            has_more: self.has_more,
+        }
+    }
+}
+
+impl<T: crate::output::OutputValue> crate::output::Output for Page<T> {
+    fn write_json(&self, out: &mut String) {
+        use crate::output::write_field;
+        out.push('{');
+        write_field(out, true, "items", &self.items);
+        write_field(out, false, "next_cursor", &self.next_cursor);
+        write_field(out, false, "has_more", &self.has_more);
+        out.push('}');
+    }
+}
+
+impl PageParams {
+    /// For tests: the parameters of `query`, with the default limits.
+    #[doc(hidden)]
+    pub fn from_query(query: &str) -> Result<PageParams, Error> {
+        let pagination =
+            crate::config::Config::defaults(crate::config::Environment::Test).pagination;
+        PageParams::read(
+            query,
+            PageLimits {
+                default: pagination.per_page,
+                max: pagination.max_per_page,
+            },
+        )
+    }
+}
+
+/// The `422` of a cursor that is not one of this list: modified, or from another order.
+#[doc(hidden)]
+pub fn invalid_cursor() -> Error {
+    validation_failed(vec![FieldError::rule(
+        "cursor",
+        "is not a cursor of this list: start again from the first page, without `cursor`",
+    )])
 }
 
 #[cfg(test)]

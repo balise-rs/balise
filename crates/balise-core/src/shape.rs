@@ -1,5 +1,6 @@
 //! What a value is, whatever writes it: the column of a model, and later its TypeScript type.
-//! Each field type says its shape; the modules that write values somewhere else read it.
+//! Each field type says its shape, and how it is stored: the modules that write values
+//! somewhere else read them.
 
 use crate::time::{Date, DateTime};
 
@@ -49,6 +50,42 @@ impl Shape {
     }
 }
 
+/// A value as a database holds it, whatever the engine: each driver writes and reads these.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stored {
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Float(f64),
+    Text(String),
+    Bytes(Vec<u8>),
+    Uuid(u128),
+    DateTime(DateTime),
+    Date(Date),
+}
+
+impl Stored {
+    /// What it is, for messages: `text`, `an integer`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Stored::Null => "NULL",
+            Stored::Bool(_) => "a boolean",
+            Stored::Integer(_) => "an integer",
+            Stored::Float(_) => "a number",
+            Stored::Text(_) => "text",
+            Stored::Bytes(_) => "bytes",
+            Stored::Uuid(_) => "a UUID",
+            Stored::DateTime(_) => "a date and time",
+            Stored::Date(_) => "a date",
+        }
+    }
+}
+
+/// Why a stored value cannot be read as a type: `text, where a bool is expected`.
+pub fn unexpected(value: &Stored, expected: &str) -> String {
+    format!("{}, where {expected} is expected", value.kind())
+}
+
 /// A type whose values have a known shape.
 #[diagnostic::on_unimplemented(
     message = "CMP0010: `{Self}` cannot be a field of a model",
@@ -56,32 +93,120 @@ impl Shape {
     note = "fix: Use text, numbers, booleans, `DateTime`, `Date`, an enum that derives `Enum`, an id, `BelongsTo<T>`, and `Option` of them.",
     note = "more: balise explain CMP0010"
 )]
-pub trait Shaped {
+pub trait Shaped: Sized {
     fn shape() -> Shape;
+    /// The value as a database stores it.
+    fn store(&self) -> Stored;
+    /// The value a database returned, or why it is not one of this type.
+    fn load(value: Stored) -> Result<Self, String>;
 }
 
-macro_rules! shaped {
-    ($($t:ty => $shape:expr),* $(,)?) => {$(
-        impl Shaped for $t {
-            fn shape() -> Shape {
-                $shape
-            }
+impl Shaped for String {
+    fn shape() -> Shape {
+        Shape::Text
+    }
+    fn store(&self) -> Stored {
+        Stored::Text(self.clone())
+    }
+    fn load(value: Stored) -> Result<String, String> {
+        match value {
+            Stored::Text(text) => Ok(text),
+            other => Err(unexpected(&other, "text")),
         }
-    )*};
+    }
+}
+
+impl Shaped for bool {
+    fn shape() -> Shape {
+        Shape::Bool
+    }
+    fn store(&self) -> Stored {
+        Stored::Bool(*self)
+    }
+    fn load(value: Stored) -> Result<bool, String> {
+        match value {
+            Stored::Bool(b) => Ok(b),
+            // SQLite stores booleans as integers.
+            Stored::Integer(0) => Ok(false),
+            Stored::Integer(1) => Ok(true),
+            other => Err(unexpected(&other, "a boolean")),
+        }
+    }
+}
+
+impl Shaped for f64 {
+    fn shape() -> Shape {
+        Shape::Float
+    }
+    fn store(&self) -> Stored {
+        Stored::Float(*self)
+    }
+    fn load(value: Stored) -> Result<f64, String> {
+        match value {
+            Stored::Float(n) => Ok(n),
+            // SQLite returns a whole number stored in a `REAL` column as an integer.
+            Stored::Integer(n) => Ok(n as f64),
+            other => Err(unexpected(&other, "a number")),
+        }
+    }
+}
+
+impl Shaped for DateTime {
+    fn shape() -> Shape {
+        Shape::DateTime
+    }
+    fn store(&self) -> Stored {
+        Stored::DateTime(*self)
+    }
+    fn load(value: Stored) -> Result<DateTime, String> {
+        match value {
+            Stored::DateTime(at) => Ok(at),
+            // SQLite stores them as ISO 8601 text.
+            Stored::Text(text) => text
+                .parse()
+                .map_err(|_| format!("`{text}`, where a date and time is expected")),
+            other => Err(unexpected(&other, "a date and time")),
+        }
+    }
+}
+
+impl Shaped for Date {
+    fn shape() -> Shape {
+        Shape::Date
+    }
+    fn store(&self) -> Stored {
+        Stored::Date(*self)
+    }
+    fn load(value: Stored) -> Result<Date, String> {
+        match value {
+            Stored::Date(date) => Ok(date),
+            Stored::Text(text) => text
+                .parse()
+                .map_err(|_| format!("`{text}`, where a date is expected")),
+            other => Err(unexpected(&other, "a date")),
+        }
+    }
 }
 
 macro_rules! integers {
     ($($t:ty: $signed:expr),*) => {$(
-        shaped!($t => Shape::Integer { bits: <$t>::BITS as u8, signed: $signed });
+        impl Shaped for $t {
+            fn shape() -> Shape {
+                Shape::Integer { bits: <$t>::BITS as u8, signed: $signed }
+            }
+            fn store(&self) -> Stored {
+                // A type too large for a database integer is refused at startup (`RUN0010`).
+                Stored::Integer(i64::try_from(*self).unwrap_or(i64::MAX))
+            }
+            fn load(value: Stored) -> Result<$t, String> {
+                match value {
+                    Stored::Integer(n) => <$t>::try_from(n)
+                        .map_err(|_| format!("{n}, which does not fit in a `{}`", stringify!($t))),
+                    other => Err(unexpected(&other, "an integer")),
+                }
+            }
+        }
     )*};
-}
-
-shaped! {
-    String => Shape::Text,
-    bool => Shape::Bool,
-    f64 => Shape::Float,
-    DateTime => Shape::DateTime,
-    Date => Shape::Date,
 }
 
 integers!(i8: true, i16: true, i32: true, i64: true, isize: true);
@@ -91,11 +216,43 @@ impl<T: Shaped> Shaped for Option<T> {
     fn shape() -> Shape {
         Shape::Optional(Box::new(T::shape()))
     }
+    fn store(&self) -> Stored {
+        match self {
+            Some(value) => value.store(),
+            None => Stored::Null,
+        }
+    }
+    fn load(value: Stored) -> Result<Option<T>, String> {
+        match value {
+            Stored::Null => Ok(None),
+            value => T::load(value).map(Some),
+        }
+    }
 }
 
 impl<T: Shaped> Shaped for Vec<T> {
     fn shape() -> Shape {
         Shape::List(Box::new(T::shape()))
+    }
+    /// Bytes, the only list a column holds: other lists are refused at startup (`RUN0010`).
+    fn store(&self) -> Stored {
+        let bytes = self
+            .iter()
+            .map(|item| match item.store() {
+                Stored::Integer(n) => u8::try_from(n).unwrap_or_default(),
+                _ => 0,
+            })
+            .collect();
+        Stored::Bytes(bytes)
+    }
+    fn load(value: Stored) -> Result<Vec<T>, String> {
+        match value {
+            Stored::Bytes(bytes) => bytes
+                .into_iter()
+                .map(|byte| T::load(Stored::Integer(i64::from(byte))))
+                .collect(),
+            other => Err(unexpected(&other, "bytes")),
+        }
     }
 }
 
@@ -113,5 +270,23 @@ mod tests {
             }))
         );
         assert_eq!(<Vec<Option<i64>>>::shape().rust(), "Vec<Option<i64>>");
+    }
+
+    #[test]
+    fn values_load_what_they_store() {
+        assert_eq!(
+            u8::load(300u16.store()),
+            Err("300, which does not fit in a `u8`".into())
+        );
+        assert_eq!(<Option<u32>>::load(Some(7u32).store()), Ok(Some(7)));
+        assert_eq!(<Option<u32>>::load(Stored::Null), Ok(None));
+        assert_eq!(bool::load(Stored::Integer(1)), Ok(true));
+        assert_eq!(<Vec<u8>>::load(vec![1u8, 2].store()), Ok(vec![1, 2]));
+        let at: DateTime = "2026-10-19T12:34:56.5Z".parse().unwrap();
+        assert_eq!(DateTime::load(Stored::Text(at.to_string())), Ok(at));
+        assert_eq!(
+            String::load(Stored::Integer(3)),
+            Err("an integer, where text is expected".into())
+        );
     }
 }

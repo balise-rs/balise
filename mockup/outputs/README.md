@@ -8,7 +8,7 @@ They become the reference files of the renderer's tests: the real output must ma
 | [1-server-error](1-server-error/) | `POST /api/orders` while the database is down: a `500` |
 | [2-not-found](2-not-found/) | `GET /api/orders/{id}` on another user's order: a `404`, logged on the request line only |
 | [3-n-plus-one](3-n-plus-one/) | an admin dashboard that loads each order's user in a loop: a `PERF` warning |
-| [4-compile-error](4-compile-error/) | a query on `Order` without `.owned_by()`: `cargo check` versus `balise check` |
+| [4-compile-error](4-compile-error/) | a query on `Order` that does not say whose rows (`Order::query()` instead of `Order::owned_by(&user).query()`): `cargo check` versus `balise check` |
 
 Files: `dev.txt` is the dev terminal, `balise-check*.txt` and `cargo-check.txt` the terminal after a check (`-hook` is what the agent receives on stderr, with exit code 2), `balise-check.json` the same check for tools and MCP, `prod.jsonl` the JSON lines of test and prod, `response-*.json` the HTTP body the client receives, `code.rs` the code that produces the case when it is not in the mock-up.
 

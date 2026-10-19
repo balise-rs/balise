@@ -206,7 +206,11 @@ fn the_schema_is_the_models_with_the_engine_types() {
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("DB0001: "), "{out}");
 
-    std::fs::write(root.join("balise.toml"), "database = \"postgres\"\n").unwrap();
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"postgres\"\n",
+    )
+    .unwrap();
     let (out, code) = balise(&root, &["schema"], false);
     assert_eq!(code, 0, "{out}");
     assert_eq!(
@@ -235,7 +239,7 @@ fn with_models(root: &Path, engine: &str, models: &str) {
     }
     std::fs::write(
         root.join("balise.toml"),
-        format!("database = \"{engine}\"\n"),
+        format!("[database]\nengine = \"{engine}\"\n"),
     )
     .unwrap();
     std::fs::write(

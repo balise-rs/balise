@@ -379,7 +379,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("\n2. PageParams::per_page · method of `PageParams`\n"),
+            text.contains("\n2. query::Query::page · method of `query::Query`\n"),
             "{text}"
         );
         let (_, text) = search("timeout");

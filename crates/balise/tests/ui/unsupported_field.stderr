@@ -44,11 +44,16 @@ help: the trait `balise::__private::Output` is not implemented for `Money`
    | ^^^^^^^^^^^^
    = note: fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`.
    = note: more: balise explain CMP0010
-help: the trait `balise::__private::Output` is implemented for `OrderView`
+help: the following other types implement trait `balise::__private::Output`
   --> tests/ui/unsupported_field.rs:10:10
    |
 10 | #[derive(Output)]
-   |          ^^^^^^
+   |          ^^^^^^ `OrderView`
+   |
+  ::: $WORKSPACE/crates/balise-core/src/page.rs
+   |
+   | impl<T: crate::output::OutputValue> crate::output::Output for Page<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Page<T>`
    = note: required for `Money` to implement `balise::__private::OutputValue`
 note: required by a bound in `balise::__private::write_field`
   --> $WORKSPACE/crates/balise-core/src/output.rs

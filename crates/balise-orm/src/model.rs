@@ -3,20 +3,39 @@
 
 use std::fmt;
 
-use balise_core::shape::{Shape, Shaped};
+use balise_core::shape::{Shape, Shaped, Stored};
 
 use crate::id::Id;
+use crate::query::Condition;
 
 /// A struct that derives `Model`. Written by the derive, never by hand.
-pub trait Model: Sized + 'static {
+pub trait Model: Sized + Send + 'static {
     /// Its table: `orders`.
     const TABLE: &'static str;
     /// The prefix of its ids: `order`.
     const PREFIX: &'static str;
     /// Its name in messages: `order line`.
     const NAME: &'static str;
+    /// Its struct's name: `OrderLine`.
+    const RUST_NAME: &'static str;
     /// What a path parameter holding its id must be: ``order id (`order_…`)``.
     const ID_EXPECTED: &'static str;
+    /// Its columns in declaration order, the id first.
+    const COLUMNS: &'static [&'static str];
+    /// The columns the closures of a query receive: `|o| o.quantity.gt(3)`.
+    type Columns;
+    fn columns() -> Self::Columns;
+    /// Reads a row: one value per column, in order.
+    fn from_row(values: Vec<Stored>) -> Result<Self, String>;
+}
+
+/// The value of a model's field, for `from_row`. Used by `#[derive(Model)]`.
+#[doc(hidden)]
+pub fn field<T: Shaped>(values: &mut std::vec::IntoIter<Stored>, name: &str) -> Result<T, String> {
+    let value = values
+        .next()
+        .ok_or_else(|| format!("no value for `{name}`"))?;
+    T::load(value).map_err(|reason| format!("`{name}` is {reason}"))
 }
 
 /// A field that refers to a row of another model: `shop: BelongsTo<Shop>`, stored in the
@@ -66,6 +85,12 @@ impl<T: Model> Shaped for BelongsTo<T> {
             prefix: T::PREFIX,
         }
     }
+    fn store(&self) -> Stored {
+        self.0.store()
+    }
+    fn load(value: Stored) -> Result<BelongsTo<T>, String> {
+        Id::load(value).map(BelongsTo)
+    }
 }
 
 /// Who a model's rows belong to: every query on an owned model will choose its scope.
@@ -89,7 +114,12 @@ pub enum Ownership {
     note = "fix: `owned_through` names a field to a model that declares `owned_by` or `owned_through`; otherwise, declare `owned_by = User` with a `BelongsTo<User>` field.",
     note = "more: balise explain CMP0029"
 )]
-pub trait Owned: Model {}
+pub trait Owned: Model {
+    /// The model of its owners: `User`.
+    type Owner: Model;
+    /// The rows of the owner whose id is `owner`.
+    fn owner_filter(owner: Stored) -> Condition;
+}
 
 /// Checks at compile time that `T` is owned. Called by the code the derive writes.
 #[doc(hidden)]

@@ -1,0 +1,442 @@
+//! Queries on real databases: SQLite in a temporary file, and PostgreSQL when
+//! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty (`just
+//! test-postgres`). In a test binary of its own: the models of a binary are its tables.
+
+use balise::prelude::*;
+use balise::{__private::orm::Engine, __private::orm::test_database};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum Status {
+    Pending,
+    Paid,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    pub name: String,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Shop {
+    pub id: ShopId,
+    pub name: String,
+    pub opened_on: Option<Date>,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+pub struct Order {
+    pub id: OrderId,
+    pub user: BelongsTo<User>,
+    pub shop: BelongsTo<Shop>,
+    pub quantity: u32,
+    pub status: Status,
+    pub note: Option<String>,
+    pub paid: bool,
+    pub created_at: DateTime,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_through = order)]
+pub struct OrderLine {
+    pub id: OrderLineId,
+    pub order: BelongsTo<Order>,
+    pub sku: String,
+}
+
+#[derive(Row, Debug, PartialEq)]
+struct ShopTotal {
+    shop: ShopId,
+    total: i64,
+}
+
+#[derive(Row, Debug)]
+#[allow(dead_code)]
+struct Wrong {
+    missing: i64,
+}
+
+/// The databases to run on: a fresh SQLite file, and PostgreSQL when given. `Db` is the one
+/// last opened, so each is opened when its turn comes.
+fn databases(test: &str) -> Vec<(Engine, String)> {
+    let path = std::env::temp_dir().join(format!("balise-queries-{test}.sqlite3"));
+    let _ = std::fs::remove_file(&path);
+    let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
+    match std::env::var("BALISE_TEST_POSTGRES") {
+        Ok(url) => targets.push((Engine::Postgres, url)),
+        Err(_) => {
+            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+        }
+    }
+    targets
+}
+
+/// One test at a time: they share the database of `Db`.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Data {
+    alice: UserId,
+    bob: UserId,
+    corner: ShopId,
+    market: ShopId,
+    orders: Vec<OrderId>,
+}
+
+async fn fill(db: Db) -> Data {
+    let (alice, bob): (UserId, UserId) = (Id::new(), Id::new());
+    for (id, name) in [(alice, "Alice"), (bob, "Bob")] {
+        db.execute(
+            "INSERT INTO users (id, name) VALUES ($1, $2)",
+            (id, name.to_string()),
+        )
+        .await
+        .unwrap();
+    }
+    let (corner, market): (ShopId, ShopId) = (Id::new(), Id::new());
+    let opened: Date = "2026-01-15".parse().unwrap();
+    db.execute(
+        "INSERT INTO shops (id, name, opened_on) VALUES ($1, $2, $3)",
+        (corner, "Corner".to_string(), Some(opened)),
+    )
+    .await
+    .unwrap();
+    db.execute(
+        "INSERT INTO shops (id, name, opened_on) VALUES ($1, $2, $3)",
+        (market, "Market".to_string(), None::<Date>),
+    )
+    .await
+    .unwrap();
+    let start: DateTime = "2026-10-19T08:00:00Z".parse().unwrap();
+    let mut orders = Vec::new();
+    for i in 0..7u32 {
+        let id: OrderId = Id::new();
+        let (user, shop) = if i < 5 {
+            (alice, corner)
+        } else {
+            (bob, market)
+        };
+        let status = if i % 2 == 0 {
+            Status::Pending
+        } else {
+            Status::Paid
+        };
+        let note = (i == 3).then(|| "gift for Ann".to_string());
+        let at = start + std::time::Duration::from_secs(60 * u64::from(i));
+        db.execute(
+            "INSERT INTO orders (id, user_id, shop_id, quantity, status, note, paid, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            (id, user, shop, i % 3 + 1, status, note, status == Status::Paid, at),
+        )
+        .await
+        .unwrap();
+        orders.push(id);
+    }
+    let line: OrderLineId = Id::new();
+    db.execute(
+        "INSERT INTO order_lines (id, order_id, sku) VALUES ($1, $2, $3)",
+        (line, orders[5], "tea".to_string()),
+    )
+    .await
+    .unwrap();
+    Data {
+        alice,
+        bob,
+        corner,
+        market,
+        orders,
+    }
+}
+
+fn owner(id: UserId) -> Owner<User> {
+    Owner::trusted(id, "the user of the test")
+}
+
+#[tokio::test]
+async fn rows_are_read_by_id_and_by_query() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("read") {
+        let db = test_database(engine, &url).await.unwrap();
+        let data = fill(db).await;
+
+        let shop = Shop::get(db, data.corner).await.unwrap();
+        assert_eq!(shop.name, "Corner");
+        assert_eq!(shop.opened_on.unwrap().to_string(), "2026-01-15");
+        let missing: ShopId = Id::new();
+        let error = Shop::get(db, missing).await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (404, "DB0042"));
+        assert_eq!(error.message(), format!("No Shop with id {missing}"));
+
+        let shops = Shop::get_many(db, [data.market, missing, data.corner])
+            .await
+            .unwrap();
+        assert_eq!(shops.len(), 2);
+
+        let order = Order::owned_by(owner(data.alice))
+            .get(db, data.orders[3])
+            .await
+            .unwrap();
+        assert_eq!(order.note.as_deref(), Some("gift for Ann"));
+        assert_eq!(
+            (order.status, order.paid, order.quantity),
+            (Status::Paid, true, 1)
+        );
+        assert_eq!(order.created_at.to_string(), "2026-10-19T08:03:00Z");
+        // Another owner's row is missing, not forbidden.
+        let error = Order::owned_by(owner(data.bob))
+            .get(db, data.orders[3])
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), 404);
+
+        let alices = Order::owned_by(owner(data.alice))
+            .query()
+            .filter(|o| o.status.eq(Status::Pending))
+            .order_by(|o| o.created_at.desc())
+            .limit(10)
+            .all(db)
+            .await
+            .unwrap();
+        let ids: Vec<OrderId> = alices.iter().map(|o| o.id).collect();
+        assert_eq!(ids, [data.orders[4], data.orders[2], data.orders[0]]);
+
+        let every = Order::all_owners("a test reads every order").query();
+        assert_eq!(every.count(db).await.unwrap(), 7);
+        let count = |q: balise::query::Query<Order, balise::query::Unbounded>| async move {
+            q.count(db).await.unwrap()
+        };
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.note.is_null())
+            )
+            .await,
+            6
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.note.contains("Ann"))
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.note.contains("ann"))
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.note.starts_with("gift"))
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.shop.eq(data.market))
+            )
+            .await,
+            2
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.quantity.gte(2).and(o.paid.eq(false)))
+            )
+            .await,
+            2
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.quantity.eq(1).or(o.quantity.eq(3)))
+            )
+            .await,
+            5
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.id.is_in([]))
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.id.is_in([data.orders[0], data.orders[6]]))
+            )
+            .await,
+            2
+        );
+        let since: DateTime = "2026-10-19T08:04:00Z".parse().unwrap();
+        assert_eq!(
+            count(
+                Order::all_owners("a test")
+                    .query()
+                    .filter(|o| o.created_at.gte(since))
+            )
+            .await,
+            3
+        );
+
+        let first = Order::owned_by(owner(data.bob))
+            .query()
+            .order_by(|o| o.created_at.asc())
+            .first(db)
+            .await
+            .unwrap();
+        assert_eq!(first.map(|o| o.id), Some(data.orders[5]));
+        let none = Shop::query()
+            .filter(|s| s.name.eq("Nowhere"))
+            .first(db)
+            .await
+            .unwrap();
+        assert!(none.is_none());
+        let error = Shop::query()
+            .filter(|s| s.name.eq("Nowhere"))
+            .one(db)
+            .await
+            .unwrap_err();
+        assert_eq!(error.message(), "No Shop matches the query");
+        assert!(
+            Shop::query()
+                .filter(|s| s.name.eq("Market"))
+                .exists(db)
+                .await
+                .unwrap()
+        );
+
+        // Owned through its order: Bob's line, not Alice's.
+        let lines = |user| async move {
+            OrderLine::owned_by(owner(user))
+                .query()
+                .limit(10)
+                .all(db)
+                .await
+                .unwrap()
+                .len()
+        };
+        assert_eq!((lines(data.bob).await, lines(data.alice).await), (1, 0));
+    }
+}
+
+#[tokio::test]
+async fn pages_follow_their_cursor_to_the_end() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("pages") {
+        let db = test_database(engine, &url).await.unwrap();
+        let data = fill(db).await;
+        let params = |cursor: Option<&str>| {
+            let mut query = "per_page=3".to_string();
+            if let Some(cursor) = cursor {
+                query.push_str(&format!("&cursor={cursor}"));
+            }
+            PageParams::from_query(&query).unwrap()
+        };
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = Order::all_owners("a test pages every order")
+                .query()
+                .order_by(|o| o.quantity.desc())
+                .page(db, params(cursor.as_deref()))
+                .await
+                .unwrap();
+            seen.extend(page.items.iter().map(|o| (o.quantity, o.id)));
+            assert_eq!(page.has_more, page.next_cursor.is_some());
+            match page.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), data.orders.len());
+        let mut sorted = seen.clone();
+        sorted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_string().cmp(&b.1.to_string())));
+        assert_eq!(seen, sorted);
+
+        // A page converts with `.map`, and an empty value sorts last.
+        let page = Shop::query()
+            .order_by(|s| s.opened_on.desc())
+            .page(db, params(None))
+            .await
+            .unwrap()
+            .map(|shop| shop.name);
+        assert_eq!(page.items, ["Corner", "Market"]);
+
+        let error = Shop::query()
+            .page(db, params(Some("bm90LWEtY3Vyc29y")))
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), 422);
+    }
+}
+
+#[tokio::test]
+async fn raw_sql_reads_rows_by_column_name() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("raw") {
+        let db = test_database(engine, &url).await.unwrap();
+        let data = fill(db).await;
+        let mut totals: Vec<ShopTotal> = db
+            .sql(
+                "SELECT shop_id AS shop, CAST(SUM(quantity) AS bigint) AS total FROM orders GROUP BY shop_id",
+                (),
+            )
+            .await
+            .unwrap();
+        totals.sort_by_key(|t| t.total);
+        assert_eq!(
+            totals,
+            [
+                ShopTotal {
+                    shop: data.market,
+                    total: 4
+                },
+                ShopTotal {
+                    shop: data.corner,
+                    total: 9
+                }
+            ]
+        );
+        let changed = db
+            .execute(
+                "UPDATE orders SET paid = $1 WHERE shop_id = $2",
+                (true, data.market),
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed, 2);
+
+        let error = db.sql::<Wrong>("SELECT 1 AS other", ()).await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (500, "DB0020"));
+        assert!(
+            error.message().contains("no column `missing`"),
+            "{}",
+            error.message()
+        );
+        let error = db
+            .execute("UPDATE nowhere SET a = 1", ())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0018");
+    }
+}

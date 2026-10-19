@@ -14,7 +14,7 @@ use balise_core::shape::Shape;
 use crate::model::{FieldInfo, ModelInfo, Ownership, models};
 use crate::sql::ident;
 
-/// The project's database engine: `database` in `balise.toml`.
+/// The project's database engine: `engine` in the `[database]` table of `balise.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
     Postgres,
@@ -39,10 +39,10 @@ impl Engine {
         }
     }
 
-    /// The engine of `config`, or `DB0001` when `database` is not set.
+    /// The engine of `config`, or `DB0001` when `database.engine` is not set.
     pub fn of(config: &Config) -> Result<Engine, Event> {
         config
-            .module(crate::settings::DATABASE)
+            .module(crate::settings::ENGINE)
             .and_then(Engine::parse)
             .ok_or_else(|| Event::coded(Level::Error, DB0001, &[]))
     }

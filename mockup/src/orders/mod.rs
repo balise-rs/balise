@@ -12,8 +12,8 @@ pub use model::{NewOrder, Order, OrderId, OrderStatus};
 
 #[get("/orders")]
 async fn list(filters: Query<OrderFilters>, page: PageParams, user: CurrentUser, db: Db) -> Result<Page<OrderView>> {
-    let mut query = Order::query()
-        .owned_by(&user)
+    let mut query = Order::owned_by(&user)
+        .query()
         .order_by(|o| o.created_at.desc());
     if let Some(status) = filters.status {
         query = query.filter(|o| o.status.eq(status));
@@ -23,7 +23,7 @@ async fn list(filters: Query<OrderFilters>, page: PageParams, user: CurrentUser,
 
 #[get("/orders/{id}")]
 async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> {
-    Ok(Order::get(db, id).owned_by(&user).await?.into())
+    Ok(Order::owned_by(&user).get(db, id).await?.into())
 }
 
 #[post("/orders")]
@@ -39,19 +39,19 @@ async fn create(input: Body<CreateOrder>, user: CurrentUser, db: Db) -> Result<C
 
 #[patch("/orders/{id}")]
 async fn update(id: Path<OrderId>, input: Body<UpdateOrder>, user: CurrentUser, db: Db) -> Result<OrderView> {
-    let order = Order::get(db, id).owned_by(&user).for_update().await?;
+    let order = Order::owned_by(&user).get(db, id).for_update().await?;
     Ok(order.update(db, |o| input.apply_to(o)).await?.into())
 }
 
 #[delete("/orders/{id}")]
 async fn delete(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<NoContent> {
-    Order::get(db, id).owned_by(&user).for_update().await?.delete(db).await?;
+    Order::owned_by(&user).get(db, id).for_update().await?.delete(db).await?;
     Ok(NoContent)
 }
 
 #[post("/orders/{id}/cancel")]
 async fn cancel(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> {
-    let order = Order::get(db, id).owned_by(&user).for_update().await?;
+    let order = Order::owned_by(&user).get(db, id).for_update().await?;
     if !order.is_pending() {
         return Err(OrderError::NotPending.into());
     }

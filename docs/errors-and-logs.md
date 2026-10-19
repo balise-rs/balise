@@ -19,7 +19,7 @@ Everything Balise reports, at compile time or at runtime, follows one format tha
 | Title | `Query returned no row` |
 | Message | `No Order with id ord_01JB8XQ5` |
 | Location | `src/orders/mod.rs:27`, in `orders::get` |
-| Fix | `Use an id from GET /api/orders. If a missing row is expected, use Order::find, which returns an Option.` |
+| Fix | `Check the id the client sent. When a missing row is a normal case, read it with .first(db) on a query, which returns an Option.` |
 | Doc | `balise explain DB0042` |
 | Request ID | `req_7f3a2c` (runtime errors only) |
 | Cause | the original error, kept in full |
@@ -155,17 +155,16 @@ The agent meets most errors at compile time. Balise improves them at four levels
    - without Rust on the machine, it runs in the dev container (the running one, or a temporary one) and says so, since it is slower.
 
 ```
-error CMP0201  This query on Order does not say which user's rows it reads
+error CMP0033  The rows of `Order` belong to their owners: say whose before reading them
       at src/orders/mod.rs:15 in orders::list
 
          15 │     let mut query = Order::query()
-            │                     ^^^^^^^^^^^^^^ Order is owned by User
+            │                     ^^^^^ whose rows?
          16 │         .order_by(|o| o.created_at.desc());
 
-      fix: Add `user: CurrentUser` to the parameters of `list`, then `.owned_by(&user)`
-           right after `Order::query()`: the query returns only this user's orders.
-           A screen that needs every order uses `.all_owners("reason")`, a sensitive decision.
-      more: balise explain CMP0201
+      fix: Start with `Order::owned_by(owner)` to read one owner's rows, or with
+           `Order::all_owners("reason")` for an admin screen or a job.
+      more: balise explain CMP0033
 
 ✗ 1 error · 0 new warnings · 2 known findings (balise audit)
 ```

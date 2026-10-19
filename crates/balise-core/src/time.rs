@@ -42,6 +42,25 @@ impl DateTime {
         Date(self.0.to_zoned(TimeZone::UTC).date())
     }
 
+    /// Microseconds since the Unix epoch, as drivers store it.
+    #[doc(hidden)]
+    pub fn as_micros(&self) -> i64 {
+        self.0.as_microsecond()
+    }
+
+    /// The instant this many microseconds after the Unix epoch.
+    #[doc(hidden)]
+    pub fn from_micros(micros: i64) -> Option<DateTime> {
+        Timestamp::from_microsecond(micros).ok().map(DateTime)
+    }
+
+    /// Always the same length, so that text sorts as the instants do: SQLite compares it so.
+    /// `2026-10-19T12:34:56.000000Z`.
+    #[doc(hidden)]
+    pub fn sortable_text(&self) -> String {
+        self.0.strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+    }
+
     fn micros(timestamp: Timestamp) -> DateTime {
         // Below the microsecond, a value would not survive a round trip through a database.
         let micros = timestamp.as_microsecond();
@@ -95,6 +114,22 @@ impl Date {
     /// Today, in UTC.
     pub fn today() -> Date {
         DateTime::now().date()
+    }
+
+    /// Days since 1970-01-01, as drivers store it.
+    #[doc(hidden)]
+    pub fn days_since_epoch(&self) -> i32 {
+        let epoch = jiff::civil::date(1970, 1, 1);
+        (self.0 - epoch).get_days()
+    }
+
+    /// The day this many days after 1970-01-01.
+    #[doc(hidden)]
+    pub fn from_days_since_epoch(days: i32) -> Option<Date> {
+        jiff::civil::date(1970, 1, 1)
+            .checked_add(jiff::Span::new().days(i64::from(days)))
+            .ok()
+            .map(Date)
     }
 }
 
@@ -192,6 +227,19 @@ mod tests {
         assert_eq!(later.to_string(), "2026-10-19T12:34:57.5Z");
         assert!(later > at && later - Duration::from_millis(1500) == at);
         assert_eq!("2026-10-19".parse::<DateTime>(), Err(InvalidDate));
+    }
+
+    #[test]
+    fn drivers_get_numbers_and_sortable_text() {
+        let at: DateTime = "2026-10-19T12:34:56.5Z".parse().unwrap();
+        assert_eq!(DateTime::from_micros(at.as_micros()), Some(at));
+        assert_eq!(at.sortable_text(), "2026-10-19T12:34:56.500000Z");
+        let day: Date = "2026-10-19".parse().unwrap();
+        assert_eq!(
+            Date::from_days_since_epoch(day.days_since_epoch()),
+            Some(day)
+        );
+        assert_eq!("1970-01-02".parse::<Date>().unwrap().days_since_epoch(), 1);
     }
 
     #[test]

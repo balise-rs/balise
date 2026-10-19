@@ -35,6 +35,7 @@ impl Kind {
             ("failed to resolve: use of undeclared type", Kind::Type),
             ("failed to resolve", Kind::Crate),
             ("no method named", Kind::Method),
+            ("no function or associated item named", Kind::Method),
             ("no field", Kind::Field),
         ];
         KINDS
@@ -113,6 +114,7 @@ const ERRORS: &str = "Declare errors as an enum that derives `AppError`, each va
 const LOGS: &str = "Log with `balise::log::info!(order_id = id, \"Order {id} paid\")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.";
 const CONFIG: &str = "Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.";
 const MODELS: &str = "A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.";
+const QUERIES: &str = "Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.";
 const MIGRATIONS: &str = "Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.";
 const IDS: &str = "A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.";
 const DATES: &str = "Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.";
@@ -209,6 +211,16 @@ pub const TRAPS: &[Trap] = &[
     trap("table", &[Macro], "Diesel", MODELS),
     trap("Queryable", &[Derive, Type], "Diesel", MODELS),
     trap("Insertable", &[Derive, Type], "Diesel", MODELS),
+    trap("query", &[Macro], "SQLx", QUERIES),
+    trap("query_as", &[Macro, Method], "SQLx", QUERIES),
+    trap("fetch_all", &[Method], "SQLx", QUERIES),
+    trap("fetch_one", &[Method], "SQLx", QUERIES),
+    trap("fetch_optional", &[Method], "SQLx", QUERIES),
+    trap("find", &[Method], "Rails, Diesel and SeaORM", QUERIES),
+    trap("find_by", &[Method], "Rails", QUERIES),
+    trap("filter_by", &[Method], "SQLAlchemy", QUERIES),
+    trap("objects", &[Method, Field], "Django", QUERIES),
+    trap("load", &[Method], "Diesel", QUERIES),
     trap("migrate", &[Macro], "SQLx", MIGRATIONS),
     trap("embed_migrations", &[Macro], "Diesel", MIGRATIONS),
     trap("refinery", &[Crate], "refinery", MIGRATIONS),

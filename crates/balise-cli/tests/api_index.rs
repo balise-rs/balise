@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use balise_core::json::{Value, write_value};
 use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, ImplItem, Item, Lit, Meta, Type, UseTree, Visibility};
+use syn::{Attribute, Expr, ImplItem, Item, Lit, Meta, TraitItem, Type, UseTree, Visibility};
 
 const INDEX: &str = "src/api.json";
 const LLMS: &str = "../../llms.txt";
@@ -135,7 +135,7 @@ fn entries() -> Vec<Entry> {
                         _ => None,
                     })
                     .collect();
-                let members = items
+                let used: Vec<(String, Vec<String>)> = items
                     .unwrap_or_default()
                     .iter()
                     .filter_map(|item| match item {
@@ -143,12 +143,25 @@ fn entries() -> Vec<Entry> {
                         _ => None,
                     })
                     .flatten()
+                    .collect();
+                let mut module_methods = Vec::new();
+                let members = used
+                    .iter()
                     .map(|(inner, target)| {
-                        let bang = match target.last().is_some_and(|t| macros.contains(t)) {
-                            true => "!",
-                            false => "",
-                        };
-                        format!("{name}::{inner}{bang}")
+                        let is_macro = target.last().is_some_and(|t| macros.contains(t));
+                        if is_macro {
+                            return format!("{name}::{inner}!");
+                        }
+                        // `query::Query`: its methods are found as `query::Query::filter`.
+                        let found = resolve(target, inner);
+                        if matches!(found.kind, "struct" | "enum" | "trait") {
+                            module_methods.extend(methods(
+                                &found.src,
+                                &found.ident,
+                                &format!("{name}::{inner}"),
+                            ));
+                        }
+                        format!("{name}::{inner}")
                     })
                     .collect();
                 entries.push(Entry {
@@ -161,6 +174,7 @@ fn entries() -> Vec<Entry> {
                     members,
                     aliases: aliases(&module.attrs),
                 });
+                entries.extend(module_methods);
             }
             _ => {}
         }
@@ -427,6 +441,33 @@ fn methods(src: &Path, ident: &str, name: &str) -> Vec<Entry> {
                 Item::Mod(module) => {
                     if let Some((_, inner)) = &module.content {
                         items.extend(inner);
+                    }
+                }
+                // `trait Read { fn get(…) {…} }`: what every model reads its rows with.
+                Item::Trait(definition) if definition.ident == ident => {
+                    for item in &definition.items {
+                        let TraitItem::Fn(method) = item else {
+                            continue;
+                        };
+                        if hidden(&method.attrs) {
+                            continue;
+                        }
+                        let span = method.sig.span();
+                        let method_name = method.sig.ident.to_string();
+                        found.push((
+                            file.clone(),
+                            span.start().line,
+                            Entry {
+                                name: format!("{name}::{method_name}"),
+                                path: format!("balise::{name}::{method_name}"),
+                                kind: "method",
+                                prelude: false,
+                                signature: source(&text, span.start(), span.end()),
+                                doc: doc(&method.attrs),
+                                members: Vec::new(),
+                                aliases: aliases(&method.attrs),
+                            },
+                        ));
                     }
                 }
                 Item::Impl(block) if block.trait_.is_none() && self_is(&block.self_ty, ident) => {

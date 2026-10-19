@@ -11,8 +11,11 @@ use balise_core::config::Config;
 use balise_core::error_codes::{DB0003, DB0015, DB0016, DB0017};
 use balise_core::event::{Event, Level};
 
+use balise_core::shape::Stored;
+
+use crate::codec::{self, Rows};
 use crate::schema::Engine;
-use crate::settings::DATABASE_URL;
+use crate::settings::URL;
 
 /// How long the app waits before each new attempt to connect: a database started with it may
 /// not accept connections yet.
@@ -31,7 +34,7 @@ pub enum Address {
 impl Address {
     /// The database of `config`: its URL, or for SQLite the file in the storage folder.
     pub fn of(config: &Config, engine: Engine) -> Result<Address, Event> {
-        let url = config.module(DATABASE_URL);
+        let url = config.module(URL);
         let other = |scheme: &str| {
             Event::coded(
                 Level::Error,
@@ -143,7 +146,10 @@ impl Connection {
                     .map_err(|error| Failure::Unreachable(error.to_string()))?;
                 // SQLite checks foreign keys only when asked, on each connection.
                 connection
-                    .execute_batch("PRAGMA foreign_keys = ON;")
+                    // Readers do not wait for a writer, which waits for the others a while.
+                    .execute_batch(
+                        "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+                    )
                     .map_err(|error| Failure::Unreachable(error.to_string()))?;
                 Ok(Connection::Sqlite(std::sync::Arc::new(
                     std::sync::Mutex::new(connection),
@@ -240,6 +246,134 @@ impl Connection {
     }
 }
 
+// PostgreSQL's connections are the pool's, which calls `postgres_fetch` and `postgres_execute`.
+#[cfg(feature = "sqlite")]
+impl Connection {
+    /// The rows of a statement with its parameters, `?1`… on SQLite.
+    pub async fn fetch(&self, sql: &str, params: &[Stored]) -> Result<Rows, String> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(client) => postgres_fetch(client, sql, params).await,
+            Connection::Sqlite(connection) => {
+                let (connection, sql, params) =
+                    (connection.clone(), sql.to_string(), params.to_vec());
+                blocking(move || {
+                    let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
+                    sqlite_fetch(&connection, &sql, &params)
+                })
+                .await
+            }
+        }
+    }
+
+    /// Runs a statement that returns no rows; how many rows it changed.
+    pub async fn execute(&self, sql: &str, params: &[Stored]) -> Result<u64, String> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(client) => postgres_execute(client, sql, params).await,
+            Connection::Sqlite(connection) => {
+                let (connection, sql, params) =
+                    (connection.clone(), sql.to_string(), params.to_vec());
+                blocking(move || {
+                    let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
+                    let params: Vec<_> = params.iter().map(codec::sqlite::param).collect();
+                    connection
+                        .execute(&sql, rusqlite::params_from_iter(params))
+                        .map(|n| n as u64)
+                        .map_err(|error| error.to_string())
+                })
+                .await
+            }
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+pub(crate) async fn postgres_fetch(
+    client: &tokio_postgres::Client,
+    sql: &str,
+    params: &[Stored],
+) -> Result<Rows, String> {
+    use codec::postgres::{Column, Param};
+    let params: Vec<Param> = params.iter().map(Param).collect();
+    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+        params.iter().map(|p| p as _).collect();
+    let statement = client
+        .prepare(sql)
+        .await
+        .map_err(|error| postgres_cause(&error))?;
+    let rows = client
+        .query(&statement, &refs)
+        .await
+        .map_err(|error| postgres_cause(&error))?;
+    let names = statement
+        .columns()
+        .iter()
+        .map(|column| column.name().to_string())
+        .collect();
+    let rows = rows
+        .iter()
+        .map(|row| {
+            (0..row.len())
+                .map(|i| {
+                    row.try_get::<_, Column>(i)
+                        .map(|column| column.0)
+                        .map_err(|error| {
+                            let source = std::error::Error::source(&error)
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| error.to_string());
+                            format!("column `{}`: {source}", statement.columns()[i].name())
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Rows { names, rows })
+}
+
+#[cfg(feature = "postgres")]
+pub(crate) async fn postgres_execute(
+    client: &tokio_postgres::Client,
+    sql: &str,
+    params: &[Stored],
+) -> Result<u64, String> {
+    use codec::postgres::Param;
+    let params: Vec<Param> = params.iter().map(Param).collect();
+    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+        params.iter().map(|p| p as _).collect();
+    client
+        .execute(sql, &refs)
+        .await
+        .map_err(|error| postgres_cause(&error))
+}
+
+#[cfg(feature = "sqlite")]
+fn sqlite_fetch(
+    connection: &rusqlite::Connection,
+    sql: &str,
+    params: &[Stored],
+) -> Result<Rows, String> {
+    let mut statement = connection.prepare(sql).map_err(|e| e.to_string())?;
+    let names: Vec<String> = statement
+        .column_names()
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let params: Vec<_> = params.iter().map(codec::sqlite::param).collect();
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(params))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let values = (0..names.len())
+            .map(|i| row.get_ref(i).map(codec::sqlite::column))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        out.push(values);
+    }
+    Ok(Rows { names, rows: out })
+}
+
 /// Why a connection could not open.
 #[allow(clippy::large_enum_variant)] // at startup only: the size costs nothing
 enum Failure {
@@ -261,7 +395,7 @@ async fn blocking<T: Send + 'static>(
 /// A PostgreSQL error as a cause: its code and message, never its detail, which can quote
 /// the values of a row (`Key (email)=(…) already exists`).
 #[cfg(feature = "postgres")]
-fn postgres_cause(error: &tokio_postgres::Error) -> String {
+pub(crate) fn postgres_cause(error: &tokio_postgres::Error) -> String {
     match error.as_db_error() {
         Some(db) => format!("{} ({})", db.message(), db.code().code()),
         None => {
@@ -293,7 +427,7 @@ mod tests {
             format!("{}/database.sqlite3", config.storage_dir)
         );
 
-        config.set_module(DATABASE_URL, "postgres://app:secret@db:5432/app".into());
+        config.set_module(URL, "postgres://app:secret@db:5432/app".into());
         let postgres = Address::of(&config, Engine::Postgres).unwrap();
         assert_eq!(postgres.shown(), "db:5432");
         let error = Address::of(&config, Engine::Sqlite).unwrap_err();

@@ -4,13 +4,14 @@ codes! {
     DB0001 {
         title: "No database engine",
         message: "The project does not say which database it uses",
-        fix: "Set `database = \"postgres\"` or `database = \"sqlite\"` at the top of `balise.toml`.",
+        fix: "Set the engine in the `[database]` table of `balise.toml`: `engine = \"postgres\"` or `engine = \"sqlite\"`.",
         explanation: r#"
 A project uses one database engine, the same in dev, test and production: the SQL type of
 each field, and later the SQL of its migrations and queries, are written for it.
 
     # balise.toml
-    database = "postgres"
+    [database]
+    engine = "postgres"
 
 PostgreSQL is the default choice. SQLite suits an app with one server and a modest
 write load: it is a file next to the app, with nothing to run.
@@ -19,7 +20,7 @@ write load: it is a file next to the app, with nothing to run.
     DB0002 {
         title: "The ORM is not enabled",
         message: "`balise {command}` reads the models, and the project does not enable the `orm` module",
-        fix: "Enable it in `Cargo.toml`: `balise = { version = \"…\", features = [\"orm\"] }`, then set `database` in `balise.toml`.",
+        fix: "Enable it in `Cargo.toml`: `balise = { version = \"…\", features = [\"orm\"] }`, then set `engine` in the `[database]` table of `balise.toml`.",
         explanation: r#"
 Models, their schema and the database come with the `orm` module, a feature of the `balise`
 dependency, so that a project without a database compiles none of it:
@@ -29,7 +30,8 @@ dependency, so that a project without a database compiles none of it:
     balise = { version = "…", features = ["orm"] }
 
     # balise.toml
-    database = "postgres"
+    [database]
+    engine = "postgres"
 "#,
     }
     DB0003 {
@@ -159,7 +161,7 @@ edited by hand. A frozen migration is never edited, since databases have already
     DB0010 {
         title: "The migrations are for another engine",
         message: "The migrations are written for {old}, and the project uses {new}",
-        fix: "Set `database = \"{old}\"` in `balise.toml`, or start the migrations again for {new}: move `migrations/` away and run `balise migrate`.",
+        fix: "Set `engine = \"{old}\"` in the `[database]` table of `balise.toml`, or start the migrations again for {new}: move `migrations/` away and run `balise migrate`.",
         explanation: r#"
 Migrations are SQL for one engine: the types, constraints and statements of PostgreSQL and
 SQLite differ. Changing the engine of a project that has migrations means starting them
@@ -232,7 +234,8 @@ the one it uses:
     balise = { version = "…", features = ["postgres"] }    # or "sqlite"
 
     # balise.toml
-    database = "postgres"
+    [database]
+    engine = "postgres"
 "#,
     }
     DB0016 {
@@ -254,13 +257,100 @@ unless `DATABASE_URL=sqlite://path/to/file.db` says otherwise.
     DB0017 {
         title: "A database URL for another engine",
         message: "`DATABASE_URL` is a {scheme} URL, and the project's database is {engine}",
-        fix: "Give a URL of the project's database (`postgres://…` or `sqlite://…`), or set `database` in `balise.toml` to the engine of the URL.",
+        fix: "Give a URL of the project's database (`postgres://…` or `sqlite://…`), or set `engine` in the `[database]` table of `balise.toml` to the engine of the URL.",
         explanation: r#"
-`database` in `balise.toml` says which engine the project uses, and its migrations are
-written for it. The URL says where that database is, so its scheme is the same engine:
+`engine` in the `[database]` table of `balise.toml` says which engine the project uses, and
+its migrations are written for it. The URL says where that database is, so its scheme is the
+same engine:
 
-    database = "postgres"   →   DATABASE_URL=postgres://… (or postgresql://…)
-    database = "sqlite"     →   DATABASE_URL=sqlite://path/to/file.db, or nothing
+    engine = "postgres"   →   DATABASE_URL=postgres://… (or postgresql://…)
+    engine = "sqlite"     →   DATABASE_URL=sqlite://path/to/file.db, or nothing
+"#,
+    }
+    DB0018 {
+        title: "A query failed",
+        message: "A query on the database failed: {cause}",
+        fix: "{fix}",
+        explanation: r#"
+The database refused a statement, or the connection broke while it ran. The cause is the
+database's message, without the values of rows, which it can quote.
+
+A query built with `Shop::query()` is written by Balise from the models, so a failure
+there usually means the database is not the one the migrations describe. Raw SQL
+(`db.sql`, `db.execute`) is the application's: the cause names what the database could not
+run, and the location points to the call.
+"#,
+    }
+    DB0019 {
+        title: "No connection free",
+        message: "Every connection to the database was in use for {wait}",
+        fix: "Raise `pool_size` in the `[database]` table of `balise.toml`, or find what holds the connections: `balise logs --level warn` shows the slow requests.",
+        explanation: r#"
+The app keeps a pool of connections to PostgreSQL, `pool_size` of them at most. A request
+that needs one waits for `pool_wait`, then fails with this error, answered `503`: the
+database is not down, it is busy.
+
+    [database]
+    pool_size = 20
+    pool_wait = "5s"
+
+Before raising the size, which the database must accept too, look for requests that hold a
+connection long: a slow query, or many queries in a loop.
+"#,
+    }
+    DB0020 {
+        title: "A row that does not fit its struct",
+        message: "The rows of this SQL do not fit `{row}`: {reason}",
+        fix: "Name each column of the `SELECT` as the field it fills (`SUM(total)::bigint AS revenue`), with a type the field reads.",
+        explanation: r#"
+`db.sql::<T>(…)` reads each row into `T`, a struct that derives `Row`, field by field and by
+name. A field without a column of its name, or a column of a type the field cannot hold,
+is reported here, with the line of the call:
+
+    #[derive(Row)]
+    struct ShopStats {
+        shop_id: ShopId,
+        revenue: i64,
+    }
+
+    let stats: Vec<ShopStats> = db
+        .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders GROUP BY shop_id", ())
+        .await?;
+
+On PostgreSQL, a `SUM` or a `numeric` is cast to the type of the field (`::bigint`,
+`::double precision`).
+"#,
+    }
+    DB0021 {
+        title: "The app has no database",
+        message: "A handler reads `db: Db`, and the app has no database",
+        fix: "Enable the driver of the database in `Cargo.toml`, `features = [\"postgres\"]` or `[\"sqlite\"]`, and set `engine` in the `[database]` table of `balise.toml`.",
+        explanation: r#"
+`db: Db` is the app's database, which it connects to when it starts, once the migrations
+are applied. A build without the driver of its engine has none:
+
+    # Cargo.toml
+    balise = { version = "…", features = ["postgres"] }
+
+    # balise.toml
+    [database]
+    engine = "postgres"
+"#,
+    }
+    DB0042 {
+        title: "Row not found",
+        message: "No {model} {which}",
+        fix: "Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`.",
+        explanation: r#"
+`Shop::get(db, id)`, and `.one(db)` on a query, read a row that must exist: none is a
+`404`, answered with this code. When a missing row is expected, `.first(db)` returns an
+`Option` instead:
+
+    let shop = Shop::get(db, id).await?;                                 // 404 if missing
+    let last = Shop::query().order_by(|s| s.created_at.desc()).first(db).await?;  // Option
+
+On a model owned by its users, a row of another user is missing too: its existence is not
+revealed.
 "#,
     }
 }

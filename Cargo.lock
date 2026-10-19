@@ -95,6 +95,7 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "balise-core",
  "balise-orm",
+ "bytes",
  "linkme",
  "log",
  "rusqlite",

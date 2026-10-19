@@ -1,4 +1,44 @@
 error[E0277]: CMP0029: `Shop` has no owner, so a model cannot be owned through it
+ --> tests/ui-orm/model_owned_through_public.rs:8:10
+  |
+8 | #[derive(Model)]
+  |          ^^^^^ not owned
+  |
+help: the trait `balise::__private::orm::Owned` is not implemented for `Shop`
+ --> tests/ui-orm/model_owned_through_public.rs:4:1
+  |
+4 | pub struct Shop {
+  | ^^^^^^^^^^^^^^^
+  = note: fix: `owned_through` names a field to a model that declares `owned_by` or `owned_through`; otherwise, declare `owned_by = User` with a `BelongsTo<User>` field.
+  = note: more: balise explain CMP0029
+help: the trait `balise::__private::orm::Owned` is implemented for `Shelf`
+ --> tests/ui-orm/model_owned_through_public.rs:8:10
+  |
+8 | #[derive(Model)]
+  |          ^^^^^
+  = note: this error originates in the derive macro `Model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0029: `Shop` has no owner, so a model cannot be owned through it
+  --> tests/ui-orm/model_owned_through_public.rs:12:25
+   |
+12 |     pub shop: BelongsTo<Shop>,
+   |                         ^^^^ not owned
+   |
+help: the trait `balise::__private::orm::Owned` is not implemented for `Shop`
+  --> tests/ui-orm/model_owned_through_public.rs:4:1
+   |
+ 4 | pub struct Shop {
+   | ^^^^^^^^^^^^^^^
+   = note: fix: `owned_through` names a field to a model that declares `owned_by` or `owned_through`; otherwise, declare `owned_by = User` with a `BelongsTo<User>` field.
+   = note: more: balise explain CMP0029
+help: the trait `balise::__private::orm::Owned` is implemented for `Shelf`
+  --> tests/ui-orm/model_owned_through_public.rs:8:10
+   |
+ 8 | #[derive(Model)]
+   |          ^^^^^
+   = note: this error originates in the derive macro `Model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0029: `Shop` has no owner, so a model cannot be owned through it
   --> tests/ui-orm/model_owned_through_public.rs:12:25
    |
 12 |     pub shop: BelongsTo<Shop>,

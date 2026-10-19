@@ -1,13 +1,14 @@
-DB0042  Query returned no row
+DB0042  Row not found
 
-message: No {model} with id {id}
-fix: Use an id that exists. If a missing row is expected, use `{model}::find`, which returns an Option.
+message: No {model} {which}
+fix: Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`.
 
-A query that must return a row found none: `get`, `.one()`, or a row hidden by its owner.
-The response is a 404 with this code. For a row owned by another user, the response is
-the same as for a row that does not exist, so its existence is not revealed; the server
-log says which case it was.
+`Shop::get(db, id)`, and `.one(db)` on a query, read a row that must exist: none is a
+`404`, answered with this code. When a missing row is expected, `.first(db)` returns an
+`Option` instead:
 
-When a missing row is a normal case (an optional setting, a lookup), use `find`:
+    let shop = Shop::get(db, id).await?;                                 // 404 if missing
+    let last = Shop::query().order_by(|s| s.created_at.desc()).first(db).await?;  // Option
 
-    let order = Order::find(db, id).owned_by(&user).await?;   // Option<Order>
+On a model owned by its users, a row of another user is missing too: its existence is not
+revealed.

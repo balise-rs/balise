@@ -13,6 +13,7 @@ mod input;
 mod model;
 mod output;
 mod route;
+mod row;
 mod run;
 mod state;
 
@@ -136,7 +137,8 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 
 /// `#[derive(Model)]`: a struct stored in a table of the database, `orders` for `Order`. It
 /// writes `OrderId`, the type of its id, which is its first field. With the `orm` module:
-/// `features = ["orm"]` on `balise` in `Cargo.toml`, and `database` in `balise.toml`.
+/// `features = ["postgres"]` (or `"sqlite"`) on `balise` in `Cargo.toml`, and `engine` in the
+/// `[database]` table of `balise.toml`.
 ///
 /// ```ignore
 /// #[derive(Model)]
@@ -152,10 +154,28 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// }
 /// ```
 ///
-/// Each field is a column of one SQL type for the project's engine (`database` in
-/// `balise.toml`): `balise schema` shows them. `Option<T>` is a nullable column;
-/// `BelongsTo<Shop>` a column `shop_id` with a foreign key; `created_at` and `updated_at`
-/// are filled in by Balise. Its ids read `order_01jb8xk3m2f7q9t0v5n6c4d2ha`.
+/// Each field is a column of one SQL type for the project's engine: `balise schema` shows
+/// them. `Option<T>` is a nullable column; `BelongsTo<Shop>` a column `shop_id` with a
+/// foreign key; `created_at` and `updated_at` are filled in by Balise. Its ids read
+/// `order_01jb8xk3m2f7q9t0v5n6c4d2ha`.
+///
+/// A public model reads its rows with `Shop::get(db, id)` (missing: `404`),
+/// `Shop::get_many(db, ids)` and `Shop::query()`. A model owned by its users says whose rows
+/// first, `Order::owned_by(owner)` or `Order::all_owners(reason)`, then reads them the same
+/// way. A query is filtered and ordered with closures over the model's columns:
+///
+/// ```ignore
+/// let orders = Order::owned_by(owner)
+///     .query()
+///     .filter(|o| o.status.eq(OrderStatus::Paid).and(o.quantity.gt(3)))
+///     .order_by(|o| o.created_at.desc())
+///     .page(db, page)
+///     .await?;
+/// ```
+///
+/// A query ends with `.page(db, page)`, `.one(db)` (missing: `404`), `.first(db)` (an
+/// `Option`), `.count(db)`, `.exists(db)`, or `.all(db)` after `.limit(n)` or
+/// `.unbounded(reason)`.
 ///
 /// On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
 /// give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
@@ -173,6 +193,26 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Model, attributes(model, field))]
 pub fn derive_model(item: TokenStream) -> TokenStream {
     derive(item, model::expand)
+}
+
+/// `#[derive(Row)]`: a struct that `db.sql` reads the rows of raw SQL into, each field from
+/// the column of its name, with the `orm` module.
+///
+/// ```ignore
+/// #[derive(Row)]
+/// struct ShopStats {
+///     shop_id: ShopId,
+///     revenue: i64,
+/// }
+///
+/// let stats: Vec<ShopStats> = db
+///     .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders GROUP BY shop_id", ())
+///     .await?;
+/// ```
+#[doc(alias("FromRow", "QueryableByName", "sql_row"))]
+#[proc_macro_derive(Row)]
+pub fn derive_row(item: TokenStream) -> TokenStream {
+    derive(item, row::expand)
 }
 
 /// `#[derive(AppError)]`: an application's errors, each variant with its status, code,

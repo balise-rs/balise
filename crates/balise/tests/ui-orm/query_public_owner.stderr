@@ -1,0 +1,35 @@
+error[E0277]: CMP0034: the rows of `Shop` are everyone's: they have no owner to choose
+  --> tests/ui-orm/query_public_owner.rs:16:5
+   |
+16 |     Shop::owned_by(Owner::trusted(user, "the session's user"))
+   |     ^^^^ a public model
+   |
+help: the trait `HasOwners` is not implemented for `Shop`
+  --> tests/ui-orm/query_public_owner.rs:11:1
+   |
+11 | pub struct Shop {
+   | ^^^^^^^^^^^^^^^
+   = note: fix: Read them directly: `Shop::get(db, id)`, `Shop::query()`.
+   = note: more: balise explain CMP0034
+note: required by a bound in `owned_by`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |     fn owned_by(owner: impl Into<Owner<<Self as Owned>::Owner>>) -> Rows<Self>
+   |        -------- required by a bound in this associated function
+   |     where
+   |         Self: HasOwners,
+   |               ^^^^^^^^^ required by this bound in `Read::owned_by`
+
+error[E0277]: CMP0029: `Shop` has no owner, so a model cannot be owned through it
+  --> tests/ui-orm/query_public_owner.rs:16:5
+   |
+16 |     Shop::owned_by(Owner::trusted(user, "the session's user"))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not owned
+   |
+help: the trait `balise::__private::orm::Owned` is not implemented for `Shop`
+  --> tests/ui-orm/query_public_owner.rs:11:1
+   |
+11 | pub struct Shop {
+   | ^^^^^^^^^^^^^^^
+   = note: fix: `owned_through` names a field to a model that declares `owned_by` or `owned_through`; otherwise, declare `owned_by = User` with a `BelongsTo<User>` field.
+   = note: more: balise explain CMP0029

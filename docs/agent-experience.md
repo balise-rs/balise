@@ -201,7 +201,7 @@ Some changes are decisions, not fixes: they trade a guarantee for something else
 | `budget` | raising a value in `budgets.toml` |
 | `accept` | `.accept(PERF0007, reason)` on a finding |
 | `unbounded` | `.unbounded(reason)` on a query |
-| `all_owners` | `.all_owners(reason)` on an owned model |
+| `all_owners` | `Order::all_owners(reason)` on an owned model |
 | `raw_unscoped` | raw SQL on an owned table |
 | `breaking_migration` | `balise migrate freeze --breaking` |
 | `dependency` | a new Cargo or npm dependency |

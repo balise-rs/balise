@@ -34,6 +34,21 @@ pub fn from_json<T: Enum>(value: Value) -> Option<T> {
     crate::input::read_text(value, parse).ok()
 }
 
+/// Stored as its text.
+pub fn store<T: Enum>(value: &T) -> crate::shape::Stored {
+    crate::shape::Stored::Text(text(value).to_string())
+}
+
+/// Read back from its text.
+pub fn load<T: Enum>(value: crate::shape::Stored) -> Result<T, String> {
+    match value {
+        crate::shape::Stored::Text(text) => {
+            parse(&text).ok_or_else(|| format!("`{text}`, where {} is expected", expected::<T>()))
+        }
+        other => Err(crate::shape::unexpected(&other, "text")),
+    }
+}
+
 /// What messages say a value must be: one of `pending`, `cancelled`.
 pub fn expected<T: Enum>() -> String {
     let values: Vec<String> = T::VALUES.iter().map(|v| format!("`{v}`")).collect();

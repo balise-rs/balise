@@ -1,0 +1,68 @@
+error[E0277]: CMP0032: `.all(db)` reads every row the query matches, and this query says neither how many nor why all
+  --> tests/ui-orm/query_unbounded.rs:11:19
+   |
+11 |     Shop::query().all(db).await
+   |                   ^^^ a query without `.limit(n)` or `.unbounded(reason)`
+   |
+   = help: the trait `IsBounded` is not implemented for `balise::query::Unbounded`
+   = note: fix: Page it with `.page(db, page)`, bound it with `.limit(n).all(db)`, or say why every row is needed: `.unbounded("nightly export").all(db)`.
+   = note: more: balise explain CMP0032
+help: the trait `IsBounded` is implemented for `Bounded`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   | impl IsBounded for Bounded {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `balise::query::Query::<M, B>::all`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |     pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<M>, Error>> + Send
+   |            --- required by a bound in this associated function
+   |     where
+   |         B: IsBounded,
+   |            ^^^^^^^^^ required by this bound in `Query::<M, B>::all`
+
+error[E0277]: CMP0032: `.all(db)` reads every row the query matches, and this query says neither how many nor why all
+  --> tests/ui-orm/query_unbounded.rs:11:5
+   |
+11 |     Shop::query().all(db).await
+   |     ^^^^^^^^^^^^^^^^^^^^^ a query without `.limit(n)` or `.unbounded(reason)`
+   |
+   = help: the trait `IsBounded` is not implemented for `balise::query::Unbounded`
+   = note: fix: Page it with `.page(db, page)`, bound it with `.limit(n).all(db)`, or say why every row is needed: `.unbounded("nightly export").all(db)`.
+   = note: more: balise explain CMP0032
+help: the trait `IsBounded` is implemented for `Bounded`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   | impl IsBounded for Bounded {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `balise::query::Query::<M, B>::all`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |     pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<M>, Error>> + Send
+   |            --- required by a bound in this associated function
+   |     where
+   |         B: IsBounded,
+   |            ^^^^^^^^^ required by this bound in `Query::<M, B>::all`
+
+error[E0277]: CMP0032: `.all(db)` reads every row the query matches, and this query says neither how many nor why all
+  --> tests/ui-orm/query_unbounded.rs:11:27
+   |
+11 |     Shop::query().all(db).await
+   |                           ^^^^^ a query without `.limit(n)` or `.unbounded(reason)`
+   |
+   = help: the trait `IsBounded` is not implemented for `balise::query::Unbounded`
+   = note: fix: Page it with `.page(db, page)`, bound it with `.limit(n).all(db)`, or say why every row is needed: `.unbounded("nightly export").all(db)`.
+   = note: more: balise explain CMP0032
+help: the trait `IsBounded` is implemented for `Bounded`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   | impl IsBounded for Bounded {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `balise::query::Query::<M, B>::all`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |     pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<M>, Error>> + Send
+   |            --- required by a bound in this associated function
+   |     where
+   |         B: IsBounded,
+   |            ^^^^^^^^^ required by this bound in `Query::<M, B>::all`

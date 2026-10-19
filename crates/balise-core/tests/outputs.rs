@@ -1,45 +1,32 @@
 //! The error bodies and the logs of `mockup/outputs/` are what the renderers write, key order
 //! included.
 //!
-//! Each case is built with the values written in the files. The `DB` codes do not
-//! exist yet: stand-ins carry their message and fix. The same files are checked end to end on
-//! the mock-up's routes once the ORM exists.
+//! Each case is built with the values written in the files. The same files are checked end to
+//! end on the mock-up's routes once the ORM writes rows.
 
 use std::path::Path;
 
 use balise_core::error::Error;
-use balise_core::error_codes::ErrorCode;
+use balise_core::error_codes::{DB0003, DB0042};
 use balise_core::event::{Event, RequestLine};
 
 const REQUEST_ID_SERVER_ERROR: &str = "req_7f3a2c";
 const REQUEST_ID_NOT_FOUND: &str = "req_9b21e0";
 
-static DB0003: ErrorCode = ErrorCode::app(
-    "DB0003",
-    "Database unreachable",
-    "Cannot reach the database at db:5432",
-    "Check that the database is running (`balise dev` starts it) and that DATABASE_URL points to it.",
-    "",
-);
-
-static DB0042: ErrorCode = ErrorCode::app(
-    "DB0042",
-    "Row not found",
-    "No Order with id ord_01JB8XQ5",
-    "Use an id from GET /api/orders. If a missing row is expected, use `Order::find`, which returns an Option.",
-    "",
-);
-
 fn server_error() -> Error {
-    Error::coded(500, &DB0003, &[])
+    Error::coded(500, DB0003, &[("address", "db:5432")])
         .at("src/orders/mod.rs", 31)
         .with_cause("connection refused (os error 111), 3 attempts in 5 s")
 }
 
 fn not_found() -> Error {
-    Error::coded(404, &DB0042, &[])
-        .at("src/orders/mod.rs", 26)
-        .with_detail("No Order with id ord_01JB8XQ5 for usr_01JB7K2M: it belongs to another user")
+    Error::coded(
+        404,
+        DB0042,
+        &[("model", "Order"), ("which", "with id ord_01JB8XQ5")],
+    )
+    .at("src/orders/mod.rs", 26)
+    .with_detail("No Order with id ord_01JB8XQ5 for usr_01JB7K2M: it belongs to another user")
 }
 
 /// 2026-10-11 at this time of day, UTC, in milliseconds since the epoch.

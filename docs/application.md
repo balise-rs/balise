@@ -52,7 +52,7 @@ use balise::prelude::*;
 // src/orders/mod.rs
 #[get("/orders/{id}")]
 async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> {
-    let order = Order::get(db, id).owned_by(&user).await?;     // missing row, or someone else's: 404
+    let order = Order::owned_by(&user).get(db, id).await?;     // missing row, or someone else's: 404
     Ok(OrderView::from(order))
 }
 ```
@@ -73,7 +73,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Query<T>` | Query string, parsed into an `Input` struct |
 | `Body<T>` | JSON body, parsed into an `Input` struct; `multipart/form-data` when it has [files](#files) |
 | `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
-| `Db` | A database connection from the pool (requires the `orm` feature) |
+| `Db` | The app's database, passed to every query: `Order::get(db, id)` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
 | `CurrentUser` | The signed-in user, or a 401 (requires the `auth` feature) |
 | `RequestId` | The request identifier, as it appears in logs |
@@ -257,7 +257,7 @@ A model that belongs to a user declares it, and every query on it says whose row
 pub struct Order { pub id: OrderId, pub user: BelongsTo<User>, … }
 
 // src/orders/mod.rs
-let orders = Order::query().owned_by(&user).page(db, page).await?;   // only this user's orders
+let orders = Order::owned_by(&user).query().page(db, page).await?;   // only this user's orders
 let order = Order::create(db, NewOrder { user: user.owner(), … }).await?;   // the owner comes from `user`, never from an input
 ```
 
@@ -323,7 +323,7 @@ balise::spawn(async move |cache: State<PriceCache>| {
 - A task's logs carry the request that started it; an error or a panic is logged with the line of `spawn`. Its services are its own: with the `orm` module, `db: Db` is a new connection with the rules of a request, never the request's.
 - What comes from the request (the current user, the input) is not a service: capture it with `move`.
 - Work that must happen only if the request's writes are saved goes in `db.after_commit(async move { ... })`.
-- To change a row you read, lock it: `Order::get(db, id).owned_by(&user).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).
+- To change a row you read, lock it: `Order::owned_by(&user).get(db, id).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).
 - Do not call `tokio::spawn` or `std::thread::spawn` directly.
 
 ## Logging

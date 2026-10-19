@@ -2,13 +2,13 @@
   "ok": false,
   "errors": [
     {
-      "code": "CMP0201",
-      "title": "Query without owner",
-      "message": "This query on Order does not say which user's rows it reads",
+      "code": "CMP0033",
+      "title": "Whose rows?",
+      "message": "The rows of `Order` belong to their owners: say whose before reading them",
       "handler": "orders::list",
       "location": "src/orders/mod.rs:15",
-      "span": { "start": "15:21", "end": "15:35", "label": "Order is owned by User" },
-      "fix": "Add `user: CurrentUser` to the parameters of `list`, then `.owned_by(&user)` right after `Order::query()`: the query returns only this user's orders. A screen that needs every order uses `.all_owners(\"reason\")`, a sensitive decision.",
+      "span": { "start": "15:21", "end": "15:26", "label": "whose rows?" },
+      "fix": "Start with `Order::owned_by(owner)` to read one owner's rows, or with `Order::all_owners(\"reason\")` for an admin screen or a job.",
       "rustc": "E0277"
     }
   ],

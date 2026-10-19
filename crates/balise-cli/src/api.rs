@@ -162,6 +162,13 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
             if word.is_empty() || !is_name || known.contains(&word) {
                 continue;
             }
+            // What `#[derive(Model)]` writes on a model of the examples: `Order::get`.
+            if let Some((model, function)) = word.split_once("::")
+                && known.contains(&model)
+                && ["get", "get_many", "query", "owned_by", "all_owners"].contains(&function)
+            {
+                continue;
+            }
             checked += 1;
             let exists = items.iter().any(|item| {
                 item.name == word || item.members.iter().any(|m| m.trim_end_matches('!') == word)

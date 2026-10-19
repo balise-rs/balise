@@ -111,6 +111,12 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             fn shape() -> #private::Shape {
                 #private::Shape::OneOf(<#name as #private::Enum>::VALUES)
             }
+            fn store(&self) -> #private::Stored {
+                #private::enums::store(self)
+            }
+            fn load(value: #private::Stored) -> ::core::result::Result<Self, ::std::string::String> {
+                #private::enums::load(value)
+            }
         }
 
         impl #private::LogValue for #name {

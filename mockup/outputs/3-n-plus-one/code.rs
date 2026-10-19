@@ -3,8 +3,8 @@
 
 #[get("/admin/orders/latest")]
 async fn latest(admin: Admin, db: Db) -> Result<Vec<AdminOrderView>> {
-    let orders = Order::query()
-        .all_owners("admin dashboard: latest orders")
+    let orders = Order::all_owners("admin dashboard: latest orders")
+        .query()
         .order_by(|o| o.created_at.desc())
         .limit(20)
         .all(db)

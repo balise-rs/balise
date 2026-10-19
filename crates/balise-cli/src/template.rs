@@ -144,7 +144,8 @@ mod tests {
         let postgres = files(Some("postgres"));
         assert!(file(&postgres, "build.rs").is_some());
         let config = file(&postgres, "balise.toml").unwrap();
-        assert!(config.contains("\ndatabase = \"postgres\"\n"), "{config}");
+        assert!(config.contains("[database]\n"), "{config}");
+        assert!(config.contains("\nengine = \"postgres\"\n"), "{config}");
         let compose = file(&postgres, "compose.yaml").unwrap();
         assert!(compose.contains("  db:\n    image: postgres:"), "{compose}");
         assert!(compose.contains("DATABASE_URL=postgres://"), "{compose}");
@@ -153,7 +154,7 @@ mod tests {
         assert!(
             file(&sqlite, "balise.toml")
                 .unwrap()
-                .contains("database = \"sqlite\"")
+                .contains("engine = \"sqlite\"")
         );
         assert!(
             !file(&sqlite, "compose.yaml")

@@ -15,7 +15,7 @@ use balise_core::input::InputValue;
 use balise_core::json::{self, Value};
 use balise_core::log::LogValue;
 use balise_core::output::OutputValue;
-use balise_core::shape::{Shape, Shaped};
+use balise_core::shape::{Shape, Shaped, Stored};
 
 use crate::model::Model;
 
@@ -147,6 +147,23 @@ impl<T: Model> Shaped for Id<T> {
     fn shape() -> Shape {
         Shape::Id { prefix: T::PREFIX }
     }
+    fn store(&self) -> Stored {
+        Stored::Uuid(self.bits)
+    }
+    fn load(value: Stored) -> Result<Id<T>, String> {
+        load_bits(value).map(Id::from_bits)
+    }
+}
+
+/// A UUID as a database returns it: a `uuid` on PostgreSQL, 16 bytes on SQLite.
+pub(crate) fn load_bits(value: Stored) -> Result<u128, String> {
+    match value {
+        Stored::Uuid(bits) => Ok(bits),
+        Stored::Bytes(bytes) => <[u8; 16]>::try_from(bytes.as_slice())
+            .map(u128::from_be_bytes)
+            .map_err(|_| format!("{} bytes, where an id of 16 is expected", bytes.len())),
+        other => Err(balise_core::shape::unexpected(&other, "an id")),
+    }
 }
 
 /// Crockford's base32 in lowercase, as TypeID writes it.
@@ -175,21 +192,28 @@ fn decode(text: &str) -> Option<u128> {
 mod tests {
     use super::*;
 
-    struct Order;
-    impl Model for Order {
-        const TABLE: &'static str = "orders";
-        const PREFIX: &'static str = "order";
-        const NAME: &'static str = "order";
-        const ID_EXPECTED: &'static str = "order id (`order_…`)";
+    /// A model with only what ids read.
+    macro_rules! model {
+        ($name:ident, $table:literal, $prefix:literal) => {
+            struct $name;
+            impl Model for $name {
+                const TABLE: &'static str = $table;
+                const PREFIX: &'static str = $prefix;
+                const NAME: &'static str = $prefix;
+                const RUST_NAME: &'static str = stringify!($name);
+                const ID_EXPECTED: &'static str = concat!($prefix, " id (`", $prefix, "_…`)");
+                const COLUMNS: &'static [&'static str] = &["id"];
+                type Columns = ();
+                fn columns() {}
+                fn from_row(_: Vec<Stored>) -> Result<$name, String> {
+                    Ok($name)
+                }
+            }
+        };
     }
 
-    struct Shop;
-    impl Model for Shop {
-        const TABLE: &'static str = "shops";
-        const PREFIX: &'static str = "shop";
-        const NAME: &'static str = "shop";
-        const ID_EXPECTED: &'static str = "shop id (`shop_…`)";
-    }
+    model!(Order, "orders", "order");
+    model!(Shop, "shops", "shop");
 
     #[test]
     fn ids_follow_the_typeid_spec() {

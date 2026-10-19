@@ -67,8 +67,17 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
 - A model is a struct with `#[derive(Model)]`, stored in a table: its first field is its id,
   `pub id: ShopId,` (an alias the derive writes), and `shop: BelongsTo<Shop>` refers to
   another model. `balise schema` shows each table with the SQL type of each column.
-- Queries come in a later version of Balise: until then, keep data in shared state
-  (`Shared<T>`).
+- A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
+  `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
+  `.order_by(|s| s.created_at.desc())`, ending with `.page(db, page)` for a list (a
+  `Page<T>`, turned into a page of views with `.map(f)`), `.one(db)`, `.first(db)` (an
+  `Option`), `.count(db)`, or `.limit(n).all(db)`.
+- A model `owned_by` its users says whose rows first, then reads them the same way:
+  `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
+  `Order::all_owners("reason").query()` for an admin screen.
+- What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`.
+- Writing rows comes in a later version of Balise: until then, keep data that changes in
+  shared state (`Shared<T>`).
 - The models are the source of the schema: never write `CREATE TABLE`, `ALTER TABLE`, or a
   migration of another tool. `balise dev` writes the draft migration
   (`migrations/draft/up.sql`) after each build, and applies it to the dev database, which

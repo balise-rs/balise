@@ -1,7 +1,7 @@
 1 error in src/orders/mod.rs · finish your change, then fix
 
-error CMP0201  This query on Order does not say which user's rows it reads
+error CMP0033  The rows of `Order` belong to their owners: say whose before reading them
       at src/orders/mod.rs:15 in orders::list
-      fix: Add `user: CurrentUser` to the parameters of `list`, then `.owned_by(&user)`
-           right after `Order::query()`: the query returns only this user's orders.
-      more: balise explain CMP0201
+      fix: Start with `Order::owned_by(owner)` to read one owner's rows, or with
+           `Order::all_owners("reason")` for an admin screen or a job.
+      more: balise explain CMP0033

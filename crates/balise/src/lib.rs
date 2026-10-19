@@ -6,33 +6,47 @@ pub mod prelude {
     pub use balise_core::extract::{Body, Path, Query, RequestId};
     pub use balise_core::file::File;
     pub use balise_core::input::Patch;
-    pub use balise_core::page::PageParams;
+    pub use balise_core::page::{Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
     pub use balise_core::state::State;
     pub use balise_core::time::{Date, DateTime};
     pub use balise_engine::Shared;
-    #[cfg(feature = "orm")]
-    pub use balise_macros::Model;
     pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
     #[cfg(feature = "orm")]
-    pub use balise_orm::{BelongsTo, Id};
+    pub use balise_macros::{Model, Row};
+    #[cfg(feature = "orm")]
+    pub use balise_orm::{BelongsTo, Db, Id, Owner};
+    // How a model reads its rows: `Shop::get(db, id)`, `Order::owned_by(owner).query()`.
+    #[cfg(feature = "orm")]
+    pub use balise_orm::Read as _;
 }
 
 pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Path, Query, RequestId};
 pub use balise_core::file::{File, StoredFile};
 pub use balise_core::input::Patch;
-pub use balise_core::page::PageParams;
+pub use balise_core::page::{Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
-#[cfg(feature = "orm")]
-pub use balise_macros::Model;
 pub use balise_macros::state;
 pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
 #[cfg(feature = "orm")]
-pub use balise_orm::{BelongsTo, Id};
+pub use balise_macros::{Model, Row};
+#[cfg(feature = "orm")]
+pub use balise_orm::{BelongsTo, Db, Id, Owner};
+
+/// Queries of the `orm` module: what `Shop::query()`, `Shop::get(db, id)` and
+/// `Order::owned_by(owner)` return, and what their closures receive. Never named in a
+/// handler: the methods return them.
+#[cfg(feature = "orm")]
+pub mod query {
+    pub use balise_orm::{
+        Bounded, Column, Comparable, Condition, Get, GetMany, HasOwners, IsBounded, Params, Public,
+        Query, Read, Row, Rows, Sort, Unbounded,
+    };
+}
 
 /// Starts the app: the server listens and serves until the process stops. The whole of
 /// `main.rs`, after the module declarations:
@@ -143,7 +157,7 @@ pub mod __private {
     pub use balise_core::output::{AModelIsNeverAnOutput, Output, OutputValue, write_field};
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::{Route, routes};
-    pub use balise_core::shape::{Shape, Shaped};
+    pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
     pub use balise_core::{__register_app_code, __register_route};
     pub use balise_macros::__run;
@@ -152,8 +166,11 @@ pub mod __private {
     #[cfg(feature = "orm")]
     pub mod orm {
         pub use balise_orm::{
-            __register_model, FieldInfo, Id, Model, ModelInfo, Owned, Ownership, owned,
+            __register_model, Column, Condition, Db, FieldInfo, HasOwners, Id, Model, ModelInfo,
+            Owned, Ownership, Public, Row, field, owned, row_column,
         };
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        pub use balise_orm::{Engine, test_database};
     }
 
     /// Starts the app, in the environment this build is for unless `BALISE_ENV` says otherwise.

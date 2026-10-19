@@ -1,6 +1,6 @@
 # Data
 
-Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), and so are migrations: written by `balise migrate` and `balise dev`, applied when the app starts. Queries and what follows describe the target design.
+Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), migrations (written by `balise migrate` and `balise dev`, applied when the app starts), and reading rows: `get`, queries, cursor pages and raw SQL. Writes and what follows describe the target design.
 
 The `orm` module gives applications a database layer that follows the same conventions as the rest of Balise. Following principle 7 ([architecture.md](architecture.md)), Balise owns everything the agent sees (models, queries, migrations, errors) and delegates the database wire protocols to existing drivers, which are never exposed.
 
@@ -8,7 +8,7 @@ Databases: PostgreSQL and SQLite in the MVP, MySQL later.
 
 ## One database per project
 
-A project uses one database engine, set in `balise.toml` (`database = "postgres"` or `"sqlite"`, the setting of the `orm` module, `DB0001` when missing), with the driver of that engine as a feature of the `balise` dependency (`features = ["postgres"]`, which enables the `orm` module; `DB0015` without it), and the same engine in dev, test and prod. `balise new` sets both (`--db postgres` by default, `--db sqlite`, or `--no-orm`). Running SQLite in dev and PostgreSQL in prod is a classic trap: the engines behave differently and bugs only show up in prod. With Docker, PostgreSQL in dev costs nothing.
+A project uses one database engine, set in the `[database]` table of `balise.toml` (`engine = "postgres"` or `"sqlite"`, a setting of the `orm` module, `DB0001` when missing), with the driver of that engine as a feature of the `balise` dependency (`features = ["postgres"]`, which enables the `orm` module; `DB0015` without it), and the same engine in dev, test and prod. `balise new` sets both (`--db postgres` by default, `--db sqlite`, or `--no-orm`). Running SQLite in dev and PostgreSQL in prod is a classic trap: the engines behave differently and bugs only show up in prod. With Docker, PostgreSQL in dev costs nothing.
 
 - No lowest common denominator: features that exist only in PostgreSQL (`ilike`, JSONB, arrays, full-text search) are available in a PostgreSQL project, and give a clear compile error in a SQLite project.
 - Portability is Balise's problem, not the project's: Balise generates SQL for each engine, and a project only sees its own.
@@ -57,24 +57,23 @@ async fn create(input: Body<CreateOrder>, user: CurrentUser, db: Db) -> Result<C
 
 #[get("/orders/{id}")]
 async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> {
-    Ok(Order::get(db, id).owned_by(&user).await?.into())     // missing row: 404
+    Ok(Order::owned_by(&user).get(db, id).await?.into())     // missing row: 404
 }
 ```
 
 | Method | Purpose |
 | --- | --- |
-| `Order::get(db, id)` | the row, or an error that becomes a `404` |
-| `Order::find(db, id)` | `Option<Order>`, when a missing row is expected |
-| `Order::get_many(db, ids)` | several rows by id, in one query |
-| `Order::list(db, page)` | a `Page<Order>`; `.into()` turns it into a `Page<OrderView>`, `.map(f)` when the view needs more than the row |
-| `Order::query()` | filters, ordering, relations, then `.page(db, …)`, `.first(db)`… (see [Queries](#queries)) |
+| `Order::owned_by(&user)` | the rows of this user, read with the methods below ([Ownership](#ownership)); a public model reads them directly: `Shop::get(db, id)` |
+| `….get(db, id)` | the row, or an error that becomes a `404` (`DB0042`) |
+| `….get_many(db, ids)` | the rows of these ids that exist, in one query |
+| `….query()` | filters, ordering, relations, then `.page(db, page)`, `.one(db)`, `.first(db)`… (see [Queries](#queries)) |
 | `Order::create(db, NewOrder { … })` | insert one row |
-| `Order::get(db, id).for_update()` | the row, locked until the end of the request: a `Locked<Order>` |
+| `….get(db, id).for_update()` | the row, locked until the end of the request: a `Locked<Order>` |
 | `order.update(db, \|o\| …)` | change fields of a locked row; only what changed is written |
 | `order.delete(db)` | delete a locked row |
 
 - Models are singular (`Order`); tables are plural (`orders`).
-- `get` and `find` are the only close pair of verbs, and they differ in behavior: pick `get` when a missing row is an error, `find` when it is a normal case.
+- One row is read two ways, each with its behavior: `get` by id and `.one()` on a query answer `404` when it is missing; `.first()` on a query returns an `Option`, when a missing row is a normal case. There is no `find`, whose meaning differs from one ORM to another, and no `Model::list`: a list is `Order::owned_by(&user).query().page(db, page)`.
 - **`create` takes a `NewOrder`**, a struct generated with the model, with only the fields the application must provide, all public. A missing field is rustc's own error (E0063). The handler copies the fields it accepts from the `Input` one by one: an `Input` never reaches the database as a whole.
 - **Fields with a declared default** (in the model or the database, such as a `status` that starts `pending`) are not in `NewOrder`. To set one, chain `.with_status(OrderStatus::Paid)` on the `NewOrder`; it returns an `Insert<Order>` that accepts more `.with_*`, and `create` takes either form. Fields managed by Balise (`id`, `created_at`, `updated_at`) have no `with_`.
 - **`update` takes a closure** over `&mut Order`, with plain assignments. Balise compares before and after and writes only what changed. A patch input applies itself: `order.update(db, |o| input.apply_to(o))`.
@@ -143,7 +142,7 @@ ALTER TABLE products ALTER COLUMN category SET NOT NULL;
 ```
 
 - A data step comes with a `-- write:` line saying what to write, deleted once the SQL is written. A migration with a step left to write is neither frozen nor applied (`DB0007`), and rewriting the draft keeps what was written.
-- Data steps are written in the project's SQL dialect, and `balise check` runs them against a test database. A step too complex for SQL can be written in Rust, inside the migration's transaction, but never with the models: they change after the migration is written, and the step would stop compiling. It uses `db.sql` with its own row structs, declared in the migration file, and imports nothing from `crate::`. `balise check` validates its SQL against the snapshot of that migration, not the current one, so the step keeps compiling and stays correct forever.
+- Data steps are written in the project's SQL dialect, and `balise check` runs them against a test database. Later, a step too complex for SQL can be written in Rust, inside the migration's transaction, but never with the models: they change after the migration is written, and the step would stop compiling. It uses `db.sql` with its own row structs, declared in the migration file, and imports nothing from `crate::`. `balise check` validates its SQL against the snapshot of that migration, not the current one, so the step keeps compiling and stays correct forever.
 - Generated steps handle each engine's limits (SQLite, for example, rebuilds the table to add a `NOT NULL` constraint).
 - `balise migrate --sql` adds a part to the draft for anything the models cannot express, written by hand and kept like the data steps.
 
@@ -168,7 +167,8 @@ The app applies the migrations when it starts, before it serves:
 - Each database records what it applied: `balise_migrations` holds the name and checksum of each frozen migration, `balise_schema` the schema it is at. A frozen migration changed after it was applied (`DB0012`), or a history that is not the project's (`DB0013`), stops the startup outside dev.
 - Each migration runs in one transaction with its record, under a PostgreSQL advisory lock, so several instances starting together do not race. It is announced first, with the rows of the tables it alters ("Applying the migration `0002_add_shops_city` (1,240 rows in `shops`)").
 - A database ahead of the version that starts (a newer one applied a migration this one does not know) is left as it is: during a rolling deploy, the previous version still starts.
-- The URL is a secret setting of the `orm` module, `DATABASE_URL` (or `DATABASE_URL_FILE`). SQLite needs none: the file `database.sqlite3` in the storage folder by default. The connection is tried again for a few seconds before `DB0003`.
+- The URL is a secret setting of the `orm` module, `url` in `[database]`, read from `DATABASE_URL` (or `DATABASE_URL_FILE`). SQLite needs none: the file `database.sqlite3` in the storage folder by default. The connection is tried again for a few seconds before `DB0003`.
+- The connection of the migrations becomes the first of the app's. PostgreSQL keeps `pool_size` connections at most (10), opened when needed; a request that finds none free waits `pool_wait` (5 s), then fails with `DB0019` (`503`). SQLite keeps one connection, in WAL mode.
 
 ### Compatible and breaking changes
 
@@ -199,22 +199,24 @@ A rename is recorded in the migration history, never in the model: no `renamed_f
 Queries are built with closures over a generated column struct: plain Rust, typed, no macro, with autocompletion on columns.
 
 ```rust
-let orders = Order::query()
+let orders = Order::owned_by(&user)
+    .query()
     .filter(|o| o.shop.eq(shop_id).and(o.quantity.gt(3)))
     .order_by(|o| o.created_at.desc())
     .page(db, page)
     .await?;
 ```
 
-- Comparisons are methods (`eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `is_in`, `is_null`, `contains`, `starts_with`), combined with `.and()` and `.or()`. Rust's `==` must return a boolean, so it cannot build an SQL condition.
+- Comparisons are methods (`eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `is_in`, `is_null`, `is_not_null`, `contains`, `starts_with`), combined with `.and()` and `.or()`. Rust's `==` must return a boolean, so it cannot build an SQL condition. A column of `BelongsTo<Shop>` compares with a `ShopId`, a column of `Option<T>` with a `T`, a text column with a `String` or a `&str`; `contains` and `starts_with` keep the case on both engines. Values are always parameters, never written in the SQL.
+- `.order_by()` sorts empty values last; the id is always the last sort key, so that a page follows the same order at each read.
 - Engine-specific operators (`ilike`, JSON paths, arrays) exist only when the project's engine supports them.
 
 Terminal methods:
 
 | Method | Returns |
 | --- | --- |
-| `.page(db, page)` | a `Page<T>` |
-| `.first(db)` | `Option<T>` |
+| `.page(db, page)` | a `Page<T>`, a cursor page ([Pagination](#pagination)) |
+| `.first(db)` | `Option<T>`: the first row in the query's order |
 | `.one(db)` | exactly one row; none is a `404` (`DB0042`), like `get` |
 | `.count(db)`, `.exists(db)` | a number, a boolean |
 | `.limit(n).all(db)` | at most `n` rows |
@@ -223,7 +225,7 @@ Terminal methods:
 
 **`.all(db)` exists only after `.limit(n)` or `.unbounded(reason)`.** A query without either is a compile error pointing to `.page()` or `.limit()`. The type system enforces it, no lint needed.
 
-**What the type of a query tracks.** Two states, both set at the end of the chain: whether the query is bounded (`.limit()`, `.page()`, `.unbounded()`), and whether its scope is chosen ([Ownership](#ownership)). Filters, ordering and `.with()` keep the type, so a query can be built with `if`. A missing bound or scope is reported through `#[diagnostic::on_unimplemented]` with a Balise message and code, then enriched by `balise check`; the internal state types never appear in the message. The compile cost of these two states is measured by the compile benchmark.
+**What the type of a query tracks.** One state, set at the end of the chain: whether the query is bounded (`.limit()`, `.page()`, `.unbounded()`). Whose rows it reads is chosen before the query exists, on an owned model ([Ownership](#ownership)). Filters, ordering and `.with()` keep the type, so a query can be built with `if`. A missing bound or scope is reported through `#[diagnostic::on_unimplemented]` with a Balise message and code; the internal state types never appear in the message. The compile cost of this state is measured by the compile benchmark.
 
 When loading everything is really intended, it is said explicitly: `.unbounded("export of all shops, run nightly")`. The reason is required, every unbounded query is listed in the audit, and adding one is a [sensitive decision](agent-experience.md#sensitive-decisions).
 
@@ -240,9 +242,11 @@ struct ShopStats { shop_id: ShopId, revenue: i64 }
 let stats: Vec<ShopStats> = db.sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders WHERE created_at > $1 GROUP BY shop_id", (since,)).await?;
 ```
 
-- `balise check` validates raw SQL against the schema snapshot (tables, columns, types), with no database.
+- Parameters are written `$1`, `$2`… on both engines, and given as a tuple: `(since,)`, `()` for none. `db.execute(sql, params)` runs a statement without rows, and returns how many rows it changed.
+- Each row is read into the struct by column name. A field without its column, or a column of a type the field cannot hold, is `DB0020`, with the line of the call; on PostgreSQL, a `SUM` or a `numeric` is cast to the field's type (`::bigint`).
+- Later, `balise check` validates raw SQL against the schema snapshot (tables, columns, types), with no database.
 - Every raw query is listed in the audit, so it stays an exception.
-- `balise check` rejects `db.sql` on an owned table: raw SQL there goes through `db.raw_unscoped(reason, …)`, a [sensitive decision](agent-experience.md#sensitive-decisions) ([Ownership](#ownership)).
+- Later, `balise check` rejects `db.sql` on an owned table: raw SQL there goes through `db.raw_unscoped(reason, …)`, a [sensitive decision](agent-experience.md#sensitive-decisions) ([Ownership](#ownership)).
 
 ## Types
 
@@ -394,15 +398,15 @@ struct Order { id: OrderId, user: BelongsTo<User>, … }
 struct OrderLine { id: OrderLineId, order: BelongsTo<Order>, … }
 ```
 
-- **Every query on an owned model** calls `.owned_by(&user)` or `.all_owners(reason)`, or it does not compile. Both lead to the same state, "scope chosen", so `if admin { q.all_owners("admin screen") } else { q.owned_by(&user) }` compiles. The error when the scope is missing says exactly that: choose `.owned_by(&user)` or `.all_owners(reason)`.
-- **No shortcut skips the scope.** `get`, `find`, `update` and `delete` on an owned model go through the same rule: `Order::get(db, id).owned_by(&user)` answers `404`, not `403`, for an id that belongs to someone else, so its existence is not revealed. `Order::get(db, id)` alone does not compile.
-- **Public models** (`#[model(public)]`) start with their scope chosen: nothing to write.
+- **Every read of an owned model says whose rows first**: `Order::owned_by(&user)` or `Order::all_owners(reason)`, then `.get(db, id)`, `.get_many(db, ids)` or `.query()`. Both give the same type, so `let rows = if admin { Order::all_owners("admin screen") } else { Order::owned_by(&user) };` compiles. `Order::get(db, id)` or `Order::query()` alone does not compile (`CMP0033`), and the error points to it, in `cargo check` and in the editor too: the scope is chosen before a query exists, never forgotten at its end.
+- **No shortcut skips the scope.** `get`, `update` and `delete` on an owned model go through the same rule: `Order::owned_by(&user).get(db, id)` answers `404`, not `403`, for an id that belongs to someone else, so its existence is not revealed.
+- **Public models** (`#[model(public)]`) read their rows directly: `Shop::get(db, id)`, `Shop::query()`. Choosing an owner there does not compile (`CMP0034`).
 - **The owner field is checked by the compiler.** `owned_by = User` requires a `BelongsTo<User>` field; `owned_through = order` requires an `order: BelongsTo<Order>` field to a model that is itself owned. `owned_by = User` on a model without a `User` field fails with a message that suggests `owned_through`.
 - **Creating** an owned row: the owner field of `NewOrder` has the type `OwnerId<User>`, built only from an owner: `user: user.owner()`. It does not implement `Deserialize`, so no `Input` can carry it, and `user: input.user_id` does not compile: mass assignment of the owner is impossible.
-- **`owned_by` takes `&user`** (a `CurrentUser`), as many times as needed: `.owned_by(&user)` is the documented form. It also accepts an `Owner`, a `Copy` marked id obtained from `Owner::trusted(id, reason)` for an in-house authentication. Never an id read from an `Input`.
+- **`owned_by` takes `&user`** (a `CurrentUser`), as many times as needed: `Order::owned_by(&user)` is the documented form. It also accepts an `Owner`, a `Copy` marked id obtained from `Owner::trusted(id, reason)` for an in-house authentication, and until the `auth` module exists. Never an id read from an `Input`.
 - **The same API in every build.** Tests use the user returned by `app.sign_in_as_new_user()`, which provides `.owner()` like `CurrentUser`. Factories and seeds, which exist only in dev and test, take an owner as they like.
 - **Factories are exempt**: `Order::fake()` creates a parent owner when none is given, which is how tests simulate other users' data. `Order::fake().owned_by(&user)` picks the owner.
-- **`.all_owners(reason)`** is for admin screens and jobs. Like `.unbounded()`, the reason is required, every use is listed in the audit, and adding one is a [sensitive decision](agent-experience.md#sensitive-decisions).
+- **`Order::all_owners(reason)`** is for admin screens and jobs. Like `.unbounded()`, the reason is required, every use is listed in the audit, and adding one is a [sensitive decision](agent-experience.md#sensitive-decisions).
 - **The mechanism belongs to the ORM**, not to the `auth` module: it works the same with an in-house authentication.
 - **No bypass through other paths:**
   - loading an owned relation from a parent that is not owned (the reviews of a public product) needs a scope on the relation itself: `.with(|p| p.reviews.owned_by(&user))`, or `.all_owners(reason)`;
@@ -441,7 +445,7 @@ struct Shop {
 ### Loaded data
 
 ```rust
-let order = Order::query().owned_by(&user).with(|o| o.shop).one(db).await?;
+let order = Order::owned_by(&user).query().with(|o| o.shop).one(db).await?;
 let shop = order.shop.loaded();        // &Shop, loaded by .with()
 let shop_id = order.shop.id();         // always available, no query
 ```
@@ -526,7 +530,7 @@ Two modes, cursor by default:
 | `.page_numbered(db, params)` | offset, with total | admin screens with page numbers: its name says it has a cost |
 
 - **Deterministic order.** Balise always adds `id` as the last sort key. UUIDv7 ids are ordered in time, so sorting by creation date is sorting by `id`: the most common case is also the most efficient.
-- **Opaque, checked cursors.** A cursor encodes the sort values of the last row and the sort order. A modified cursor, or one reused with another order, returns a `422` with a clear code.
+- **Opaque, checked cursors.** A cursor encodes the sort values of the last row and the sort order. A modified cursor, or one reused with another order, returns a `422` with a clear code. It moves forward: `prev_cursor` comes with numbered pages.
 - **Totals on request.** `.with_total()` adds a total to cursor pagination; on PostgreSQL, `.with_estimated_total()` gives a fast estimate.
 - **Parameters.** A paginated handler reads `page: PageParams`: `per_page`, and `cursor` or `page` from the query string. A `Query<T>` on the same route leaves these keys to it. `per_page` of `0` or not a number, or `cursor` and `page` together, answer `422`.
 - **Limits.** 20 items per page by default, 100 at most, set in `balise.toml` (`pagination.per_page`, `pagination.max_per_page`). A larger `per_page` sent by a client is lowered to the maximum.
@@ -551,7 +555,7 @@ The generated client knows each route's mode and limits: infinite scroll for cur
 - **The closure is synchronous, on purpose.** It cannot `.await`, so it cannot run a query per row: the N+1 is impossible to write, rather than detected at runtime. An `.await` in it is a compile error, enriched by `balise check` with a code and the way to do it: load in bulk (`.with()` for relations), then map.
 
 ```rust
-let orders = Order::query().owned_by(&user).page(db, page).await?;
+let orders = Order::owned_by(&user).query().page(db, page).await?;
 Ok(orders.map(|order| {
     let price = prices.get(order.product_code);   // read before `order` is moved
     OrderView::with_price(order, price)
@@ -594,7 +598,7 @@ A handler that writes to two tables is atomic without the agent thinking about i
 Reading a row, checking it, then writing it is the shape every agent writes. Without a lock, two concurrent requests can both pass the check. So the lock is part of the types:
 
 ```rust
-let order = Order::get(db, id).owned_by(&user).for_update().await?;   // Locked<Order>
+let order = Order::owned_by(&user).get(db, id).for_update().await?;   // Locked<Order>
 if order.status != OrderStatus::Pending {
     return Err(OrderError::NotPending.into());
 }
@@ -646,7 +650,7 @@ struct UpdateOrder {
     note: Patch<Option<String>>,
 }
 
-let order = Order::get(db, id).owned_by(&user).for_update().await?;
+let order = Order::owned_by(&user).get(db, id).for_update().await?;
 order.update(db, |o| input.apply_to(o)).await?;
 ```
 
@@ -655,7 +659,7 @@ order.update(db, |o| input.apply_to(o)).await?;
 ### Updates in business logic
 
 ```rust
-let order = Order::get(db, id).owned_by(&user).for_update().await?;
+let order = Order::owned_by(&user).get(db, id).for_update().await?;
 order.update(db, |o| o.status = Status::Paid).await?;
 ```
 
@@ -672,8 +676,8 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 | Method | Purpose |
 | --- | --- |
 | `Order::create_many(db, new_orders)` | insert many rows in one query, from a `Vec<NewOrder>` |
-| `Order::query().filter(…).update(db, …)` | bulk update |
-| `Order::query().filter(…).delete(db)` | bulk delete |
+| `Order::owned_by(&user).query().filter(…).update(db, …)` | bulk update |
+| `Order::owned_by(&user).query().filter(…).delete(db)` | bulk delete |
 | `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update on a unique key; on an owned model, the key includes the owner |
 
 - A bulk update or delete without a filter follows the rule of `.all()`: it needs `.unbounded(reason)`.

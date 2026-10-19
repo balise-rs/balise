@@ -35,7 +35,7 @@ Sources, from highest to lowest priority:
 - Secrets are never written in `balise.toml` (`CFG0005`). They come from environment variables, or from a file through the `_FILE` suffix (`DATABASE_URL_FILE=/run/secrets/db`), which matches Docker and Kubernetes secrets. A secret's value never appears in a message.
 - Validation rules (strict in dev, fail at startup in prod for security and data settings) are described in [engine.md](engine.md#configuration).
 - The app's binary checks a configuration without starting: `./app config check --env prod`, exit code `0` or `1`. It applies the strictest rules whatever the environment: what only warns at a production startup is an error here. Run it in CI; `balise config check` runs it for you.
-- Modules declare their own settings (`database` for `orm`…); a module's keys exist only when it is enabled.
+- Modules declare their own settings (the `[database]` table for `orm`…); a module's keys exist only when it is enabled.
 
 | Setting | Default | Variable |
 | --- | --- | --- |
@@ -51,8 +51,10 @@ Sources, from highest to lowest priority:
 | `pagination.max_per_page` | `100` | `BALISE_PAGINATION_MAX_PER_PAGE` |
 | `log.format` | `text` in dev, `json` in test and prod | `BALISE_LOG_FORMAT` |
 | `log.level` | `info` | `BALISE_LOG_LEVEL` |
-| `database` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE` |
-| `database_url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
+| `database.engine` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE_ENGINE` |
+| `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
+| `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |
+| `database.pool_wait` (`orm` module) | `5s` | `BALISE_DATABASE_POOL_WAIT` |
 
 Error details in responses are not a setting: they follow the environment (on in dev and test), so they cannot be turned on in production by mistake.
 

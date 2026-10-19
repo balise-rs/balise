@@ -134,6 +134,29 @@ Its path within `storage.dir`: `shops/logos/3f9c….png`. Save it to find the fi
 A field of a partial update: absent leaves it unchanged, a value sets it. On a nullable
 field (`Patch<Option<T>>`), `null` sets it to `None`; elsewhere, `null` is an error.
 
+### Page
+
+`pub struct Page<T>` · in the prelude
+
+One page of a list, as a handler returns it: `{ "items": […], "next_cursor": "…",
+"has_more": true }`. The client asks for the next one with `?cursor=` and `next_cursor`.
+A query fills it with `.page(db, page)`; `.map(f)` turns a page of rows into a page of
+views.
+
+```
+#[get("/shops")]
+async fn list(db: Db, page: PageParams) -> Result<Page<ShopView>> {
+    let shops = Shop::query().page(db, page).await?;
+    Ok(shops.map(ShopView::from))
+}
+```
+
+### Page::map
+
+`pub fn map<U>(self, f: impl FnMut(T) -> U) -> Page<U>` · method of `Page`
+
+The same page, each item converted: `.map(ShopView::from)`.
+
 ### PageParams
 
 `pub struct PageParams` · in the prelude
@@ -299,38 +322,6 @@ that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs
 even after the request that started it has answered, and a shutdown waits for it. Its logs
 carry that request's ID. An error or a panic is logged with the line of this call.
 
-### #[derive(Model)]
-
-derive, in the prelude
-
-`#[derive(Model)]`: a struct stored in a table of the database, `orders` for `Order`. It
-writes `OrderId`, the type of its id, which is its first field. With the `orm` module:
-`features = ["orm"]` on `balise` in `Cargo.toml`, and `database` in `balise.toml`.
-
-```
-#[derive(Model)]
-#[model(owned_by = User)]
-pub struct Order {
-    pub id: OrderId,
-    pub user: BelongsTo<User>,
-    pub status: OrderStatus,
-    pub quantity: u32,
-    pub note: Option<String>,
-    pub created_at: DateTime,
-    pub updated_at: DateTime,
-}
-```
-
-Each field is a column of one SQL type for the project's engine (`database` in
-`balise.toml`): `balise schema` shows them. `Option<T>` is a nullable column;
-`BelongsTo<Shop>` a column `shop_id` with a foreign key; `created_at` and `updated_at`
-are filled in by Balise. Its ids read `order_01jb8xk3m2f7q9t0v5n6c4d2ha`.
-
-On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
-give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
-On a field: `#[field(column = "…")]`. A model is never returned by a handler: its view
-derives `Output`, with `#[output(from = Order)]`.
-
 ### #[state]
 
 attribute, `use balise::state;`
@@ -463,6 +454,76 @@ attribute, in the prelude
 
 `#[put("/orders/{id}")]`: a handler for `PUT` requests on this path.
 
+### #[derive(Model)]
+
+derive, in the prelude
+
+`#[derive(Model)]`: a struct stored in a table of the database, `orders` for `Order`. It
+writes `OrderId`, the type of its id, which is its first field. With the `orm` module:
+`features = ["postgres"]` (or `"sqlite"`) on `balise` in `Cargo.toml`, and `engine` in the
+`[database]` table of `balise.toml`.
+
+```
+#[derive(Model)]
+#[model(owned_by = User)]
+pub struct Order {
+    pub id: OrderId,
+    pub user: BelongsTo<User>,
+    pub status: OrderStatus,
+    pub quantity: u32,
+    pub note: Option<String>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+```
+
+Each field is a column of one SQL type for the project's engine: `balise schema` shows
+them. `Option<T>` is a nullable column; `BelongsTo<Shop>` a column `shop_id` with a
+foreign key; `created_at` and `updated_at` are filled in by Balise. Its ids read
+`order_01jb8xk3m2f7q9t0v5n6c4d2ha`.
+
+A public model reads its rows with `Shop::get(db, id)` (missing: `404`),
+`Shop::get_many(db, ids)` and `Shop::query()`. A model owned by its users says whose rows
+first, `Order::owned_by(owner)` or `Order::all_owners(reason)`, then reads them the same
+way. A query is filtered and ordered with closures over the model's columns:
+
+```
+let orders = Order::owned_by(owner)
+    .query()
+    .filter(|o| o.status.eq(OrderStatus::Paid).and(o.quantity.gt(3)))
+    .order_by(|o| o.created_at.desc())
+    .page(db, page)
+    .await?;
+```
+
+A query ends with `.page(db, page)`, `.one(db)` (missing: `404`), `.first(db)` (an
+`Option`), `.count(db)`, `.exists(db)`, or `.all(db)` after `.limit(n)` or
+`.unbounded(reason)`.
+
+On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
+give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
+On a field: `#[field(column = "…")]`. A model is never returned by a handler: its view
+derives `Output`, with `#[output(from = Order)]`.
+
+### #[derive(Row)]
+
+derive, in the prelude
+
+`#[derive(Row)]`: a struct that `db.sql` reads the rows of raw SQL into, each field from
+the column of its name, with the `orm` module.
+
+```
+#[derive(Row)]
+struct ShopStats {
+    shop_id: ShopId,
+    revenue: i64,
+}
+
+let stats: Vec<ShopStats> = db
+    .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders GROUP BY shop_id", ())
+    .await?;
+```
+
 ### BelongsTo
 
 `pub struct BelongsTo<T>` · in the prelude
@@ -476,6 +537,45 @@ column `shop_id` with a foreign key to `shops`. With the `orm` module.
 
 The id of the row it refers to.
 
+### Db
+
+`pub struct Db` · in the prelude
+
+The app's database, as a handler reads it: `db: Db`. Every method that reads or writes
+takes it, so a query is seen where it runs: `Shop::get(db, id)`. It is `Copy`: pass it
+as many times as needed. With the driver of the project's engine (feature `postgres` or
+`sqlite`).
+
+```
+#[get("/shops/{id}")]
+async fn get(id: Path<ShopId>, db: Db) -> Result<ShopView> {
+    Ok(Shop::get(db, id).await?.into())
+}
+```
+
+### Db::sql
+
+`pub fn sql<T: Row>(self, sql: &'static str, params: impl Params) -> impl Future<Output = Result<Vec<T>, Error>> + Send` · method of `Db`
+
+Rows of raw SQL, each read into `T` by column name: for what a query cannot say.
+Parameters are `$1`, `$2`… in the SQL, and a tuple of values: `(since,)`, `()`.
+
+```
+#[derive(Row)]
+struct ShopStats { shop_id: ShopId, revenue: i64 }
+
+let stats: Vec<ShopStats> = db
+    .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders WHERE created_at > $1 GROUP BY shop_id", (since,))
+    .await?;
+```
+
+### Db::execute
+
+`pub fn execute(self, sql: &'static str, params: impl Params) -> impl Future<Output = Result<u64, Error>> + Send` · method of `Db`
+
+Raw SQL that returns no rows, such as an `UPDATE`: how many rows it changed.
+Parameters as for `Db::sql`.
+
 ### Id
 
 `pub struct Id<T>` · in the prelude
@@ -483,6 +583,252 @@ The id of the row it refers to.
 The id of a row of `T`: `OrderId`, the alias `#[derive(Model)]` writes, is `Id<Order>`.
 Written `order_01jb8xk3m2f7q9t0v5n6c4d2ha`; read the same way, from a body, a query string
 or a path, where an id with another prefix is refused. With the `orm` module.
+
+### Owner
+
+`pub struct Owner<T>` · in the prelude
+
+The owner of rows, for `.owned_by(owner)` on a model declared `owned_by` or
+`owned_through`. Never built from an id a client sent: `Owner::trusted` says why the id is
+the current user's. The `auth` module will give it from `CurrentUser`.
+
+### Owner::trusted
+
+`pub fn trusted(id: Id<T>, reason: &'static str) -> Owner<T>` · method of `Owner`
+
+An owner from an id the app trusts, with why: `Owner::trusted(user_id, "the session's user")`.
+
+### Owner::id
+
+`pub fn id(&self) -> Id<T>` · method of `Owner`
+
+Its id.
+
+### query
+
+module, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Unbounded`
+
+Queries of the `orm` module: what `Shop::query()`, `Shop::get(db, id)` and
+`Order::owned_by(owner)` return, and what their closures receive. Never named in a
+handler: the methods return them.
+
+### query::Column::eq
+
+`pub fn eq(&self, value: impl Comparable<V>) -> Condition` · method of `query::Column`
+
+Equal to `value`: `o.status.eq(Status::Paid)`.
+
+### query::Column::ne
+
+`pub fn ne(&self, value: impl Comparable<V>) -> Condition` · method of `query::Column`
+
+Not equal to `value`.
+
+### query::Column::gt
+
+`pub fn gt(&self, value: impl Comparable<V>) -> Condition` · method of `query::Column`
+
+Greater than `value`.
+
+### query::Column::gte
+
+`pub fn gte(&self, value: impl Comparable<V>) -> Condition` · method of `query::Column`
+
+Greater than or equal to `value`.
+
+### query::Column::lt
+
+`pub fn lt(&self, value: impl Comparable<V>) -> Condition` · method of `query::Column`
+
+Less than `value`.
+
+### query::Column::lte
+
+`pub fn lte(&self, value: impl Comparable<V>) -> Condition` · method of `query::Column`
+
+Less than or equal to `value`.
+
+### query::Column::is_in
+
+`pub fn is_in(&self, values: impl IntoIterator<Item = V>) -> Condition` · method of `query::Column`
+
+One of `values`; none matches nothing.
+
+### query::Column::is_null
+
+`pub fn is_null(&self) -> Condition` · method of `query::Column`
+
+Empty, for an `Option` field.
+
+### query::Column::is_not_null
+
+`pub fn is_not_null(&self) -> Condition` · method of `query::Column`
+
+Set, for an `Option` field.
+
+### query::Column::asc
+
+`pub fn asc(&self) -> Sort` · method of `query::Column`
+
+Smallest first: `.order_by(|o| o.quantity.asc())`. An empty value comes last.
+
+### query::Column::desc
+
+`pub fn desc(&self) -> Sort` · method of `query::Column`
+
+Largest first: `.order_by(|o| o.created_at.desc())`. An empty value comes last.
+
+### query::Column::contains
+
+`pub fn contains(&self, text: &str) -> Condition` · method of `query::Column`
+
+Holding `text`, with its case: `o.name.contains("tea")`.
+
+### query::Column::starts_with
+
+`pub fn starts_with(&self, text: &str) -> Condition` · method of `query::Column`
+
+Starting with `text`, with its case.
+
+### query::Comparable::stored
+
+`fn stored(self) -> Stored` · method of `query::Comparable`
+
+### query::Condition::and
+
+`pub fn and(self, other: Condition) -> Condition` · method of `query::Condition`
+
+Both.
+
+### query::Condition::or
+
+`pub fn or(self, other: Condition) -> Condition` · method of `query::Condition`
+
+Either.
+
+### query::Params::values
+
+`fn values(self) -> Vec<Stored>` · method of `query::Params`
+
+### query::Query::filter
+
+`pub fn filter(mut self, condition: impl FnOnce(&M::Columns) -> Condition) -> Self` · method of `query::Query`
+
+Keeps the rows that match: `.filter(|o| o.quantity.gt(3))`. Several filters all
+apply.
+
+### query::Query::order_by
+
+`pub fn order_by(mut self, sort: impl FnOnce(&M::Columns) -> Sort) -> Self` · method of `query::Query`
+
+Orders the rows: `.order_by(|o| o.created_at.desc())`, then by the next call's key.
+The id always comes last, so that the order is the same at each read.
+
+### query::Query::limit
+
+`pub fn limit(mut self, n: u64) -> Query<M, Bounded>` · method of `query::Query`
+
+At most `n` rows, for `.all(db)`.
+
+### query::Query::unbounded
+
+`pub fn unbounded(self, reason: &'static str) -> Query<M, Bounded>` · method of `query::Query`
+
+Every row, deliberately, for `.all(db)`: the reason says why, and the audit lists it.
+
+### query::Query::all
+
+`pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<M>, Error>> + Send where B: IsBounded` · method of `query::Query`
+
+The rows, in the query's order: after `.limit(n)` or `.unbounded(reason)`.
+
+### query::Query::one
+
+`pub fn one(self, db: Db) -> impl Future<Output = Result<M, Error>> + Send` · method of `query::Query`
+
+The only row the query matches: none is a `404` (`DB0042`).
+
+### query::Query::first
+
+`pub fn first(self, db: Db) -> impl Future<Output = Result<Option<M>, Error>> + Send` · method of `query::Query`
+
+The first row in the query's order, or `None`: when a missing row is a normal case.
+
+### query::Query::count
+
+`pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::Query`
+
+How many rows the query matches.
+
+### query::Query::exists
+
+`pub fn exists(self, db: Db) -> impl Future<Output = Result<bool, Error>> + Send` · method of `query::Query`
+
+Whether the query matches a row.
+
+### query::Query::page
+
+`pub fn page(self, db: Db, page: PageParams) -> impl Future<Output = Result<Page<M>, Error>> + Send` · method of `query::Query`
+
+A page of the rows, in the query's order, from `page`'s cursor: what a list handler
+returns, converted with `.map(f)`.
+
+### query::Read::get
+
+`fn get(db: Db, id: Id<Self>) -> Get<Self> where Self: Public` · method of `query::Read`
+
+The row with this id: a `404` (`DB0042`) when there is none.
+
+### query::Read::get_many
+
+`fn get_many(db: Db, ids: impl IntoIterator<Item = Id<Self>>) -> GetMany<Self> where Self: Public` · method of `query::Read`
+
+The rows of these ids that exist, in one query, in the order of their ids.
+
+### query::Read::query
+
+`fn query() -> Query<Self, Unbounded> where Self: Public` · method of `query::Read`
+
+A query on the rows: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`,
+`.one(db)`, `.first(db)`…
+
+### query::Read::owned_by
+
+`fn owned_by(owner: impl Into<Owner<<Self as Owned>::Owner>>) -> Rows<Self> where Self: HasOwners` · method of `query::Read`
+
+The rows of one owner, read with `.get(db, id)`, `.get_many(db, ids)` or `.query()`:
+another owner's rows are not there, and a `404` does not reveal them.
+
+### query::Read::all_owners
+
+`fn all_owners(reason: &'static str) -> Rows<Self> where Self: HasOwners` · method of `query::Read`
+
+Every owner's rows, deliberately: an admin screen, a job. The reason says why, and
+the audit lists it.
+
+### query::Row::from_row
+
+`fn from_row(names: &[String], values: Vec<Stored>) -> Result<Self, String>` · method of `query::Row`
+
+Reads a row: `names` are the columns of the statement, `values` this row's.
+
+### query::Rows::get
+
+`pub fn get(self, db: Db, id: Id<M>) -> Get<M>` · method of `query::Rows`
+
+The row with this id among them: a `404` (`DB0042`) when there is none.
+
+### query::Rows::get_many
+
+`pub fn get_many(self, db: Db, ids: impl IntoIterator<Item = Id<M>>) -> GetMany<M>` · method of `query::Rows`
+
+The rows of these ids among them, in one query, in the order of their ids.
+
+### query::Rows::query
+
+`pub fn query(self) -> Query<M, Unbounded>` · method of `query::Rows`
+
+A query on them: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`…
 
 ### run!
 
@@ -542,6 +888,7 @@ None of these exists in Balise; write what follows instead.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
+- `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
 - `migrate!` (SQLx), `embed_migrations!` (Diesel), `refinery`: Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
@@ -575,10 +922,14 @@ log.format = "text" in dev; "json" in test, prod
   `text` or `json`; variable BALISE_LOG_FORMAT
 log.level = "info"
   `trace`, `debug`, `info`, `warn` or `error`; variable BALISE_LOG_LEVEL
-database = (not set)
-  `postgres` or `sqlite`; variable BALISE_DATABASE
-database_url = (not set)
+database.url = (not set)
   a URL: `postgres://user:password@host:5432/name`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
+database.engine = (not set)
+  `postgres` or `sqlite`; variable BALISE_DATABASE_ENGINE
+database.pool_size = 10
+  a number of connections from 1 to 1000; variable BALISE_DATABASE_POOL_SIZE
+database.pool_wait = "5s"
+  a duration such as `5s` or `500ms`; variable BALISE_DATABASE_POOL_WAIT
 
 ## Error codes
 
@@ -640,6 +991,9 @@ database_url = (not set)
 - `CMP0029` Invalid Model declaration
 - `CMP0030` Migrations without a build script
 - `CMP0031` A release build with a draft migration
+- `CMP0032` A query without a bound
+- `CMP0033` Whose rows?
+- `CMP0034` A public model has no owner
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -657,6 +1011,11 @@ database_url = (not set)
 - `DB0015` No driver for the database
 - `DB0016` No database URL
 - `DB0017` A database URL for another engine
+- `DB0018` A query failed
+- `DB0019` No connection free
+- `DB0020` A row that does not fit its struct
+- `DB0021` The app has no database
+- `DB0042` Row not found
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app

@@ -1,0 +1,1026 @@
+//! Queries: built with closures over the columns of a model, typed, without a macro.
+//!
+//! ```ignore
+//! let orders = Order::owned_by(owner)
+//!     .query()
+//!     .filter(|o| o.shop.eq(shop_id).and(o.quantity.gt(3)))
+//!     .order_by(|o| o.created_at.desc())
+//!     .page(db, page)
+//!     .await?;
+//! ```
+//!
+//! Whose rows a read reads is said first, on a model owned by its users:
+//! `Order::owned_by(owner).get(db, id)`, `Order::all_owners(reason).query()`; a public model
+//! reads them directly: `Shop::get(db, id)`, `Shop::query()`. The type of a query then tracks
+//! one thing: whether it is bounded (`.limit()`, `.unbounded()`, or a terminal that reads one
+//! row or a page). Filters and ordering keep the type, so a query can be built with `if`.
+
+use std::future::{Future, IntoFuture};
+use std::marker::PhantomData;
+use std::panic::Location;
+use std::pin::Pin;
+
+use balise_core::error::Error;
+use balise_core::error_codes::DB0042;
+use balise_core::page::{Page, PageParams, invalid_cursor};
+use balise_core::shape::{Shaped, Stored};
+
+use crate::db::{Db, located};
+use crate::id::Id;
+use crate::model::{Model, Owned};
+use crate::owner::Owner;
+use crate::schema::Engine;
+use crate::sql::ident;
+
+/// A column of `M` whose values are `V`, as the closures of a query receive it: `o.quantity`.
+/// Written by `#[derive(Model)]`.
+pub struct Column<M, V> {
+    name: &'static str,
+    index: usize,
+    nullable: bool,
+    model: PhantomData<fn() -> (M, V)>,
+}
+
+impl<M, V> Column<M, V> {
+    #[doc(hidden)]
+    pub const fn new(name: &'static str, index: usize, nullable: bool) -> Column<M, V> {
+        Column {
+            name,
+            index,
+            nullable,
+            model: PhantomData,
+        }
+    }
+}
+
+/// A value a column of `V` is compared with: a `V`, or `&str` for text.
+pub trait Comparable<V> {
+    fn stored(self) -> Stored;
+}
+
+impl<V: Shaped> Comparable<V> for V {
+    fn stored(self) -> Stored {
+        self.store()
+    }
+}
+
+impl Comparable<String> for &str {
+    fn stored(self) -> Stored {
+        Stored::Text(self.to_string())
+    }
+}
+
+impl<M, V: Shaped> Column<M, V> {
+    fn compare(&self, op: &'static str, value: Stored) -> Condition {
+        Condition(Expr::Compare {
+            column: self.name,
+            op,
+            value,
+        })
+    }
+
+    /// Equal to `value`: `o.status.eq(Status::Paid)`.
+    pub fn eq(&self, value: impl Comparable<V>) -> Condition {
+        self.compare("=", value.stored())
+    }
+
+    /// Not equal to `value`.
+    pub fn ne(&self, value: impl Comparable<V>) -> Condition {
+        self.compare("<>", value.stored())
+    }
+
+    /// Greater than `value`.
+    pub fn gt(&self, value: impl Comparable<V>) -> Condition {
+        self.compare(">", value.stored())
+    }
+
+    /// Greater than or equal to `value`.
+    pub fn gte(&self, value: impl Comparable<V>) -> Condition {
+        self.compare(">=", value.stored())
+    }
+
+    /// Less than `value`.
+    pub fn lt(&self, value: impl Comparable<V>) -> Condition {
+        self.compare("<", value.stored())
+    }
+
+    /// Less than or equal to `value`.
+    pub fn lte(&self, value: impl Comparable<V>) -> Condition {
+        self.compare("<=", value.stored())
+    }
+
+    /// One of `values`; none matches nothing.
+    #[doc(alias("in", "any"))]
+    pub fn is_in(&self, values: impl IntoIterator<Item = V>) -> Condition {
+        Condition(Expr::In {
+            column: self.name,
+            values: values.into_iter().map(|value| value.store()).collect(),
+        })
+    }
+
+    /// Empty, for an `Option` field.
+    pub fn is_null(&self) -> Condition {
+        Condition(Expr::Null {
+            column: self.name,
+            null: true,
+        })
+    }
+
+    /// Set, for an `Option` field.
+    pub fn is_not_null(&self) -> Condition {
+        Condition(Expr::Null {
+            column: self.name,
+            null: false,
+        })
+    }
+
+    /// Smallest first: `.order_by(|o| o.quantity.asc())`. An empty value comes last.
+    pub fn asc(&self) -> Sort {
+        self.sort(false)
+    }
+
+    /// Largest first: `.order_by(|o| o.created_at.desc())`. An empty value comes last.
+    pub fn desc(&self) -> Sort {
+        self.sort(true)
+    }
+
+    fn sort(&self, descending: bool) -> Sort {
+        Sort {
+            column: self.name,
+            index: self.index,
+            nullable: self.nullable,
+            descending,
+        }
+    }
+}
+
+impl<M> Column<M, String> {
+    /// Holding `text`, with its case: `o.name.contains("tea")`.
+    #[doc(alias("like", "ilike", "search"))]
+    pub fn contains(&self, text: &str) -> Condition {
+        Condition(Expr::Contains {
+            column: self.name,
+            text: text.to_string(),
+            start: false,
+        })
+    }
+
+    /// Starting with `text`, with its case.
+    #[doc(alias("prefix", "like"))]
+    pub fn starts_with(&self, text: &str) -> Condition {
+        Condition(Expr::Contains {
+            column: self.name,
+            text: text.to_string(),
+            start: true,
+        })
+    }
+}
+
+/// What a query's rows must match: `o.quantity.gt(3).and(o.note.is_null())`.
+#[derive(Debug, Clone)]
+pub struct Condition(pub(crate) Expr);
+
+impl Condition {
+    /// The rows whose `column` is `owner`: a model owned by its owner field.
+    #[doc(hidden)]
+    pub fn owner(column: &'static str, owner: Stored) -> Condition {
+        Condition(Expr::Compare {
+            column,
+            op: "=",
+            value: owner,
+        })
+    }
+
+    /// The rows whose `column` refers to a row of `P` that `parent` keeps: a model owned
+    /// through another one.
+    #[doc(hidden)]
+    pub fn through<P: Model>(column: &'static str, parent: Condition) -> Condition {
+        Condition(Expr::Within {
+            column,
+            table: P::TABLE,
+            id: P::COLUMNS[0],
+            filter: Box::new(parent.0),
+        })
+    }
+
+    /// Both.
+    pub fn and(self, other: Condition) -> Condition {
+        Condition(Expr::All(vec![self.0, other.0]))
+    }
+
+    /// Either.
+    pub fn or(self, other: Condition) -> Condition {
+        Condition(Expr::Any(vec![self.0, other.0]))
+    }
+}
+
+/// A sort key: `o.created_at.desc()`.
+#[derive(Debug, Clone, Copy)]
+pub struct Sort {
+    column: &'static str,
+    index: usize,
+    nullable: bool,
+    descending: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Expr {
+    Compare {
+        column: &'static str,
+        op: &'static str,
+        value: Stored,
+    },
+    In {
+        column: &'static str,
+        values: Vec<Stored>,
+    },
+    Null {
+        column: &'static str,
+        null: bool,
+    },
+    Contains {
+        column: &'static str,
+        text: String,
+        start: bool,
+    },
+    /// The column is the id of a row of `table` that matches `filter`: a model owned
+    /// through another one.
+    Within {
+        column: &'static str,
+        table: &'static str,
+        id: &'static str,
+        filter: Box<Expr>,
+    },
+    All(Vec<Expr>),
+    Any(Vec<Expr>),
+    Nothing,
+}
+
+/// SQL as it is written, with its parameters.
+struct Sql {
+    engine: Engine,
+    text: String,
+    params: Vec<Stored>,
+}
+
+impl Sql {
+    fn new(engine: Engine) -> Sql {
+        Sql {
+            engine,
+            text: String::new(),
+            params: Vec::new(),
+        }
+    }
+
+    fn param(&mut self, value: Stored) -> String {
+        self.params.push(value);
+        match self.engine {
+            Engine::Postgres => format!("${}", self.params.len()),
+            Engine::Sqlite => format!("?{}", self.params.len()),
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) -> String {
+        match expr {
+            Expr::Compare { column, op, value } => {
+                let value = self.param(value.clone());
+                format!("{} {op} {value}", ident(column))
+            }
+            Expr::In { values, .. } if values.is_empty() => self.expr(&Expr::Nothing),
+            Expr::In { column, values } => {
+                let values: Vec<String> = values.iter().map(|v| self.param(v.clone())).collect();
+                format!("{} IN ({})", ident(column), values.join(", "))
+            }
+            Expr::Null { column, null } => {
+                let not = if *null { "" } else { " NOT" };
+                format!("{} IS{not} NULL", ident(column))
+            }
+            Expr::Contains {
+                column,
+                text,
+                start,
+            } => {
+                let value = self.param(Stored::Text(text.clone()));
+                let column = ident(column);
+                match (self.engine, start) {
+                    (Engine::Postgres, false) => format!("strpos({column}, {value}) > 0"),
+                    (Engine::Postgres, true) => format!("starts_with({column}, {value})"),
+                    (Engine::Sqlite, false) => format!("instr({column}, {value}) > 0"),
+                    (Engine::Sqlite, true) => {
+                        format!("substr({column}, 1, length({value})) = {value}")
+                    }
+                }
+            }
+            Expr::Within {
+                column,
+                table,
+                id,
+                filter,
+            } => {
+                let filter = self.expr(filter);
+                format!(
+                    "{} IN (SELECT {} FROM {} WHERE {filter})",
+                    ident(column),
+                    ident(id),
+                    ident(table)
+                )
+            }
+            Expr::All(all) => self.join(all, " AND "),
+            Expr::Any(any) => self.join(any, " OR "),
+            Expr::Nothing => "1 = 0".to_string(),
+        }
+    }
+
+    fn join(&mut self, exprs: &[Expr], with: &str) -> String {
+        let parts: Vec<String> = exprs.iter().map(|e| self.expr(e)).collect();
+        format!("({})", parts.join(with))
+    }
+}
+
+/// A query not bounded yet.
+pub struct Unbounded;
+/// A query bounded by `.limit()` or `.unbounded()`.
+pub struct Bounded;
+
+/// Implemented by a bounded query only: what `.all(db)` needs.
+#[diagnostic::on_unimplemented(
+    message = "CMP0032: `.all(db)` reads every row the query matches, and this query says neither how many nor why all",
+    label = "a query without `.limit(n)` or `.unbounded(reason)`",
+    note = "fix: Page it with `.page(db, page)`, bound it with `.limit(n).all(db)`, or say why every row is needed: `.unbounded(\"nightly export\").all(db)`.",
+    note = "more: balise explain CMP0032"
+)]
+pub trait IsBounded {}
+impl IsBounded for Bounded {}
+
+/// A model whose rows are everyone's (`#[model(public)]`): it reads them directly. A model
+/// owned by its users says whose first.
+#[diagnostic::on_unimplemented(
+    message = "CMP0033: the rows of `{Self}` belong to their owners: say whose before reading them",
+    label = "whose rows?",
+    note = "fix: Start with `{Self}::owned_by(owner)` to read one owner's rows, `{Self}::owned_by(owner).get(db, id)`, or with `{Self}::all_owners(\"reason\")` for an admin screen or a job.",
+    note = "more: balise explain CMP0033"
+)]
+pub trait Public: Model {}
+
+/// A model owned by its users (`owned_by`, `owned_through`): its reads say whose rows.
+#[diagnostic::on_unimplemented(
+    message = "CMP0034: the rows of `{Self}` are everyone's: they have no owner to choose",
+    label = "a public model",
+    note = "fix: Read them directly: `{Self}::get(db, id)`, `{Self}::query()`.",
+    note = "more: balise explain CMP0034"
+)]
+pub trait HasOwners: Owned {}
+
+/// How a model reads its rows: `Shop::get(db, id)`, `Order::owned_by(owner).query()`. For
+/// every model, written by no one: `use balise::prelude::*` brings it.
+pub trait Read: Model {
+    /// The row with this id: a `404` (`DB0042`) when there is none.
+    #[doc(alias("find", "find_by_id", "fetch", "load", "by_id"))]
+    #[track_caller]
+    fn get(db: Db, id: Id<Self>) -> Get<Self>
+    where
+        Self: Public,
+    {
+        Rows::<Self>::everyone().get(db, id)
+    }
+
+    /// The rows of these ids that exist, in one query, in the order of their ids.
+    #[track_caller]
+    fn get_many(db: Db, ids: impl IntoIterator<Item = Id<Self>>) -> GetMany<Self>
+    where
+        Self: Public,
+    {
+        Rows::<Self>::everyone().get_many(db, ids)
+    }
+
+    /// A query on the rows: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`,
+    /// `.one(db)`, `.first(db)`…
+    #[doc(alias("where", "filter", "objects", "select", "all"))]
+    fn query() -> Query<Self, Unbounded>
+    where
+        Self: Public,
+    {
+        Rows::<Self>::everyone().query()
+    }
+
+    /// The rows of one owner, read with `.get(db, id)`, `.get_many(db, ids)` or `.query()`:
+    /// another owner's rows are not there, and a `404` does not reveal them.
+    #[doc(alias("for_user", "scope", "where_user", "belonging_to", "current_user"))]
+    fn owned_by(owner: impl Into<Owner<<Self as Owned>::Owner>>) -> Rows<Self>
+    where
+        Self: HasOwners,
+    {
+        Rows {
+            scope: Some(Self::owner_filter(owner.into().id().store()).0),
+            model: PhantomData,
+        }
+    }
+
+    /// Every owner's rows, deliberately: an admin screen, a job. The reason says why, and
+    /// the audit lists it.
+    fn all_owners(reason: &'static str) -> Rows<Self>
+    where
+        Self: HasOwners,
+    {
+        let _ = reason;
+        Rows::everyone()
+    }
+}
+
+impl<M: Model> Read for M {}
+
+/// The rows a read may see: one owner's, or every row. `Order::owned_by(owner)`.
+#[must_use = "read them with `.get(db, id)`, `.get_many(db, ids)` or `.query()`"]
+pub struct Rows<M> {
+    scope: Option<Expr>,
+    model: PhantomData<fn() -> M>,
+}
+
+impl<M: Model> Rows<M> {
+    fn everyone() -> Rows<M> {
+        Rows {
+            scope: None,
+            model: PhantomData,
+        }
+    }
+
+    /// The row with this id among them: a `404` (`DB0042`) when there is none.
+    #[track_caller]
+    pub fn get(self, db: Db, id: Id<M>) -> Get<M> {
+        let mut query = self.query();
+        query.filters.push(Expr::Compare {
+            column: M::COLUMNS[0],
+            op: "=",
+            value: id.store(),
+        });
+        Get {
+            db,
+            id,
+            query,
+            at: Location::caller(),
+        }
+    }
+
+    /// The rows of these ids among them, in one query, in the order of their ids.
+    #[track_caller]
+    pub fn get_many(self, db: Db, ids: impl IntoIterator<Item = Id<M>>) -> GetMany<M> {
+        let mut query = self.query();
+        query.filters.push(Expr::In {
+            column: M::COLUMNS[0],
+            values: ids.into_iter().map(|id| id.store()).collect(),
+        });
+        GetMany {
+            db,
+            query,
+            at: Location::caller(),
+        }
+    }
+
+    /// A query on them: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`…
+    pub fn query(self) -> Query<M, Unbounded> {
+        Query {
+            filters: Vec::new(),
+            sorts: Vec::new(),
+            limit: None,
+            scope: self.scope,
+            state: PhantomData,
+        }
+    }
+}
+
+/// The type parameters of a query, without values.
+type State<M, B> = PhantomData<fn() -> (M, B)>;
+
+/// A query on the rows of `M`: `Shop::query()`, `Order::owned_by(owner).query()`. Its type
+/// parameters are Balise's, never written: the second says whether it is bounded.
+#[must_use = "a query runs only with a terminal method: `.page(db, page)`, `.one(db)`, `.first(db)`…"]
+pub struct Query<M, B> {
+    filters: Vec<Expr>,
+    sorts: Vec<Sort>,
+    limit: Option<u64>,
+    scope: Option<Expr>,
+    state: State<M, B>,
+}
+
+impl<M: Model, B> Query<M, B> {
+    fn with_state<B2>(self) -> Query<M, B2> {
+        Query {
+            filters: self.filters,
+            sorts: self.sorts,
+            limit: self.limit,
+            scope: self.scope,
+            state: PhantomData,
+        }
+    }
+
+    /// Keeps the rows that match: `.filter(|o| o.quantity.gt(3))`. Several filters all
+    /// apply.
+    #[doc(alias("where", "filter_by", "find_by", "objects"))]
+    pub fn filter(mut self, condition: impl FnOnce(&M::Columns) -> Condition) -> Self {
+        self.filters.push(condition(&M::columns()).0);
+        self
+    }
+
+    /// Orders the rows: `.order_by(|o| o.created_at.desc())`, then by the next call's key.
+    /// The id always comes last, so that the order is the same at each read.
+    #[doc(alias("sort", "sort_by", "order"))]
+    pub fn order_by(mut self, sort: impl FnOnce(&M::Columns) -> Sort) -> Self {
+        self.sorts.push(sort(&M::columns()));
+        self
+    }
+
+    /// At most `n` rows, for `.all(db)`.
+    #[doc(alias("take", "top", "first_n"))]
+    pub fn limit(mut self, n: u64) -> Query<M, Bounded> {
+        self.limit = Some(n);
+        self.with_state()
+    }
+
+    /// Every row, deliberately, for `.all(db)`: the reason says why, and the audit lists it.
+    pub fn unbounded(self, reason: &'static str) -> Query<M, Bounded> {
+        let _ = reason;
+        self.with_state()
+    }
+
+    /// The rows, in the query's order: after `.limit(n)` or `.unbounded(reason)`.
+    #[doc(alias("load", "fetch", "to_vec", "collect", "find_all"))]
+    #[track_caller]
+    pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<M>, Error>> + Send
+    where
+        B: IsBounded,
+    {
+        let at = Location::caller();
+        let limit = self.limit;
+        async move { self.rows(db, limit, None, at).await.map(|(rows, _)| rows) }
+    }
+
+    /// The only row the query matches: none is a `404` (`DB0042`).
+    #[doc(alias("get", "single", "find_one", "first_or_404"))]
+    #[track_caller]
+    pub fn one(self, db: Db) -> impl Future<Output = Result<M, Error>> + Send {
+        let at = Location::caller();
+        async move {
+            let (mut rows, _) = self.rows(db, Some(1), None, at).await?;
+            rows.pop()
+                .ok_or_else(|| not_found::<M>("matches the query", at))
+        }
+    }
+
+    /// The first row in the query's order, or `None`: when a missing row is a normal case.
+    #[doc(alias("find", "find_by", "first_or_none", "optional"))]
+    #[track_caller]
+    pub fn first(self, db: Db) -> impl Future<Output = Result<Option<M>, Error>> + Send {
+        let at = Location::caller();
+        async move {
+            let (mut rows, _) = self.rows(db, Some(1), None, at).await?;
+            Ok(rows.pop())
+        }
+    }
+
+    /// How many rows the query matches.
+    #[track_caller]
+    pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
+        let at = Location::caller();
+        async move {
+            let mut sql = Sql::new(db.engine());
+            let filter = self.where_clause(&mut sql, None);
+            sql.text = format!("SELECT count(*) FROM {}{filter}", ident(M::TABLE));
+            let rows = db.fetch(&sql.text, &sql.params, at).await?;
+            let count = rows
+                .rows
+                .into_iter()
+                .next()
+                .and_then(|row| row.into_iter().next());
+            Ok(match count {
+                Some(Stored::Integer(n)) => n.max(0) as u64,
+                _ => 0,
+            })
+        }
+    }
+
+    /// Whether the query matches a row.
+    #[track_caller]
+    pub fn exists(self, db: Db) -> impl Future<Output = Result<bool, Error>> + Send {
+        let at = Location::caller();
+        async move {
+            let (rows, _) = self.rows(db, Some(1), None, at).await?;
+            Ok(!rows.is_empty())
+        }
+    }
+
+    /// A page of the rows, in the query's order, from `page`'s cursor: what a list handler
+    /// returns, converted with `.map(f)`.
+    #[doc(alias("paginate", "list", "pagination"))]
+    #[track_caller]
+    pub fn page(
+        self,
+        db: Db,
+        page: PageParams,
+    ) -> impl Future<Output = Result<Page<M>, Error>> + Send {
+        let at = Location::caller();
+        async move {
+            let sorts = self.keys();
+            let after = match page.cursor() {
+                Some(cursor) => Some(cursor::read(cursor, M::TABLE, &sorts)?),
+                None => None,
+            };
+            let per_page = page.per_page() as u64;
+            let (mut items, mut raws) = self.rows(db, Some(per_page + 1), after, at).await?;
+            let has_more = items.len() as u64 > per_page;
+            items.truncate(per_page as usize);
+            raws.truncate(per_page as usize);
+            let next_cursor = match (has_more, raws.last()) {
+                (true, Some(last)) => Some(cursor::write(M::TABLE, &sorts, last)),
+                _ => None,
+            };
+            Ok(Page {
+                items,
+                next_cursor,
+                has_more,
+            })
+        }
+    }
+
+    /// The sort keys, the id last.
+    fn keys(&self) -> Vec<Sort> {
+        let mut keys = self.sorts.clone();
+        if !keys.iter().any(|sort| sort.index == 0) {
+            keys.push(Sort {
+                column: M::COLUMNS[0],
+                index: 0,
+                nullable: false,
+                descending: false,
+            });
+        }
+        keys
+    }
+
+    fn where_clause(&self, sql: &mut Sql, after: Option<Expr>) -> String {
+        let mut all: Vec<Expr> = self.filters.clone();
+        all.extend(self.scope.clone());
+        all.extend(after);
+        match all.is_empty() {
+            true => String::new(),
+            false => format!(" WHERE {}", sql.expr(&Expr::All(all))),
+        }
+    }
+
+    /// The rows, each with the values of its sort keys.
+    async fn rows(
+        self,
+        db: Db,
+        limit: Option<u64>,
+        after: Option<Expr>,
+        at: &'static Location<'static>,
+    ) -> Result<(Vec<M>, Vec<Vec<Stored>>), Error> {
+        let keys = self.keys();
+        let mut sql = Sql::new(db.engine());
+        let filter = self.where_clause(&mut sql, after);
+        let columns: Vec<String> = M::COLUMNS.iter().map(|c| ident(c)).collect();
+        let order: Vec<String> = keys
+            .iter()
+            .map(|key| {
+                let direction = if key.descending { "DESC" } else { "ASC" };
+                format!("{} {direction} NULLS LAST", ident(key.column))
+            })
+            .collect();
+        let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
+        sql.text = format!(
+            "SELECT {} FROM {}{filter} ORDER BY {}{limit}",
+            columns.join(", "),
+            ident(M::TABLE),
+            order.join(", ")
+        );
+        let rows = db.fetch(&sql.text, &sql.params, at).await?;
+        let mut models = Vec::with_capacity(rows.rows.len());
+        let mut sorted = Vec::with_capacity(rows.rows.len());
+        for row in rows.rows {
+            sorted.push(keys.iter().map(|key| row[key.index].clone()).collect());
+            let model = M::from_row(row).map_err(|reason| {
+                let message = format!("a row of `{}` cannot be read: {reason}", M::TABLE);
+                let fix = "Bring the database to the migrations: `balise dev` does it, or start the app again.";
+                located(
+                    Error::coded(
+                        500,
+                        balise_core::error_codes::DB0018,
+                        &[("cause", &message), ("fix", fix)],
+                    ),
+                    at,
+                )
+            })?;
+            models.push(model);
+        }
+        Ok((models, sorted))
+    }
+}
+
+/// A row read by id, `Shop::get(db, id)`: a `404` when there is none.
+#[must_use = "it reads the row once awaited: `Shop::get(db, id).await?`"]
+pub struct Get<M> {
+    db: Db,
+    id: Id<M>,
+    query: Query<M, Unbounded>,
+    at: &'static Location<'static>,
+}
+
+impl<M: Model> IntoFuture for Get<M> {
+    type Output = Result<M, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<M, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let Get { db, id, query, at } = self;
+            let (mut rows, _) = query.rows(db, Some(1), None, at).await?;
+            rows.pop()
+                .ok_or_else(|| not_found::<M>(&format!("with id {id}"), at))
+        })
+    }
+}
+
+/// Rows read by id, `Shop::get_many(db, ids)`: those that exist, in the order of their ids.
+#[must_use = "it reads the rows once awaited: `Shop::get_many(db, ids).await?`"]
+pub struct GetMany<M> {
+    db: Db,
+    query: Query<M, Unbounded>,
+    at: &'static Location<'static>,
+}
+
+impl<M: Model> IntoFuture for GetMany<M> {
+    type Output = Result<Vec<M>, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Vec<M>, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let GetMany { db, query, at } = self;
+            query.rows(db, None, None, at).await.map(|(rows, _)| rows)
+        })
+    }
+}
+
+fn not_found<M: Model>(which: &str, at: &'static Location<'static>) -> Error {
+    located(
+        Error::coded(404, DB0042, &[("model", M::RUST_NAME), ("which", which)]),
+        at,
+    )
+}
+
+/// Cursors: where the next page starts, as the sort values of the last row of this one.
+mod cursor {
+    use super::*;
+    use balise_core::json::{self, Number, Value};
+
+    /// The cursor after `last`, the sort values of the last row of a page.
+    pub fn write(table: &str, sorts: &[Sort], last: &[Stored]) -> String {
+        let values: Vec<Value> = last.iter().map(to_json).collect();
+        let mut body = String::new();
+        json::write_value(
+            &mut body,
+            &Value::Array(vec![
+                Value::String(signature(table, sorts)),
+                Value::Array(values),
+            ]),
+        );
+        let sum = checksum(&body);
+        encode(format!("{body}{sum}").as_bytes())
+    }
+
+    /// The condition of the rows after the cursor, or the `422` of a cursor that is not one
+    /// of this list.
+    pub fn read(cursor: &str, table: &str, sorts: &[Sort]) -> Result<Expr, Error> {
+        let text = decode(cursor).ok_or_else(invalid_cursor)?;
+        let text = String::from_utf8(text).map_err(|_| invalid_cursor())?;
+        let split = text.len().checked_sub(16).ok_or_else(invalid_cursor)?;
+        let (body, sum) = (text.get(..split), text.get(split..));
+        let (Some(body), Some(sum)) = (body, sum) else {
+            return Err(invalid_cursor());
+        };
+        if checksum(body) != sum {
+            return Err(invalid_cursor());
+        }
+        let value = json::parse(body.as_bytes()).map_err(|_| invalid_cursor())?;
+        let Value::Array(parts) = value else {
+            return Err(invalid_cursor());
+        };
+        let [Value::String(signed), Value::Array(values)] = parts.as_slice() else {
+            return Err(invalid_cursor());
+        };
+        if *signed != signature(table, sorts) || values.len() != sorts.len() {
+            return Err(invalid_cursor());
+        }
+        let values: Vec<Stored> = values
+            .iter()
+            .map(from_json)
+            .collect::<Option<_>>()
+            .ok_or_else(invalid_cursor)?;
+        Ok(after(sorts, &values))
+    }
+
+    /// Rows after these sort values, empty values last: the first key past its value, or
+    /// equal to it and the next key past, and so on.
+    fn after(sorts: &[Sort], values: &[Stored]) -> Expr {
+        let mut any = Vec::new();
+        for (i, (sort, value)) in sorts.iter().zip(values).enumerate() {
+            let mut all: Vec<Expr> = sorts[..i]
+                .iter()
+                .zip(values)
+                .map(|(sort, value)| equal(sort, value))
+                .collect();
+            all.push(past(sort, value));
+            any.push(Expr::All(all));
+        }
+        Expr::Any(any)
+    }
+
+    fn equal(sort: &Sort, value: &Stored) -> Expr {
+        match value {
+            Stored::Null => Expr::Null {
+                column: sort.column,
+                null: true,
+            },
+            value => Expr::Compare {
+                column: sort.column,
+                op: "=",
+                value: value.clone(),
+            },
+        }
+    }
+
+    fn past(sort: &Sort, value: &Stored) -> Expr {
+        // Empty values come last: nothing is past one but other empty values, sorted by the
+        // next key.
+        if *value == Stored::Null {
+            return Expr::Nothing;
+        }
+        let op = if sort.descending { "<" } else { ">" };
+        let past = Expr::Compare {
+            column: sort.column,
+            op,
+            value: value.clone(),
+        };
+        match sort.nullable {
+            true => Expr::Any(vec![
+                past,
+                Expr::Null {
+                    column: sort.column,
+                    null: true,
+                },
+            ]),
+            false => past,
+        }
+    }
+
+    /// What the cursor is for: the table and its order, so that it is not used elsewhere.
+    fn signature(table: &str, sorts: &[Sort]) -> String {
+        let keys: Vec<String> = sorts
+            .iter()
+            .map(|sort| format!("{}{}", sort.column, if sort.descending { "-" } else { "+" }))
+            .collect();
+        checksum(&format!("{table}:{}", keys.join(",")))
+    }
+
+    fn to_json(value: &Stored) -> Value {
+        let tagged = |tag: &str, value: Value| Value::Array(vec![Value::String(tag.into()), value]);
+        match value {
+            Stored::Null => Value::Null,
+            Stored::Bool(b) => tagged("b", Value::Bool(*b)),
+            Stored::Integer(n) => tagged("i", Value::Number(Number::Integer(*n))),
+            Stored::Float(n) => tagged("f", Value::Number(Number::Float(*n))),
+            Stored::Text(text) => tagged("t", Value::String(text.clone())),
+            Stored::Bytes(bytes) => tagged("x", Value::String(hex(bytes))),
+            Stored::Uuid(bits) => tagged("u", Value::String(format!("{bits:032x}"))),
+            Stored::DateTime(at) => tagged("d", Value::Number(Number::Integer(at.as_micros()))),
+            Stored::Date(date) => tagged(
+                "c",
+                Value::Number(Number::Integer(date.days_since_epoch().into())),
+            ),
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Stored> {
+        let Value::Array(pair) = value else {
+            return (*value == Value::Null).then_some(Stored::Null);
+        };
+        let [Value::String(tag), value] = pair.as_slice() else {
+            return None;
+        };
+        let integer = |value: &Value| match value {
+            Value::Number(Number::Integer(n)) => Some(*n),
+            Value::Number(Number::Unsigned(n)) => i64::try_from(*n).ok(),
+            _ => None,
+        };
+        Some(match (tag.as_str(), value) {
+            ("b", Value::Bool(b)) => Stored::Bool(*b),
+            ("i", value) => Stored::Integer(integer(value)?),
+            ("f", Value::Number(Number::Float(n))) => Stored::Float(*n),
+            ("f", value) => Stored::Float(integer(value)? as f64),
+            ("t", Value::String(text)) => Stored::Text(text.clone()),
+            ("x", Value::String(text)) => Stored::Bytes(unhex(text)?),
+            ("u", Value::String(text)) => Stored::Uuid(u128::from_str_radix(text, 16).ok()?),
+            ("d", value) => {
+                Stored::DateTime(balise_core::time::DateTime::from_micros(integer(value)?)?)
+            }
+            ("c", value) => Stored::Date(balise_core::time::Date::from_days_since_epoch(
+                i32::try_from(integer(value)?).ok()?,
+            )?),
+            _ => return None,
+        })
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn unhex(text: &str) -> Option<Vec<u8>> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+            .collect()
+    }
+
+    /// FNV-1a: whether the cursor was changed, not a protection: a client reads only what
+    /// its query lets it read, whatever cursor it sends.
+    fn checksum(text: &str) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    /// Base64 for URLs, without padding.
+    fn encode(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+            for i in 0..=chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    fn decode(text: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        for chunk in text.as_bytes().chunks(4) {
+            if chunk.len() == 1 {
+                return None;
+            }
+            let mut n = 0u32;
+            for (i, c) in chunk.iter().enumerate() {
+                let value = ALPHABET.iter().position(|a| a == c)? as u32;
+                n |= value << (18 - 6 * i);
+            }
+            for i in 0..chunk.len() - 1 {
+                out.push((n >> (16 - 8 * i)) as u8);
+            }
+        }
+        Some(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn sorts() -> Vec<Sort> {
+            vec![
+                Sort {
+                    column: "created_at",
+                    index: 3,
+                    nullable: true,
+                    descending: true,
+                },
+                Sort {
+                    column: "id",
+                    index: 0,
+                    nullable: false,
+                    descending: false,
+                },
+            ]
+        }
+
+        #[test]
+        fn a_cursor_reads_back_and_refuses_changes() {
+            for bytes in [&b""[..], b"a", b"ab", b"abc", b"abcd"] {
+                assert_eq!(decode(&encode(bytes)).as_deref(), Some(bytes));
+            }
+            let last = [Stored::Null, Stored::Uuid(7)];
+            let cursor = write("orders", &sorts(), &last);
+            assert!(read(&cursor, "orders", &sorts()).is_ok());
+            assert!(read(&cursor, "shops", &sorts()).is_err());
+            assert!(read(&cursor, "orders", &sorts()[1..]).is_err());
+            let mut changed = cursor.clone().into_bytes();
+            changed[4] = if changed[4] == b'A' { b'B' } else { b'A' };
+            let changed = String::from_utf8(changed).unwrap();
+            assert_eq!(
+                read(&changed, "orders", &sorts()).unwrap_err().status(),
+                422
+            );
+        }
+    }
+}
