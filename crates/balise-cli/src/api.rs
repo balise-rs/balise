@@ -144,7 +144,7 @@ pub fn reference(items: &[Item], level: usize) -> String {
 pub fn names_in(text: &str) -> (usize, Vec<String>) {
     let items = items(INDEX);
     // Rust's own names, the `T` of the examples, and the models of the examples.
-    let known = ["Vec", "Option", "T", "Order", "OrderId", "Shop"];
+    let known = ["Vec", "Option", "T", "Order", "OrderId", "Shop", "ShopId"];
     let mut checked = 0;
     let mut unknown = Vec::new();
     for code in text.split('`').skip(1).step_by(2) {

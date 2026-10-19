@@ -22,6 +22,8 @@ pub struct Choices<'a> {
     /// builds its CLI from it, instead of installing a published one.
     pub checkout: Option<&'a str>,
     pub example: bool,
+    /// The database, `postgres` or `sqlite`, with the `orm` module; none without it.
+    pub database: Option<&'a str>,
 }
 
 /// Every file of the project, with its path and content.
@@ -37,10 +39,15 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("example", choices.example),
         ("local", choices.checkout.is_some()),
         ("published", choices.checkout.is_none()),
+        ("orm", choices.database.is_some()),
+        ("postgres", choices.database == Some("postgres")),
+        ("sqlite", choices.database == Some("sqlite")),
     ];
     files::FILES
         .iter()
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
+        // The build script makes cargo notice a new migration.
+        .filter(|(path, _)| choices.database.is_some() || *path != "build.rs")
         .map(|(path, content)| {
             let (path, content) = match path.strip_suffix(".tpl") {
                 Some(path) => {
@@ -117,12 +124,57 @@ mod tests {
     }
 
     #[test]
+    fn the_database_brings_its_files() {
+        let files = |database| {
+            let choices = Choices {
+                name: "shop",
+                dependency: "\"=0.1.0\"",
+                checkout: None,
+                example: false,
+                database,
+            };
+            render(&choices)
+        };
+        let file = |files: &[(String, Vec<u8>)], name: &str| {
+            files
+                .iter()
+                .find(|(path, _)| path == name)
+                .map(|(_, content)| String::from_utf8_lossy(content).into_owned())
+        };
+        let postgres = files(Some("postgres"));
+        assert!(file(&postgres, "build.rs").is_some());
+        let config = file(&postgres, "balise.toml").unwrap();
+        assert!(config.contains("\ndatabase = \"postgres\"\n"), "{config}");
+        let compose = file(&postgres, "compose.yaml").unwrap();
+        assert!(compose.contains("  db:\n    image: postgres:"), "{compose}");
+        assert!(compose.contains("DATABASE_URL=postgres://"), "{compose}");
+
+        let sqlite = files(Some("sqlite"));
+        assert!(
+            file(&sqlite, "balise.toml")
+                .unwrap()
+                .contains("database = \"sqlite\"")
+        );
+        assert!(
+            !file(&sqlite, "compose.yaml")
+                .unwrap()
+                .contains("image: postgres")
+        );
+
+        let none = files(None);
+        assert!(file(&none, "build.rs").is_none());
+        assert!(!file(&none, "balise.toml").unwrap().contains("database"));
+        assert!(!file(&none, "AGENTS.md").unwrap().contains("## Data"));
+    }
+
+    #[test]
     fn the_example_can_be_left_out() {
         let choices = |example| Choices {
             name: "shop",
             dependency: "\"=0.1.0\"",
             checkout: None,
             example,
+            database: Some("postgres"),
         };
         let with: Vec<String> = render(&choices(true)).into_iter().map(|(p, _)| p).collect();
         assert!(with.contains(&"src/orders/mod.rs".to_string()));
@@ -143,6 +195,7 @@ mod tests {
                 dependency: "\"=0.1.0\"",
                 checkout,
                 example: false,
+                database: Some("postgres"),
             };
             let (_, content) = render(&choices)
                 .into_iter()
@@ -170,6 +223,7 @@ mod tests {
             dependency: "\"=0.1.0\"",
             checkout: None,
             example,
+            database: Some("postgres"),
         };
         let (_, content) = render(&choices)
             .into_iter()
@@ -251,6 +305,7 @@ mod tests {
             dependency: "\"=0.1.0\"",
             checkout: None,
             example: false,
+            database: Some("postgres"),
         };
         let (_, content) = render(&choices)
             .into_iter()
@@ -281,6 +336,7 @@ mod tests {
             dependency: "\"=0.1.0\"",
             checkout: None,
             example: false,
+            database: Some("postgres"),
         };
         let files = render(&choices);
         let file = |name: &str| {
@@ -312,6 +368,7 @@ mod tests {
                 dependency: "\"=0.1.0\"",
                 checkout,
                 example: false,
+                database: Some("postgres"),
             };
             let (_, content) = render(&choices)
                 .into_iter()

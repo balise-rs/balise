@@ -125,6 +125,7 @@ macro_rules! __log_error {
 pub mod __private {
     pub use balise_core::__register_state;
     pub use balise_core::config::Files;
+    pub use balise_core::config::Migration;
     pub use balise_core::enums::{self, Enum};
     pub use balise_core::error::Error;
     pub use balise_core::error_codes::ErrorCode;

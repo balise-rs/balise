@@ -152,8 +152,8 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     assert!(asked.is_empty(), "no question: {asked}");
     for expected in [
         "Created shop/",
-        "Defaults applied:\n  example   orders",
-        "rm -r shop && balise new shop --no-front",
+        "Defaults applied:\n  database  postgres  change it: --db sqlite, or --no-orm\n  example   orders",
+        "rm -r shop && balise new shop --no-front --db postgres",
         "Policy: strict",
         "balise policy preset autonomous",
         "git and Docker not installed",
@@ -168,15 +168,20 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     assert!(prompt.starts_with("I am on Ubuntu 24.04 and I need Docker"));
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("name = \"shop\""));
-    assert!(manifest.contains("balise = { path = "), "{manifest}");
+    assert!(
+        manifest.contains("balise = { features = [\"postgres\"], path = "),
+        "{manifest}"
+    );
+    assert!(root.join("build.rs").is_file());
 }
 
 #[test]
 fn a_person_is_asked_and_gets_the_equivalent_command() {
     let cwd = folder("person");
-    // Example: no; policy: autonomous (default); confirm: yes.
-    let (out, code, asked) = balise(&cwd, &["new", "shop"], true, "n\n\n\n", &EVERYTHING);
+    // Database: SQLite; example: no; policy: autonomous (default); confirm: yes.
+    let (out, code, asked) = balise(&cwd, &["new", "shop"], true, "2\nn\n\n\n", &EVERYTHING);
     assert_eq!(code, 0, "{out}");
+    assert!(asked.contains("Database?"), "{asked}");
     assert!(asked.contains("Add the example resource"), "{asked}");
     assert!(asked.contains("1) autonomous"), "{asked}");
     assert!(
@@ -185,7 +190,7 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
     );
     assert!(
         out.contains(
-            "To create the same project again without the questions (in a script, or by an agent):\n  balise new shop --no-front --no-example"
+            "To create the same project again without the questions (in a script, or by an agent):\n  balise new shop --no-front --db sqlite --no-example"
         ),
         "{out}"
     );

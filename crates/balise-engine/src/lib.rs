@@ -27,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use balise_core::body::{BodySource, Progress, RequestBody};
 use balise_core::config::Config;
+use balise_core::config::load::Files;
 use balise_core::error::Error;
 use balise_core::error_codes;
 use balise_core::error_codes::{
@@ -58,10 +59,11 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// At most one report per period for the same accept error, with the number of occurrences.
 const REPORT_PERIOD: Duration = Duration::from_secs(1);
 
-/// Builds the router from the registered routes, starts the runtime and serves, with each
-/// route's limits, until `SIGTERM` or Ctrl-C. Never returns: exits with `0` after a graceful
-/// shutdown, and on a fatal error, reports it and exits with a non-zero code.
-pub fn run(config: Config, limits: RouteLimits) -> ! {
+/// Builds the router from the registered routes, starts the runtime, runs the startup tasks
+/// of the optional modules (the ORM's migrations) and serves, with each route's limits,
+/// until `SIGTERM` or Ctrl-C. Never returns: exits with `0` after a graceful shutdown, and on
+/// a fatal error, reports it and exits with a non-zero code.
+pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
     if let Err(event) = error_codes::check_app_codes() {
         fail(event);
     }
@@ -87,6 +89,11 @@ pub fn run(config: Config, limits: RouteLimits) -> ! {
     runtime.block_on(async {
         for crash in balise_core::panic::previous_crashes() {
             crash.emit();
+        }
+        for task in registry::startup_tasks() {
+            if let Err(event) = task(&config, &files).await {
+                fail(event);
+            }
         }
         if let Err(event) = state::create(&state::STATES, registry::routes()).await {
             fail(event);

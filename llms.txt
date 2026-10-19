@@ -542,6 +542,7 @@ None of these exists in Balise; write what follows instead.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
+- `migrate!` (SQLx), `embed_migrations!` (Diesel), `refinery`: Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
@@ -576,6 +577,8 @@ log.level = "info"
   `trace`, `debug`, `info`, `warn` or `error`; variable BALISE_LOG_LEVEL
 database = (not set)
   `postgres` or `sqlite`; variable BALISE_DATABASE
+database_url = (not set)
+  a URL: `postgres://user:password@host:5432/name`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
 
 ## Error codes
 
@@ -635,8 +638,11 @@ database = (not set)
 - `CMP0027` Cargo stopped before compiling
 - `CMP0028` Invalid Enum declaration
 - `CMP0029` Invalid Model declaration
+- `CMP0030` Migrations without a build script
+- `CMP0031` A release build with a draft migration
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
+- `DB0003` Cannot reach the database
 - `DB0004` Models ahead of their migrations
 - `DB0005` Renamed or dropped?
 - `DB0006` A decision about no change
@@ -645,6 +651,12 @@ database = (not set)
 - `DB0009` An unreadable migration
 - `DB0010` The migrations are for another engine
 - `DB0011` A draft migration remains
+- `DB0012` A migration changed after it was applied
+- `DB0013` The database has other migrations
+- `DB0014` A migration failed
+- `DB0015` No driver for the database
+- `DB0016` No database URL
+- `DB0017` A database URL for another engine
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app

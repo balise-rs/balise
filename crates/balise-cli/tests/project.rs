@@ -175,6 +175,11 @@ fn config_check_is_the_apps() {
 #[test]
 fn the_schema_is_the_models_with_the_engine_types() {
     let root = project("schema");
+    // A project without the database module, as `--no-orm` makes it.
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let manifest = manifest.replacen("features = [\"postgres\"], ", "", 1);
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    std::fs::write(root.join("balise.toml"), "").unwrap();
     let (out, code) = balise(&root, &["schema"], false);
     assert_eq!(code, 1);
     assert!(out.starts_with("DB0002: "), "{out}");

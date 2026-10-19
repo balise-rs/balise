@@ -4,6 +4,10 @@
 //! The mechanism is delegated to `linkme` (a static array filled by the linker, nothing runs
 //! before `main`), and only this module knows it: replacing it changes nothing elsewhere.
 
+use std::future::Future;
+use std::pin::Pin;
+
+use crate::config::load::Files;
 use crate::config::{Config, Setting};
 use crate::event::Event;
 use crate::file::FileSpec;
@@ -102,6 +106,22 @@ pub fn startup_checks() -> &'static [StartupCheck] {
     &STARTUP_CHECKS
 }
 
+/// Work of an optional module before the app serves, in the runtime: the ORM connects to the
+/// database and applies the migrations. An error stops the startup.
+pub type StartupTask = for<'a> fn(
+    &'a Config,
+    &'a Files,
+) -> Pin<Box<dyn Future<Output = Result<(), Event>> + Send + 'a>>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static STARTUP_TASKS: [StartupTask];
+
+/// The startup tasks of the optional modules built in.
+pub fn startup_tasks() -> &'static [StartupTask] {
+    &STARTUP_TASKS
+}
+
 /// A command of a dev build added by an optional module, for the CLI: `schema`. It answers
 /// in JSON, or with the event that stops it.
 pub struct AppCommand {
@@ -127,6 +147,16 @@ macro_rules! __register_startup_check {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUP_CHECKS)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::StartupCheck = $check;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_startup_task {
+    ($name:ident, $task:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUP_TASKS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::StartupTask = $task;
     };
 }
 

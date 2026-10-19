@@ -72,6 +72,8 @@ pub const COMMAND: Command = Command {
 struct Plan {
     name: String,
     front: Option<String>,
+    /// `postgres` or `sqlite`, with the `orm` module.
+    database: Option<String>,
     example: bool,
     policy: String,
     /// `--balise-path`, kept in the equivalent command.
@@ -165,27 +167,39 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
     };
     check_name(&name)?;
 
-    // Optional modules and databases come with their parts of Balise: refusing a module is
-    // already what this version does, choosing a database is not possible yet.
-    if let Some(db) = parsed.value("--db") {
-        if parsed.has("--no-orm") || parsed.has("--minimal") {
-            let other = if parsed.has("--no-orm") {
-                "--no-orm"
-            } else {
-                "--minimal"
-            };
+    let mut defaults = Vec::new();
+    // The database comes with the `orm` module, which `--no-orm` and `--minimal` leave out.
+    let without_orm = ["--no-orm", "--minimal"]
+        .into_iter()
+        .find(|flag| parsed.has(flag));
+    let database = match (parsed.value("--db"), without_orm) {
+        (Some(_), Some(flag)) => {
             return Err(Failure::usage(
                 CLI0005,
-                &[("first", "--db"), ("second", other)],
+                &[("first", "--db"), ("second", flag)],
                 &[],
             ));
         }
-        let what = format!("The database `{db}`");
-        return Err(unavailable(
-            &what,
-            "the database comes with the `orm` module",
-        ));
-    }
+        (Some(db), None) => Some(db.to_string()),
+        (None, Some(_)) => None,
+        (None, None) if context.interactive => {
+            let options = [
+                ("postgres", "PostgreSQL, run by `balise dev` in a container"),
+                ("sqlite", "SQLite: a file next to the app, nothing to run"),
+                ("none", "no database"),
+            ];
+            let i = ask::choose(context, "Database?", &options, 0);
+            (i < 2).then(|| options[i].0.to_string())
+        }
+        (None, None) => {
+            defaults.push((
+                "database",
+                "postgres".to_string(),
+                "change it: --db sqlite, or --no-orm".to_string(),
+            ));
+            Some("postgres".to_string())
+        }
+    };
 
     let front = match (parsed.value("--front"), parsed.has("--no-front")) {
         (Some(front), _) if !AVAILABLE_FRONTS.contains(&front) => {
@@ -214,7 +228,6 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
         }
     };
 
-    let mut defaults = Vec::new();
     let example = match parsed.has("--no-example") {
         true => false,
         false if context.interactive => ask::confirm(
@@ -253,6 +266,7 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
     Ok(Plan {
         name,
         front,
+        database,
         example,
         policy,
         balise_path: parsed.value("--balise-path").map(str::to_string),
@@ -323,11 +337,13 @@ fn source(path: Option<&str>) -> Source {
 }
 
 fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure> {
+    let dependency = with_features(&source.dependency, plan.database.as_deref());
     let choices = Choices {
         name: &plan.name,
-        dependency: &source.dependency,
+        dependency: &dependency,
         checkout: source.checkout.as_deref(),
         example: plan.example,
+        database: plan.database.as_deref(),
     };
     for (path, content) in template::render(&choices) {
         let path = root.join(path);
@@ -339,6 +355,18 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
         written.map_err(|error| cannot_write(&path, &error))?;
     }
     Ok(())
+}
+
+/// The dependency on Balise with the driver of the database, which enables the `orm` module:
+/// `{ version = "=0.1.0", features = ["postgres"] }`.
+fn with_features(dependency: &str, database: Option<&str>) -> String {
+    let Some(database) = database else {
+        return dependency.to_string();
+    };
+    match dependency.strip_prefix('{') {
+        Some(rest) => format!("{{ features = [\"{database}\"],{rest}"),
+        None => format!("{{ version = {dependency}, features = [\"{database}\"] }}"),
+    }
 }
 
 fn cannot_write(path: &Path, error: &std::io::Error) -> Failure {
@@ -392,6 +420,7 @@ fn summary(plan: &Plan, p: Painter) -> String {
     [
         ("Project", plan.name.as_str()),
         ("Front end", plan.front.as_deref().unwrap_or("none")),
+        ("Database", plan.database.as_deref().unwrap_or("none")),
         ("Example", if plan.example { "orders" } else { "none" }),
         ("Policy", plan.policy.as_str()),
     ]
@@ -407,6 +436,10 @@ fn equivalent_command(plan: &Plan) -> String {
     match &plan.front {
         Some(front) => command.push_str(&format!(" --front {front}")),
         None => command.push_str(" --no-front"),
+    }
+    match &plan.database {
+        Some(db) => command.push_str(&format!(" --db {db}")),
+        None => command.push_str(" --no-orm"),
     }
     if !plan.example {
         command.push_str(" --no-example");

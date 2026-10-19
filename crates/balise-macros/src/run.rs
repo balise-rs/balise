@@ -4,10 +4,13 @@
 //! malformed `balise.toml` or `budgets.toml` is a compile error rather than a surprise at
 //! deployment. Both are required: cargo only notices a file that `include_str!` already
 //! reads, so an optional file created later would be ignored until the next change of code.
+//!
+//! The migrations of `migrations/` are embedded too. A new one is noticed through the
+//! project's `build.rs`, which names the folder, required as soon as the folder exists.
 
 use std::path::{Path, PathBuf};
 
-use balise_core::error_codes::{CMP0013, CMP0014, CMP0019};
+use balise_core::error_codes::{CMP0013, CMP0014, CMP0019, CMP0030, CMP0031};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 
@@ -50,19 +53,71 @@ fn expand_in(root: &Path) -> syn::Result<TokenStream> {
     check_syntax(&budgets, "budgets.toml")?;
     let budgets = budgets.display().to_string();
 
+    let (migrations, draft) = migrations(root)?;
+    let draft = draft.then(|| {
+        let refused = error(Span::call_site(), CMP0031, &[], &[]).to_string();
+        quote! {
+            #[cfg(not(debug_assertions))]
+            ::core::compile_error!(#refused);
+        }
+    });
+
     let path = config.display().to_string();
     let abort = error(Span::call_site(), CMP0019, &[], &[]).to_string();
     Ok(quote! {
         // A panic is caught in its request or task; aborting would stop the whole server.
         #[cfg(panic = "abort")]
         ::core::compile_error!(#abort);
+        #draft
         ::balise::__private::start(::balise::__private::Files {
             config: ::core::include_str!(#path),
             budgets: ::core::include_str!(#budgets),
             crate_name: ::core::env!("CARGO_CRATE_NAME"),
             root: ::core::env!("CARGO_MANIFEST_DIR"),
+            migrations: &[#(#migrations),*],
         })
     })
+}
+
+/// The migrations of `migrations/`, frozen ones in order then the draft, and whether there
+/// is a draft. Only complete ones: `balise migrate` reports a broken folder.
+fn migrations(root: &Path) -> syn::Result<(Vec<TokenStream>, bool)> {
+    let dir = root.join("migrations");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok((Vec::new(), false));
+    };
+    if !root.join("build.rs").is_file() {
+        return Err(error(Span::call_site(), CMP0030, &[], &[]));
+    }
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    // `draft` comes after the numbered ones.
+    names.sort_by_key(|name| (name == "draft", name.clone()));
+    let mut migrations = Vec::new();
+    let mut draft = false;
+    for name in names {
+        let (sql, schema) = (
+            dir.join(&name).join("up.sql"),
+            dir.join(&name).join("schema.json"),
+        );
+        if !sql.is_file() || !schema.is_file() {
+            continue;
+        }
+        draft |= name == "draft";
+        let (sql, schema) = (sql.display().to_string(), schema.display().to_string());
+        migrations.push(quote! {
+            ::balise::__private::Migration {
+                name: #name,
+                sql: ::core::include_str!(#sql),
+                schema: ::core::include_str!(#schema),
+            }
+        });
+    }
+    Ok((migrations, draft))
 }
 
 /// Reads a file and checks that it is TOML.
@@ -247,6 +302,28 @@ mod tests {
             &[("balise.toml", ""), ("budgets.toml", "[\"a::b\"\n")],
         );
         assert!(message(&invalid).starts_with("CMP0014: budgets.toml is not valid TOML: line 1"));
+    }
+
+    #[test]
+    fn migrations_are_embedded_in_order_with_the_draft_last() {
+        let files = [
+            ("balise.toml", ""),
+            ("budgets.toml", ""),
+            ("migrations/draft/up.sql", ""),
+            ("migrations/draft/schema.json", ""),
+            ("migrations/0001_create_shops/up.sql", ""),
+            ("migrations/0001_create_shops/schema.json", ""),
+        ];
+        let without = project("migrations-without-build", &files);
+        assert!(message(&without).starts_with("CMP0030: "));
+
+        let mut with = files.to_vec();
+        with.push(("build.rs", "fn main() {}"));
+        let root = project("migrations", &with);
+        let tokens = expand_in(&root).unwrap().to_string();
+        let first = tokens.find("0001_create_shops").unwrap();
+        assert!(first < tokens.find("\"draft\"").unwrap(), "{tokens}");
+        assert!(tokens.contains("CMP0031"), "{tokens}");
     }
 
     #[test]

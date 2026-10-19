@@ -15,17 +15,15 @@ pub const COMMAND: Command = Command {
     summary: "Show the database schema the models declare: each table, with the SQL type of each column for the project's engine.",
     arguments: "",
     options: &[],
-    // For agents, in `AGENTS.md` and as an MCP tool, once `balise new` creates projects with
-    // the `orm` module.
-    for_agents: false,
-    tool: None,
+    for_agents: true,
+    tool: Some(&[]),
     exclusive: &[],
     run,
 };
 
 fn run(_: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let root = project::require(&context.cwd, "schema")?;
-    if !project::has_feature(&root, "orm") {
+    if !project::has_orm(&root) {
         return Err(Failure::problem(DB0002, &[("command", "schema")], &[]));
     }
     let answer = app::ask(context, &root, "schema", &["schema"])?;

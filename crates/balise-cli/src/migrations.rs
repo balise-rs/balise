@@ -258,11 +258,15 @@ pub fn write_draft(
             Ok(current.is_some())
         }
         Some(text) => {
-            std::fs::create_dir_all(&dir).map_err(|error| cannot_write(&dir, &error))?;
-            write(&dir.join(SCHEMA_FILE), &rewrite.snapshot.to_json())?;
-            if current == Some(text.as_str()) {
+            // Written only when it changes: `balise dev` rebuilds the app when they do.
+            let schema = rewrite.snapshot.to_json();
+            let schema_path = dir.join(SCHEMA_FILE);
+            let same_schema = std::fs::read_to_string(&schema_path).is_ok_and(|s| s == schema);
+            if current == Some(text.as_str()) && same_schema {
                 return Ok(false);
             }
+            std::fs::create_dir_all(&dir).map_err(|error| cannot_write(&dir, &error))?;
+            write(&schema_path, &schema)?;
             write(&dir.join(SQL_FILE), text)?;
             Ok(true)
         }

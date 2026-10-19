@@ -80,9 +80,7 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
     diagnostics.extend(source::undeclared_modules(root));
     diagnostics.extend(source::static_muts(root));
     // The models are read from the app, which builds only without errors.
-    if project::has_feature(root, "orm")
-        && diagnostics.iter().all(|d| d.severity != Severity::Error)
-    {
+    if project::has_orm(root) && diagnostics.iter().all(|d| d.severity != Severity::Error) {
         diagnostics.extend(migrations(root, ci));
     }
     if ci {

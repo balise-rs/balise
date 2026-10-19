@@ -37,9 +37,7 @@ pub const COMMAND: Command = Command {
             "with `freeze`: changes that break the running version, a deploy with downtime",
         ),
     ],
-    // For agents, in `AGENTS.md` and as an MCP tool, once `balise new` creates projects with
-    // the `orm` module.
-    for_agents: false,
+    for_agents: true,
     tool: None,
     exclusive: &[],
     run,
@@ -101,7 +99,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 
     let command = if freeze { "migrate freeze" } else { "migrate" };
     let root = project::require(&context.cwd, command)?;
-    if !project::has_feature(&root, "orm") {
+    if !project::has_orm(&root) {
         return Err(Failure::problem(DB0002, &[("command", command)], &[]));
     }
     let answer = app::ask(context, &root, command, &["schema"])?;

@@ -51,6 +51,8 @@ Sources, from highest to lowest priority:
 | `pagination.max_per_page` | `100` | `BALISE_PAGINATION_MAX_PER_PAGE` |
 | `log.format` | `text` in dev, `json` in test and prod | `BALISE_LOG_FORMAT` |
 | `log.level` | `info` | `BALISE_LOG_LEVEL` |
+| `database` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE` |
+| `database_url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
 
 Error details in responses are not a setting: they follow the environment (on in dev and test), so they cannot be turned on in production by mistake.
 

@@ -10,7 +10,10 @@ publish = true
 [features]
 # Optional modules: `orm` so far; `auth` and `mail` arrive with their crates.
 orm = ["dep:balise-orm"]
-dev = ["balise-engine/dev"]
+# The ORM with the driver of its database: what a project with a database enables.
+postgres = ["orm", "balise-orm/postgres"]
+sqlite = ["orm", "balise-orm/sqlite"]
+dev = ["balise-engine/dev", "balise-orm?/dev"]
 # Test builds: counters for budgets.
 test = []
 

@@ -135,6 +135,9 @@ fn project(test: &str) -> PathBuf {
         "app",
         "--no-front",
         "--no-example",
+        // A database with nothing to run beside the app.
+        "--db",
+        "sqlite",
         "--balise-path",
         workspace.to_str().unwrap(),
     ];
@@ -347,14 +350,8 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         answers("v3"),
     );
 
-    // With models, the draft migration follows them after each build.
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
-    std::fs::write(
-        root.join("balise.toml"),
-        format!("database = \"sqlite\"\n{config}"),
-    )
-    .unwrap();
+    // With models, the draft migration follows them after each build, and the app applies
+    // it once built again with it.
     let shop = |field: &str| {
         format!(
             "use balise::prelude::*;\n\n#[derive(Model)]\npub struct Shop {{\n    pub id: ShopId,\n    pub {field}: String,\n}}\n"
@@ -366,19 +363,25 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         "mod hello;\nmod shops;\n\nfn main() {\n    balise::run!();\n}\n",
     )
     .unwrap();
-    std::fs::write(
-        root.join("Cargo.toml"),
-        manifest.replacen(
-            "balise = { path = ",
-            "balise = { features = [\"orm\"], path = ",
-            1,
-        ),
-    )
-    .unwrap();
     wait(Duration::from_secs(120), "draft migration", &logs, || {
         logs.text()
             .contains("Draft migration rewritten: create table `shops`")
     });
+    // The app's events go to the journal of `balise logs`.
+    let quiet = Quiet {
+        docker: None,
+        holder: None,
+    };
+    wait(
+        Duration::from_secs(120),
+        "draft migration applied",
+        &logs,
+        || {
+            balise(&root, &["logs"], &quiet)
+                .0
+                .contains("Applying the draft migration")
+        },
+    );
     let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
     assert!(
         draft.contains(

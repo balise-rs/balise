@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The files whose change rebuilds the app, besides everything under `src/`.
-const FILES: &[&str] = &["Cargo.toml", "balise.toml", "budgets.toml"];
+/// The files whose change rebuilds the app, besides everything under `src/` and
+/// `migrations/`, which the app embeds.
+const FILES: &[&str] = &["Cargo.toml", "balise.toml", "budgets.toml", "build.rs"];
 
 /// The state of the watched files, to compare with the next one.
 pub struct Watcher {
@@ -65,6 +66,7 @@ fn scan(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     let mut files = BTreeMap::new();
     let mut paths: Vec<PathBuf> = FILES.iter().map(|name| root.join(name)).collect();
     collect(&root.join("src"), &mut paths);
+    collect(&root.join("migrations"), &mut paths);
     for path in paths {
         if let Ok(meta) = std::fs::metadata(&path) {
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);

@@ -67,7 +67,7 @@ fn serve(files: Files, build: Environment, variables: &[(String, String)]) -> ! 
     for warning in loaded.warnings {
         warning.emit();
     }
-    crate::run(config, limits)
+    crate::run(config, limits, files)
 }
 
 /// Reports what stops the startup, in the format of the environment, and exits.

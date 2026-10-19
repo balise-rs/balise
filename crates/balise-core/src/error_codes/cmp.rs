@@ -407,4 +407,33 @@ A model is never returned by a handler, and never derives `Output`: its view doe
 `#[output(from = Order)]`, so that a field such as `password_hash` is never sent by mistake.
 "#,
     }
+    CMP0030 {
+        title: "Migrations without a build script",
+        message: "The project has `migrations/` and no `build.rs`, so a new migration would not be built in",
+        fix: "Create `build.rs` next to `Cargo.toml`: `fn main() { println!(\"cargo::rerun-if-changed=migrations\"); }`",
+        explanation: r#"
+`balise::run!()` embeds the migrations of `migrations/` in the binary, as it embeds
+`balise.toml`. Cargo rebuilds the app when a file it embeds changes, but not when a new
+migration appears beside them. A build script that names the folder makes it notice:
+
+    // build.rs, next to Cargo.toml
+    fn main() {
+        println!("cargo::rerun-if-changed=migrations");
+    }
+
+`balise new` writes it in projects with a database.
+"#,
+    }
+    CMP0031 {
+        title: "A release build with a draft migration",
+        message: "A release build cannot embed the draft migration `migrations/draft/`",
+        fix: "Freeze it, `balise migrate freeze`, then build again.",
+        explanation: r#"
+The draft migration is rewritten from the models while a change is being made, and only
+reaches the dev database. Staging and production apply frozen migrations only, which never
+change once applied, so a release build refuses the draft:
+
+    balise migrate freeze    # migrations/draft/ becomes migrations/0002_…/
+"#,
+    }
 }

@@ -497,6 +497,7 @@ mod tests {
                 "introspect",
                 "search",
                 "routes",
+                "schema",
                 "why",
                 "logs",
                 "trace",

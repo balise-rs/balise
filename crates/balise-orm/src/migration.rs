@@ -114,7 +114,8 @@ pub fn unwritten(text: &str) -> Vec<String> {
     left
 }
 
-fn has_write(body: &str) -> bool {
+/// Whether a part still has its `-- write:` line.
+pub fn has_write(body: &str) -> bool {
     body.lines()
         .any(|line| line.trim_start().starts_with(WRITE))
 }

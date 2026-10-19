@@ -125,9 +125,11 @@ impl Compose {
                 &[("other", &other), ("stop", &stop)],
             ));
         }
+        // The app's service: compose starts what it depends on (the database), without
+        // showing its logs.
         let args: &[&str] = match detach {
-            true => &["up", "--build", "--detach", "--wait"],
-            false => &["up", "--build", "--no-log-prefix"],
+            true => &["up", "--build", "--detach", "--wait", SERVICE],
+            false => &["up", "--build", "--no-log-prefix", SERVICE],
         };
         // Docker would create the mount point of `target/` itself, as root on Linux, where
         // `cargo` on this machine could not write any more.

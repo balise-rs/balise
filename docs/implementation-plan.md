@@ -109,21 +109,12 @@ Done !
 Done !
 
 ### 6.2 Migrations
-Generate migrations from the models, apply them at startup, and keep the dev database up to date without losing it. First without a database (generation), then with the drivers (applying).
-- More: [data.md](data.md#migrations-can-be-edited), [data.md](data.md#draft-migrations)
-- One directory per migration, with its SQL and the snapshot of the schema after it; the draft in `migrations/draft/`, regenerated from the last frozen snapshot
-- The diff: tables, columns, types, nullability, enum `CHECK`s, foreign keys, with SQL per engine (SQLite rebuilds the table); a new `NOT NULL` gives three steps with a data step to write
-- Changes classified compatible or breaking; `breaking_migration` is decided at `balise migrate freeze`. An ambiguity fails with `--rename` / `--drop` to paste, recorded in the draft
-- `balise migrate`, `balise migrate freeze`, `balise migrate --sql`; `balise dev` regenerates the draft after each build. Drift between the models and the last snapshot stops the startup and fails `balise check`; `balise check --ci` fails on a draft
-- Drivers: tokio-postgres with a pool written in Balise, rusqlite on the blocking pool, behind the module's features; the CLI links none. The database URL becomes a secret setting of the `orm` module
-- At startup: migrations embedded through a generated `build.rs`, a table of applied migrations with checksums, a PostgreSQL advisory lock, a summary before applying; a release build refuses a draft. In dev, the database moves forward by the diff from its recorded state, and is rebuilt only when it cannot
-- Bridge `log` into Balise's events, and redact causes: a driver error can quote a row's values ([errors-and-logs.md](errors-and-logs.md#open-questions))
-- `balise new` creates projects with the `orm` module (a `db` service in compose for PostgreSQL), and `balise schema` and `balise migrate` become commands for agents
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`, and the traps of other tools' migrations (`diesel migration`, `sqlx migrate`, hand-written `CREATE TABLE`); tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Done !
 
 ### 6.3 Queries and raw SQL
 Implement the closure-based query builder, the terminal methods and the `.limit()` / `.unbounded()` rule. Add raw SQL checked against the snapshot.
 - More: [data.md](data.md#queries)
+- The PostgreSQL connection pool written in Balise, with its settings (size, wait), which queries are the first to need ([alternatives.md](alternatives.md))
 - To decide: the verbs to read one row (`get`, `find`, `one`, `first`, `list`) ([data.md](data.md#open-questions))
 - The typestate tracks only boundedness; filters keep the type ([decisions.md](decisions.md))
 - The response files of `mockup/outputs/` (`DB0003`, `DB0042`), checked at the renderer level so far, are checked end to end on the mock-up's routes
@@ -269,10 +260,9 @@ Build the binary with embedded assets and the multi-stage Dockerfile.
 - To handle: `/tmp`, CA certificates and a non-root user in the image ([environments.md](environments.md#open-questions))
 - Also: install the launcher without Rust: an install script (macOS, Linux, Windows), Homebrew, `cargo binstall`, from binaries published for each platform ([environments.md](environments.md#on-the-host))
 
-### 10.2 Migrations under lock
-Apply migrations at startup under an advisory lock, or refuse to start when one is pending, depending on configuration.
-- More: [environments.md](environments.md#running-in-production)
-- Only frozen migrations reach production; a release build refuses a draft ([data.md](data.md#draft-migrations))
+### 10.2 The database in production
+Add the setting that refuses to start when a migration is pending, for teams that migrate in a separate step, and TLS to the database. Migrations are applied at startup under an advisory lock since 6.2, and a release build refuses a draft.
+- More: [environments.md](environments.md#running-in-production), [data.md](data.md#applying-migrations)
 
 ### 10.3 Findings summary and `./app report`
 Aggregate findings by fingerprint in a bounded summary written to a fixed file, and export it with table sizes and context.

@@ -7,7 +7,24 @@ license.workspace = true
 repository.workspace = true
 publish = true
 
+[features]
+# The driver of each engine; models, schema and migrations work without one.
+postgres = ["dep:tokio-postgres", "dep:tokio", "dep:log"]
+sqlite = ["dep:rusqlite", "dep:tokio", "dep:log"]
+# Dev builds bring the dev database forward to the draft migration, or rebuild it.
+dev = []
+
 [dependencies]
 balise-core.workspace = true
 linkme.workspace = true
 uuid.workspace = true
+log = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-postgres = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The tests cover the drivers, and the dev database brought forward: PostgreSQL when
+# `BALISE_TEST_POSTGRES` holds a URL (`just test-postgres`), SQLite always.
+balise-orm = { path = ".", features = ["postgres", "sqlite", "dev"] }
+tokio = { workspace = true, features = ["macros"] }

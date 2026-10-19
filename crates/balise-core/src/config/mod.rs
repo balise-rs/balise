@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::event::Level;
 use crate::log::Format;
 
-pub use load::{Files, Loaded, Mode};
+pub use load::{Files, Loaded, Migration, Mode};
 
 /// The application's configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]

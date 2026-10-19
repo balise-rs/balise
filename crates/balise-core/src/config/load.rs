@@ -30,6 +30,20 @@ pub struct Files {
     pub crate_name: &'static str,
     /// The folder of its `Cargo.toml`, removed from the paths of backtraces.
     pub root: &'static str,
+    /// The migrations of `migrations/`, frozen ones in order, then the draft, for the module
+    /// that applies them.
+    pub migrations: &'static [Migration],
+}
+
+/// A migration as `balise::run!()` embeds it.
+#[derive(Debug)]
+pub struct Migration {
+    /// `0001_create_orders`, or `draft`.
+    pub name: &'static str,
+    /// Its `up.sql`.
+    pub sql: &'static str,
+    /// Its `schema.json`: the schema after it.
+    pub schema: &'static str,
 }
 
 /// Why the configuration is read.
@@ -554,6 +568,7 @@ mod tests {
 
     fn files(text: &'static str) -> Files {
         Files {
+            migrations: &[],
             config: text,
             budgets: "",
             crate_name: "app",

@@ -99,9 +99,22 @@ pub fn supervise(
                         ),
                     );
                     // Read at each build: `Cargo.toml` may have just enabled the module.
-                    if project::has_feature(root, "orm") {
-                        for event in rewrite_draft(root, &binary) {
+                    if project::has_orm(root) {
+                        let (events, draft) = rewrite_draft(root, &binary);
+                        for event in events {
                             say(out, event);
+                        }
+                        match draft {
+                            Draft::Unchanged => {}
+                            // The app embeds the draft: built again with it before it starts.
+                            Draft::Rewritten => {
+                                watcher.changes();
+                                rebuild = Some(format!("{REBUILDING}the draft migration changed"));
+                                continue;
+                            }
+                            // The models are ahead of the migrations: like a build that fails,
+                            // the last version keeps running.
+                            Draft::Failed => continue,
                         }
                     }
                     if let Some(old) = app.take() {
@@ -174,9 +187,17 @@ pub fn supervise(
     }
 }
 
+/// What became of the draft migration after a build.
+enum Draft {
+    Unchanged,
+    Rewritten,
+    /// It cannot be written: a question to answer, a broken `migrations/`.
+    Failed,
+}
+
 /// After a build, the draft migration rewritten from the models, and what it says: its
 /// changes, what is left to write, or why it cannot be written.
-fn rewrite_draft(root: &Path, binary: &Path) -> Vec<Event> {
+fn rewrite_draft(root: &Path, binary: &Path) -> (Vec<Event>, Draft) {
     let rewritten = (|| {
         let answer = crate::app::run_built(binary, root, "dev", &["schema"])?;
         let models = migrations::models(&answer.json("dev")?)?;
@@ -191,8 +212,8 @@ fn rewrite_draft(root: &Path, binary: &Path) -> Vec<Event> {
     };
     let rewrite = match rewritten {
         Ok((true, rewrite)) => rewrite,
-        Ok((false, _)) => return Vec::new(),
-        Err(failure) => return vec![event(Level::Error, failure)],
+        Ok((false, _)) => return (Vec::new(), Draft::Unchanged),
+        Err(failure) => return (vec![event(Level::Error, failure)], Draft::Failed),
     };
     let mut events = vec![Event::new(
         Level::Info,
@@ -222,7 +243,7 @@ fn rewrite_draft(root: &Path, binary: &Path) -> Vec<Event> {
             ),
         ));
     }
-    events
+    (events, Draft::Rewritten)
 }
 
 /// How the supervisor's messages start, which [`ready`] reads back from the journal.

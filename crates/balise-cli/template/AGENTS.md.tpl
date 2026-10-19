@@ -38,7 +38,9 @@ src/
     mod.rs        handlers
     api.rs        inputs, outputs and errors: the contract with clients
     model.rs      data and state
-balise.toml       configuration; secrets come from environment variables, never from here
+{{#if orm}}migrations/       written by Balise from the models: never by hand, except data steps
+build.rs          builds the app again when a migration changes
+{{/if}}balise.toml       configuration; secrets come from environment variables, never from here
 budgets.toml      per-handler limits (`body_size`, `timeout`)
 ```
 
@@ -60,7 +62,25 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
   `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`.
 
-## Rules
+{{#if orm}}## Data
+
+- A model is a struct with `#[derive(Model)]`, stored in a table: its first field is its id,
+  `pub id: ShopId,` (an alias the derive writes), and `shop: BelongsTo<Shop>` refers to
+  another model. `balise schema` shows each table with the SQL type of each column.
+- Queries come in a later version of Balise: until then, keep data in shared state
+  (`Shared<T>`).
+- The models are the source of the schema: never write `CREATE TABLE`, `ALTER TABLE`, or a
+  migration of another tool. `balise dev` writes the draft migration
+  (`migrations/draft/up.sql`) after each build, and applies it to the dev database, which
+  keeps its rows. Outside `balise dev`: `balise migrate`.
+- A field renamed or removed is a question, asked as an error: answer it with
+  `balise migrate --rename shops.name=title`, or `balise migrate --drop shops.name`.
+- A new required field of a table with rows: write the `UPDATE` that fills it under the
+  `-- write:` line of the draft, then delete that line.
+- Once the change works: `balise migrate freeze`, which makes the draft a migration, never
+  edited afterwards. A breaking change (`DB0008`) is the user's decision: tell them.
+
+{{/if}}## Rules
 
 - No mutable state outside Balise: no `static mut`, `std::sync::Mutex` or `RefCell`.
 - No `println!`, `print!`, `eprintln!`, `eprint!` or `dbg!`: use `balise::log`.

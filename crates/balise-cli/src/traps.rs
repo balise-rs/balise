@@ -113,6 +113,7 @@ const ERRORS: &str = "Declare errors as an enum that derives `AppError`, each va
 const LOGS: &str = "Log with `balise::log::info!(order_id = id, \"Order {id} paid\")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.";
 const CONFIG: &str = "Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.";
 const MODELS: &str = "A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.";
+const MIGRATIONS: &str = "Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.";
 const IDS: &str = "A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.";
 const DATES: &str = "Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.";
 const ENUMS: &str = "An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.";
@@ -208,6 +209,9 @@ pub const TRAPS: &[Trap] = &[
     trap("table", &[Macro], "Diesel", MODELS),
     trap("Queryable", &[Derive, Type], "Diesel", MODELS),
     trap("Insertable", &[Derive, Type], "Diesel", MODELS),
+    trap("migrate", &[Macro], "SQLx", MIGRATIONS),
+    trap("embed_migrations", &[Macro], "Diesel", MIGRATIONS),
+    trap("refinery", &[Crate], "refinery", MIGRATIONS),
     trap("sea_orm", &[Crate], "SeaORM", MODELS),
     trap("DeriveEntityModel", &[Derive], "SeaORM", MODELS),
     trap("uuid", &[Crate], "the uuid crate", IDS),

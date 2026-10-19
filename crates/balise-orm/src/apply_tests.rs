@@ -1,0 +1,275 @@
+//! Migrations applied on real databases: SQLite in a temporary file, and PostgreSQL when
+//! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
+
+use super::*;
+use crate::database::Address;
+use crate::migration::{Parsed, render};
+use crate::snapshot::{SnapshotColumn, SnapshotTable};
+
+/// A migration made as `balise migrate` makes it, from `from` to `to`, with the SQL of each
+/// data step, and leaked: embedded migrations live as long as the program.
+fn made(
+    name: &str,
+    from: &Snapshot,
+    to: &Snapshot,
+    decisions: &[Decision],
+    data: &[(&str, &str)],
+) -> &'static Migration {
+    let changes = diff(from, to, decisions).unwrap().changes;
+    let steps = sql::steps(&changes, from, to);
+    let kept = Parsed {
+        data: data
+            .iter()
+            .map(|(c, sql)| (c.to_string(), sql.to_string()))
+            .collect(),
+        ..Parsed::default()
+    };
+    let sql = render(
+        &["A migration of the tests."],
+        decisions,
+        false,
+        &steps,
+        &kept,
+    );
+    Box::leak(Box::new(Migration {
+        name: Box::leak(name.to_string().into_boxed_str()),
+        sql: Box::leak(sql.into_boxed_str()),
+        schema: Box::leak(to.to_json().into_boxed_str()),
+    }))
+}
+
+fn migrations(list: &[&'static Migration]) -> Migrations {
+    let list: Vec<Migration> = list
+        .iter()
+        .map(|m| Migration {
+            name: m.name,
+            sql: m.sql,
+            schema: m.schema,
+        })
+        .collect();
+    Migrations::read(Box::leak(list.into_boxed_slice())).unwrap()
+}
+
+fn column(name: &str, sql: &str, nullable: bool) -> SnapshotColumn {
+    SnapshotColumn {
+        name: name.into(),
+        sql: sql.into(),
+        nullable,
+        check: None,
+        references: None,
+    }
+}
+
+/// `shops` with `id` and the columns given, as `engine` types them.
+fn shops(engine: Engine, columns: &[(&str, bool)]) -> Snapshot {
+    let (id, text) = match engine {
+        Engine::Postgres => ("uuid", "text"),
+        Engine::Sqlite => ("BLOB", "TEXT"),
+    };
+    let mut all = vec![column("id", id, false)];
+    all.extend(
+        columns
+            .iter()
+            .map(|(name, nullable)| column(name, text, *nullable)),
+    );
+    Snapshot {
+        engine,
+        tables: vec![SnapshotTable {
+            name: "shops".into(),
+            columns: all,
+        }],
+    }
+}
+
+async fn names(db: &Connection) -> Vec<String> {
+    db.rows("SELECT name FROM shops ORDER BY name")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row[0].clone().unwrap_or_default())
+        .collect()
+}
+
+/// The databases to run on: a fresh SQLite file, and PostgreSQL emptied when given.
+async fn databases(test: &str) -> Vec<Connection> {
+    let dir = std::env::temp_dir().join("balise-orm-tests");
+    let path = dir.join(format!("{test}.sqlite3"));
+    let _ = std::fs::remove_file(&path);
+    let sqlite = Address::Sqlite(path.display().to_string());
+    let mut databases = vec![Connection::open(&sqlite, Engine::Sqlite).await.unwrap()];
+    match std::env::var("BALISE_TEST_POSTGRES") {
+        Ok(url) => {
+            let db = Connection::open(&Address::Postgres(url), Engine::Postgres)
+                .await
+                .unwrap();
+            db.batch("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+                .await
+                .unwrap();
+            databases.push(db);
+        }
+        Err(_) => {
+            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+        }
+    }
+    databases
+}
+
+fn insert(engine: Engine, name: &str) -> String {
+    let id = match engine {
+        Engine::Postgres => "gen_random_uuid()".to_string(),
+        Engine::Sqlite => "randomblob(16)".to_string(),
+    };
+    format!("INSERT INTO shops (id, name) VALUES ({id}, '{name}');")
+}
+
+// The tests that share PostgreSQL run one after the other.
+static POSTGRES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn production_applies_frozen_migrations_as_written() {
+    let _postgres = POSTGRES.lock().await;
+    for db in databases("production").await {
+        let engine = db.engine();
+        let empty = Snapshot::empty(engine);
+        let v1 = shops(engine, &[("name", false)]);
+        let v2 = shops(engine, &[("name", false), ("city", true)]);
+        let first = made("0001_create_shops", &empty, &v1, &[], &[]);
+        migrate(&db, &migrations(&[first]), false).await.unwrap();
+        db.batch(&insert(engine, "Corner")).await.unwrap();
+
+        let second = made("0002_add_shops_city", &v1, &v2, &[], &[]);
+        migrate(&db, &migrations(&[first, second]), false)
+            .await
+            .unwrap();
+        assert_eq!(names(&db).await, ["Corner"]);
+        // Started again: nothing left to apply.
+        migrate(&db, &migrations(&[first, second]), false)
+            .await
+            .unwrap();
+
+        // A frozen migration edited afterwards stops the startup.
+        let edited = Box::leak(Box::new(Migration {
+            sql: Box::leak(format!("{}\n-- edited", second.sql).into_boxed_str()),
+            ..*second
+        }));
+        let error = migrate(&db, &migrations(&[first, edited]), false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Some(DB0012), "{engine:?}");
+        // So does a draft, in a build without `dev`.
+        let draft = made(
+            "draft",
+            &v2,
+            &v1,
+            &[Decision::Drop("shops.city".into())],
+            &[],
+        );
+        let error = migrate(&db, &migrations(&[first, second, draft]), false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Some(DB0011), "{engine:?}");
+        // A version that does not know the last migration still starts, during a deploy.
+        migrate(&db, &migrations(&[first]), false).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_dev_database_moves_forward_with_its_rows() {
+    let _postgres = POSTGRES.lock().await;
+    for db in databases("forward").await {
+        let engine = db.engine();
+        let empty = Snapshot::empty(engine);
+        let v1 = shops(engine, &[("name", false)]);
+        let frozen = made("0001_create_shops", &empty, &v1, &[], &[]);
+        migrate(&db, &migrations(&[frozen]), true).await.unwrap();
+        db.batch(&insert(engine, "Corner")).await.unwrap();
+
+        // A draft that adds an optional column, then the same draft with a required one.
+        let optional = shops(engine, &[("name", false), ("note", true)]);
+        let draft = made("draft", &v1, &optional, &[], &[]);
+        migrate(&db, &migrations(&[frozen, draft]), true)
+            .await
+            .unwrap();
+        let required = shops(engine, &[("name", false), ("note", true), ("city", false)]);
+        let unwritten = made("draft", &v1, &required, &[], &[]);
+        let error = migrate(&db, &migrations(&[frozen, unwritten]), true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Some(DB0007), "{engine:?}");
+        let written = made(
+            "draft",
+            &v1,
+            &required,
+            &[],
+            &[("shops.city", "UPDATE shops SET city = 'Paris';")],
+        );
+        migrate(&db, &migrations(&[frozen, written]), true)
+            .await
+            .unwrap();
+        assert_eq!(names(&db).await, ["Corner"], "{engine:?}");
+        let cities = db.rows("SELECT city FROM shops").await.unwrap();
+        assert_eq!(cities[0][0].as_deref(), Some("Paris"));
+
+        // A data step that fails leaves the database as it was.
+        let failing = made(
+            "draft",
+            &v1,
+            &shops(
+                engine,
+                &[
+                    ("name", false),
+                    ("note", true),
+                    ("city", false),
+                    ("street", false),
+                ],
+            ),
+            &[],
+            &[("shops.street", "UPDATE shops SET street = NULL;")],
+        );
+        let error = migrate(&db, &migrations(&[frozen, failing]), true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Some(DB0014), "{engine:?}");
+        assert_eq!(names(&db).await, ["Corner"], "{engine:?}");
+
+        // Frozen, the draft becomes a migration the database already has.
+        let second = Box::leak(Box::new(Migration {
+            name: "0002_add_shops_note",
+            ..*written
+        }));
+        migrate(&db, &migrations(&[frozen, second]), true)
+            .await
+            .unwrap();
+        let applied = db
+            .rows("SELECT name FROM balise_migrations ORDER BY name")
+            .await
+            .unwrap();
+        assert_eq!(applied.len(), 2, "{engine:?}");
+        assert_eq!(names(&db).await, ["Corner"], "{engine:?}");
+
+        // Another history: rebuilt, and its rows are lost.
+        let other = made("0001_create_shops_again", &empty, &v1, &[], &[]);
+        migrate(&db, &migrations(&[other]), true).await.unwrap();
+        assert!(names(&db).await.is_empty(), "{engine:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_required_column_of_a_table_the_draft_creates_rebuilds_the_dev_database() {
+    let _postgres = POSTGRES.lock().await;
+    for db in databases("created").await {
+        let engine = db.engine();
+        let empty = Snapshot::empty(engine);
+        let v1 = shops(engine, &[("name", false)]);
+        let draft = made("draft", &empty, &v1, &[], &[]);
+        migrate(&db, &migrations(&[draft]), true).await.unwrap();
+        db.batch(&insert(engine, "Corner")).await.unwrap();
+
+        // The draft creates `shops`: it has no step to fill `city` on the dev rows.
+        let required = shops(engine, &[("name", false), ("city", false)]);
+        let draft = made("draft", &empty, &required, &[], &[]);
+        migrate(&db, &migrations(&[draft]), true).await.unwrap();
+        assert!(names(&db).await.is_empty(), "{engine:?}");
+        db.rows("SELECT city FROM shops").await.unwrap();
+    }
+}

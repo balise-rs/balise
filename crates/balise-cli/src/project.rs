@@ -41,9 +41,17 @@ pub fn package_name(root: &Path) -> Option<String> {
     None
 }
 
+/// Whether the project has the `orm` module: alone, or with the driver of its engine, which
+/// enables it.
+pub fn has_orm(root: &Path) -> bool {
+    ["orm", "postgres", "sqlite"]
+        .iter()
+        .any(|feature| has_feature(root, feature))
+}
+
 /// Whether the project enables a feature of `balise`: `orm` in
 /// `balise = { version = "…", features = ["orm"] }`.
-pub fn has_feature(root: &Path, feature: &str) -> bool {
+fn has_feature(root: &Path, feature: &str) -> bool {
     let Ok(manifest) = std::fs::read_to_string(root.join("Cargo.toml")) else {
         return false;
     };
@@ -80,6 +88,7 @@ pub fn config(root: &Path, variables: &[(String, String)]) -> Config {
         Box::leak(text.into_boxed_str())
     };
     let files = Files {
+        migrations: &[],
         config: read("balise.toml"),
         budgets: read("budgets.toml"),
         crate_name: "app",

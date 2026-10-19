@@ -32,8 +32,22 @@ dependency, so that a project without a database compiles none of it:
     database = "postgres"
 "#,
     }
-    // The number after DB0002 is kept for "Cannot reach the database", which the outputs of
-    // the mock-up show, raised once the drivers come.
+    DB0003 {
+        title: "Cannot reach the database",
+        message: "Cannot reach the database at {address}",
+        fix: "Check that the database is running (`balise dev` starts it) and that DATABASE_URL points to it.",
+        explanation: r#"
+The app connects to its database when it starts, and tries again for a few seconds: a
+database started at the same time may not accept connections yet. The cause says what the
+last attempt met: a refused connection (nothing listens there), an unknown host, a rejected
+password.
+
+In dev, `balise dev` starts PostgreSQL in its container and gives the app its URL. Elsewhere,
+`DATABASE_URL` holds it, or a file named by `DATABASE_URL_FILE`:
+
+    DATABASE_URL=postgres://user:password@host:5432/name
+"#,
+    }
     DB0004 {
         title: "Models ahead of their migrations",
         message: "The models differ from the last migration: {changes}",
@@ -162,6 +176,91 @@ dev database. Staging and production only apply frozen migrations: a release bui
 draft, and `balise check --ci` fails on one.
 
     balise migrate freeze    # migrations/draft/ becomes migrations/0002_add_orders_note/
+"#,
+    }
+    DB0012 {
+        title: "A migration changed after it was applied",
+        message: "`{name}` is not the migration the database applied under this name",
+        fix: "Restore `migrations/{name}/` from version control: a frozen migration is never edited, a change goes in the next one (`balise migrate`).",
+        explanation: r#"
+Each database records the migrations it applied, with a checksum of their SQL. A frozen
+migration that changes afterwards would leave the databases that applied the old version
+different from those that apply the new one, so the app does not start.
+
+A change of the schema goes in the next migration: change the models, then run
+`balise migrate`. In dev, `balise dev` rebuilds the database instead.
+"#,
+    }
+    DB0013 {
+        title: "The database has other migrations",
+        message: "The database applied `{applied}` where this version has `{expected}`",
+        fix: "Deploy a version built on the same history of migrations: frozen migrations are never renamed, removed or reordered.",
+        explanation: r#"
+Every version of the app adds migrations after those of the previous one. A database whose
+applied migrations are not the start of this version's was migrated by another history,
+from another branch, or after a frozen migration was renamed or removed.
+
+In dev, `balise dev` rebuilds the database instead. Elsewhere, compare the
+`balise_migrations` table with `migrations/`.
+"#,
+    }
+    DB0014 {
+        title: "A migration failed",
+        message: "Applying `{name}` failed: {cause}",
+        fix: "Fix the SQL of `migrations/{name}/up.sql`, a data step or the SQL written by hand, then start again: nothing of it was applied.",
+        explanation: r#"
+A migration is applied in one transaction, recorded with it: when a statement fails, none of
+it stays. The SQL that Balise generates comes from the models; what fails is usually a data
+step or the SQL written by hand, or rows that the new constraint refuses:
+
+    -- data: shops.city
+    UPDATE shops SET city = 'Paris';    -- a NULL left here fails `SET NOT NULL`
+
+In dev the database keeps its rows: fix the step and save, and `balise dev` applies it
+again.
+"#,
+    }
+    DB0015 {
+        title: "No driver for the database",
+        message: "The database is {engine}, and the app is built without its driver",
+        fix: "Enable it in `Cargo.toml`: `balise = { version = \"…\", features = [\"{engine}\"] }`.",
+        explanation: r#"
+Each engine's driver is a feature of the `balise` dependency, so that an app compiles only
+the one it uses:
+
+    # Cargo.toml
+    balise = { version = "…", features = ["postgres"] }    # or "sqlite"
+
+    # balise.toml
+    database = "postgres"
+"#,
+    }
+    DB0016 {
+        title: "No database URL",
+        message: "The app uses PostgreSQL and `DATABASE_URL` is not set",
+        fix: "Set `DATABASE_URL=postgres://user:password@host:5432/name`, or `DATABASE_URL_FILE` to a file that holds it; `balise dev` sets it for its database.",
+        explanation: r#"
+The URL of the database holds its password: it is a secret, never written in `balise.toml`.
+It comes from an environment variable, or from a file, which matches Docker and Kubernetes
+secrets:
+
+    DATABASE_URL=postgres://user:password@host:5432/name
+    DATABASE_URL_FILE=/run/secrets/database_url
+
+A SQLite database needs none: it is the file `database.sqlite3` in the storage folder,
+unless `DATABASE_URL=sqlite://path/to/file.db` says otherwise.
+"#,
+    }
+    DB0017 {
+        title: "A database URL for another engine",
+        message: "`DATABASE_URL` is a {scheme} URL, and the project's database is {engine}",
+        fix: "Give a URL of the project's database (`postgres://…` or `sqlite://…`), or set `database` in `balise.toml` to the engine of the URL.",
+        explanation: r#"
+`database` in `balise.toml` says which engine the project uses, and its migrations are
+written for it. The URL says where that database is, so its scheme is the same engine:
+
+    database = "postgres"   →   DATABASE_URL=postgres://… (or postgresql://…)
+    database = "sqlite"     →   DATABASE_URL=sqlite://path/to/file.db, or nothing
 "#,
     }
 }

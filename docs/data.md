@@ -1,6 +1,6 @@
 # Data
 
-Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), and so is writing migrations (`balise migrate`, without a database); applying them, the database and queries describe the target design.
+Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), and so are migrations: written by `balise migrate` and `balise dev`, applied when the app starts. Queries and what follows describe the target design.
 
 The `orm` module gives applications a database layer that follows the same conventions as the rest of Balise. Following principle 7 ([architecture.md](architecture.md)), Balise owns everything the agent sees (models, queries, migrations, errors) and delegates the database wire protocols to existing drivers, which are never exposed.
 
@@ -8,7 +8,7 @@ Databases: PostgreSQL and SQLite in the MVP, MySQL later.
 
 ## One database per project
 
-A project uses one database engine, set in `balise.toml` (`database = "postgres"` or `"sqlite"`, the setting of the `orm` module, `DB0001` when missing), and the same engine in dev, test and prod. Running SQLite in dev and PostgreSQL in prod is a classic trap: the engines behave differently and bugs only show up in prod. With Docker, PostgreSQL in dev costs nothing.
+A project uses one database engine, set in `balise.toml` (`database = "postgres"` or `"sqlite"`, the setting of the `orm` module, `DB0001` when missing), with the driver of that engine as a feature of the `balise` dependency (`features = ["postgres"]`, which enables the `orm` module; `DB0015` without it), and the same engine in dev, test and prod. `balise new` sets both (`--db postgres` by default, `--db sqlite`, or `--no-orm`). Running SQLite in dev and PostgreSQL in prod is a classic trap: the engines behave differently and bugs only show up in prod. With Docker, PostgreSQL in dev costs nothing.
 
 - No lowest common denominator: features that exist only in PostgreSQL (`ilike`, JSONB, arrays, full-text search) are available in a PostgreSQL project, and give a clear compile error in a SQLite project.
 - Portability is Balise's problem, not the project's: Balise generates SQL for each engine, and a project only sees its own.
@@ -155,8 +155,20 @@ Balise cannot see production from dev, so "deployed" is recorded, not guessed.
 - **`balise migrate freeze`** names the draft and makes it a regular migration. A frozen migration is never rewritten: later changes go to a new draft.
 - **Guard rails**: `balise check --ci` fails while a draft remains, and a release build refuses to embed one. Staging and production only ever apply frozen migrations.
 - **`balise dev` regenerates the draft** after each build, and logs a summary of what changed ("draft rewritten: add column `orders.note`"). Forgetting `balise migrate` does not exist in the dev loop; the command remains to give a decision (`--rename`, `--drop`), outside `balise dev`, and to freeze. The decisions given are recorded in the draft, so a regeneration keeps them.
-- **In dev, the database moves forward, it is not rebuilt.** It records the snapshot it is at; when the draft changes, the diff from that state to the models is applied: adding a column keeps every row. A data step of the draft runs on the existing rows, so it is tried on real dev data.
-- **It is rebuilt only when it cannot move forward**: its frozen migrations are not the project's (after switching branches, or a freeze made elsewhere), or a data step fails. Then it is filled again by the seeds, and the message says why it was rebuilt.
+- **The app embeds the migrations**, as it embeds `balise.toml`: `balise dev` builds it again once the draft is rewritten, and a project with `migrations/` has a `build.rs` that makes cargo notice a new one (`CMP0030` without it).
+- **In dev, the database moves forward, it is not rebuilt.** It records the snapshot it is at; when the draft changes, the diff from that state to the models is applied: adding a column keeps every row. A data step of the draft runs on the existing rows, so it is tried on real dev data. A step left to write stops the startup only when its table has rows (`DB0007`), and a step that fails leaves the database as it was (`DB0014`): it is fixed, never wiped by a rebuild that would hide the mistake.
+- **It is rebuilt only when it cannot move forward**: its frozen migrations are not the project's (after switching branches, or a freeze made elsewhere), the draft has SQL written by hand, a rename the draft does not record, or a required column of a table the draft creates while the dev database already has rows in it: the draft starts from the last frozen migration, where the table does not exist, so it has no step to fill them. The message says why, and that its rows are lost; the seeds will fill it again.
+- **While the draft cannot be written** (a question to answer), the last version of the app keeps running, as when a build fails.
+
+### Applying migrations
+
+The app applies the migrations when it starts, before it serves:
+
+- It first checks that the models are those of the last migration, and stops otherwise (`DB0004`): code ahead of its migrations would query columns that do not exist.
+- Each database records what it applied: `balise_migrations` holds the name and checksum of each frozen migration, `balise_schema` the schema it is at. A frozen migration changed after it was applied (`DB0012`), or a history that is not the project's (`DB0013`), stops the startup outside dev.
+- Each migration runs in one transaction with its record, under a PostgreSQL advisory lock, so several instances starting together do not race. It is announced first, with the rows of the tables it alters ("Applying the migration `0002_add_shops_city` (1,240 rows in `shops`)").
+- A database ahead of the version that starts (a newer one applied a migration this one does not know) is left as it is: during a rolling deploy, the previous version still starts.
+- The URL is a secret setting of the `orm` module, `DATABASE_URL` (or `DATABASE_URL_FILE`). SQLite needs none: the file `database.sqlite3` in the storage folder by default. The connection is tried again for a few seconds before `DB0003`.
 
 ### Compatible and breaking changes
 
@@ -720,7 +732,7 @@ A `LIKE '%…%'` is sometimes the right choice, an index on everything slows wri
 
 ## Drivers
 
-Delegated and invisible: tokio-postgres for PostgreSQL, with a connection pool written in Balise, and rusqlite for SQLite, each behind a feature of the module; sqlx-core and an existing pool (deadpool-postgres) are compared later, in the log of alternatives ([alternatives.md](alternatives.md)). SQLite calls run on the blocking pool so they never hold the event loop. The database URL is a secret: `DATABASE_URL`, or a file through `DATABASE_URL_FILE`. A driver is rewritten only if a measurement justifies it.
+Delegated and invisible: tokio-postgres for PostgreSQL, and rusqlite for SQLite (compiled with SQLite itself), each behind a feature of the module; a connection pool written in Balise comes with queries; sqlx-core and an existing pool (deadpool-postgres) are compared later, in the log of alternatives ([alternatives.md](alternatives.md)). SQLite calls run on the blocking pool so they never hold the event loop. The database URL is a secret: `DATABASE_URL`, or a file through `DATABASE_URL_FILE`. What a driver logs through the `log` crate becomes Balise's events from warnings up; a driver's error is kept without its detail, which can quote the values of a row. A driver is rewritten only if a measurement justifies it.
 
 ## Test data
 
