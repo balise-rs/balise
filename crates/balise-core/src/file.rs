@@ -271,6 +271,9 @@ pub(crate) fn uploads() -> PathBuf {
 
 /// A file received by a `File` field, already on disk. It is deleted at the end of the
 /// request unless it is stored with [`File::store`].
+///
+/// A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
+/// not of the field's types `415` (`FILE0002`), before the handler runs.
 #[doc(alias("upload", "attachment", "multipart"))]
 pub struct File {
     path: PathBuf,

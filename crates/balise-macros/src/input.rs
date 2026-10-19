@@ -173,6 +173,35 @@ pub(crate) fn unknown(meta: &ParseNestedMeta, derive: &str, expected: &str) -> s
     invalid(meta.path.span(), derive, &reason)
 }
 
+/// Whether a field holds an `f64`: `f64`, `Option<f64>`, `Patch<f64>`.
+fn is_float(ty: &syn::Type) -> bool {
+    let syn::Type::Path(path) = ty else {
+        return false;
+    };
+    let Some(last) = path.path.segments.last() else {
+        return false;
+    };
+    match &last.arguments {
+        syn::PathArguments::None => last.ident == "f64",
+        syn::PathArguments::AngleBracketed(args) => {
+            matches!(args.args.first(), Some(syn::GenericArgument::Type(inner)) if is_float(inner))
+        }
+        _ => false,
+    }
+}
+
+/// `0` as `0.0` on a field that holds an `f64`, so that a bound or a default is written as
+/// for any number.
+fn float_if(lit: Lit, float: bool) -> Lit {
+    match lit {
+        Lit::Int(int) if float && int.suffix().is_empty() => Lit::Float(syn::LitFloat::new(
+            &format!("{}.0", int.base10_digits()),
+            int.span(),
+        )),
+        lit => lit,
+    }
+}
+
 /// The rules declared on one field, each with the span of its attribute.
 #[derive(Default)]
 struct FieldRules {
@@ -192,6 +221,7 @@ struct FieldRules {
 impl FieldRules {
     fn parse(field: &syn::Field) -> syn::Result<FieldRules> {
         let mut rules = FieldRules::default();
+        let float = is_float(&field.ty);
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("input")) {
             attr.parse_nested_meta(|meta| {
                 let Some(ident) = meta.path.get_ident().cloned() else {
@@ -206,7 +236,7 @@ impl FieldRules {
                 };
                 match ident.to_string().as_str() {
                     "min" | "max" => {
-                        let bound: Lit = meta.value()?.parse()?;
+                        let bound = float_if(meta.value()?.parse()?, float);
                         let slot = if ident == "min" {
                             &mut rules.min
                         } else {
@@ -296,7 +326,13 @@ impl FieldRules {
                         }
                     }
                     "default" => {
-                        let value: Expr = meta.value()?.parse()?;
+                        let value = match meta.value()?.parse()? {
+                            Expr::Lit(mut lit) => {
+                                lit.lit = float_if(lit.lit, float);
+                                Expr::Lit(lit)
+                            }
+                            value => value,
+                        };
                         if rules.default.replace(value).is_some() {
                             return Err(twice());
                         }

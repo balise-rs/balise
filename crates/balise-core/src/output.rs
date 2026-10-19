@@ -73,9 +73,12 @@ macro_rules! integer_output {
 integer_output!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 impl OutputValue for f64 {
-    /// JSON has no infinity or NaN: they are written `null`.
+    /// JSON has no infinity or NaN: they are written `null`. `-0.0`, which `sum()` of no
+    /// value gives, is written `0`.
     fn write_json(&self, out: &mut String) {
-        if self.is_finite() {
+        if *self == 0.0 {
+            out.push('0');
+        } else if self.is_finite() {
             let _ = write!(out, "{self}");
         } else {
             out.push_str("null");
@@ -136,10 +139,11 @@ mod tests {
         write_field(&mut out, false, "ratio", &f64::NAN);
         write_field(&mut out, false, "paid", &true);
         write_field(&mut out, false, "count", &lines.len());
+        write_field(&mut out, false, "total", &[0.0_f64; 0].iter().sum::<f64>());
         out.push('}');
         assert_eq!(
             out,
-            r#"{"lines":[{"sku":"a\"b","quantity":2}],"note":null,"ratio":null,"paid":true,"count":1}"#
+            r#"{"lines":[{"sku":"a\"b","quantity":2}],"note":null,"ratio":null,"paid":true,"count":1,"total":0}"#
         );
     }
 }

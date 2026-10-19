@@ -80,6 +80,9 @@ The request's identifier, as it appears in logs: `req_7f3a2c`.
 A file received by a `File` field, already on disk. It is deleted at the end of the
 request unless it is stored with `File::store`.
 
+A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
+not of the field's types `415` (`FILE0002`), before the handler runs.
+
 ### File::name
 
 `pub fn name(&self) -> &str` · method of `File`
@@ -140,10 +143,17 @@ numbered pages. Read with `page: PageParams`, and passed to the query that pages
 
 ### PageParams::per_page
 
-`pub fn per_page(&self) -> u32` · method of `PageParams`
+`pub fn per_page(&self) -> usize` · method of `PageParams`
 
 Items per page: what the client asked for, lowered to the route's maximum, or the
 route's default.
+
+### PageParams::offset
+
+`pub fn offset(&self) -> usize` · method of `PageParams`
+
+Items before this page, for numbered pagination: `(page - 1) × per_page`, and `0` for
+the first page or with a cursor. A list in memory: `.skip(page.offset()).take(page.per_page())`.
 
 ### PageParams::cursor
 
@@ -315,10 +325,10 @@ The rules of a field, in `#[input(…)]`:
   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
   sizes on their own: `budgets.toml` needs nothing for them.
 
-Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64` for a decimal
-number, and `Vec` of them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a
-field optional; `Patch<T>` tells an absent field from `null`. A field the struct does not
-declare is an error, unless the struct has `#[input(allow_unknown_fields)]`.
+Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
+them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
+`Patch<T>` tells an absent field from `null`. A field the struct does not declare is an
+error, unless the struct has `#[input(allow_unknown_fields)]`.
 
 ### #[derive(Output)]
 

@@ -13,7 +13,7 @@ use model::Order;
 
 #[get("/orders", page(max = 50))]
 async fn list(page: PageParams, filters: Query<OrderFilters>) -> OrderList {
-    let items = (1..=page.per_page())
+    let items = (1..=page.per_page() as u32)
         .map(Order::sample)
         .filter(|order| {
             filters

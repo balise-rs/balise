@@ -23,7 +23,8 @@ async fn list(
                 .as_ref()
                 .is_none_or(|status| *status == order.status)
         })
-        .take(page.per_page() as usize)
+        .skip(page.offset())
+        .take(page.per_page())
         .map(OrderView::from)
         .collect()
 }
@@ -43,6 +44,7 @@ async fn create(
     let mut orders = orders.write().await;
     let order = orders.insert(Order {
         quantity: input.quantity,
+        unit_price_cents: input.unit_price_cents,
         note: input.note,
         contact: input.contact,
         ..Order::default()

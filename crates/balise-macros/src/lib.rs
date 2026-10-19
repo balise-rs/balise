@@ -78,10 +78,10 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
 ///   sizes on their own: `budgets.toml` needs nothing for them.
 ///
-/// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64` for a decimal
-/// number, and `Vec` of them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a
-/// field optional; `Patch<T>` tells an absent field from `null`. A field the struct does not
-/// declare is an error, unless the struct has `#[input(allow_unknown_fields)]`.
+/// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
+/// them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
+/// `Patch<T>` tells an absent field from `null`. A field the struct does not declare is an
+/// error, unless the struct has `#[input(allow_unknown_fields)]`.
 #[doc(alias(
     "validation",
     "validate",

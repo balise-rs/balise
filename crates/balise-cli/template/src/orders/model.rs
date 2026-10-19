@@ -4,6 +4,8 @@
 pub struct Order {
     pub id: u32,
     pub quantity: u32,
+    /// In cents: an amount is a whole number, never a float.
+    pub unit_price_cents: u64,
     pub note: Option<String>,
     pub contact: String,
     pub status: String,

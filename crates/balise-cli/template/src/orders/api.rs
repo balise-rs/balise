@@ -8,6 +8,9 @@ use super::model::Order;
 pub struct CreateOrder {
     #[input(default = 1, min = 1, max = 100)]
     pub quantity: u32,
+    /// In cents, so that no amount is ever rounded.
+    #[input(min = 1)]
+    pub unit_price_cents: u64,
     #[input(length(max = 500))]
     pub note: Option<String>,
     #[input(email)]
@@ -31,6 +34,7 @@ pub struct OrderFilters {
 pub struct OrderView {
     pub id: u32,
     pub quantity: u32,
+    pub unit_price_cents: u64,
     pub note: Option<String>,
     pub contact: String,
     pub status: String,
@@ -41,6 +45,7 @@ impl From<&Order> for OrderView {
         OrderView {
             id: order.id,
             quantity: order.quantity,
+            unit_price_cents: order.unit_price_cents,
             note: order.note.clone(),
             contact: order.contact.clone(),
             status: order.status.clone(),

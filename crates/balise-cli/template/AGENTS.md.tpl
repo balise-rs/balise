@@ -24,10 +24,10 @@ under the same names: use the tools when you have them.
    when you finish a task, and blocks on what is left.
 2. An unclear error code, Balise's (`HTTP0003`) or Rust's (`E0308`): `balise explain <CODE>`.
    Every setting of `balise.toml`: `balise explain config`.
-3. Run the app with `balise dev --detach`: it returns once the app answers, or with why it
-   does not (it does not build, it stopped). After a change, `balise dev status` waits for
-   the rebuild the same way. `balise dev stop` stops it. It rebuilds and restarts on its own
-   at each change.
+3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
+   a wrong value. `balise dev --detach` returns once the app answers, or with why it does not
+   (it does not build, it stopped); then call the routes you changed. After a change,
+   `balise dev status` waits for the rebuild the same way. `balise dev stop` stops it.
 
 ## Layout
 

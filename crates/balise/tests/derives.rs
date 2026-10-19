@@ -35,6 +35,15 @@ struct Webhook {
     event: String,
 }
 
+/// Whole-number bounds and defaults on decimal fields, written as for any number.
+#[derive(Debug, Input)]
+struct PriceFilters {
+    #[input(min = 0, max = 1000)]
+    min_price: Option<f64>,
+    #[input(min = 0, default = 10)]
+    max_price: f64,
+}
+
 fn from_json<T: Input>(json: &str) -> Result<T, FieldErrors> {
     let value = balise_core::json::parse(json.as_bytes()).unwrap();
     T::from_fields(Fields::from_json(value).unwrap())
@@ -56,6 +65,18 @@ fn an_input_is_read_with_its_defaults() {
     assert_eq!(order.shipping, "standard");
     assert_eq!(order.tags, ["gift"]);
     assert_eq!(order.r#ref, None);
+}
+
+#[test]
+fn whole_numbers_bound_decimal_fields() {
+    let filters: PriceFilters = from_json(r#"{"min_price": 2.5}"#).unwrap();
+    assert_eq!((filters.min_price, filters.max_price), (Some(2.5), 10.0));
+    assert_eq!(
+        errors(from_json::<PriceFilters>(
+            r#"{"min_price": -1, "max_price": 1e9}"#
+        )),
+        ["min_price VAL0006 must be at least 0"]
+    );
 }
 
 #[test]

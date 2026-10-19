@@ -72,7 +72,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Path<T>` | Path parameters. One `Path` per `{param}`, or a tuple: `Path<(ShopId, OrderId)>` |
 | `Query<T>` | Query string, parsed into an `Input` struct |
 | `Body<T>` | JSON body, parsed into an `Input` struct; `multipart/form-data` when it has [files](#files) |
-| `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits |
+| `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
 | `Db` | A database connection from the pool (requires the `orm` feature) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
 | `CurrentUser` | The signed-in user, or a 401 (requires the `auth` feature) |

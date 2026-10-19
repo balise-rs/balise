@@ -40,8 +40,15 @@ pub struct PageParams {
 impl PageParams {
     /// Items per page: what the client asked for, lowered to the route's maximum, or the
     /// route's default.
-    pub fn per_page(&self) -> u32 {
-        self.per_page
+    pub fn per_page(&self) -> usize {
+        self.per_page as usize
+    }
+
+    /// Items before this page, for numbered pagination: `(page - 1) × per_page`, and `0` for
+    /// the first page or with a cursor. A list in memory: `.skip(page.offset()).take(page.per_page())`.
+    pub fn offset(&self) -> usize {
+        let before = self.page.map_or(0, |page| page.saturating_sub(1) as usize);
+        before.saturating_mul(self.per_page())
     }
 
     /// Where the next page starts, for cursor pagination.
@@ -130,7 +137,9 @@ mod tests {
         );
         let params = PageParams::read("per_page=500&cursor=abc", LIMITS).unwrap();
         assert_eq!((params.per_page(), params.cursor()), (100, Some("abc")));
-        assert_eq!(PageParams::read("page=3", LIMITS).unwrap().page(), Some(3));
+        let params = PageParams::read("page=3", LIMITS).unwrap();
+        assert_eq!((params.page(), params.offset()), (Some(3), 40));
+        assert_eq!(PageParams::read("", LIMITS).unwrap().offset(), 0);
     }
 
     #[test]

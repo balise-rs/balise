@@ -114,7 +114,7 @@ Implement `#[derive(Model)]`, typed prefixed UUIDv7 ids, timestamps, and the sch
 - The owner field is checked by the compiler; `NewOrder`, `Insert<Order>` and `with_<field>` are generated with the model ([data.md](data.md#naming))
 - The `orm` module declares its settings (`database`, the database URL as a secret), with a registry the core reads
 - Bridge `log` or `tracing`, whichever the driver uses, into Balise's events, and redact causes: a driver error can quote a row's values ([errors-and-logs.md](errors-and-logs.md#open-questions))
-- Ids, enums and dates become `Input` / `Output` field types; `#[input(model = …)]`, which only checks that the model exists so far, applies the model's rules
+- Ids, enums and dates become `Input` / `Output` field types, and maybe an exact decimal for amounts (`Decimal`, found by `search money`), to decide then; `#[input(model = …)]`, which only checks that the model exists so far, applies the model's rules
 
 ### 6.2 Migrations
 Generate migrations from the snapshot diff, with three-step data migrations, `balise rename`, rename questions, one draft regenerated freely and frozen by `balise migrate freeze` (squash and resource removal rewrite it), compatible / breaking classification, failure instead of questions, and `balise remove resource`. Show a summary before applying.
