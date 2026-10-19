@@ -133,7 +133,7 @@ fn api() -> Report {
 /// variables.
 pub(crate) fn config() -> Report {
     use balise_core::config::load::variable_name;
-    use balise_core::config::{Config, Environment, SETTINGS};
+    use balise_core::config::{Config, Environment, settings};
 
     let environments = [Environment::Dev, Environment::Test, Environment::Prod];
     let mut lines = vec![
@@ -141,7 +141,7 @@ pub(crate) fn config() -> Report {
         String::new(),
     ];
     let mut data = Vec::new();
-    for setting in SETTINGS {
+    for setting in settings() {
         // As `balise.toml` writes it: text in quotes.
         let toml = |value: Option<String>| match value {
             None => "(not set)".to_string(),

@@ -1,0 +1,47 @@
+error: CMP0029: Invalid `Model` declaration: its first field is its id: `pub id: NoIdId,`
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/model_invalid.rs:10:5
+   |
+10 |     pub name: String,
+   |     ^^^
+
+error: CMP0029: Invalid `Model` declaration: `u64` does not fit in a database integer, which is at most an `i64`: use `i64`
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/model_invalid.rs:16:16
+   |
+16 |     pub total: u64,
+   |                ^^^
+
+error: CMP0029: Invalid `Model` declaration: `created_at` is a `DateTime`, which Balise fills in
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/model_invalid.rs:22:21
+   |
+22 |     pub created_at: String,
+   |                     ^^^^^^
+
+error: CMP0029: Invalid `Model` declaration: `user` refers to a `User`: say who owns the rows, with `#[model(owned_by = User)]` or `#[model(public)]`
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/model_invalid.rs:28:9
+   |
+28 |     pub user: BelongsTo<User>,
+   |         ^^^^
+
+error: CMP0029: Invalid `Model` declaration: `owned_by = User` needs a field `user: BelongsTo<User>`; a model owned through another one says `owned_through = <field>`
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/model_invalid.rs:32:20
+   |
+32 | #[model(owned_by = User)]
+   |                    ^^^^
+
+error: CMP0029: Invalid `Model` declaration: a prefix is lowercase letters and `_`, starting and ending with a letter
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/model_invalid.rs:38:18
+   |
+38 | #[model(prefix = "Bad")]
+   |                  ^^^^^

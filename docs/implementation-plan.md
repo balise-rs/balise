@@ -105,19 +105,16 @@ Done !
 
 ## 6. Data
 
-### 6.1 Models and schema snapshot
-Implement `#[derive(Model)]`, typed prefixed UUIDv7 ids, timestamps, and the schema snapshot with drift detection, reported by `balise check`.
-- More: [data.md](data.md#schema-models-are-the-source-of-truth), [data.md](data.md#identifiers)
-- To decide: database drivers, the first that works ([alternatives.md](alternatives.md))
-- To handle: prefix collisions and parsing errors for prefixed ids ([data.md](data.md#open-questions))
-- The owner field is checked by the compiler; `NewOrder`, `Insert<Order>` and `with_<field>` are generated with the model ([data.md](data.md#naming))
-- The `orm` module declares its settings (`database`, the database URL as a secret), with a registry the core reads
-- Bridge `log` or `tracing`, whichever the driver uses, into Balise's events, and redact causes: a driver error can quote a row's values ([errors-and-logs.md](errors-and-logs.md#open-questions))
-- Ids, enums and dates become `Input` / `Output` field types, and maybe an exact decimal for amounts (`Decimal`, found by `search money`), to decide then; `#[input(model = …)]`, which only checks that the model exists so far, applies the model's rules
+### 6.1 Models and field types
+Done !
 
 ### 6.2 Migrations
 Generate migrations from the snapshot diff, with three-step data migrations, `balise rename`, rename questions, one draft regenerated freely and frozen by `balise migrate freeze` (squash and resource removal rewrite it), compatible / breaking classification, failure instead of questions, and `balise remove resource`. Show a summary before applying.
 - More: [data.md](data.md#migrations-can-be-edited), [data.md](data.md#renames)
+- The snapshot is written by `balise migrate`, and `balise check` reports drift between the models and it
+- `balise new` offers the `orm` module, and `balise schema` becomes a command for agents (`AGENTS.md`, MCP)
+- To decide: database drivers, the first that works ([alternatives.md](alternatives.md)); the database URL becomes a secret setting of the `orm` module
+- Bridge `log` or `tracing`, whichever the driver uses, into Balise's events, and redact causes: a driver error can quote a row's values ([errors-and-logs.md](errors-and-logs.md#open-questions))
 - Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
 ### 6.3 Queries and raw SQL
@@ -139,7 +136,8 @@ let orders = Order::query()
 ### 6.4 Types and constraints
 Implement the type mapping per engine, enums as text with `CHECK`, constraints declared in models, and the conversion of violations into errors naming the field. Inputs inherit model constraints.
 - More: [data.md](data.md#types), [data.md](data.md#constraints)
-- To decide: one vocabulary for model and input constraints, and an explicit input-to-model link ([data.md](data.md#open-questions))
+- To decide: one vocabulary for model and input constraints, and an explicit input-to-model link ([data.md](data.md#open-questions)); `#[input(model = …)]`, which only checks that the model exists so far, applies the model's rules
+- To decide: an exact decimal for amounts (`Decimal`, found by `search money`)
 
 ### 6.5 Relations and loading
 Deduce relations from foreign keys, implement `.with()`, `get_many` and the loading strategies. Then try loading driven by `Output`, as an experiment.
@@ -150,6 +148,7 @@ Deduce relations from foreign keys, implement `.with()`, `get_many` and the load
 ### 6.6 Writes and transactions
 Implement the lazy transaction per request, deferred side effects, patch inputs, closure updates, atomic operations, bulk writes and upsert.
 - More: [data.md](data.md#writes-and-transactions)
+- `NewOrder`, `Insert<Order>` and `with_<field>` are generated with the model ([data.md](data.md#naming))
 - `Patch<T>` exists; the `Input` derive generates `apply_to` for inputs with `#[input(model = …)]`
 - `Db` and `Mailer` become task services (`FromTask`), each task with its own connection
 - Also: the traps of other ORMs' writes (`save`, `create!`, `insert_into`), and the rewriting of E0560 on a field with a default (`.with_status(…)`) ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))

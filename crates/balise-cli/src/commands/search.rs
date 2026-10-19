@@ -223,11 +223,12 @@ fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
                 || name.len() >= 3 && query.contains(&name)
             {
                 3
-            } else if words(&camel_spaced(&item.name)).any(|word| alike(&word, &query)) {
-                2
-            } else if words(&item.doc).any(|word| alike(&word, &query))
+            } else if words(&camel_spaced(&item.name)).any(|word| alike(&word, &query))
+                // The exact name in its doc: `one_of` in the rules of `Input`.
                 || query.len() >= 3 && names(&item.doc).any(|word| word == query)
             {
+                2
+            } else if words(&item.doc).any(|word| alike(&word, &query)) {
                 1
             } else {
                 return None;
@@ -258,8 +259,8 @@ fn codes(query: &str) -> Vec<(&'static str, &'static str)> {
 /// `limits.timeout`.
 fn settings(query: &str) -> Vec<(&'static str, &'static str)> {
     let query = query.to_ascii_lowercase();
-    balise_core::config::SETTINGS
-        .iter()
+    balise_core::config::settings()
+        .into_iter()
         .filter(|setting| words(setting.key).any(|word| alike(&word, &query)))
         .map(|setting| (setting.key, setting.expected))
         .collect()

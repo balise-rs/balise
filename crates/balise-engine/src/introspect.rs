@@ -30,6 +30,29 @@ pub fn routes(files: Files, build: Environment, variables: &[(String, String)]) 
     0
 }
 
+/// A command of an optional module (`schema`), with the configuration of the app.
+pub fn module_command(
+    files: Files,
+    build: Environment,
+    variables: &[(String, String)],
+    name: &str,
+) -> i32 {
+    let Some(command) = registry::app_commands().iter().find(|c| c.name == name) else {
+        return 2;
+    };
+    let config = match load_config(&files, build, variables) {
+        Ok(config) => config,
+        Err(event) => return failed(&event),
+    };
+    match (command.run)(&config) {
+        Ok(value) => {
+            print(&value);
+            0
+        }
+        Err(event) => failed(&event),
+    }
+}
+
 /// `why <METHOD> <path>`: the route a request reaches, or why none does.
 pub fn why(
     files: Files,
@@ -143,10 +166,7 @@ fn load_router(
         let none = || Event::new(Level::Error, "The configuration cannot be read");
         events.into_iter().next().unwrap_or_else(none)
     };
-    let environment = load::environment(build, variables).map_err(|event| *event)?;
-    let config: Config = load::load(&files, environment, build, variables, Mode::Start)
-        .map_err(first)?
-        .config;
+    let config = load_config(&files, build, variables)?;
     let limits = RouteLimits::resolve(registry::routes(), &config, files.budgets).map_err(first)?;
     let router = Router::build(registry::routes(), &config.api_base())?;
     Ok((router, limits))
@@ -176,6 +196,21 @@ fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
 }
 
 /// What stops the command, as the CLI writes its errors.
+/// The configuration the app would start with, or the first problem that stops it.
+fn load_config(
+    files: &Files,
+    build: Environment,
+    variables: &[(String, String)],
+) -> Result<Config, Event> {
+    let environment = load::environment(build, variables).map_err(|event| *event)?;
+    load::load(files, environment, build, variables, Mode::Start)
+        .map(|loaded| loaded.config)
+        .map_err(|events| {
+            let none = || Event::new(Level::Error, "The configuration cannot be read");
+            events.into_iter().next().unwrap_or_else(none)
+        })
+}
+
 fn failed(event: &Event) -> i32 {
     let code = event.code.map_or("EXT0001", |code| code.code());
     print(&Value::Object(vec![(

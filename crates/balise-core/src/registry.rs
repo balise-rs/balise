@@ -4,8 +4,11 @@
 //! The mechanism is delegated to `linkme` (a static array filled by the linker, nothing runs
 //! before `main`), and only this module knows it: replacing it changes nothing elsewhere.
 
+use crate::config::{Config, Setting};
+use crate::event::Event;
 use crate::file::FileSpec;
 use crate::handler::{HandlerFn, Method};
+use crate::json::Value;
 use crate::page::PageDeclared;
 use crate::state::StateKey;
 
@@ -63,5 +66,76 @@ macro_rules! __register_route {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::ROUTES)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::Route = $route;
+    };
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static MODULE_SETTINGS: [Setting];
+
+/// The settings of the optional modules built in: `database` with the ORM.
+pub fn module_settings() -> &'static [Setting] {
+    &MODULE_SETTINGS
+}
+
+/// Registers a setting of an optional module. Used by the modules, never written by hand.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_setting {
+    ($name:ident, $setting:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::MODULE_SETTINGS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::config::Setting = $setting;
+    };
+}
+
+/// A check of the whole application by an optional module, run at startup: an error stops
+/// it, as two `AppError` codes alike do.
+pub type StartupCheck = fn() -> Result<(), Event>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static STARTUP_CHECKS: [StartupCheck];
+
+/// The startup checks of the optional modules built in.
+pub fn startup_checks() -> &'static [StartupCheck] {
+    &STARTUP_CHECKS
+}
+
+/// A command of a dev build added by an optional module, for the CLI: `schema`. It answers
+/// in JSON, or with the event that stops it.
+pub struct AppCommand {
+    pub name: &'static str,
+    pub run: fn(&Config) -> Result<Value, Event>,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static APP_COMMANDS: [AppCommand];
+
+/// The commands of the optional modules built in.
+pub fn app_commands() -> &'static [AppCommand] {
+    &APP_COMMANDS
+}
+
+/// Registers a startup check or an app command of an optional module. Used by the modules,
+/// never written by hand.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_startup_check {
+    ($name:ident, $check:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUP_CHECKS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::StartupCheck = $check;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_app_command {
+    ($name:ident, $command:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::APP_COMMANDS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::AppCommand = $command;
     };
 }

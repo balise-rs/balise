@@ -112,6 +112,10 @@ const VALIDATION: &str = "Declare rules on the fields of an `Input`: `#[input(mi
 const ERRORS: &str = "Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`; return `Result<T>`, and `?` converts any error.";
 const LOGS: &str = "Log with `balise::log::info!(order_id = id, \"Order {id} paid\")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.";
 const CONFIG: &str = "Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.";
+const MODELS: &str = "A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.";
+const IDS: &str = "A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.";
+const DATES: &str = "Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.";
+const ENUMS: &str = "An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.";
 
 /// Names agents bring from other frameworks. Built from what agents write; each `instead`
 /// names only what exists in Balise, which a test checks.
@@ -198,6 +202,24 @@ pub const TRAPS: &[Trap] = &[
     trap("trace", &[Macro], "tracing and the `log` crate", LOGS),
     trap("dotenv", &[Crate], "dotenv", CONFIG),
     trap("dotenvy", &[Crate], "dotenvy", CONFIG),
+    trap("sqlx", &[Crate], "SQLx", MODELS),
+    trap("FromRow", &[Derive, Type], "SQLx", MODELS),
+    trap("diesel", &[Crate], "Diesel", MODELS),
+    trap("table", &[Macro], "Diesel", MODELS),
+    trap("Queryable", &[Derive, Type], "Diesel", MODELS),
+    trap("Insertable", &[Derive, Type], "Diesel", MODELS),
+    trap("sea_orm", &[Crate], "SeaORM", MODELS),
+    trap("DeriveEntityModel", &[Derive], "SeaORM", MODELS),
+    trap("uuid", &[Crate], "the uuid crate", IDS),
+    trap("Uuid", &[Type], "the uuid crate", IDS),
+    trap("chrono", &[Crate], "chrono", DATES),
+    trap("NaiveDateTime", &[Type], "chrono", DATES),
+    trap("NaiveDate", &[Type], "chrono", DATES),
+    trap("Utc", &[Type], "chrono", DATES),
+    trap("time", &[Crate], "the time crate", DATES),
+    trap("OffsetDateTime", &[Type], "the time crate", DATES),
+    trap("strum", &[Crate], "strum", ENUMS),
+    trap("EnumString", &[Derive], "strum", ENUMS),
 ];
 
 /// The trap for a name the compiler could not find as `kind`: the name whole, or its last or

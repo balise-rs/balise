@@ -13,6 +13,11 @@ pub trait Output {
     fn write_json(&self, out: &mut String);
 }
 
+/// Implemented by the `Output` and `Model` derives, so that deriving both on one struct is a
+/// conflict: a model is sent through its view, never as it is.
+#[doc(hidden)]
+pub trait AModelIsNeverAnOutput {}
+
 /// A value an `Output` field can hold: text, numbers, booleans, lists, other outputs.
 #[diagnostic::on_unimplemented(
     message = "CMP0010: `{Self}` cannot be a field of an `Output`",

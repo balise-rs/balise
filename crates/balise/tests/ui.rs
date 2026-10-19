@@ -5,3 +5,9 @@
 fn route_attribute_errors() {
     trybuild::TestCases::new().compile_fail("tests/ui/*.rs");
 }
+
+/// The mistakes of `#[derive(Model)]`, with the `orm` feature the tests enable.
+#[test]
+fn model_errors() {
+    trybuild::TestCases::new().compile_fail("tests/ui-orm/*.rs");
+}

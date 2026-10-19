@@ -125,12 +125,29 @@ If validation fails, Balise answers `422` (`VAL0001`) with a code and a message 
 
 A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`.
  
-Fields hold text (`String`), numbers, `bool` and lists of them (`Vec<T>`); identifiers, enums and dates join with the models. On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
+Fields hold text (`String`), numbers, `bool`, dates, enums and lists of them (`Vec<T>`), and with the `orm` module a model's id (`OrderId`). On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
 
 Each field gets at most one error: its type first, then its rules in the order written. All fields are read before answering, so one `422` lists everything to fix.
 
 The same `Input` struct works for `Body` and `Query`. In a query string every value is text: numbers and booleans are read from it, and a list is written `?tags=a,b`. Name inputs after the action: `CreateOrder`, `UpdateOrder`, `OrderFilters`.
  
+### Dates and enums
+
+`DateTime` is an instant in UTC, `Date` a day of the calendar: both are written in ISO 8601 in JSON, query strings, paths and logs (`2026-10-19T12:34:56Z`, `2026-10-19`). A received instant with an offset is converted to UTC. `DateTime::now()` and `Date::today()` give the current ones, and a `Duration` is added to or subtracted from a `DateTime`. Instants keep the microsecond, as databases store them.
+
+An enum without data derives `Enum`: each variant is written as its name in snake_case (`InProgress` is `"in_progress"`), and `to_string()` gives the same text. In an `Input`, any other value is a `VAL0005` that lists the accepted ones; in a path, a `404` (`HTTP0010`).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum OrderStatus {
+    Pending,
+    InProgress,
+    Cancelled,
+}
+```
+
+Both are fields of inputs, outputs and models, and path parameters.
+
 ### Responses
  
 Return a struct that derives `Output`, or one of the wrappers below.

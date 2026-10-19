@@ -13,7 +13,7 @@ use std::fmt;
 
 use toml::de::{DeTable, DeValue};
 
-use super::{Config, Environment, Kind, SETTINGS, Setting};
+use super::{Config, Environment, Kind, Setting, settings};
 use crate::error_codes::{
     CFG0001, CFG0002, CFG0003, CFG0004, CFG0005, CFG0006, CFG0007, CFG0012, ErrorCode,
 };
@@ -151,12 +151,12 @@ pub fn load(
     variables: &[(String, String)],
     mode: Mode,
 ) -> Result<Loaded, Vec<Event>> {
-    load_with(SETTINGS, files, environment, build, variables, mode)
+    load_with(&settings(), files, environment, build, variables, mode)
 }
 
 /// [`load`] with a given list of settings, so that tests can declare their own.
 pub fn load_with(
-    settings: &[Setting],
+    settings: &[&Setting],
     files: &Files,
     environment: Environment,
     build: Environment,
@@ -275,7 +275,7 @@ impl Problems {
 
 /// Checks a key of `balise.toml`: whether it exists, and that a secret is not written there.
 fn check_entry(
-    settings: &[Setting],
+    settings: &[&Setting],
     entry: &Entry,
     problems: &mut Problems,
     lenient: bool,
@@ -310,7 +310,7 @@ fn check_entry(
     }
 }
 
-fn is_secret(settings: &[Setting], key: &str) -> bool {
+fn is_secret(settings: &[&Setting], key: &str) -> bool {
     settings
         .iter()
         .any(|s| s.key == key && s.kind == Kind::Secret)
@@ -332,7 +332,7 @@ pub fn variable_name(key: &str) -> String {
 /// The settings given by environment variables. Unknown `BALISE_` variables are reported
 /// like unknown keys.
 fn read_variables(
-    settings: &[Setting],
+    settings: &[&Setting],
     variables: &[(String, String)],
     problems: &mut Problems,
     lenient: bool,
@@ -692,7 +692,7 @@ api = { prefix = "/backend", version = 2 }
 
     fn load_secret(text: &'static str, variables: &[(&str, &str)]) -> Result<Loaded, Vec<Event>> {
         load_with(
-            &[SECRET],
+            &[&SECRET],
             &files(text),
             Environment::Prod,
             Environment::Prod,

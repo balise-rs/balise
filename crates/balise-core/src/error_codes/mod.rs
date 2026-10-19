@@ -35,6 +35,7 @@ macro_rules! codes {
 mod cfg;
 mod cli;
 mod cmp;
+mod db;
 mod dev;
 mod ext;
 mod file;
@@ -46,6 +47,7 @@ mod val;
 pub use cfg::*;
 pub use cli::*;
 pub use cmp::*;
+pub use db::*;
 pub use dev::*;
 pub use ext::*;
 pub use file::*;
@@ -59,6 +61,7 @@ pub const AREAS: &[(&str, &[&ErrorCode])] = &[
     ("CFG", cfg::ALL),
     ("CLI", cli::ALL),
     ("CMP", cmp::ALL),
+    ("DB", db::ALL),
     ("DEV", dev::ALL),
     ("EXT", ext::ALL),
     ("FILE", file::ALL),

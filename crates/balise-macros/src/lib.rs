@@ -8,7 +8,9 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 
 mod app_error;
+mod enums;
 mod input;
+mod model;
 mod output;
 mod route;
 mod run;
@@ -108,6 +110,69 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
     derive(item, output::expand)
+}
+
+/// `#[derive(Enum)]`: an enum without data, read and written as text: each variant is its
+/// name in snake_case, so `OrderStatus::InProgress` is `"in_progress"` in JSON, a query
+/// string, a path and logs.
+///
+/// ```ignore
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+/// pub enum OrderStatus {
+///     Pending,
+///     InProgress,
+///     Cancelled,
+/// }
+/// ```
+///
+/// A field of an `Input` or an `Output`, and a `Path` parameter. A value that is not one of
+/// its variants is answered `422` in an `Input`, listing the accepted ones, and `404` in a
+/// path. `Display` writes it as text: `status.to_string()` is `"in_progress"`.
+#[doc(alias("enumeration", "choice", "status", "variant"))]
+#[proc_macro_derive(Enum)]
+pub fn derive_enum(item: TokenStream) -> TokenStream {
+    derive(item, enums::expand)
+}
+
+/// `#[derive(Model)]`: a struct stored in a table of the database, `orders` for `Order`. It
+/// writes `OrderId`, the type of its id, which is its first field. With the `orm` module:
+/// `features = ["orm"]` on `balise` in `Cargo.toml`, and `database` in `balise.toml`.
+///
+/// ```ignore
+/// #[derive(Model)]
+/// #[model(owned_by = User)]
+/// pub struct Order {
+///     pub id: OrderId,
+///     pub user: BelongsTo<User>,
+///     pub status: OrderStatus,
+///     pub quantity: u32,
+///     pub note: Option<String>,
+///     pub created_at: DateTime,
+///     pub updated_at: DateTime,
+/// }
+/// ```
+///
+/// Each field is a column of one SQL type for the project's engine (`database` in
+/// `balise.toml`): `balise schema` shows them. `Option<T>` is a nullable column;
+/// `BelongsTo<Shop>` a column `shop_id` with a foreign key; `created_at` and `updated_at`
+/// are filled in by Balise. Its ids read `order_01jb8xk3m2f7q9t0v5n6c4d2ha`.
+///
+/// On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
+/// give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
+/// On a field: `#[field(column = "…")]`. A model is never returned by a handler: its view
+/// derives `Output`, with `#[output(from = Order)]`.
+#[doc(alias(
+    "entity",
+    "table",
+    "schema",
+    "orm",
+    "record",
+    "activerecord",
+    "fromrow"
+))]
+#[proc_macro_derive(Model, attributes(model, field))]
+pub fn derive_model(item: TokenStream) -> TokenStream {
+    derive(item, model::expand)
 }
 
 /// `#[derive(AppError)]`: an application's errors, each variant with its status, code,

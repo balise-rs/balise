@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod config;
+pub mod enums;
 pub mod error;
 pub mod error_codes;
 pub mod event;
@@ -21,6 +22,8 @@ pub mod panic;
 pub mod registry;
 pub mod response;
 pub mod router;
+pub mod shape;
 pub mod state;
 pub mod task;
 pub mod text;
+pub mod time;

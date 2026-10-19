@@ -40,6 +40,8 @@ pub struct Config {
     pub log_format: Format,
     /// Events below this level are not written.
     pub log_level: Level,
+    /// The settings of optional modules, by key, as their setting wrote them: `database`.
+    pub modules: Vec<(&'static str, String)>,
 }
 
 /// Where the API is served.
@@ -120,6 +122,7 @@ impl Config {
                 Environment::Test | Environment::Prod => Format::Json,
             },
             log_level: Level::Info,
+            modules: Vec::new(),
         }
     }
 
@@ -129,6 +132,20 @@ impl Config {
             true => format!("[{}]:{}", self.host, self.port),
             false => format!("{}:{}", self.host, self.port),
         }
+    }
+
+    /// The value of an optional module's setting, when it is set: `database`.
+    pub fn module(&self, key: &str) -> Option<&str> {
+        self.modules
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Sets an optional module's setting; called by its [`Setting::apply`].
+    pub fn set_module(&mut self, key: &'static str, value: String) {
+        self.modules.retain(|(k, _)| *k != key);
+        self.modules.push((key, value));
     }
 
     /// The base path of every route: `/api`, or `/api/v1` with a version.
@@ -151,6 +168,15 @@ pub enum Kind {
     /// Never written in `balise.toml`: from an environment variable, or a file named by
     /// `<VARIABLE>_FILE`. Its value never appears in a message.
     Secret,
+}
+
+/// Every setting: the core's, then those of the optional modules built in, which declare
+/// theirs with [`__register_setting!`](crate::__register_setting).
+pub fn settings() -> Vec<&'static Setting> {
+    SETTINGS
+        .iter()
+        .chain(crate::registry::module_settings())
+        .collect()
 }
 
 /// One setting: its key in `balise.toml`, and how to read it.
@@ -379,7 +405,7 @@ mod tests {
     #[test]
     fn each_setting_reads_back_what_it_applies() {
         let config = Config::defaults(Environment::Dev);
-        for setting in SETTINGS {
+        for setting in settings() {
             let Some(value) = (setting.value)(&config) else {
                 continue;
             };
@@ -399,7 +425,7 @@ mod tests {
 
     #[test]
     fn no_setting_takes_a_tooling_variable() {
-        for setting in SETTINGS {
+        for setting in settings() {
             let variable = load::variable_name(setting.key);
             assert!(!load::is_tooling(&variable), "{}", setting.key);
         }

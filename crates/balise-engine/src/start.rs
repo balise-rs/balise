@@ -1,7 +1,7 @@
 //! What the application's binary does when it starts: serve, or run `config check`.
 
 use balise_core::config::load::{self, Files, Mode};
-use balise_core::config::{Config, Environment, Kind, SETTINGS};
+use balise_core::config::{Config, Environment, Kind, settings};
 use balise_core::error_codes::CFG0008;
 use balise_core::event::{Event, Level};
 use balise_core::limits::RouteLimits;
@@ -12,7 +12,8 @@ use balise_core::registry;
 ///
 /// Without arguments, it loads the configuration and serves. `config check [--env NAME]`
 /// checks the configuration with the strictest rules and exits. A dev build also answers
-/// `routes` and `why <METHOD> <path>`, for the CLI.
+/// `routes`, `why <METHOD> <path>` and the commands of its optional modules (`schema`), for
+/// the CLI.
 pub fn start(files: Files, build: Environment) -> ! {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let variables: Vec<(String, String)> = std::env::vars().collect();
@@ -30,6 +31,10 @@ pub fn start(files: Files, build: Environment) -> ! {
         ["why", method, path] => std::process::exit(crate::introspect::why(
             files, build, &variables, method, path,
         )),
+        #[cfg(feature = "dev")]
+        [name] if registry::app_commands().iter().any(|c| c.name == *name) => std::process::exit(
+            crate::introspect::module_command(files, build, &variables, name),
+        ),
         _ => {
             let event = Event::coded(Level::Error, CFG0008, &[("command", &args.join(" "))]);
             println!("{}", event.render_text(color()));
@@ -136,7 +141,7 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
 /// the default. A secret's value is never shown.
 fn values(config: &Config, environment: Environment, variables: &[(String, String)]) -> String {
     let defaults = Config::defaults(environment);
-    let rows: Vec<(String, String)> = SETTINGS
+    let rows: Vec<(String, String)> = settings()
         .iter()
         .map(|setting| {
             let value = (setting.value)(config);

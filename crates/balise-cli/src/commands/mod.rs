@@ -9,6 +9,7 @@ pub mod logs;
 pub mod new;
 pub mod policy;
 pub mod routes;
+pub mod schema;
 pub mod search;
 pub mod trace;
 pub mod why;

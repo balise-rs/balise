@@ -1,0 +1,9 @@
+error[E0119]: conflicting implementations of trait `balise::__private::AModelIsNeverAnOutput` for type `Account`
+ --> tests/ui-orm/model_and_output.rs:3:17
+  |
+3 | #[derive(Model, Output)]
+  |          -----  ^^^^^^ conflicting implementation for `Account`
+  |          |
+  |          first implementation here
+  |
+  = note: this error originates in the derive macro `Output` (in Nightly builds, run with -Z macro-backtrace for more info)

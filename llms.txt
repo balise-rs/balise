@@ -198,6 +198,43 @@ Sends the client to `location`, such as `/orders`.
 A value of shared state, read by a handler or a task: `cache: State<PriceCache>`. It is
 used like a `&PriceCache`.
 
+### Date
+
+`pub struct Date` · in the prelude
+
+A day of the calendar, without a time or a time zone: `2026-10-19` in JSON.
+
+### Date::today
+
+`pub fn today() -> Date` · method of `Date`
+
+Today, in UTC.
+
+### DateTime
+
+`pub struct DateTime` · in the prelude
+
+An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
+one; a received value with an offset (`+02:00`) is converted to UTC.
+
+```
+let expires_at = DateTime::now() + Duration::from_secs(3600);
+```
+
+Kept to the microsecond, as databases store it.
+
+### DateTime::now
+
+`pub fn now() -> DateTime` · method of `DateTime`
+
+The current instant.
+
+### DateTime::date
+
+`pub fn date(&self) -> Date` · method of `DateTime`
+
+Its day, in UTC.
+
 ### Shared
 
 `pub struct Shared<T>` · in the prelude
@@ -262,6 +299,38 @@ that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs
 even after the request that started it has answered, and a shutdown waits for it. Its logs
 carry that request's ID. An error or a panic is logged with the line of this call.
 
+### #[derive(Model)]
+
+derive, in the prelude
+
+`#[derive(Model)]`: a struct stored in a table of the database, `orders` for `Order`. It
+writes `OrderId`, the type of its id, which is its first field. With the `orm` module:
+`features = ["orm"]` on `balise` in `Cargo.toml`, and `database` in `balise.toml`.
+
+```
+#[derive(Model)]
+#[model(owned_by = User)]
+pub struct Order {
+    pub id: OrderId,
+    pub user: BelongsTo<User>,
+    pub status: OrderStatus,
+    pub quantity: u32,
+    pub note: Option<String>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+```
+
+Each field is a column of one SQL type for the project's engine (`database` in
+`balise.toml`): `balise schema` shows them. `Option<T>` is a nullable column;
+`BelongsTo<Shop>` a column `shop_id` with a foreign key; `created_at` and `updated_at`
+are filled in by Balise. Its ids read `order_01jb8xk3m2f7q9t0v5n6c4d2ha`.
+
+On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
+give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
+On a field: `#[field(column = "…")]`. A model is never returned by a handler: its view
+derives `Output`, with `#[output(from = Order)]`.
+
 ### #[state]
 
 attribute, `use balise::state;`
@@ -293,6 +362,27 @@ pub enum ProductError {
 The status is a `4xx`. The code is the application's prefix and four digits, unique in the
 application. The message and the fix name the variant's fields as `{id}`. The doc comment
 of a variant is its explanation, shown by `balise explain PRD0001`.
+
+### #[derive(Enum)]
+
+derive, in the prelude
+
+`#[derive(Enum)]`: an enum without data, read and written as text: each variant is its
+name in snake_case, so `OrderStatus::InProgress` is `"in_progress"` in JSON, a query
+string, a path and logs.
+
+```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum OrderStatus {
+    Pending,
+    InProgress,
+    Cancelled,
+}
+```
+
+A field of an `Input` or an `Output`, and a `Path` parameter. A value that is not one of
+its variants is answered `422` in an `Input`, listing the accepted ones, and `404` in a
+path. `Display` writes it as text: `status.to_string()` is `"in_progress"`.
 
 ### #[derive(Input)]
 
@@ -373,6 +463,27 @@ attribute, in the prelude
 
 `#[put("/orders/{id}")]`: a handler for `PUT` requests on this path.
 
+### BelongsTo
+
+`pub struct BelongsTo<T>` · in the prelude
+
+A field that refers to a row of another model: `shop: BelongsTo<Shop>`, stored in the
+column `shop_id` with a foreign key to `shops`. With the `orm` module.
+
+### BelongsTo::id
+
+`pub fn id(&self) -> Id<T>` · method of `BelongsTo`
+
+The id of the row it refers to.
+
+### Id
+
+`pub struct Id<T>` · in the prelude
+
+The id of a row of `T`: `OrderId`, the alias `#[derive(Model)]` writes, is `Id<Order>`.
+Written `order_01jb8xk3m2f7q9t0v5n6c4d2ha`; read the same way, from a body, a query string
+or a path, where an id with another prefix is refused. With the `orm` module.
+
 ### run!
 
 macro, `balise::run!`
@@ -430,6 +541,10 @@ None of these exists in Balise; write what follows instead.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
+- `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
+- `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
+- `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
+- `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
 
@@ -459,6 +574,8 @@ log.format = "text" in dev; "json" in test, prod
   `text` or `json`; variable BALISE_LOG_FORMAT
 log.level = "info"
   `trace`, `debug`, `info`, `warn` or `error`; variable BALISE_LOG_LEVEL
+database = (not set)
+  `postgres` or `sqlite`; variable BALISE_DATABASE
 
 ## Error codes
 
@@ -516,6 +633,10 @@ log.level = "info"
 - `CMP0025` Printing outside the logs
 - `CMP0026` Work started outside Balise
 - `CMP0027` Cargo stopped before compiling
+- `CMP0028` Invalid Enum declaration
+- `CMP0029` Invalid Model declaration
+- `DB0001` No database engine
+- `DB0002` The ORM is not enabled
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app
@@ -559,6 +680,8 @@ log.level = "info"
 - `RUN0006` Panic
 - `RUN0007` The previous run crashed
 - `RUN0008` Shutdown timeout reached
+- `RUN0009` Two models share a name in the database
+- `RUN0010` A model field cannot be stored
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type
@@ -575,6 +698,7 @@ log.level = "info"
 - `balise introspect`: Show the map of the project: its routes by resource, with their handler and where it is. Answers from the last build that succeeded while the code does not compile.
 - `balise search <name>`: Find a name in Balise's API, with its doc, or what to write instead of a name from another framework: `balise search Json`.
 - `balise routes`: List the routes, with their handler, where it is, and their limits.
+- `balise schema`: Show the database schema the models declare: each table, with the SQL type of each column for the project's engine.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.

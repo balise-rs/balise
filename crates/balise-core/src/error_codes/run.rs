@@ -95,4 +95,32 @@ The orchestrator must wait longer than `shutdown.timeout` before it kills the pr
 generated `compose.yaml` derives its `stop_grace_period` from it.
 "#,
     }
+    RUN0009 {
+        title: "Two models share a name in the database",
+        message: "`{first}` and `{second}` have the same {what}: `{name}`",
+        fix: "Give one of them its own with `#[model(prefix = \"…\")]` or `#[model(table = \"…\")]`.",
+        explanation: r#"
+Each model has its table, and a prefix for its ids (`order_01jb…`): both come from its name,
+`orders` and `order` for `Order`. Two models of the same name in different modules, or a
+prefix or table set by hand, can collide, and an id would no longer say which model it
+refers to. The app does not start until each model has its own:
+
+    #[derive(Model)]
+    #[model(prefix = "billing_order", table = "billing_orders")]
+    struct Order { … }
+"#,
+    }
+    RUN0010 {
+        title: "A model field cannot be stored",
+        message: "`{field}` cannot be stored: {reason}",
+        fix: "Change the type of the field as the message says.",
+        explanation: r#"
+Each field of a model is a column, of one SQL type for the project's engine (`balise schema`
+shows them). Some Rust types have none: `u64` and `usize` go beyond the largest database
+integer, `i64`, and a list is a table of its own, whose rows refer to the model.
+
+Most of these are reported when the code compiles; this one comes from a type the derive
+could not recognize, such as an alias, so the app does not start.
+"#,
+    }
 }

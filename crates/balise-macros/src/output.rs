@@ -50,6 +50,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     });
 
     Ok(quote! {
+        impl #private::AModelIsNeverAnOutput for #name {}
+
         impl #private::Output for #name {
             fn write_json(&self, __balise_out: &mut ::std::string::String) {
                 __balise_out.push('{');

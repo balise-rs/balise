@@ -98,6 +98,8 @@ fn every_code_in_the_sources_is_registered() {
     assert!(!files.is_empty());
 
     let mut unregistered = Vec::new();
+    // The outputs of the mock-up use stand-ins for `DB` codes the ORM does not raise yet.
+    files.retain(|file| !file.ends_with("balise-core/tests/outputs.rs"));
     for file in files {
         let source = fs::read_to_string(&file).unwrap();
         for (index, line) in source.lines().enumerate() {

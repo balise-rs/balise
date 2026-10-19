@@ -20,6 +20,8 @@ mod tools;
 mod traps;
 mod value;
 
+// The settings of the optional modules, so that a `balise.toml` that uses them is understood.
+use balise_orm as _;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -56,6 +58,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::introspect::COMMAND,
     &commands::search::COMMAND,
     &commands::routes::COMMAND,
+    &commands::schema::COMMAND,
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
     &commands::trace::COMMAND,

@@ -8,7 +8,8 @@ repository.workspace = true
 publish = true
 
 [features]
-# Optional modules (`orm`, `auth`, `mail`) arrive with their crates.
+# Optional modules: `orm` so far; `auth` and `mail` arrive with their crates.
+orm = ["dep:balise-orm"]
 dev = ["balise-engine/dev"]
 # Test builds: counters for budgets.
 test = []
@@ -17,9 +18,13 @@ test = []
 balise-core.workspace = true
 balise-macros.workspace = true
 balise-engine.workspace = true
+balise-orm = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The tests cover the optional modules too.
+balise = { path = ".", features = ["orm"] }
 balise-core.workspace = true
 balise-engine.workspace = true
+balise-orm.workspace = true
 tokio = { workspace = true, features = ["macros", "io-util"] }
 trybuild.workspace = true

@@ -41,6 +41,29 @@ pub fn package_name(root: &Path) -> Option<String> {
     None
 }
 
+/// Whether the project enables a feature of `balise`: `orm` in
+/// `balise = { version = "…", features = ["orm"] }`.
+pub fn has_feature(root: &Path, feature: &str) -> bool {
+    let Ok(manifest) = std::fs::read_to_string(root.join("Cargo.toml")) else {
+        return false;
+    };
+    let quoted = format!("\"{feature}\"");
+    let mut section = String::new();
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.to_string();
+        } else if section == "[dependencies.balise]" && line.starts_with("features") {
+            return line.contains(&quoted);
+        } else if section == "[dependencies]"
+            && line.starts_with("balise")
+            && line[6..].trim_start().starts_with('=')
+        {
+            return line.contains("features") && line.contains(&quoted);
+        }
+    }
+    false
+}
+
 /// Where cargo writes what it builds.
 pub fn target_dir(root: &Path) -> PathBuf {
     match std::env::var_os("CARGO_TARGET_DIR") {

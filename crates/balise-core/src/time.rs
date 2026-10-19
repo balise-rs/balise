@@ -1,0 +1,222 @@
+//! Dates: `DateTime`, an instant in UTC, and `Date`, a day of the calendar. Fields of an
+//! `Input`, an `Output` and a model, written in ISO 8601 everywhere: JSON, logs, URLs.
+//!
+//! The calendar is delegated to `jiff`, which no public signature names.
+
+use std::fmt;
+use std::ops::{Add, Sub};
+use std::str::FromStr;
+use std::time::Duration;
+
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+
+/// An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
+/// one; a received value with an offset (`+02:00`) is converted to UTC.
+///
+/// ```ignore
+/// let expires_at = DateTime::now() + Duration::from_secs(3600);
+/// ```
+///
+/// Kept to the microsecond, as databases store it.
+#[doc(alias(
+    "timestamp",
+    "datetime",
+    "time",
+    "now",
+    "instant",
+    "chrono",
+    "created_at"
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DateTime(Timestamp);
+
+impl DateTime {
+    /// The current instant.
+    pub fn now() -> DateTime {
+        DateTime::micros(Timestamp::now())
+    }
+
+    /// Its day, in UTC.
+    pub fn date(&self) -> Date {
+        Date(self.0.to_zoned(TimeZone::UTC).date())
+    }
+
+    fn micros(timestamp: Timestamp) -> DateTime {
+        // Below the microsecond, a value would not survive a round trip through a database.
+        let micros = timestamp.as_microsecond();
+        DateTime(Timestamp::from_microsecond(micros).unwrap_or(timestamp))
+    }
+}
+
+impl fmt::Display for DateTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// `2026-10-19T12:34:56Z`, or with an offset: `2026-10-19T14:34:56+02:00`.
+impl FromStr for DateTime {
+    type Err = InvalidDate;
+
+    fn from_str(text: &str) -> Result<DateTime, InvalidDate> {
+        text.parse::<Timestamp>()
+            .map(DateTime::micros)
+            .map_err(|_| InvalidDate)
+    }
+}
+
+impl Add<Duration> for DateTime {
+    type Output = DateTime;
+
+    /// Panics past the year 9999, like `Instant` past its own limits.
+    fn add(self, duration: Duration) -> DateTime {
+        let duration = SignedDuration::try_from(duration).expect("a duration of this size");
+        DateTime::micros(self.0 + duration)
+    }
+}
+
+impl Sub<Duration> for DateTime {
+    type Output = DateTime;
+
+    /// Panics before the year -9999.
+    fn sub(self, duration: Duration) -> DateTime {
+        let duration = SignedDuration::try_from(duration).expect("a duration of this size");
+        DateTime::micros(self.0 - duration)
+    }
+}
+
+/// A day of the calendar, without a time or a time zone: `2026-10-19` in JSON.
+#[doc(alias("day", "calendar", "birthday", "naivedate"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Date(jiff::civil::Date);
+
+impl Date {
+    /// Today, in UTC.
+    pub fn today() -> Date {
+        DateTime::now().date()
+    }
+}
+
+impl fmt::Display for Date {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// `2026-10-19`.
+impl FromStr for Date {
+    type Err = InvalidDate;
+
+    fn from_str(text: &str) -> Result<Date, InvalidDate> {
+        text.parse::<jiff::civil::Date>()
+            .map(Date)
+            .map_err(|_| InvalidDate)
+    }
+}
+
+/// A text that is not a date of the expected form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidDate;
+
+impl fmt::Display for InvalidDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a date in ISO 8601")
+    }
+}
+
+/// What messages say a date must look like.
+const DATE_TIME_EXPECTED: &str = "a date and time in ISO 8601, such as `2026-10-19T12:34:56Z`";
+const DATE_EXPECTED: &str = "a date in ISO 8601, such as `2026-10-19`";
+
+/// Fields, path parameters and log values read and write dates as text.
+macro_rules! as_text {
+    ($($t:ty => $expected:expr, $param:expr);*) => {$(
+        impl crate::input::InputValue for $t {
+            fn expected() -> String {
+                $expected.to_string()
+            }
+
+            fn from_json(value: crate::json::Value) -> Option<$t> {
+                match value {
+                    crate::json::Value::String(text) => text.parse().ok(),
+                    _ => None,
+                }
+            }
+
+            fn from_text(text: &str) -> Option<$t> {
+                text.parse().ok()
+            }
+
+            fn read_json(value: crate::json::Value) -> Result<$t, String> {
+                crate::input::read_text(value, |text| text.parse().ok())
+            }
+        }
+
+        impl crate::output::OutputValue for $t {
+            fn write_json(&self, out: &mut String) {
+                crate::json::write_string(out, &self.to_string());
+            }
+        }
+
+        impl crate::extract::FromParam for $t {
+            const EXPECTED: &'static str = $param;
+            fn from_param(text: &str) -> Option<$t> {
+                text.parse().ok()
+            }
+        }
+
+        impl crate::log::LogValue for $t {
+            fn to_log_value(&self) -> crate::json::Value {
+                crate::json::Value::String(self.to_string())
+            }
+        }
+    )*};
+}
+
+as_text!(
+    DateTime => DATE_TIME_EXPECTED, "date and time in ISO 8601 (`2026-10-19T12:34:56Z`)";
+    Date => DATE_EXPECTED, "date in ISO 8601 (`2026-10-19`)"
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instants_are_read_in_utc_and_written_in_iso_8601() {
+        let at: DateTime = "2026-10-19T14:34:56+02:00".parse().unwrap();
+        assert_eq!(at.to_string(), "2026-10-19T12:34:56Z");
+        assert_eq!(at.date().to_string(), "2026-10-19");
+        let later = at + Duration::from_millis(1500);
+        assert_eq!(later.to_string(), "2026-10-19T12:34:57.5Z");
+        assert!(later > at && later - Duration::from_millis(1500) == at);
+        assert_eq!("2026-10-19".parse::<DateTime>(), Err(InvalidDate));
+    }
+
+    #[test]
+    fn instants_keep_the_microsecond() {
+        let at: DateTime = "2026-10-19T12:34:56.123456789Z".parse().unwrap();
+        assert_eq!(at.to_string(), "2026-10-19T12:34:56.123456Z");
+    }
+
+    #[test]
+    fn fields_read_and_write_dates_as_text() {
+        use crate::input::InputValue;
+        use crate::json::Value;
+        let at = DateTime::from_json(Value::String("2026-10-19T12:00:00Z".into())).unwrap();
+        let mut out = String::new();
+        crate::output::OutputValue::write_json(&at, &mut out);
+        assert_eq!(out, r#""2026-10-19T12:00:00Z""#);
+        assert_eq!(DateTime::from_json(Value::String("tomorrow".into())), None);
+        assert_eq!(Date::from_text("2026-10-19"), "2026-10-19".parse().ok());
+    }
+
+    #[test]
+    fn dates_are_days_of_the_calendar() {
+        let day: Date = "2026-10-19".parse().unwrap();
+        assert_eq!(day.to_string(), "2026-10-19");
+        assert!("2026-02-30".parse::<Date>().is_err());
+        assert!(Date::today() >= day);
+    }
+}

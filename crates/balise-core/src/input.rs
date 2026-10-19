@@ -284,6 +284,15 @@ pub trait InputValue: Sized {
     }
 }
 
+/// Reads a value written as text, such as a date or an enum: a text that does not parse is
+/// shown as received, `` `tomorrow` ``, other values by kind.
+pub fn read_text<T>(value: Value, parse: impl Fn(&str) -> Option<T>) -> Result<T, String> {
+    match value {
+        Value::String(text) => parse(&text).ok_or_else(|| format!("`{text}`")),
+        other => Err(describe(&other)),
+    }
+}
+
 /// A received value as messages show it: numbers as written, other values by kind.
 fn describe(value: &Value) -> String {
     match value {

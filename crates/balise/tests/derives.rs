@@ -175,3 +175,51 @@ fn an_output_is_written_as_json_in_declaration_order() {
         r#"{"id":"inv_1","lines":[{"sku":"tea","quantity":2}],"note":null,"type":"final"}"#
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+enum Delivery {
+    Standard,
+    NextDay,
+}
+
+#[derive(Debug, Input)]
+struct Schedule {
+    delivery: Delivery,
+    at: DateTime,
+    on: Option<Date>,
+}
+
+#[derive(Output)]
+struct ScheduleView {
+    delivery: Delivery,
+    at: DateTime,
+    on: Option<Date>,
+}
+
+#[test]
+fn enums_and_dates_are_fields_written_as_text() {
+    let schedule: Schedule =
+        from_json(r#"{"delivery": "next_day", "at": "2026-10-19T14:00:00+02:00"}"#).unwrap();
+    assert_eq!((schedule.delivery, schedule.on), (Delivery::NextDay, None));
+    assert_eq!(schedule.delivery.to_string(), "next_day");
+    let view = ScheduleView {
+        delivery: schedule.delivery,
+        at: schedule.at,
+        on: Some(schedule.at.date()),
+    };
+    let mut json = String::new();
+    view.write_json(&mut json);
+    assert_eq!(
+        json,
+        r#"{"delivery":"next_day","at":"2026-10-19T12:00:00Z","on":"2026-10-19"}"#
+    );
+    assert_eq!(
+        errors(from_json::<Schedule>(
+            r#"{"delivery": "NextDay", "at": "today"}"#
+        )),
+        [
+            "delivery VAL0005 must be one of `standard`, `next_day`, not `NextDay`",
+            "at VAL0005 must be a date and time in ISO 8601, such as `2026-10-19T12:34:56Z`, not `today`",
+        ]
+    );
+}

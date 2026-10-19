@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 # `dev`: the supervisor writes its events in the dev journal, with the app's.
 balise-core = { workspace = true, features = ["dev"] }
+# The settings the `orm` module adds to `balise.toml`.
+balise-orm.workspace = true
 
 # Sending SIGTERM to the app and catching Ctrl-C in `balise dev`.
 [target.'cfg(unix)'.dependencies]

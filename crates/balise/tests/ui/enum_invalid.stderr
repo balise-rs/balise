@@ -1,0 +1,23 @@
+error: CMP0028: Invalid `Enum` declaration: a variant has no data: `Pending`, not `Pending(u32)`
+         fix: Derive `Enum` on an enum whose variants have no data: `enum OrderStatus { Pending, Paid }`.
+         more: balise explain CMP0028
+ --> tests/ui/enum_invalid.rs:5:12
+  |
+5 |     Pending(u32),
+  |            ^^^^^
+
+error: CMP0028: Invalid `Enum` declaration: a variant has no value of its own: its text is its name in snake_case
+         fix: Derive `Enum` on an enum whose variants have no data: `enum OrderStatus { Pending, Paid }`.
+         more: balise explain CMP0028
+  --> tests/ui/enum_invalid.rs:10:15
+   |
+10 |     Pending = 1,
+   |               ^
+
+error: CMP0028: Invalid `Enum` declaration: it derives on an enum, one variant per value
+         fix: Derive `Enum` on an enum whose variants have no data: `enum OrderStatus { Pending, Paid }`.
+         more: balise explain CMP0028
+  --> tests/ui/enum_invalid.rs:14:12
+   |
+14 | pub struct NotAnEnum;
+   |            ^^^^^^^^^

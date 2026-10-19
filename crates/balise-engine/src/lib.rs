@@ -65,6 +65,11 @@ pub fn run(config: Config, limits: RouteLimits) -> ! {
     if let Err(event) = error_codes::check_app_codes() {
         fail(event);
     }
+    for check in registry::startup_checks() {
+        if let Err(event) = check() {
+            fail(event);
+        }
+    }
     balise_core::file::set_storage(&config.storage_dir);
     let server = match Router::build(registry::routes(), &config.api_base()) {
         Ok(router) => Arc::new(Server::with_limits(router, &config, limits)),

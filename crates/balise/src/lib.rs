@@ -9,8 +9,13 @@ pub mod prelude {
     pub use balise_core::page::PageParams;
     pub use balise_core::response::{Created, NoContent, Redirect};
     pub use balise_core::state::State;
+    pub use balise_core::time::{Date, DateTime};
     pub use balise_engine::Shared;
-    pub use balise_macros::{AppError, Input, Output, delete, get, patch, post, put};
+    #[cfg(feature = "orm")]
+    pub use balise_macros::Model;
+    pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
+    #[cfg(feature = "orm")]
+    pub use balise_orm::{BelongsTo, Id};
 }
 
 pub use balise_core::error::{Error, Result};
@@ -20,9 +25,14 @@ pub use balise_core::input::Patch;
 pub use balise_core::page::PageParams;
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_core::state::State;
+pub use balise_core::time::{Date, DateTime};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
+#[cfg(feature = "orm")]
+pub use balise_macros::Model;
 pub use balise_macros::state;
-pub use balise_macros::{AppError, Input, Output, delete, get, patch, post, put};
+pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
+#[cfg(feature = "orm")]
+pub use balise_orm::{BelongsTo, Id};
 
 /// Starts the app: the server listens and serves until the process stops. The whole of
 /// `main.rs`, after the module declarations:
@@ -115,6 +125,7 @@ macro_rules! __log_error {
 pub mod __private {
     pub use balise_core::__register_state;
     pub use balise_core::config::Files;
+    pub use balise_core::enums::{self, Enum};
     pub use balise_core::error::Error;
     pub use balise_core::error_codes::ErrorCode;
     pub use balise_core::event::Level;
@@ -123,15 +134,26 @@ pub mod __private {
     pub use balise_core::handler::{
         FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, respond,
     };
-    pub use balise_core::input::{Fields, FileField, Input, InputField, InputValue, rules};
-    pub use balise_core::json::{Number, Value};
+    pub use balise_core::input::{
+        Fields, FileField, Input, InputField, InputValue, read_text, rules,
+    };
+    pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};
-    pub use balise_core::output::{Output, OutputValue, write_field};
+    pub use balise_core::output::{AModelIsNeverAnOutput, Output, OutputValue, write_field};
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::{Route, routes};
+    pub use balise_core::shape::{Shape, Shaped};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
     pub use balise_core::{__register_app_code, __register_route};
     pub use balise_macros::__run;
+
+    /// What `#[derive(Model)]` writes names.
+    #[cfg(feature = "orm")]
+    pub mod orm {
+        pub use balise_orm::{
+            __register_model, FieldInfo, Id, Model, ModelInfo, Owned, Ownership, owned,
+        };
+    }
 
     /// Starts the app, in the environment this build is for unless `BALISE_ENV` says otherwise.
     pub fn start(files: Files) -> ! {

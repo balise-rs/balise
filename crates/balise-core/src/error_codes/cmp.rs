@@ -111,7 +111,8 @@ Every field of an `Input` is read from JSON or a query string, and every field o
 `Output` is written as JSON, so Balise must know how. It knows `String`, `bool`, integers,
 `f64` and `Vec` of them; in an `Input`, `Option<T>` for an optional field and `Patch<T>` for
 a partial update; in an `Output`, `Option<T>` (written `null`) and other structs that derive
-`Output`. Identifiers, enums and dates join the list with the models.
+`Output`; `DateTime`, `Date` and enums that derive `Enum` in both. A model's fields are
+columns: text, numbers, booleans, dates, enums, ids, `BelongsTo<T>` and `Option` of them.
 "#,
     }
     CMP0011 {
@@ -357,6 +358,53 @@ shutdown, and its panics are lost.
 `balise check` runs `cargo clippy`. Cargo failed before reading the code: an invalid
 `Cargo.toml`, a dependency that does not exist or cannot be downloaded, or a missing
 component of the toolchain (`clippy`, installed by `rust-toolchain.toml` with rustup).
+"#,
+    }
+    CMP0028 {
+        title: "Invalid Enum declaration",
+        message: "Invalid `Enum` declaration: {reason}",
+        fix: "Derive `Enum` on an enum whose variants have no data: `enum OrderStatus { Pending, Paid }`.",
+        explanation: r#"
+`#[derive(Enum)]` goes on an enum without generics whose variants have no data and no
+value of their own. Each variant is written as its name in snake_case, in JSON, in a query
+string, in a path and in logs:
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+    pub enum OrderStatus {
+        Pending,
+        InProgress,     // "in_progress"
+    }
+
+A value with data is a struct that derives `Input` or `Output`, in a field of its own.
+"#,
+    }
+    CMP0029 {
+        title: "Invalid Model declaration",
+        message: "Invalid `Model` declaration: {reason}",
+        fix: "Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.",
+        explanation: r#"
+`#[derive(Model)]` goes on a struct with named fields and no generics. Its first field is its
+id, typed with the alias the derive writes:
+
+    #[derive(Model)]
+    pub struct Order {
+        pub id: OrderId,
+        pub shop: BelongsTo<Shop>,
+        pub quantity: u32,
+        pub note: Option<String>,
+        pub created_at: DateTime,
+        pub updated_at: DateTime,
+    }
+
+- `created_at` and `updated_at` are `DateTime`: Balise fills them in.
+- On the struct: `#[model(table = "…")]`, `#[model(prefix = "…")]`, and who owns its rows:
+  `owned_by = User` (with a `BelongsTo<User>` field), `owned_through = order` (a field to an
+  owned model), or `public`. A model with a `BelongsTo<User>` field says which it is.
+- On a field: `#[field(column = "…")]`.
+- Integers fit in a database integer: `u64` and `usize` do not, `i64` does.
+
+A model is never returned by a handler, and never derives `Output`: its view does, with
+`#[output(from = Order)]`, so that a field such as `password_hash` is never sent by mistake.
 "#,
     }
 }
