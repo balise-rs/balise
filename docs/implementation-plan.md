@@ -101,8 +101,7 @@ Done !
 Done !
 
 ### 5.4 First agent evaluation
-Run a set of tasks with agents on fresh projects and record the metrics. This is the baseline every later change is compared to.
-- More: [agent-experience.md](agent-experience.md#evaluating-the-agent-experience)
+Done !
 
 ## 6. Data
 
@@ -286,7 +285,7 @@ Build the scripted load benchmark and use it to settle the runtime entries.
 - More: [alternatives.md](alternatives.md#how-entries-are-measured)
 
 ### 11.3 Agent evaluations on every release
-Run the agent task set on every release, compare with the baseline, and feed invented names into the traps.
+Run the agent tasks headless on every release, on a fresh project, and have an agent read the transcripts; invented names feed the traps. Metrics compared between releases only once runs are numerous enough to mean something.
 - More: [agent-experience.md](agent-experience.md#evaluating-the-agent-experience)
 
 ### 11.4 Settle the log of alternatives

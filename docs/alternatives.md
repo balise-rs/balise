@@ -10,7 +10,7 @@ When two approaches seem equally good, the simpler one is implemented first and 
 | --- | --- | --- |
 | **Compile** | cold build, incremental `cargo check` and build on the reference project | [compilation.md](compilation.md#benchmark) |
 | **Runtime** | throughput, latency, memory, number of queries, lock duration, on a scripted load | runtime benchmark, to set up with the MVP |
-| **Agents** | compile errors before the first green build, invented API names, iterations to green, audit warnings left | agent evaluations ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience)) |
+| **Agents** | invented API names, habits from other frameworks, iterations to green, what is left unverified, read in the transcripts of real runs | agent evaluations ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience)) |
 
 An entry can need more than one method.
 

@@ -283,12 +283,12 @@ Each reminder is one line, with the exact command to give the user.
 
 ## Evaluating the agent experience
 
-The agent experience is measured, not assumed.
+The agent experience is observed on real runs, not assumed. The evaluation is qualitative: a few runs give no meaningful numbers, and Balise changes faster than a baseline would stay valid.
 
-- A set of tasks ("add a paginated list of orders", "add an image upload", "fix the N+1 on this page") run by agents on fresh projects.
-- Metrics: compile errors before the first green build, invented API names, iterations to green, audit warnings left at the end.
-- Invented names feed the hallucination traps and the `search` index.
-- Runs on every release, so a change that hurts agents is caught like a failing test.
+- Real tasks ("add a paginated list of products", "add an image upload", "add a /stats endpoint like with Axum") run on a fresh project, with a strong and a weaker model, and one long session to see whether habits come back as the context grows or after a compaction.
+- Each transcript is read by an agent, next to the code produced and the dev journal: a script would count commands, but would not see a status announced without being checked, or why an error happened.
+- What the reading looks for: invented names, which feed the hallucination traps and the `search` index; habits from other frameworks (`cargo check`, `serde`, `Json`, `tokio::spawn`); waiting loops; what is claimed without being verified on the running app; and friction in Balise's own messages.
+- Each finding becomes a fix in Balise, its doc or the example, recorded in [decisions.md](decisions.md).
 
 ## Open questions
 
