@@ -210,8 +210,6 @@ fn mcp_tools_answer_from_the_project() {
         text.contains("\n  orders  GET     /api/orders       list    src/orders/mod.rs:"),
         "{text}"
     );
-    let data = field(&result, "structuredContent").unwrap();
-    assert_eq!(field(data, "stale_since"), Some(&Value::Null));
 
     let result = mcp_call(&root, "why", r#"{"method":"GET","path":"/api/orders/5"}"#);
     assert!(
@@ -230,11 +228,6 @@ fn mcp_tools_answer_from_the_project() {
     assert!(
         text.contains("The code does not compile: this map is from the last build that did, "),
         "{text}"
-    );
-    let data = field(&result, "structuredContent").unwrap();
-    assert!(
-        matches!(field(data, "stale_since"), Some(Value::String(_))),
-        "{data:?}"
     );
     let result = mcp_call(&root, "routes", "{}");
     assert_eq!(field(&result, "isError"), Some(&Value::Bool(true)));

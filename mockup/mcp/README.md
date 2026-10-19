@@ -3,8 +3,8 @@
 What the MCP tools return for the mock-up project, written before the server exists.
 Like `../outputs/`, they become the reference files of the MCP server's end-to-end tests.
 
-Each response has two parts: `content`, compact text written for a model to read (the `.txt` file),
-and `structuredContent`, the same data as JSON for programs (the `.json` file, when there is one).
+Each response is compact text written for a model to read (the `.txt` file). A program gets the
+same data as JSON from the command with `--json` (the `.json` file, when there is one).
 
 | Call | Files | Size |
 | --- | --- | --- |

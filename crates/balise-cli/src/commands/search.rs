@@ -186,6 +186,13 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_ascii_lowercase)
 }
 
+/// The names a text gives, `_` included: `min`, `one_of`.
+fn names(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
 /// A name with its words apart: `PageParams` is `Page Params`.
 fn camel_spaced(name: &str) -> String {
     let mut out = String::new();
@@ -218,7 +225,9 @@ fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
                 3
             } else if words(&camel_spaced(&item.name)).any(|word| alike(&word, &query)) {
                 2
-            } else if words(&item.doc).any(|word| alike(&word, &query)) {
+            } else if words(&item.doc).any(|word| alike(&word, &query))
+                || query.len() >= 3 && names(&item.doc).any(|word| word == query)
+            {
                 1
             } else {
                 return None;
@@ -377,6 +386,19 @@ mod tests {
         assert!(text.contains("\n  HTTP0013  Handler timed out\n"), "{text}");
         let (_, text) = search("Bdy");
         assert!(text.contains("Did you mean `Body`?"), "{text}");
+    }
+
+    /// The rules of a field are in the doc of `Input`: a search for one finds it.
+    #[test]
+    fn a_rule_finds_the_derive_that_declares_it() {
+        for rule in ["min", "length", "one_of", "max_size"] {
+            let (result, text) = search(rule);
+            assert_eq!(result, "related", "{rule}");
+            assert!(
+                text.contains("\n1. #[derive(Input)] · in the prelude\n"),
+                "{rule}: {text}"
+            );
+        }
     }
 
     #[test]

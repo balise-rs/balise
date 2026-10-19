@@ -97,8 +97,9 @@ impl Compose {
     }
 
     /// Builds the image and starts the container: in the foreground, its logs relayed until
-    /// Ctrl-C stops it, or in the background.
-    pub fn up(&self, machine: &dyn Machine, detach: bool) -> Result<(), Failure> {
+    /// Ctrl-C stops it, or in the background. `quiet` hides compose's progress: nobody
+    /// watches it, and an agent would pay for every line.
+    pub fn up(&self, machine: &dyn Machine, detach: bool, quiet: bool) -> Result<(), Failure> {
         // A container of this project already holds the port: compose attaches to it.
         if !self.running(machine)? && TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)).is_err() {
             let other = self.port.saturating_add(1).to_string();
@@ -115,7 +116,7 @@ impl Compose {
         // Docker would create the mount point of `target/` itself, as root on Linux, where
         // `cargo` on this machine could not write any more.
         let _ = std::fs::create_dir_all(self.root.join("target"));
-        self.run(args)
+        self.run(args, quiet)
     }
 
     /// Runs `balise check` in the dev container, the running one or a temporary one, and
@@ -176,20 +177,24 @@ impl Compose {
 
     /// Stops and removes the container. The volumes stay: the next start does not compile
     /// everything again.
-    pub fn down(&self, volumes: bool) -> Result<(), Failure> {
+    pub fn down(&self, volumes: bool, quiet: bool) -> Result<(), Failure> {
         match volumes {
-            true => self.run(&["down", "--volumes"]),
-            false => self.run(&["down"]),
+            true => self.run(&["down", "--volumes"], quiet),
+            false => self.run(&["down"], quiet),
         }
     }
 
     /// Runs `docker compose`, its output shown. Ctrl-C and `SIGTERM` reach it through this
     /// process, one by one: the first stops the container cleanly, a second one kills it.
-    fn run(&self, args: &[&str]) -> Result<(), Failure> {
+    fn run(&self, args: &[&str], quiet: bool) -> Result<(), Failure> {
         super::catch_signals();
         let mut command = Command::new("docker");
+        command.arg("compose");
+        // Its errors still show.
+        if quiet {
+            command.args(["--progress", "quiet"]);
+        }
         command
-            .arg("compose")
             .args(args)
             .current_dir(&self.root)
             .envs(self.variables.iter().map(|(name, value)| (name, value)))

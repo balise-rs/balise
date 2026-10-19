@@ -255,18 +255,67 @@ derive, in the prelude
 `#[derive(AppError)]`: an application's errors, each variant with its status, code,
 message and fix. `?` converts them into `balise::Error`.
 
+```
+#[derive(AppError)]
+pub enum ProductError {
+    /// The product was never created, or the id is wrong.
+    #[error(
+        status = 404,
+        code = "PRD0001",
+        message = "Product {id} does not exist",
+        fix = "List the products with `GET /products`."
+    )]
+    NotFound { id: u32 },
+}
+```
+
+The status is a `4xx`. The code is the application's prefix and four digits, unique in the
+application. The message and the fix name the variant's fields as `{id}`. The doc comment
+of a variant is its explanation, shown by `balise explain PRD0001`.
+
 ### #[derive(Input)]
 
 derive, in the prelude
 
 `#[derive(Input)]`: the struct is read from a JSON body (`Body<T>`) or a query string
-(`Query<T>`), with the rules declared on its fields.
+(`Query<T>`), with the rules declared on its fields. A request that breaks one is answered
+`422`, with every field in error, before the handler runs.
+
+```
+#[derive(Input)]
+pub struct CreateProduct {
+    #[input(length(min = 1, max = 100))]
+    pub name: String,
+    #[input(min = 1, max = 100, default = 1)]
+    pub quantity: u32,
+    pub note: Option<String>,
+}
+```
+
+The rules of a field, in `#[input(…)]`:
+
+- `min = …`, `max = …`: the bounds of a number;
+- `length(min = …, max = …)`: the characters of a text, the items of a list;
+- `email`, `url`: the form of a text;
+- `one_of("a", "b")`: the values a text may take;
+- `default = …`: the value when the field is absent;
+- `secret`: the value is never repeated in messages;
+- on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
+  `max_count = …` on a `Vec<File>`.
+
+`Option<T>` makes a field optional; `Patch<T>` tells an absent field from `null`. A field
+the struct does not declare is an error, unless the struct has
+`#[input(allow_unknown_fields)]`.
 
 ### #[derive(Output)]
 
 derive, in the prelude
 
-`#[derive(Output)]`: the struct is sent as JSON when a handler returns it.
+`#[derive(Output)]`: the struct is sent as JSON when a handler returns it, each field under
+its Rust name.
+
+`#[output(from = Product)]` on the struct writes `From<Product>`: `product.into()` copies
+the fields of the same name.
 
 ### #[delete]
 

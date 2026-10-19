@@ -2,8 +2,10 @@
 //!
 //! Its tools are the commands declared with `tool`, under the same names: a tool takes the
 //! command's arguments and options as parameters, and answers with the command's text as
-//! `content` and its data as `structuredContent`. A command's failure is a tool error with
-//! the same text as in the terminal: code, fix and `more`.
+//! `content`, never its data as `structuredContent`: agents give the model the data when it
+//! is there (Claude Code does), and the text is written for it, at half the tokens. A
+//! program wants `balise <command> --json`. A command's failure is a tool error with the
+//! same text as in the terminal: code, fix and `more`.
 //!
 //! JSON-RPC, one message per line. Requests are answered one at a time, in order.
 
@@ -29,7 +31,7 @@ pub const COMMAND: Command = Command {
     run,
 };
 
-/// The protocol versions served, newest first: from the first with `structuredContent`.
+/// The protocol versions served, newest first.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18"];
 
 /// What the agent is told when it connects.
@@ -242,8 +244,8 @@ fn call(
         crate::dispatch(&argv, &mut context)
     });
     Ok(match result {
-        Ok(report) => answer(report.text, report.data, false),
-        Err(failure) => answer(failure.report(), failure.json(), true),
+        Ok(report) => answer(report.text, false),
+        Err(failure) => answer(failure.report(), true),
     })
 }
 
@@ -318,14 +320,8 @@ fn as_argument(value: &Value) -> String {
     }
 }
 
-/// A tool's result: the text the model reads, and the same as data for programs.
-fn answer(text: String, data: Value, is_error: bool) -> Value {
-    let data = match data {
-        Value::Object(fields) => Value::Object(fields),
-        // `structuredContent` is an object.
-        Value::Null => object(vec![]),
-        data => object(vec![("result", data)]),
-    };
+/// A tool's result: the text the model reads.
+fn answer(text: String, is_error: bool) -> Value {
     object(vec![
         (
             "content",
@@ -334,7 +330,6 @@ fn answer(text: String, data: Value, is_error: bool) -> Value {
                 ("text", Value::String(text)),
             ])]),
         ),
-        ("structuredContent", data),
         ("isError", Value::Bool(is_error)),
     ])
 }
@@ -549,18 +544,11 @@ mod tests {
         let result = call("explain", r#"{"code":"HTTP0003"}"#);
         assert!(!is_error(&result));
         assert!(content(&result).starts_with("HTTP0003  No route"));
-        let data = get(&result, "structuredContent").unwrap();
-        assert_eq!(text(data, "code"), Some("HTTP0003"));
+        // The text only: an agent would give the model the data instead.
+        assert!(get(&result, "structuredContent").is_none());
 
         let result = call("search", r#"{"name":"Json"}"#);
         assert!(content(&result).starts_with("Balise has no `Json`: it comes from Axum"));
-        let data = get(&result, "structuredContent").unwrap();
-        assert_eq!(text(data, "result"), Some("trap"));
-
-        // Data that is not an object is wrapped: `structuredContent` is one.
-        let result = call("explain", r#"{"code":"config"}"#);
-        let data = get(&result, "structuredContent").unwrap();
-        assert!(matches!(get(data, "result"), Some(Value::Array(_))));
     }
 
     #[test]

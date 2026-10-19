@@ -25,7 +25,7 @@ Almost every command depends on the project's Balise version: `explain` reads it
 
 What reads the project itself (routes, models, configuration) is answered by the project's dev build, as subcommands of the app's binary built with `dev`, like `./app config check` already: `./app routes`, `./app why GET /orders/5`. The CLI calls them, so one implementation serves every version. `logs` and `trace` read the dev journal, where the app built by `balise dev` and the supervisor write every event and what routing decided for each request ([environments.md](environments.md#dev-with-docker)): they answer whether the app runs or not, across its restarts.
 
-**One implementation for the CLI and MCP.** Each command is a function that takes typed arguments and returns structured data; it prints nothing itself. Commands are declared in one registry, from which both the CLI's arguments and the MCP tools' schemas are derived. The terminal shows compact text, `--json` the data; an MCP tool answers with the same text as `content` and the same data as `structuredContent`. Every MCP tool is a command of the same name; commands that need a human (`policy`, `approve` in `human` mode) are not MCP tools.
+**One implementation for the CLI and MCP.** Each command is a function that takes typed arguments and returns structured data; it prints nothing itself. Commands are declared in one registry, from which both the CLI's arguments and the MCP tools' schemas are derived. The terminal shows compact text, `--json` the data; an MCP tool answers with the same text as `content`. Every MCP tool is a command of the same name; commands that need a human (`policy`, `approve` in `human` mode) are not MCP tools.
 
 Errors of the CLI itself have codes in the `CLI` area, with their fix and explanation, like every other error. Exit codes: `0` success, `1` a problem found, `2` wrong usage.
 
@@ -154,7 +154,7 @@ Each tool is served by what it really needs, so the agent keeps its tools when t
 
 The index of `search` is embedded in the CLI: since the launcher runs the CLI of the project's Balise version, the index is always that version's, with nothing to download.
 
-Every tool answers in two parts: `content`, compact text written for a model (what the agent reads), and `structuredContent`, the same data as JSON for programs. Text is 1.5 to 2 times smaller than the same data in JSON.
+Every tool answers with compact text written for a model, as `content`, and nothing as `structuredContent`: an agent gives the model the data when it is there (Claude Code does), and text is 1.5 to 2 times smaller than the same data in JSON. A program runs the command with `--json`.
 
 - **`introspect` has two levels.** Today it lists the routes by resource, each with its handler, file and line; the rest comes with introspection. Without argument, one line per route and per model, about 2,000 tokens for a project of 50 routes; beyond about 3,000 tokens, one line per resource (`orders: 6 routes, model Order`). It also lists what modules add for the agent (the `mails` tool, the `/_balise/mails` page). With `resource`, the details of one resource: fields and rules, owner, budgets with their origin, possible errors, tests, front-end pages. Every item points to a file and a line.
 - **`explain` takes a code or a topic**, as `balise explain` does: `explain(code: "DB0042")`, `explain(code: "budgets")`. Topics cover what an error code does not: pagination, responses, writes, budgets, configuration. They live in the same registry as codes, one file per topic.

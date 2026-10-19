@@ -104,14 +104,14 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         }
         Some(_) => {
             let volumes = parsed.has("--volumes");
-            compose.down(volumes)?;
+            compose.down(volumes, !context.interactive)?;
             Ok(crate::text(match volumes {
                 true => "The app is stopped, and its volumes removed: the next `balise dev` compiles everything.".into(),
                 false => "The app is stopped.".into(),
             }))
         }
         None if parsed.has("--detach") => {
-            compose.up(context.machine, true)?;
+            compose.up(context.machine, true, !context.interactive)?;
             Ok(Report {
                 text: format!(
                     "The app runs in the background, on {}. It builds first: `balise dev status` says when it answers; `balise dev stop` stops it.",
@@ -122,7 +122,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             })
         }
         None => {
-            compose.up(context.machine, false)?;
+            compose.up(context.machine, false, false)?;
             Ok(crate::text("balise dev stopped.".into()))
         }
     }
