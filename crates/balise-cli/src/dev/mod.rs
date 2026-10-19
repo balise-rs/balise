@@ -145,6 +145,13 @@ pub fn supervise(
         if let Some(running) = app.as_mut()
             && let Some(status) = running.exited()
         {
+            // Ctrl-C reaches the whole group: the app may stop before the supervisor sees it.
+            if stop() {
+                if let Some(app) = app.take() {
+                    app.stop(grace);
+                }
+                return Ok(());
+            }
             let uptime = running.uptime();
             app = None;
             say(

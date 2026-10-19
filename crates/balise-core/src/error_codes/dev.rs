@@ -58,12 +58,18 @@ must be in the `docker` group).
     }
     DEV0006 {
         title: "The port is taken",
-        message: "Port {port} is already used by another program",
-        fix: "Stop the program that uses it, or set another port in `balise.toml`: `port = {other}`.",
+        message: "Port {port} is already used by {holder}",
+        fix: "{stop}, or give this app another port in dev: `BALISE_PORT={other} balise dev`, or `port = {other}` under `[env.dev]` in `balise.toml`.",
         explanation: r#"
-The app listens on the port of `balise.toml` (`port`, or the `PORT` variable), and Docker
-publishes it on the machine. Another program already listens on it: often another app in
-dev, or a `balise dev --native` still running.
+The app listens on its port: `BALISE_PORT` or `PORT` when set, otherwise `port` in
+`balise.toml`. Docker publishes it on the machine. Another program already listens on it:
+often the app of another project in dev, or a `balise dev --native` still running.
+
+For one run, a variable is enough:
+
+    BALISE_PORT=3001 balise dev --detach
+
+For good, in `balise.toml`, under `[env.dev]` so that production keeps its own:
 
     [env.dev]
     port = 3001

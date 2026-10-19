@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use balise_core::config::SETTINGS;
+use balise_core::config::load::variable_name;
 use balise_core::error_codes::{DEV0004, DEV0005, DEV0006, DEV0007};
 use balise_core::router::HEALTH_PATHS;
 
@@ -42,8 +44,9 @@ impl Compose {
         if !machine.docker_running() {
             return Err(Failure::problem(DEV0005, &[], &[]));
         }
-        // The container does not get this machine's variables: only the files count.
-        let config = project::config(root, &[]);
+        // The port can come from this machine's variables, as outside Docker: compose gives
+        // it to the container. No other variable of this machine reaches it.
+        let config = project::config(root, &port_variables());
         let grace = config.shutdown_timeout + STOP_MARGIN;
         let mut variables = vec![
             ("BALISE_VERSION", env!("CARGO_PKG_VERSION").to_string()),
@@ -69,6 +72,18 @@ impl Compose {
     /// Where the API answers on this machine.
     pub fn url(&self) -> String {
         format!("http://localhost:{}{}", self.port, self.api_base)
+    }
+
+    /// Takes the port the running container publishes: the one it was started with, which
+    /// the variables of this command may not say.
+    pub fn attach(&mut self, machine: &dyn Machine) {
+        let args = ["compose", "ps", "--format", "json", SERVICE];
+        let Ok(text) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return;
+        };
+        if let Some(port) = text.lines().find_map(published_port) {
+            self.port = port;
+        }
     }
 
     /// Whether the app's container runs.
@@ -103,10 +118,11 @@ impl Compose {
         // A container of this project already holds the port: compose attaches to it.
         if !self.running(machine)? && TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)).is_err() {
             let other = self.port.saturating_add(1).to_string();
+            let (holder, stop) = self.holder(machine);
             return Err(Failure::problem(
                 DEV0006,
-                &[("port", &self.port.to_string())],
-                &[("other", &other)],
+                &[("port", &self.port.to_string()), ("holder", &holder)],
+                &[("other", &other), ("stop", &stop)],
             ));
         }
         let args: &[&str] = match detach {
@@ -117,6 +133,40 @@ impl Compose {
         // `cargo` on this machine could not write any more.
         let _ = std::fs::create_dir_all(self.root.join("target"));
         self.run(args, quiet)
+    }
+
+    /// Who holds the port, and how to stop it: the dev app of another project, which agents
+    /// often leave running, or another program.
+    fn holder(&self, machine: &dyn Machine) -> (String, String) {
+        let filter = format!("publish={}", self.port);
+        let format = r#"{{.Label "com.docker.compose.project.working_dir"}}"#;
+        let args = ["ps", "--filter", &filter, "--format", format];
+        let folder = machine
+            .output("docker", &args, &self.root, &[])
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(PathBuf::from)
+            });
+        match folder {
+            Some(folder) if folder.join("balise.toml").is_file() => (
+                format!("the app in dev of `{}`", folder.display()),
+                format!("Stop it with `balise dev stop` in `{}`", folder.display()),
+            ),
+            Some(folder) => (
+                format!("a container of `{}`", folder.display()),
+                format!(
+                    "Stop it with `docker compose down` in `{}`",
+                    folder.display()
+                ),
+            ),
+            None => (
+                "another program".to_string(),
+                "Stop the program that uses it".to_string(),
+            ),
+        }
     }
 
     /// Runs `balise check` in the dev container, the running one or a temporary one, and
@@ -256,6 +306,30 @@ fn forward(_: &Child, _: i32) {
     // Ctrl-C reaches every process of the console on Windows: compose already has it.
 }
 
+/// The variables of this machine that set the port: `BALISE_PORT`, `PORT`.
+fn port_variables() -> Vec<(String, String)> {
+    let names: Vec<String> = SETTINGS
+        .iter()
+        .filter(|setting| setting.key == "port")
+        .flat_map(|setting| {
+            std::iter::once(variable_name(setting.key))
+                .chain(setting.also.iter().map(|name| name.to_string()))
+        })
+        .collect();
+    std::env::vars()
+        .filter(|(name, _)| names.contains(name))
+        .collect()
+}
+
+/// The port a container publishes, from a line of `docker compose ps --format json`.
+fn published_port(line: &str) -> Option<u16> {
+    let value = json::parse(line.as_bytes()).ok()?;
+    crate::value::array(&value, "Publishers")
+        .iter()
+        .find_map(|publisher| u16::try_from(crate::value::number(publisher, "PublishedPort")).ok())
+        .filter(|port| *port > 0)
+}
+
 /// The block of `.env` that `balise dev` writes, between these lines.
 const ENV_START: &str =
     "# Written by `balise dev` from balise.toml, for `docker compose`: change balise.toml instead.";
@@ -349,6 +423,13 @@ fn user() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_published_port_is_read_from_compose() {
+        let line = r#"{"Service":"app","Publishers":[{"URL":"127.0.0.1","TargetPort":3101,"PublishedPort":3101,"Protocol":"tcp"}]}"#;
+        assert_eq!(published_port(line), Some(3101));
+        assert_eq!(published_port(r#"{"Service":"app","Publishers":[]}"#), None);
+    }
 
     #[test]
     fn the_env_block_is_written_once_and_the_rest_kept() {

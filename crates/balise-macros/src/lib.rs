@@ -78,10 +78,19 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
 ///   sizes on their own: `budgets.toml` needs nothing for them.
 ///
-/// `Option<T>` makes a field optional; `Patch<T>` tells an absent field from `null`. A field
-/// the struct does not declare is an error, unless the struct has
-/// `#[input(allow_unknown_fields)]`.
-#[doc(alias("validation", "validate", "deserialize", "form", "request"))]
+/// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64` for a decimal
+/// number, and `Vec` of them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a
+/// field optional; `Patch<T>` tells an absent field from `null`. A field the struct does not
+/// declare is an error, unless the struct has `#[input(allow_unknown_fields)]`.
+#[doc(alias(
+    "validation",
+    "validate",
+    "deserialize",
+    "form",
+    "request",
+    "float",
+    "decimal"
+))]
 #[proc_macro_derive(Input, attributes(input))]
 pub fn derive_input(item: TokenStream) -> TokenStream {
     derive(item, input::expand)
@@ -90,9 +99,12 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 /// `#[derive(Output)]`: the struct is sent as JSON when a handler returns it, each field under
 /// its Rust name.
 ///
+/// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, `Option<T>`
+/// (written `null`), `Vec` of them, and other structs that derive `Output`.
+///
 /// `#[output(from = Product)]` on the struct writes `From<Product>`: `product.into()` copies
 /// the fields of the same name.
-#[doc(alias("response", "serialize", "dto"))]
+#[doc(alias("response", "serialize", "dto", "json", "float", "decimal"))]
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
     derive(item, output::expand)

@@ -102,10 +102,10 @@ where
 /// });
 /// ```
 ///
-/// Values from the handler are captured with `move`; services come as parameters. It runs to
-/// the end even after the request that started it has answered, and a shutdown
-/// waits for it. Its logs carry that request's ID. An error or a panic is logged with the
-/// line of this call.
+/// Values from the handler are captured with `move`; services come as parameters, and a task
+/// that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs to the end
+/// even after the request that started it has answered, and a shutdown waits for it. Its logs
+/// carry that request's ID. An error or a panic is logged with the line of this call.
 #[doc(alias("background", "job", "task"))]
 #[track_caller]
 pub fn spawn<Params>(task: impl Task<Params>) {

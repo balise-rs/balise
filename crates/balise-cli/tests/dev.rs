@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 
 use balise_cli::{Context, Machine, run};
 
-/// A machine with Docker as the test says, and no container running.
+/// A machine with Docker as the test says, and no container running; `holder` is the folder
+/// of the project whose container holds a port.
 struct Quiet {
     docker: Option<bool>,
+    holder: Option<PathBuf>,
 }
 
 impl Machine for Quiet {
@@ -40,11 +42,14 @@ impl Machine for Quiet {
     fn output(
         &self,
         _: &str,
-        _: &[&str],
+        args: &[&str],
         _: &Path,
         _: &[(String, String)],
     ) -> Result<String, String> {
-        Ok(String::new())
+        match (args.first(), &self.holder) {
+            (Some(&"ps"), Some(folder)) => Ok(format!("{}\n", folder.display())),
+            _ => Ok(String::new()),
+        }
     }
 }
 
@@ -133,7 +138,14 @@ fn project(test: &str) -> PathBuf {
         "--balise-path",
         workspace.to_str().unwrap(),
     ];
-    let (out, code) = balise(&cwd, &args, &Quiet { docker: None });
+    let (out, code) = balise(
+        &cwd,
+        &args,
+        &Quiet {
+            docker: None,
+            holder: None,
+        },
+    );
     assert_eq!(code, 0, "{out}");
     cwd.join("app")
 }
@@ -141,7 +153,14 @@ fn project(test: &str) -> PathBuf {
 #[test]
 fn docker_must_be_installed_and_running() {
     let root = project("docker");
-    let (out, code) = balise(&root, &["dev"], &Quiet { docker: None });
+    let (out, code) = balise(
+        &root,
+        &["dev"],
+        &Quiet {
+            docker: None,
+            holder: None,
+        },
+    );
     assert_eq!(code, 1);
     assert!(out.starts_with("DEV0004: "), "{out}");
     let (out, code) = balise(
@@ -149,6 +168,7 @@ fn docker_must_be_installed_and_running() {
         &["dev", "status"],
         &Quiet {
             docker: Some(false),
+            holder: None,
         },
     );
     assert_eq!(code, 1);
@@ -162,11 +182,31 @@ fn a_taken_port_is_reported_before_docker_starts() {
     let port = taken.local_addr().unwrap().port();
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     std::fs::write(root.join("balise.toml"), format!("port = {port}\n{config}")).unwrap();
-    let (out, code) = balise(&root, &["dev"], &Quiet { docker: Some(true) });
+    let (out, code) = balise(
+        &root,
+        &["dev"],
+        &Quiet {
+            docker: Some(true),
+            holder: None,
+        },
+    );
     assert_eq!(code, 1);
     let expected = format!(
-        "DEV0006: Port {port} is already used by another program\n  fix: Stop the program that uses it, or set another port in `balise.toml`: `port = {}`.",
-        port + 1
+        "DEV0006: Port {port} is already used by another program\n  fix: Stop the program that uses it, or give this app another port in dev: `BALISE_PORT={next} balise dev`, or `port = {next}` under `[env.dev]` in `balise.toml`.",
+        next = port + 1
+    );
+    assert!(out.starts_with(&expected), "{out}");
+
+    // The app in dev of another project: its folder, and how to stop it.
+    let other = project("port-holder");
+    let held = Quiet {
+        docker: Some(true),
+        holder: Some(other.clone()),
+    };
+    let (out, _) = balise(&root, &["dev"], &held);
+    let other = other.display();
+    let expected = format!(
+        "DEV0006: Port {port} is already used by the app in dev of `{other}`\n  fix: Stop it with `balise dev stop` in `{other}`, or give"
     );
     assert!(out.starts_with(&expected), "{out}");
 }
@@ -174,7 +214,10 @@ fn a_taken_port_is_reported_before_docker_starts() {
 #[test]
 fn actions_and_options_are_checked() {
     let root = project("usage");
-    let docker = Quiet { docker: Some(true) };
+    let docker = Quiet {
+        docker: Some(true),
+        holder: None,
+    };
     let (out, code) = balise(&root, &["dev", "restart"], &docker);
     assert_eq!(code, 2);
     assert!(
@@ -207,9 +250,11 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         .local_addr()
         .unwrap()
         .port();
-    // SAFETY: set before any thread of this test starts; the supervisor's children inherit them.
+    // In the project's file: a variable would reach the other tests of this process.
+    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    std::fs::write(root.join("balise.toml"), format!("port = {port}\n{config}")).unwrap();
+    // SAFETY: set before any thread of this test starts; the supervisor's children inherit it.
     unsafe {
-        std::env::set_var("PORT", port.to_string());
         std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects"));
     }
     static STOP: AtomicBool = AtomicBool::new(false);
@@ -248,7 +293,10 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         .next()
         .unwrap();
     get(port, "/api/hello").unwrap();
-    let quiet = Quiet { docker: None };
+    let quiet = Quiet {
+        docker: None,
+        holder: None,
+    };
     let (out, _) = balise(&root, &["logs", "--limit", "3"], &quiet);
     assert!(out.contains("Ready: http://localhost:"), "{out}");
     assert!(out.contains("GET /api/nope → request"), "{out}");

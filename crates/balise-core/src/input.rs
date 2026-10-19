@@ -463,6 +463,8 @@ integer_value! {
     u16 => "a whole number from 0 to 65535",
     u32 => "a whole number, 0 or more",
     u64 => "a whole number, 0 or more",
+    isize => "a whole number",
+    usize => "a whole number, 0 or more",
 }
 
 impl InputValue for f64 {
@@ -539,6 +541,8 @@ pub mod rules {
     impl Numeric for u16 {}
     impl Numeric for u32 {}
     impl Numeric for u64 {}
+    impl Numeric for isize {}
+    impl Numeric for usize {}
     impl Numeric for f64 {}
 
     /// A type `length` applies to.

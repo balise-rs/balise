@@ -120,7 +120,7 @@ macro_rules! integer_param {
     )*};
 }
 
-integer_param!(i16, i32, i64, u8, u16, u32, u64);
+integer_param!(i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 /// What a `Path` reads: one parameter, or a tuple of them.
 pub trait PathValue: Sized {

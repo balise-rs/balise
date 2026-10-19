@@ -83,7 +83,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         return Ok(crate::text("balise dev stopped.".into()));
     }
 
-    let compose = Compose::new(&root, context.machine, color)?;
+    let mut compose = Compose::new(&root, context.machine, color)?;
     match action {
         Some("status") => {
             if !compose.running(context.machine)? {
@@ -97,7 +97,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                     exit: 1,
                 });
             }
-            waited(&root, 0, &compose, context, "")
+            compose.attach(context.machine);
+            waited(&root, 0, &compose, context, "`balise dev stop` stops it.")
         }
         Some(_) => {
             let volumes = parsed.has("--volumes");
@@ -119,7 +120,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 since,
                 &compose,
                 context,
-                " It rebuilds at each change; `balise dev stop` stops it.",
+                "It rebuilds at each change; `balise dev stop` stops it.",
             )
         }
         None => {
@@ -150,14 +151,17 @@ fn waited(
     let url = compose.url();
     let (text, answers, exit) = match ready::wait(root, since, &|| compose.answers()) {
         ready::State::Failed(failure) => return Err(failure),
-        ready::State::Answers { failed: None } => {
-            (format!("The app runs and answers on {url}.{then}"), true, 0)
-        }
+        ready::State::Answers { failed: None } => (
+            format!("The app runs and answers on {url}\n{then}"),
+            true,
+            0,
+        ),
+        // The address ends its line, so that a script reads it without punctuation.
         ready::State::Answers {
             failed: Some(errors),
         } => (
             format!(
-                "The app answers on {url}, with the last version that built: the last build failed with {errors}. `balise check` shows them."
+                "The app answers, with the last version that built, on {url}\nThe last build failed with {errors}: `balise check` shows them."
             ),
             true,
             0,
