@@ -347,6 +347,58 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         answers("v3"),
     );
 
+    // With models, the draft migration follows them after each build.
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    std::fs::write(
+        root.join("balise.toml"),
+        format!("database = \"sqlite\"\n{config}"),
+    )
+    .unwrap();
+    let shop = |field: &str| {
+        format!(
+            "use balise::prelude::*;\n\n#[derive(Model)]\npub struct Shop {{\n    pub id: ShopId,\n    pub {field}: String,\n}}\n"
+        )
+    };
+    std::fs::write(root.join("src/shops.rs"), shop("name")).unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "mod hello;\nmod shops;\n\nfn main() {\n    balise::run!();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        manifest.replacen(
+            "balise = { path = ",
+            "balise = { features = [\"orm\"], path = ",
+            1,
+        ),
+    )
+    .unwrap();
+    wait(Duration::from_secs(120), "draft migration", &logs, || {
+        logs.text()
+            .contains("Draft migration rewritten: create table `shops`")
+    });
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains(
+            "CREATE TABLE shops (\n    id BLOB NOT NULL PRIMARY KEY,\n    name TEXT NOT NULL\n);"
+        ),
+        "{draft}"
+    );
+    // Frozen as `balise migrate freeze` would, then `name` becomes `title`: renamed, or
+    // dropped? Said in the logs, with the options to give.
+    std::fs::rename(
+        root.join("migrations/draft"),
+        root.join("migrations/0001_create_shops"),
+    )
+    .unwrap();
+    std::fs::write(root.join("src/shops.rs"), shop("title")).unwrap();
+    wait(Duration::from_secs(120), "a question", &logs, || {
+        logs.text().contains("DB0005")
+    });
+    assert!(answers("v3")(), "the app runs while the question is asked");
+
     STOP.store(true, Ordering::SeqCst);
     supervisor.join().unwrap().unwrap();
     assert!(

@@ -6,6 +6,7 @@ pub mod dev;
 pub mod explain;
 pub mod introspect;
 pub mod logs;
+pub mod migrate;
 pub mod new;
 pub mod policy;
 pub mod routes;

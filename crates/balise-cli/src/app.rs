@@ -42,29 +42,8 @@ pub fn ask(
     command: &str,
     args: &[&str],
 ) -> Result<Answer, Failure> {
-    let name = project::package_name(root).unwrap_or_default();
     if context.machine.installed("cargo") {
-        let built = Command::new("cargo")
-            .args(["build", "--features", "dev", "--quiet"])
-            .current_dir(root)
-            .output()
-            .map_err(|error| does_not_answer(command, &error.to_string()))?;
-        if !built.status.success() {
-            return Err(Failure::problem(
-                DEV0009,
-                &[("command", command)],
-                &[("command", command)],
-            ));
-        }
-        let binary = project::target_dir(root)
-            .join("debug")
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        let output = Command::new(&binary)
-            .args(args)
-            .current_dir(root)
-            .output()
-            .map_err(|error| does_not_answer(command, &error.to_string()))?;
-        return Ok(answer(output, None));
+        return ask_here(root, command, args);
     }
     if !context.machine.installed("docker") {
         return Err(Failure::problem(CLI0013, &[("command", command)], &[]));
@@ -75,6 +54,7 @@ pub fn ask(
     if context.interactive {
         let _ = writeln!(context.output, "{note}");
     }
+    let name = project::package_name(root).unwrap_or_default();
     let script = format!(
         r#"cargo build --features dev --quiet 2>/dev/null || exit {DOES_NOT_BUILD}; exec target/debug/{name} "$@""#
     );
@@ -87,6 +67,42 @@ pub fn ask(
         ));
     }
     Ok(answer(output, Some(note)))
+}
+
+/// Builds the app with `dev` with this machine's cargo, then runs it with `args`.
+pub fn ask_here(root: &Path, command: &str, args: &[&str]) -> Result<Answer, Failure> {
+    let name = project::package_name(root).unwrap_or_default();
+    let built = Command::new("cargo")
+        .args(["build", "--features", "dev", "--quiet"])
+        .current_dir(root)
+        .output()
+        .map_err(|error| does_not_answer(command, &error.to_string()))?;
+    if !built.status.success() {
+        return Err(Failure::problem(
+            DEV0009,
+            &[("command", command)],
+            &[("command", command)],
+        ));
+    }
+    let binary = project::target_dir(root)
+        .join("debug")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    run_built(&binary, root, command, args)
+}
+
+/// Runs the app already built at `binary` with `args`.
+pub fn run_built(
+    binary: &Path,
+    root: &Path,
+    command: &str,
+    args: &[&str],
+) -> Result<Answer, Failure> {
+    let output = Command::new(binary)
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| does_not_answer(command, &error.to_string()))?;
+    Ok(answer(output, None))
 }
 
 fn answer(output: Output, note: Option<&'static str>) -> Answer {

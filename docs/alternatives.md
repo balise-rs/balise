@@ -51,7 +51,8 @@ Option A is the one implemented first.
 
 | Recorded | Topic | Option A | Option B | Measured by | Status |
 | --- | --- | --- | --- | --- | --- |
-| 2026-10-10 | Database drivers | First one that works (tokio-postgres and rusqlite, or sqlx-core) | The other | Compile, runtime, quality of errors to convert | to test |
+| 2026-10-10 | Database drivers | tokio-postgres and rusqlite | sqlx-core | Compile, runtime, quality of errors to convert | to test |
+| 2026-10-19 | PostgreSQL connection pool | Written in Balise, about a hundred lines: every wait, timeout and error is Balise's | deadpool-postgres | Runtime (under contention, broken connections), quality of errors | to test |
 | 2026-10-10 | Query API | Closures over a column struct (`\|o\| o.quantity.gt(3)`) | Macro translating Rust expressions (`q!(o.quantity > 3)`) | Agents, compile | to test |
 | 2026-10-10 | Loading for responses | Driven by the `Output` (`ShopView::query()`) | `.with()` only | Agents (adoption), runtime | experimental, dropped if not adopted |
 | 2026-10-10 | Loading relations to many rows | One query with `IN (…)` per relation | Join | Runtime, at several volumes | to test |

@@ -1,0 +1,224 @@
+//! The schema as a database holds it: the tables, their columns and constraints, for one
+//! engine. Each migration keeps the snapshot after it, in its `schema.json`; the models give
+//! the one they want, and the difference is the next migration.
+//!
+//! Only what the database holds: not the models' names or where they are declared, so that
+//! moving code changes nothing.
+
+use balise_core::json::{self, Value};
+
+use crate::schema::{Engine, Table};
+
+/// The schema of a database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub engine: Engine,
+    /// Sorted by name.
+    pub tables: Vec<SnapshotTable>,
+}
+
+/// A table. Its first column is its primary key, the id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotTable {
+    pub name: String,
+    pub columns: Vec<SnapshotColumn>,
+}
+
+/// A column, with the SQL of its engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotColumn {
+    pub name: String,
+    pub sql: String,
+    pub nullable: bool,
+    pub check: Option<String>,
+    /// The table its foreign key refers to.
+    pub references: Option<String>,
+}
+
+impl Snapshot {
+    /// The schema of a database with no table yet.
+    pub fn empty(engine: Engine) -> Snapshot {
+        Snapshot {
+            engine,
+            tables: Vec::new(),
+        }
+    }
+
+    /// The schema the models declare.
+    pub fn of(engine: Engine, tables: &[Table]) -> Snapshot {
+        let mut tables: Vec<SnapshotTable> = tables
+            .iter()
+            .map(|table| SnapshotTable {
+                name: table.name.to_string(),
+                columns: table
+                    .columns
+                    .iter()
+                    .map(|column| SnapshotColumn {
+                        name: column.name.to_string(),
+                        sql: column.sql.to_string(),
+                        nullable: column.nullable,
+                        check: column.check.clone(),
+                        references: column.references.map(str::to_string),
+                    })
+                    .collect(),
+            })
+            .collect();
+        tables.sort_by(|a, b| a.name.cmp(&b.name));
+        Snapshot { engine, tables }
+    }
+
+    pub fn table(&self, name: &str) -> Option<&SnapshotTable> {
+        self.tables.iter().find(|table| table.name == name)
+    }
+
+    /// Reads a `schema.json`, or what `./app schema` answers: the keys it has besides these
+    /// are left aside.
+    pub fn from_value(value: &Value) -> Result<Snapshot, String> {
+        let engine = text(value, "engine").ok_or("no `engine`")?.to_string();
+        let engine = Engine::parse(&engine).ok_or(format!("unknown engine `{engine}`"))?;
+        let mut tables = Vec::new();
+        for table in array(value, "tables")? {
+            let name = text(table, "name").ok_or("a table without `name`")?;
+            let mut columns = Vec::new();
+            for column in array(table, "columns")? {
+                let field = |key| text(column, key).map(str::to_string);
+                columns.push(SnapshotColumn {
+                    name: field("name")
+                        .ok_or_else(|| format!("a column of `{name}` without `name`"))?,
+                    sql: field("type")
+                        .ok_or_else(|| format!("a column of `{name}` without `type`"))?,
+                    nullable: matches!(get(column, "nullable"), Some(Value::Bool(true))),
+                    check: field("check"),
+                    references: field("references"),
+                });
+            }
+            if columns.is_empty() {
+                return Err(format!("the table `{name}` has no column"));
+            }
+            tables.push(SnapshotTable {
+                name: name.to_string(),
+                columns,
+            });
+        }
+        tables.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Snapshot { engine, tables })
+    }
+
+    /// The text of a `schema.json`: one column per line, so that a change of the schema is a
+    /// change of a few lines in a review.
+    pub fn to_json(&self) -> String {
+        let mut out = String::from("{\n  \"engine\": ");
+        json::write_string(&mut out, self.engine.name());
+        out.push_str(",\n  \"tables\": [");
+        for (i, table) in self.tables.iter().enumerate() {
+            out.push_str(if i == 0 { "\n" } else { ",\n" });
+            out.push_str("    {\n      \"name\": ");
+            json::write_string(&mut out, &table.name);
+            out.push_str(",\n      \"columns\": [\n");
+            for (j, column) in table.columns.iter().enumerate() {
+                if j > 0 {
+                    out.push_str(",\n");
+                }
+                out.push_str("        ");
+                json::write_value(&mut out, &column.to_value());
+            }
+            out.push_str("\n      ]\n    }");
+        }
+        if !self.tables.is_empty() {
+            out.push_str("\n  ");
+        }
+        out.push_str("]\n}\n");
+        out
+    }
+}
+
+impl SnapshotColumn {
+    fn to_value(&self) -> Value {
+        let text = |text: &str| Value::String(text.to_string());
+        let mut fields = vec![
+            ("name".into(), text(&self.name)),
+            ("type".into(), text(&self.sql)),
+            ("nullable".into(), Value::Bool(self.nullable)),
+        ];
+        if let Some(check) = &self.check {
+            fields.push(("check".into(), text(check)));
+        }
+        if let Some(references) = &self.references {
+            fields.push(("references".into(), text(references)));
+        }
+        Value::Object(fields)
+    }
+}
+
+fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    match get(value, key) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
+    match get(value, key) {
+        Some(Value::Array(items)) => Ok(items),
+        _ => Err(format!("no list `{key}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) fn column(name: &str, sql: &str) -> SnapshotColumn {
+        SnapshotColumn {
+            name: name.into(),
+            sql: sql.into(),
+            nullable: false,
+            check: None,
+            references: None,
+        }
+    }
+
+    #[test]
+    fn a_snapshot_is_read_back_as_written() {
+        let snapshot = Snapshot {
+            engine: Engine::Postgres,
+            tables: vec![SnapshotTable {
+                name: "orders".into(),
+                columns: vec![
+                    column("id", "uuid"),
+                    SnapshotColumn {
+                        nullable: true,
+                        check: Some("quantity >= 0".into()),
+                        ..column("quantity", "bigint")
+                    },
+                    SnapshotColumn {
+                        references: Some("shops".into()),
+                        ..column("shop_id", "uuid")
+                    },
+                ],
+            }],
+        };
+        let text = snapshot.to_json();
+        assert!(
+            text.contains("\n        {\"name\":\"id\",\"type\":\"uuid\",\"nullable\":false},\n"),
+            "{text}"
+        );
+        let value = json::parse(text.as_bytes()).unwrap();
+        assert_eq!(Snapshot::from_value(&value).unwrap(), snapshot);
+
+        let empty = Snapshot::empty(Engine::Sqlite).to_json();
+        assert_eq!(empty, "{\n  \"engine\": \"sqlite\",\n  \"tables\": []\n}\n");
+        let value = json::parse(empty.as_bytes()).unwrap();
+        assert_eq!(
+            Snapshot::from_value(&value).unwrap(),
+            Snapshot::empty(Engine::Sqlite)
+        );
+    }
+}

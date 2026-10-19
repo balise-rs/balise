@@ -13,6 +13,7 @@ mod commands;
 pub mod dev;
 mod journal;
 pub mod mcp;
+mod migrations;
 mod project;
 pub mod style;
 mod template;
@@ -26,6 +27,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
 use balise_core::error_codes::{CLI0001, CLI0003, ErrorCode};
+use balise_core::event::Event;
 use balise_core::json::{self, Value};
 use balise_core::text::closest;
 
@@ -59,6 +61,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::search::COMMAND,
     &commands::routes::COMMAND,
     &commands::schema::COMMAND,
+    &commands::migrate::COMMAND,
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
     &commands::trace::COMMAND,
@@ -137,6 +140,16 @@ impl Failure {
         Failure {
             exit: 1,
             ..Failure::usage(code, args, fix)
+        }
+    }
+
+    /// An event with a code, raised by a module the CLI links (`balise-orm`).
+    pub fn from_event(event: Event) -> Failure {
+        Failure {
+            code: event.code.expect("an event with a code"),
+            message: event.message,
+            fix: event.fix.unwrap_or_default(),
+            exit: 1,
         }
     }
 

@@ -637,6 +637,14 @@ database = (not set)
 - `CMP0029` Invalid Model declaration
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
+- `DB0004` Models ahead of their migrations
+- `DB0005` Renamed or dropped?
+- `DB0006` A decision about no change
+- `DB0007` A step of the migration is not written
+- `DB0008` A breaking change
+- `DB0009` An unreadable migration
+- `DB0010` The migrations are for another engine
+- `DB0011` A draft migration remains
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app
@@ -699,6 +707,7 @@ database = (not set)
 - `balise search <name>`: Find a name in Balise's API, with its doc, or what to write instead of a name from another framework: `balise search Json`.
 - `balise routes`: List the routes, with their handler, where it is, and their limits.
 - `balise schema`: Show the database schema the models declare: each table, with the SQL type of each column for the project's engine.
+- `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.

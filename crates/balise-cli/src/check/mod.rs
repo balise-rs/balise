@@ -13,7 +13,7 @@ mod source;
 use std::path::Path;
 use std::process::Command;
 
-use balise_core::error_codes::CMP0027;
+use balise_core::error_codes::{CMP0027, DB0004, DB0011};
 use balise_core::json::{self, Number, Value};
 
 use crate::{Failure, project};
@@ -79,6 +79,12 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
     )?;
     diagnostics.extend(source::undeclared_modules(root));
     diagnostics.extend(source::static_muts(root));
+    // The models are read from the app, which builds only without errors.
+    if project::has_feature(root, "orm")
+        && diagnostics.iter().all(|d| d.severity != Severity::Error)
+    {
+        diagnostics.extend(migrations(root, ci));
+    }
     if ci {
         diagnostics.extend(formatting(root)?);
         // Only what the release build adds: the rest was just reported.
@@ -112,6 +118,67 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
     Ok(Checked {
         diagnostics: unique,
     })
+}
+
+/// Whether the migrations follow the models: a draft up to date, and with `ci`, none left.
+fn migrations(root: &Path, ci: bool) -> Vec<Diagnostic> {
+    let checked = (|| {
+        let answer = crate::app::ask_here(root, "check", &["schema"])?;
+        let models = crate::migrations::models(&answer.json("check")?)?;
+        let found = crate::migrations::read(root)?;
+        let rewrite = crate::migrations::rewrite(&found, models, &[], false)?;
+        let current = found.draft.as_ref().map(|draft| draft.text.as_str());
+        let draft = format!(
+            "{}/{}/up.sql",
+            crate::migrations::DIR,
+            crate::migrations::DRAFT
+        );
+        let mut found_here = Vec::new();
+        if rewrite.text.as_deref() != current {
+            let changes: Vec<String> = rewrite.changes.iter().map(|c| c.summary()).collect();
+            let changes = match changes.is_empty() {
+                true => "the draft migration has changes the models no longer have".to_string(),
+                false => changes.join("; "),
+            };
+            found_here.push(Diagnostic::coded(
+                Severity::Error,
+                DB0004,
+                &[("changes", &changes)],
+                &[],
+            ));
+        } else if ci && current.is_some() {
+            let left = crate::migrations::unwritten(&rewrite);
+            let mut diagnostic = match left.is_empty() {
+                true => {
+                    let changes: Vec<String> =
+                        rewrite.changes.iter().map(|c| c.summary()).collect();
+                    let changes = match changes.is_empty() {
+                        true => "SQL written by hand".to_string(),
+                        false => changes.join("; "),
+                    };
+                    Diagnostic::coded(Severity::Error, DB0011, &[("changes", &changes)], &[])
+                }
+                false => from_failure(crate::commands::migrate::unwritten(
+                    "The draft migration",
+                    &left,
+                )),
+            };
+            diagnostic.file = Some(draft);
+            diagnostic.line = 1;
+            diagnostic.column = 1;
+            found_here.push(diagnostic);
+        }
+        Ok::<_, Failure>(found_here)
+    })();
+    checked.unwrap_or_else(|failure| vec![from_failure(failure)])
+}
+
+/// A failure met while checking, shown as an error of the check.
+fn from_failure(failure: Failure) -> Diagnostic {
+    let mut diagnostic = Diagnostic::coded(Severity::Error, failure.code, &[], &[]);
+    diagnostic.message = failure.message;
+    diagnostic.fix = Some(failure.fix);
+    diagnostic
 }
 
 /// Runs a cargo command with diagnostics as JSON, and reads them.

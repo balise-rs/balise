@@ -1,6 +1,6 @@
 //! The schema: each model's table, with the exact SQL type of each column for the project's
-//! engine. `balise schema` shows it; it is also the form of `schema.snapshot`, which
-//! migrations compare the models with.
+//! engine. `balise schema` shows it; it is also the form of the snapshot each migration keeps,
+//! which migrations compare the models with.
 
 // At startup and in dev commands only: the size of an `Event` costs nothing there.
 #![allow(clippy::result_large_err)]
@@ -12,6 +12,7 @@ use balise_core::json::Value;
 use balise_core::shape::Shape;
 
 use crate::model::{FieldInfo, ModelInfo, Ownership, models};
+use crate::sql::ident;
 
 /// The project's database engine: `database` in `balise.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +110,8 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
     };
     let postgres = engine == Engine::Postgres;
     let pick = |pg: &'static str, lite: &'static str| if postgres { pg } else { lite };
-    let non_negative = Some(format!("{} >= 0", field.column));
+    let name = ident(field.column);
+    let non_negative = Some(format!("{name} >= 0"));
     let mut references = None;
     let (sql, check) = match shape {
         Shape::Text => (pick("text", "TEXT"), None),
@@ -135,7 +137,7 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
         Shape::Date => (pick("date", "TEXT"), None),
         Shape::OneOf(values) => {
             let listed: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
-            let check = format!("{} IN ({})", field.column, listed.join(", "));
+            let check = format!("{name} IN ({})", listed.join(", "));
             (pick("text", "TEXT"), Some(check))
         }
         Shape::Id { .. } => (pick("uuid", "BLOB"), None),
@@ -223,7 +225,7 @@ pub fn check() -> Result<(), Event> {
     tables(Engine::Postgres).map(|_| ())
 }
 
-/// The schema as JSON: the form of `schema.snapshot`, and what `balise schema` renders.
+/// The schema as JSON: the form of a migration's snapshot, and what `balise schema` renders.
 pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
     let text = |text: &str| Value::String(text.to_string());
     let tables = tables

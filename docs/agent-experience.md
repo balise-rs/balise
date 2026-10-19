@@ -203,7 +203,7 @@ Some changes are decisions, not fixes: they trade a guarantee for something else
 | `unbounded` | `.unbounded(reason)` on a query |
 | `all_owners` | `.all_owners(reason)` on an owned model |
 | `raw_unscoped` | raw SQL on an owned table |
-| `breaking_migration` | `balise migrate --breaking` |
+| `breaking_migration` | `balise migrate freeze --breaking` |
 | `dependency` | a new Cargo or npm dependency |
 
 **Who decides** is set per type in `.balise/policy.toml`: `human` or `agent`, `human` by default. The file changes only through `balise policy preset <preset>` and `balise policy set <type> human|agent`, which need a terminal; the agent is not allowed to write it, and the file is versioned, so any change of policy shows in the diff. Three presets:

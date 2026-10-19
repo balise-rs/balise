@@ -1,0 +1,655 @@
+//! What changed between two schemas: the last migration's and the models'. A diff never
+//! guesses a rename: a name that disappears while another of the same type appears is a
+//! question, answered by a decision (`--rename`, `--drop`), never by a prompt.
+
+// In dev commands only: the size of an `Event` costs nothing there.
+#![allow(clippy::result_large_err)]
+
+use balise_core::error_codes::{DB0005, DB0010};
+use balise_core::event::{Event, Level};
+
+use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
+use crate::sql::ident;
+
+/// A decision about a name that the last migration has and the models no longer have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    /// `orders.contact=email`, or `contacts=customers` for a table.
+    Rename { from: String, to: String },
+    /// `orders.contact`, or `contacts` for a table.
+    Drop(String),
+}
+
+impl Decision {
+    /// Reads the value of `--rename` or `--drop`.
+    pub fn parse(option: &str, value: &str) -> Option<Decision> {
+        let name = |text: &str| {
+            !text.is_empty() && !text.contains(['=', ' ']) && text.split('.').count() <= 2
+        };
+        match option {
+            "--rename" => {
+                let (from, to) = value.split_once('=')?;
+                (name(from) && name(to) && !to.contains('.')).then(|| Decision::Rename {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                })
+            }
+            "--drop" => name(value).then(|| Decision::Drop(value.to_string())),
+            _ => None,
+        }
+    }
+
+    /// As it is given: `--rename orders.contact=email`.
+    pub fn option(&self) -> String {
+        match self {
+            Decision::Rename { from, to } => format!("--rename {from}={to}"),
+            Decision::Drop(name) => format!("--drop {name}"),
+        }
+    }
+}
+
+/// A change of the schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    CreateTable(SnapshotTable),
+    DropTable(String),
+    RenameTable {
+        from: String,
+        to: String,
+    },
+    /// A column of a table that exists.
+    AddColumn {
+        table: String,
+        column: SnapshotColumn,
+    },
+    DropColumn {
+        table: String,
+        column: String,
+    },
+    /// `table` is the new name of the table.
+    RenameColumn {
+        table: String,
+        from: String,
+        to: String,
+    },
+    /// The column under its new name, before and after.
+    AlterColumn {
+        table: String,
+        from: SnapshotColumn,
+        to: SnapshotColumn,
+    },
+}
+
+impl Change {
+    /// One line: ``add column `orders.note` ``.
+    pub fn summary(&self) -> String {
+        match self {
+            Change::CreateTable(table) => format!("create table `{}`", table.name),
+            Change::DropTable(table) => format!("drop table `{table}`"),
+            Change::RenameTable { from, to } => format!("rename table `{from}` to `{to}`"),
+            Change::AddColumn { table, column } => {
+                let required = if column.nullable { "" } else { ", required" };
+                format!("add column `{table}.{}`{required}", column.name)
+            }
+            Change::DropColumn { table, column } => format!("drop column `{table}.{column}`"),
+            Change::RenameColumn { table, from, to } => {
+                format!("rename column `{table}.{from}` to `{to}`")
+            }
+            Change::AlterColumn { table, from, to } => {
+                let mut what = Vec::new();
+                if from.sql != to.sql {
+                    what.push(format!("type `{}` to `{}`", from.sql, to.sql));
+                }
+                if from.nullable != to.nullable {
+                    what.push(
+                        if to.nullable {
+                            "now optional"
+                        } else {
+                            "now required"
+                        }
+                        .into(),
+                    );
+                }
+                if from.check != to.check {
+                    what.push(match &to.check {
+                        Some(check) => format!("CHECK ({check})"),
+                        None => "no CHECK".into(),
+                    });
+                }
+                if from.references != to.references {
+                    what.push(match &to.references {
+                        Some(table) => format!("refers to `{table}`"),
+                        None => "refers to no table".into(),
+                    });
+                }
+                format!("change column `{table}.{}`: {}", to.name, what.join(", "))
+            }
+        }
+    }
+
+    /// Whether the version running during a deploy fails once it is applied: it no longer
+    /// finds a name, writes a row without a required value, or a value the type refuses.
+    pub fn breaking(&self) -> bool {
+        match self {
+            Change::CreateTable(_) => false,
+            Change::AddColumn { column, .. } => !column.nullable,
+            Change::AlterColumn { from, to, .. } => {
+                (from.sql != to.sql && !wider(&from.sql, &to.sql))
+                    || (from.nullable && !to.nullable)
+                    || (from.check != to.check
+                        && !looser(from.check.as_deref(), to.check.as_deref()))
+                    || (from.references != to.references && to.references.is_some())
+            }
+            Change::DropTable(_)
+            | Change::RenameTable { .. }
+            | Change::DropColumn { .. }
+            | Change::RenameColumn { .. } => true,
+        }
+    }
+
+    /// The column whose existing rows need a value written by hand: `orders.category`.
+    pub fn data_step(&self) -> Option<String> {
+        match self {
+            Change::AddColumn { table, column } if !column.nullable => {
+                Some(format!("{table}.{}", column.name))
+            }
+            Change::AlterColumn { table, from, to } if from.nullable && !to.nullable => {
+                Some(format!("{table}.{}", to.name))
+            }
+            _ => None,
+        }
+    }
+
+    /// A name for a migration that starts with this change: `add_orders_note`.
+    pub fn slug(&self) -> String {
+        match self {
+            Change::CreateTable(table) => format!("create_{}", table.name),
+            Change::DropTable(table) => format!("drop_{table}"),
+            Change::RenameTable { from, .. } => format!("rename_{from}"),
+            Change::AddColumn { table, column } => format!("add_{table}_{}", column.name),
+            Change::DropColumn { table, column } => format!("drop_{table}_{column}"),
+            Change::RenameColumn { table, from, .. } => format!("rename_{table}_{from}"),
+            Change::AlterColumn { table, to, .. } => format!("change_{table}_{}", to.name),
+        }
+    }
+}
+
+/// An integer type for a larger one: every value still fits.
+fn wider(from: &str, to: &str) -> bool {
+    const INTEGERS: [&str; 3] = ["smallint", "integer", "bigint"];
+    let rank = |sql| INTEGERS.iter().position(|i| *i == sql);
+    matches!((rank(from), rank(to)), (Some(a), Some(b)) if a < b)
+}
+
+/// A `CHECK` that accepts every value the previous one did: none, or more enum values.
+fn looser(from: Option<&str>, to: Option<&str>) -> bool {
+    let values = |check: &str| -> Option<Vec<String>> {
+        let (column, list) = check.split_once(" IN (")?;
+        let list = list.strip_suffix(')')?;
+        let mut values: Vec<String> = list.split(", ").map(str::to_string).collect();
+        values.push(column.to_string());
+        Some(values)
+    };
+    match (from, to) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(from), Some(to)) => match (values(from), values(to)) {
+            (Some(from), Some(to)) => from.iter().all(|value| to.contains(value)),
+            _ => false,
+        },
+    }
+}
+
+/// The changes from `old` to `new`, and the decisions that matched none.
+#[derive(Debug)]
+pub struct Diff {
+    pub changes: Vec<Change>,
+    pub unused: Vec<Decision>,
+}
+
+/// Why there is no diff, and the decisions that matched nothing, which may be why.
+#[derive(Debug)]
+pub struct Refused {
+    pub event: Event,
+    pub unused: Vec<Decision>,
+}
+
+/// What changes from `old`, the last migration's schema, to `new`, the models', with the
+/// `decisions` given for names that disappear.
+pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Diff, Refused> {
+    if old.engine != new.engine {
+        return Err(Refused {
+            event: Event::coded(
+                Level::Error,
+                DB0010,
+                &[("old", old.engine.name()), ("new", new.engine.name())],
+            ),
+            unused: Vec::new(),
+        });
+    }
+    let mut used = vec![false; decisions.len()];
+    // The first question, asked once every decision is matched.
+    let mut ambiguous: Option<Event> = None;
+
+    // Tables renamed, then those that disappear or appear.
+    let mut renamed: Vec<(&str, &str)> = Vec::new();
+    for (i, decision) in decisions.iter().enumerate() {
+        if let Decision::Rename { from, to } = decision
+            && !from.contains('.')
+            && old.table(from).is_some()
+            && new.table(from).is_none()
+            && new.table(to).is_some()
+            && old.table(to).is_none()
+        {
+            renamed.push((from, to));
+            used[i] = true;
+        }
+    }
+    let new_name = |name: &str| -> Option<String> {
+        match renamed.iter().find(|(from, _)| *from == name) {
+            Some((_, to)) => Some(to.to_string()),
+            None => new.table(name).map(|_| name.to_string()),
+        }
+    };
+    let removed: Vec<&SnapshotTable> = old
+        .tables
+        .iter()
+        .filter(|table| new_name(&table.name).is_none())
+        .collect();
+    let added: Vec<&SnapshotTable> = new
+        .tables
+        .iter()
+        .filter(|table| {
+            old.table(&table.name).is_none() && !renamed.iter().any(|(_, to)| *to == table.name)
+        })
+        .collect();
+    let mut dropped_tables = Vec::new();
+    for table in &removed {
+        match position(decisions, |d| *d == Decision::Drop(table.name.clone())) {
+            Some(i) => used[i] = true,
+            None if !added.is_empty() => {
+                let other = &added[0].name;
+                ambiguous.get_or_insert_with(|| {
+                    ambiguity(
+                        &format!("the table `{}`", table.name),
+                        &format!("the table `{other}`"),
+                        &format!("{}={other}", table.name),
+                        &table.name,
+                    )
+                });
+            }
+            None => {}
+        }
+        dropped_tables.push(table.name.clone());
+    }
+
+    let mut changes = Vec::new();
+    for (from, to) in &renamed {
+        changes.push(Change::RenameTable {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
+    }
+
+    // The columns of each table kept.
+    let mut column_renames = Vec::new();
+    let mut adds = Vec::new();
+    let mut alters = Vec::new();
+    let mut drops = Vec::new();
+    for old_table in &old.tables {
+        let Some(name) = new_name(&old_table.name) else {
+            continue;
+        };
+        let new_table = new.table(&name).expect("kept");
+        // A column is named with the table's old name or its new one.
+        let path = |table: &str| table == old_table.name || table == name;
+        let mut renamed_columns: Vec<(&str, &str)> = Vec::new();
+        for (i, decision) in decisions.iter().enumerate() {
+            if let Decision::Rename { from, to } = decision
+                && let Some((table, column)) = from.split_once('.')
+                && path(table)
+                && column_of(old_table, column).is_some()
+                && column_of(new_table, column).is_none()
+                && column_of(new_table, to).is_some()
+                && column_of(old_table, to).is_none()
+            {
+                renamed_columns.push((column, to));
+                used[i] = true;
+            }
+        }
+        let new_column = |column: &str| -> Option<&str> {
+            match renamed_columns.iter().find(|(from, _)| *from == column) {
+                Some((_, to)) => Some(to),
+                None => column_of(new_table, column).map(|c| c.name.as_str()),
+            }
+        };
+        let gone: Vec<&SnapshotColumn> = old_table
+            .columns
+            .iter()
+            .filter(|column| new_column(&column.name).is_none())
+            .collect();
+        let appeared: Vec<&SnapshotColumn> = new_table
+            .columns
+            .iter()
+            .filter(|column| {
+                column_of(old_table, &column.name).is_none()
+                    && !renamed_columns.iter().any(|(_, to)| *to == column.name)
+            })
+            .collect();
+        for column in &gone {
+            let decided = position(decisions, |d| match d {
+                Decision::Drop(path_) => path_
+                    .split_once('.')
+                    .is_some_and(|(table, c)| path(table) && c == column.name),
+                _ => false,
+            });
+            match decided {
+                Some(i) => used[i] = true,
+                None => {
+                    if let Some(other) = appeared.iter().find(|other| other.sql == column.sql) {
+                        ambiguous.get_or_insert_with(|| {
+                            ambiguity(
+                                &format!("`{name}.{}`", column.name),
+                                &format!("`{name}.{}`", other.name),
+                                &format!("{name}.{}={}", column.name, other.name),
+                                &format!("{name}.{}", column.name),
+                            )
+                        });
+                    }
+                }
+            }
+            drops.push(Change::DropColumn {
+                table: name.clone(),
+                column: column.name.clone(),
+            });
+        }
+        for (from, to) in &renamed_columns {
+            column_renames.push(Change::RenameColumn {
+                table: name.clone(),
+                from: from.to_string(),
+                to: to.to_string(),
+            });
+        }
+        for column in appeared {
+            adds.push(Change::AddColumn {
+                table: name.clone(),
+                column: column.clone(),
+            });
+        }
+        // The columns kept, compared under their new names.
+        for column in &old_table.columns {
+            let Some(to_name) = new_column(&column.name) else {
+                continue;
+            };
+            let to = column_of(new_table, to_name).expect("kept");
+            let mut from = column.clone();
+            if from.name != to.name {
+                let (old_ident, new_ident) = (ident(&from.name), ident(&to.name));
+                from.check = from
+                    .check
+                    .map(|check| match check.strip_prefix(&old_ident) {
+                        Some(rest) if rest.starts_with(' ') => format!("{new_ident}{rest}"),
+                        _ => check,
+                    });
+                from.name = to.name.clone();
+            }
+            from.references = from
+                .references
+                .map(|table| new_name(&table).unwrap_or(table));
+            if from != *to {
+                alters.push(Change::AlterColumn {
+                    table: name.clone(),
+                    from,
+                    to: to.clone(),
+                });
+            }
+        }
+    }
+    changes.extend(column_renames);
+    changes.extend(created(&added));
+    changes.extend(adds);
+    changes.extend(alters);
+    changes.extend(drops);
+    changes.extend(
+        dropped(old, &dropped_tables)
+            .into_iter()
+            .map(Change::DropTable),
+    );
+
+    let unused = decisions
+        .iter()
+        .zip(used)
+        .filter(|(_, used)| !used)
+        .map(|(decision, _)| decision.clone())
+        .collect();
+    match ambiguous {
+        Some(event) => Err(Refused { event, unused }),
+        None => Ok(Diff { changes, unused }),
+    }
+}
+
+fn column_of<'a>(table: &'a SnapshotTable, name: &str) -> Option<&'a SnapshotColumn> {
+    table.columns.iter().find(|column| column.name == name)
+}
+
+fn position(decisions: &[Decision], matches: impl Fn(&Decision) -> bool) -> Option<usize> {
+    decisions.iter().position(matches)
+}
+
+fn ambiguity(old: &str, new: &str, rename: &str, drop: &str) -> Event {
+    Event::coded(
+        Level::Error,
+        DB0005,
+        &[
+            ("old", old),
+            ("new", new),
+            ("rename", rename),
+            ("drop", drop),
+        ],
+    )
+}
+
+/// New tables, each after the tables it refers to.
+fn created(tables: &[&SnapshotTable]) -> Vec<Change> {
+    let mut left: Vec<&SnapshotTable> = tables.to_vec();
+    let mut ordered: Vec<&SnapshotTable> = Vec::new();
+    while !left.is_empty() {
+        let ready = left.iter().position(|table| {
+            table.columns.iter().all(|column| match &column.references {
+                Some(other) => *other == table.name || !left.iter().any(|t| t.name == *other),
+                None => true,
+            })
+        });
+        // Tables that refer to each other: in name order.
+        ordered.push(left.remove(ready.unwrap_or(0)));
+    }
+    ordered
+        .into_iter()
+        .map(|table| Change::CreateTable(table.clone()))
+        .collect()
+}
+
+/// Dropped tables, each before the tables it refers to.
+fn dropped(old: &Snapshot, names: &[String]) -> Vec<String> {
+    let mut left: Vec<&SnapshotTable> = names.iter().filter_map(|name| old.table(name)).collect();
+    let mut ordered = Vec::new();
+    while !left.is_empty() {
+        let ready = left.iter().position(|table| {
+            !left.iter().any(|other| {
+                other.name != table.name
+                    && other
+                        .columns
+                        .iter()
+                        .any(|c| c.references.as_deref() == Some(&table.name))
+            })
+        });
+        ordered.push(left.remove(ready.unwrap_or(0)).name.clone());
+    }
+    ordered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::Engine;
+
+    fn column(name: &str, sql: &str) -> SnapshotColumn {
+        SnapshotColumn {
+            name: name.into(),
+            sql: sql.into(),
+            nullable: false,
+            check: None,
+            references: None,
+        }
+    }
+
+    fn table(name: &str, columns: Vec<SnapshotColumn>) -> SnapshotTable {
+        let mut all = vec![column("id", "uuid")];
+        all.extend(columns);
+        SnapshotTable {
+            name: name.into(),
+            columns: all,
+        }
+    }
+
+    fn schema(tables: Vec<SnapshotTable>) -> Snapshot {
+        Snapshot {
+            engine: Engine::Postgres,
+            tables,
+        }
+    }
+
+    fn summaries(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Vec<String> {
+        diff(old, new, decisions)
+            .unwrap()
+            .changes
+            .iter()
+            .map(Change::summary)
+            .collect()
+    }
+
+    fn rename(value: &str) -> Decision {
+        Decision::parse("--rename", value).unwrap()
+    }
+
+    #[test]
+    fn new_tables_come_after_the_tables_they_refer_to() {
+        let orders = table(
+            "orders",
+            vec![SnapshotColumn {
+                references: Some("shops".into()),
+                ..column("shop_id", "uuid")
+            }],
+        );
+        let new = schema(vec![orders, table("shops", vec![])]);
+        let changes = summaries(&Snapshot::empty(Engine::Postgres), &new, &[]);
+        assert_eq!(changes, ["create table `shops`", "create table `orders`"]);
+    }
+
+    #[test]
+    fn a_name_that_disappears_while_another_appears_is_a_question() {
+        let old = schema(vec![table("orders", vec![column("contact", "text")])]);
+        let new = schema(vec![table("orders", vec![column("email", "text")])]);
+        let error = diff(&old, &new, &[]).unwrap_err().event;
+        assert_eq!(error.code, Some(DB0005));
+        assert_eq!(
+            error.message,
+            "`orders.contact` disappears and `orders.email` appears: renamed, or dropped?"
+        );
+        assert!(
+            error
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("--rename orders.contact=email"),
+            "{:?}",
+            error.fix
+        );
+
+        let renamed = summaries(&old, &new, &[rename("orders.contact=email")]);
+        assert_eq!(renamed, ["rename column `orders.contact` to `email`"]);
+        let dropped = summaries(&old, &new, &[Decision::Drop("orders.contact".into())]);
+        assert_eq!(
+            dropped,
+            [
+                "add column `orders.email`, required",
+                "drop column `orders.contact`"
+            ]
+        );
+
+        // Of another type, it cannot be the same column.
+        let other = schema(vec![table("orders", vec![column("count", "bigint")])]);
+        assert_eq!(
+            summaries(&old, &other, &[]),
+            [
+                "add column `orders.count`, required",
+                "drop column `orders.contact`"
+            ]
+        );
+    }
+
+    #[test]
+    fn tables_are_renamed_with_their_columns() {
+        let old = schema(vec![table(
+            "contacts",
+            vec![SnapshotColumn {
+                check: Some("age >= 0".into()),
+                ..column("age", "bigint")
+            }],
+        )]);
+        let new = schema(vec![table(
+            "customers",
+            vec![SnapshotColumn {
+                check: Some("years >= 0".into()),
+                ..column("years", "bigint")
+            }],
+        )]);
+        assert_eq!(diff(&old, &new, &[]).unwrap_err().event.code, Some(DB0005));
+        let changes = summaries(
+            &old,
+            &new,
+            &[rename("contacts=customers"), rename("contacts.age=years")],
+        );
+        assert_eq!(
+            changes,
+            [
+                "rename table `contacts` to `customers`",
+                "rename column `customers.age` to `years`"
+            ]
+        );
+    }
+
+    #[test]
+    fn decisions_that_match_nothing_are_returned() {
+        let old = schema(vec![table("orders", vec![])]);
+        let unused = diff(&old, &old, &[rename("orders.note=memo")])
+            .unwrap()
+            .unused;
+        assert_eq!(unused, [rename("orders.note=memo")]);
+    }
+
+    #[test]
+    fn changes_say_whether_they_break_the_running_version() {
+        let status = |values: &str| SnapshotColumn {
+            check: Some(format!("status IN ({values})")),
+            ..column("status", "text")
+        };
+        let alter = |from, to| Change::AlterColumn {
+            table: "orders".into(),
+            from,
+            to,
+        };
+        assert!(!alter(status("'a'"), status("'a', 'b'")).breaking());
+        assert!(alter(status("'a', 'b'"), status("'a'")).breaking());
+        assert!(!alter(column("n", "integer"), column("n", "bigint")).breaking());
+        assert!(alter(column("n", "bigint"), column("n", "integer")).breaking());
+        let optional = SnapshotColumn {
+            nullable: true,
+            ..column("n", "text")
+        };
+        assert!(!alter(column("n", "text"), optional.clone()).breaking());
+        let required = alter(optional, column("n", "text"));
+        assert!(required.breaking());
+        assert_eq!(required.data_step().as_deref(), Some("orders.n"));
+    }
+}

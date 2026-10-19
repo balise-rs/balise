@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use balise_core::error_codes::{DEV0001, DEV0002};
 use balise_core::event::{Event, Level};
 
-use crate::{Failure, project};
+use crate::{Failure, migrations, project};
 use app::App;
 use build::Built;
 use watch::Watcher;
@@ -98,6 +98,12 @@ pub fn supervise(
                             format!("{BUILT}{seconds:.1} s{warnings}{restart}"),
                         ),
                     );
+                    // Read at each build: `Cargo.toml` may have just enabled the module.
+                    if project::has_feature(root, "orm") {
+                        for event in rewrite_draft(root, &binary) {
+                            say(out, event);
+                        }
+                    }
                     if let Some(old) = app.take() {
                         old.stop(grace);
                     }
@@ -168,12 +174,64 @@ pub fn supervise(
     }
 }
 
+/// After a build, the draft migration rewritten from the models, and what it says: its
+/// changes, what is left to write, or why it cannot be written.
+fn rewrite_draft(root: &Path, binary: &Path) -> Vec<Event> {
+    let rewritten = (|| {
+        let answer = crate::app::run_built(binary, root, "dev", &["schema"])?;
+        let models = migrations::models(&answer.json("dev")?)?;
+        let found = migrations::read(root)?;
+        let rewrite = migrations::rewrite(&found, models, &[], false)?;
+        let changed = migrations::write_draft(root, &found, &rewrite)?;
+        Ok::<_, Failure>((changed, rewrite))
+    })();
+    let event = |level, failure: Failure| Event {
+        fix: Some(failure.fix),
+        ..Event::new(level, failure.message).with_code(failure.code)
+    };
+    let rewrite = match rewritten {
+        Ok((true, rewrite)) => rewrite,
+        Ok((false, _)) => return Vec::new(),
+        Err(failure) => return vec![event(Level::Error, failure)],
+    };
+    let mut events = vec![Event::new(
+        Level::Info,
+        match rewrite.text {
+            Some(_) => {
+                let changes: Vec<String> = rewrite.changes.iter().map(|c| c.summary()).collect();
+                match changes.is_empty() {
+                    true => format!("{DRAFT_REWRITTEN}SQL written by hand"),
+                    false => format!("{DRAFT_REWRITTEN}{}", changes.join(", ")),
+                }
+            }
+            None => "Draft migration removed: the models are those of the last migration".into(),
+        },
+    )];
+    let left = migrations::unwritten(&rewrite);
+    if !left.is_empty() {
+        events.push(event(
+            Level::Warn,
+            crate::commands::migrate::unwritten("The draft migration", &left),
+        ));
+    }
+    for column in &rewrite.lost {
+        events.push(Event::new(
+            Level::Warn,
+            format!(
+                "Not kept: the data step written for `{column}`, which the models no longer need"
+            ),
+        ));
+    }
+    events
+}
+
 /// How the supervisor's messages start, which [`ready`] reads back from the journal.
 pub const BUILDING: &str = "Building ";
 pub const REBUILDING: &str = "Rebuilding: ";
 pub const BUILT: &str = "Built in ";
 pub const READY: &str = "Ready: ";
 pub const RESTARTING: &str = "Starting the app again";
+pub const DRAFT_REWRITTEN: &str = "Draft migration rewritten: ";
 
 /// Whether the app accepts connections: a connection alone, which the app does not log.
 fn listens(port: u16) -> bool {

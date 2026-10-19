@@ -109,13 +109,17 @@ Done !
 Done !
 
 ### 6.2 Migrations
-Generate migrations from the snapshot diff, with three-step data migrations, `balise rename`, rename questions, one draft regenerated freely and frozen by `balise migrate freeze` (squash and resource removal rewrite it), compatible / breaking classification, failure instead of questions, and `balise remove resource`. Show a summary before applying.
-- More: [data.md](data.md#migrations-can-be-edited), [data.md](data.md#renames)
-- The snapshot is written by `balise migrate`, and `balise check` reports drift between the models and it
-- `balise new` offers the `orm` module, and `balise schema` becomes a command for agents (`AGENTS.md`, MCP)
-- To decide: database drivers, the first that works ([alternatives.md](alternatives.md)); the database URL becomes a secret setting of the `orm` module
-- Bridge `log` or `tracing`, whichever the driver uses, into Balise's events, and redact causes: a driver error can quote a row's values ([errors-and-logs.md](errors-and-logs.md#open-questions))
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Generate migrations from the models, apply them at startup, and keep the dev database up to date without losing it. First without a database (generation), then with the drivers (applying).
+- More: [data.md](data.md#migrations-can-be-edited), [data.md](data.md#draft-migrations)
+- One directory per migration, with its SQL and the snapshot of the schema after it; the draft in `migrations/draft/`, regenerated from the last frozen snapshot
+- The diff: tables, columns, types, nullability, enum `CHECK`s, foreign keys, with SQL per engine (SQLite rebuilds the table); a new `NOT NULL` gives three steps with a data step to write
+- Changes classified compatible or breaking; `breaking_migration` is decided at `balise migrate freeze`. An ambiguity fails with `--rename` / `--drop` to paste, recorded in the draft
+- `balise migrate`, `balise migrate freeze`, `balise migrate --sql`; `balise dev` regenerates the draft after each build. Drift between the models and the last snapshot stops the startup and fails `balise check`; `balise check --ci` fails on a draft
+- Drivers: tokio-postgres with a pool written in Balise, rusqlite on the blocking pool, behind the module's features; the CLI links none. The database URL becomes a secret setting of the `orm` module
+- At startup: migrations embedded through a generated `build.rs`, a table of applied migrations with checksums, a PostgreSQL advisory lock, a summary before applying; a release build refuses a draft. In dev, the database moves forward by the diff from its recorded state, and is rebuilt only when it cannot
+- Bridge `log` into Balise's events, and redact causes: a driver error can quote a row's values ([errors-and-logs.md](errors-and-logs.md#open-questions))
+- `balise new` creates projects with the `orm` module (a `db` service in compose for PostgreSQL), and `balise schema` and `balise migrate` become commands for agents
+- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`, and the traps of other tools' migrations (`diesel migration`, `sqlx migrate`, hand-written `CREATE TABLE`); tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
 ### 6.3 Queries and raw SQL
 Implement the closure-based query builder, the terminal methods and the `.limit()` / `.unbounded()` rule. Add raw SQL checked against the snapshot.
@@ -123,6 +127,7 @@ Implement the closure-based query builder, the terminal methods and the `.limit(
 - To decide: the verbs to read one row (`get`, `find`, `one`, `first`, `list`) ([data.md](data.md#open-questions))
 - The typestate tracks only boundedness; filters keep the type ([decisions.md](decisions.md))
 - The response files of `mockup/outputs/` (`DB0003`, `DB0042`), checked at the renderer level so far, are checked end to end on the mock-up's routes
+- Data steps written in Rust in a migration, with `db.sql` and row structs checked against that migration's snapshot ([data.md](data.md#migrations-can-be-edited))
 - Also: the traps of other ORMs' queries (`objects.filter`, `where`, `find_by`, `sqlx::query!`, Diesel's `filter`), and `#[doc(alias)]` on the query API ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))
 
 ```rust
@@ -143,6 +148,7 @@ Implement the type mapping per engine, enums as text with `CHECK`, constraints d
 Deduce relations from foreign keys, implement `.with()`, `get_many` and the loading strategies. Then try loading driven by `Output`, as an experiment.
 - More: [data.md](data.md#relations)
 - To decide: paginating a relation ([data.md](data.md#open-questions))
+- `balise rename`, which renames a field in the model and in the code, and records the rename in the draft; errors that use the history of renames ([data.md](data.md#renames))
 - Later, in dev: report a `.loaded()` on a relation loaded only in some branches ([data.md](data.md#loaded-data))
 
 ### 6.6 Writes and transactions
@@ -163,6 +169,8 @@ Derive factories from models and inputs, with reproducible seeds, the `dev` data
 - More: [data.md](data.md#test-data)
 - To decide: fresh database or rollback per test ([alternatives.md](alternatives.md))
 - To decide: the verb to set factory fields, the same as `create` ([data.md](data.md#open-questions))
+- `balise check` runs the data steps of migrations against a test database ([data.md](data.md#migrations-can-be-edited))
+- `balise remove resource`, which removes a resource with its model, its migration in the draft and its seeds; where `balise generate` goes is still to plan
 - Also: `balise test`, which starts the test database, then runs `cargo test` ([agent-experience.md](agent-experience.md#the-cli))
 - Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
@@ -239,6 +247,7 @@ Add `queries` and `response_size` to `budgets.toml` (which already holds `body_s
 - More: [agent-experience.md](agent-experience.md#budgets)
 - Every test request checks its route's budget; no per-test assertion; raising a budget is a sensitive decision
 - Also: `balise approve` and `balise approvals`, with this first type of sensitive decision; `balise explain budgets` ([agent-experience.md](agent-experience.md#sensitive-decisions))
+- `balise migrate freeze --breaking` becomes a pending decision under the policy's `breaking_migration`; it is only recorded in the migration so far
 - Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
 ### 9.4 `balise audit` and audit at scale

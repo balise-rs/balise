@@ -1,0 +1,773 @@
+//! The SQL of a migration, for its engine, from the changes of a diff.
+//!
+//! A migration has up to three parts: what is generated before the data steps, the data steps
+//! written by hand, then what is generated after them: the constraints that need the data
+//! (`SET NOT NULL`), and what drops columns and tables, which a data step may still read.
+//! SQLite cannot alter a column: its table is rebuilt, with the columns copied.
+
+use crate::diff::Change;
+use crate::schema::Engine;
+use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
+
+/// A part of a migration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Statements Balise writes.
+    Generated(Vec<String>),
+    /// SQL to write by hand, filling a column on the existing rows: `orders.category`.
+    Data(String),
+}
+
+/// The steps that bring a database from `old` to `new` through `changes`, as `diff` gives
+/// them.
+pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
+    let postgres = new.engine == Engine::Postgres;
+    let mut before = Vec::new();
+    let mut data = Vec::new();
+    let mut after = Vec::new();
+    let renamed = |name: &str| -> String {
+        changes
+            .iter()
+            .find_map(|change| match change {
+                Change::RenameTable { from, to } if to == name => Some(from.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| name.to_string())
+    };
+
+    // SQLite rebuilds a table to drop or alter a column, or to make one required.
+    let mut rebuilt: Vec<&str> = Vec::new();
+    if !postgres {
+        for change in changes {
+            let table = match change {
+                Change::DropColumn { table, .. } | Change::AlterColumn { table, .. } => table,
+                Change::AddColumn { table, column } if !column.nullable => table,
+                _ => continue,
+            };
+            if !rebuilt.contains(&table.as_str()) {
+                rebuilt.push(table);
+            }
+        }
+    }
+
+    for change in changes {
+        match change {
+            Change::RenameTable { from, to } => {
+                before.push(format!(
+                    "ALTER TABLE {} RENAME TO {};",
+                    ident(from),
+                    ident(to)
+                ));
+                if postgres {
+                    let old_table = old.table(from).expect("renamed from the old schema");
+                    before.push(rename_constraint(
+                        to,
+                        &format!("{from}_pkey"),
+                        &format!("{to}_pkey"),
+                    ));
+                    for column in &old_table.columns {
+                        for (kind, present) in constraints(column) {
+                            if present {
+                                before.push(rename_constraint(
+                                    to,
+                                    &constraint(from, &column.name, kind),
+                                    &constraint(to, &column.name, kind),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Change::RenameColumn { table, from, to } => {
+                before.push(format!(
+                    "ALTER TABLE {} RENAME COLUMN {} TO {};",
+                    ident(table),
+                    ident(from),
+                    ident(to)
+                ));
+                if postgres
+                    && let Some(column) = old
+                        .table(&renamed(table))
+                        .and_then(|t| t.columns.iter().find(|c| c.name == *from))
+                {
+                    for (kind, present) in constraints(column) {
+                        if present {
+                            before.push(rename_constraint(
+                                table,
+                                &constraint(table, from, kind),
+                                &constraint(table, to, kind),
+                            ));
+                        }
+                    }
+                }
+            }
+            Change::CreateTable(table) => before.push(create(table, &table.name, postgres)),
+            Change::AddColumn { table, column } => {
+                if !rebuilt.contains(&table.as_str()) || !column.nullable {
+                    // A required column is added empty, filled, then made required.
+                    let optional = SnapshotColumn {
+                        nullable: true,
+                        ..column.clone()
+                    };
+                    before.push(format!(
+                        "ALTER TABLE {} ADD COLUMN {};",
+                        ident(table),
+                        definition(table, &optional, false, postgres)
+                    ));
+                }
+                if !column.nullable {
+                    data.push(Step::Data(format!("{table}.{}", column.name)));
+                    if postgres {
+                        after.push(format!(
+                            "ALTER TABLE {} ALTER COLUMN {} SET NOT NULL;",
+                            ident(table),
+                            ident(&column.name)
+                        ));
+                    }
+                }
+            }
+            Change::AlterColumn { table, from, to } => {
+                if let Some(step) = change.data_step() {
+                    data.push(Step::Data(step));
+                }
+                if postgres {
+                    alter(table, from, to, &mut before, &mut after);
+                }
+            }
+            Change::DropColumn { table, column } => {
+                if postgres {
+                    after.push(format!(
+                        "ALTER TABLE {} DROP COLUMN {};",
+                        ident(table),
+                        ident(column)
+                    ));
+                }
+            }
+            Change::DropTable(table) => after.push(format!("DROP TABLE {};", ident(table))),
+        }
+    }
+
+    // Rebuilt before the tables are dropped, which they may have referred to.
+    let drops = after
+        .iter()
+        .position(|statement| statement.starts_with("DROP TABLE"))
+        .unwrap_or(after.len());
+    let mut rebuilds = Vec::new();
+    for name in &rebuilt {
+        let table = new.table(name).expect("rebuilt to the new schema");
+        // The columns the table has at this point: the old ones under their new names, and
+        // those added before the data steps.
+        let old_table = old.table(&renamed(name));
+        let exists = |column: &SnapshotColumn| {
+            let added = changes.iter().any(|change| {
+                matches!(change, Change::AddColumn { table, column: c } if table == name && c.name == column.name && !c.nullable)
+            });
+            let renamed_to = changes.iter().find_map(|change| match change {
+                Change::RenameColumn { table, from, to } if table == name && *to == column.name => {
+                    Some(from.as_str())
+                }
+                _ => None,
+            });
+            let kept = old_table.is_some_and(|t| {
+                t.columns
+                    .iter()
+                    .any(|c| c.name == renamed_to.unwrap_or(&column.name))
+            });
+            added || kept
+        };
+        let copied: Vec<String> = table
+            .columns
+            .iter()
+            .filter(|column| exists(column))
+            .map(|column| ident(&column.name))
+            .collect();
+        let copied = copied.join(", ");
+        let scratch = format!("_balise_new_{name}");
+        rebuilds.push(create(table, &scratch, false));
+        rebuilds.push(format!(
+            "INSERT INTO {} ({copied}) SELECT {copied} FROM {};",
+            ident(&scratch),
+            ident(name)
+        ));
+        rebuilds.push(format!("DROP TABLE {};", ident(name)));
+        rebuilds.push(format!(
+            "ALTER TABLE {} RENAME TO {};",
+            ident(&scratch),
+            ident(name)
+        ));
+    }
+    after.splice(drops..drops, rebuilds);
+
+    let mut steps = Vec::new();
+    if data.is_empty() {
+        before.extend(after);
+        if !before.is_empty() {
+            steps.push(Step::Generated(before));
+        }
+        return steps;
+    }
+    if !before.is_empty() {
+        steps.push(Step::Generated(before));
+    }
+    steps.extend(data);
+    if !after.is_empty() {
+        steps.push(Step::Generated(after));
+    }
+    steps
+}
+
+/// What PostgreSQL does to change a column in place.
+fn alter(
+    table: &str,
+    from: &SnapshotColumn,
+    to: &SnapshotColumn,
+    before: &mut Vec<String>,
+    after: &mut Vec<String>,
+) {
+    let prefix = format!("ALTER TABLE {}", ident(table));
+    let column = ident(&to.name);
+    if from.check.is_some() && from.check != to.check {
+        before.push(format!(
+            "{prefix} DROP CONSTRAINT {};",
+            ident(&constraint(table, &to.name, "check"))
+        ));
+    }
+    if from.references.is_some() && from.references != to.references {
+        before.push(format!(
+            "{prefix} DROP CONSTRAINT {};",
+            ident(&constraint(table, &to.name, "fkey"))
+        ));
+    }
+    if from.sql != to.sql {
+        before.push(format!(
+            "{prefix} ALTER COLUMN {column} TYPE {} USING {column}::{};",
+            to.sql, to.sql
+        ));
+    }
+    if from.nullable && !to.nullable {
+        after.push(format!("{prefix} ALTER COLUMN {column} SET NOT NULL;"));
+    } else if !from.nullable && to.nullable {
+        before.push(format!("{prefix} ALTER COLUMN {column} DROP NOT NULL;"));
+    }
+    if let Some(check) = to.check.as_ref().filter(|_| from.check != to.check) {
+        before.push(format!(
+            "{prefix} ADD CONSTRAINT {} CHECK ({check});",
+            ident(&constraint(table, &to.name, "check"))
+        ));
+    }
+    if let Some(references) = to
+        .references
+        .as_ref()
+        .filter(|_| from.references != to.references)
+    {
+        before.push(format!(
+            "{prefix} ADD CONSTRAINT {} FOREIGN KEY ({column}) REFERENCES {};",
+            ident(&constraint(table, &to.name, "fkey")),
+            ident(references)
+        ));
+    }
+}
+
+/// `CREATE TABLE`, under `name`: the table's own, or the one it is rebuilt under.
+fn create(table: &SnapshotTable, name: &str, postgres: bool) -> String {
+    let columns: Vec<String> = table
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("    {}", definition(&table.name, column, i == 0, postgres)))
+        .collect();
+    format!(
+        "CREATE TABLE {} (\n{}\n);",
+        ident(name),
+        columns.join(",\n")
+    )
+}
+
+/// A column as `CREATE TABLE` and `ADD COLUMN` declare it, its constraints named after
+/// `table` so that a later migration can drop them.
+fn definition(table: &str, column: &SnapshotColumn, primary: bool, postgres: bool) -> String {
+    let mut out = format!("{} {}", ident(&column.name), column.sql);
+    if primary {
+        out.push_str(if postgres {
+            " PRIMARY KEY"
+        } else {
+            " NOT NULL PRIMARY KEY"
+        });
+    } else if !column.nullable {
+        out.push_str(" NOT NULL");
+    }
+    if let Some(check) = &column.check {
+        out.push_str(&format!(
+            " CONSTRAINT {} CHECK ({check})",
+            ident(&constraint(table, &column.name, "check"))
+        ));
+    }
+    if let Some(references) = &column.references {
+        out.push_str(&format!(
+            " CONSTRAINT {} REFERENCES {}",
+            ident(&constraint(table, &column.name, "fkey")),
+            ident(references)
+        ));
+    }
+    out
+}
+
+/// The name of a column's constraint, as PostgreSQL would choose it: `orders_shop_id_fkey`.
+fn constraint(table: &str, column: &str, kind: &str) -> String {
+    format!("{table}_{column}_{kind}")
+}
+
+/// The constraints a column has, by kind.
+fn constraints(column: &SnapshotColumn) -> [(&'static str, bool); 2] {
+    [
+        ("check", column.check.is_some()),
+        ("fkey", column.references.is_some()),
+    ]
+}
+
+fn rename_constraint(table: &str, from: &str, to: &str) -> String {
+    format!(
+        "ALTER TABLE {} RENAME CONSTRAINT {} TO {};",
+        ident(table),
+        ident(from),
+        ident(to)
+    )
+}
+
+/// A table or column name as SQL reads it: quoted only when it is a keyword of PostgreSQL or
+/// SQLite, or not plain lowercase, so that migrations stay as readable as hand-written SQL.
+pub fn ident(name: &str) -> String {
+    let plain = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if plain && KEYWORDS.binary_search(&name).is_err() {
+        name.to_string()
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+}
+
+/// The reserved words of PostgreSQL and the keywords of SQLite, sorted.
+const KEYWORDS: &[&str] = &[
+    "abort",
+    "action",
+    "add",
+    "after",
+    "all",
+    "alter",
+    "analyse",
+    "analyze",
+    "and",
+    "any",
+    "array",
+    "as",
+    "asc",
+    "asymmetric",
+    "attach",
+    "authorization",
+    "autoincrement",
+    "before",
+    "begin",
+    "between",
+    "binary",
+    "both",
+    "by",
+    "cascade",
+    "case",
+    "cast",
+    "check",
+    "collate",
+    "column",
+    "commit",
+    "concurrently",
+    "conflict",
+    "constraint",
+    "create",
+    "cross",
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_schema",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "database",
+    "default",
+    "deferrable",
+    "deferred",
+    "delete",
+    "desc",
+    "detach",
+    "distinct",
+    "do",
+    "drop",
+    "each",
+    "else",
+    "end",
+    "escape",
+    "except",
+    "exclusive",
+    "exists",
+    "explain",
+    "fail",
+    "false",
+    "fetch",
+    "for",
+    "foreign",
+    "freeze",
+    "from",
+    "full",
+    "glob",
+    "grant",
+    "group",
+    "having",
+    "if",
+    "ignore",
+    "ilike",
+    "immediate",
+    "in",
+    "index",
+    "indexed",
+    "initially",
+    "inner",
+    "insert",
+    "instead",
+    "intersect",
+    "into",
+    "is",
+    "isnull",
+    "join",
+    "key",
+    "lateral",
+    "leading",
+    "left",
+    "like",
+    "limit",
+    "localtime",
+    "localtimestamp",
+    "match",
+    "natural",
+    "no",
+    "not",
+    "notnull",
+    "null",
+    "of",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "outer",
+    "overlaps",
+    "placing",
+    "plan",
+    "pragma",
+    "primary",
+    "query",
+    "raise",
+    "recursive",
+    "references",
+    "regexp",
+    "reindex",
+    "release",
+    "rename",
+    "replace",
+    "restrict",
+    "returning",
+    "right",
+    "rollback",
+    "row",
+    "savepoint",
+    "select",
+    "session_user",
+    "set",
+    "similar",
+    "some",
+    "symmetric",
+    "table",
+    "tablesample",
+    "temp",
+    "temporary",
+    "then",
+    "to",
+    "trailing",
+    "transaction",
+    "trigger",
+    "true",
+    "union",
+    "unique",
+    "update",
+    "user",
+    "using",
+    "vacuum",
+    "values",
+    "variadic",
+    "verbose",
+    "view",
+    "virtual",
+    "when",
+    "where",
+    "window",
+    "with",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keywords_are_sorted() {
+        assert!(KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn only_keywords_and_unusual_names_are_quoted() {
+        assert_eq!(ident("orders"), "orders");
+        assert_eq!(ident("shop_id"), "shop_id");
+        assert_eq!(ident("order"), "\"order\"");
+        assert_eq!(ident("user"), "\"user\"");
+        assert_eq!(ident("Mixed"), "\"Mixed\"");
+        assert_eq!(ident("2fa"), "\"2fa\"");
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use crate::diff::{Decision, diff};
+
+    fn column(name: &str, sql: &str) -> SnapshotColumn {
+        SnapshotColumn {
+            name: name.into(),
+            sql: sql.into(),
+            nullable: false,
+            check: None,
+            references: None,
+        }
+    }
+
+    fn table(name: &str, columns: Vec<SnapshotColumn>) -> SnapshotTable {
+        SnapshotTable {
+            name: name.into(),
+            columns,
+        }
+    }
+
+    fn render(steps: &[Step]) -> String {
+        steps
+            .iter()
+            .map(|step| match step {
+                Step::Generated(statements) => statements.join("\n"),
+                Step::Data(column) => format!("-- data: {column}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// The SQL from `before` to `after`, with `decisions`, for `before`'s engine.
+    fn migrate(before: &Snapshot, after: &Snapshot, decisions: &[&str]) -> String {
+        let decisions: Vec<Decision> = decisions
+            .iter()
+            .map(|d| match d.split_once(' ') {
+                Some(("drop", name)) => Decision::Drop(name.into()),
+                _ => Decision::parse("--rename", d).unwrap(),
+            })
+            .collect();
+        let diff = diff(before, after, &decisions).unwrap();
+        assert!(diff.unused.is_empty(), "{:?}", diff.unused);
+        render(&steps(&diff.changes, before, after))
+    }
+
+    /// `shops` and `orders`; then `orders` gains a required `status`, loses `note`, and its
+    /// `quantity` becomes an optional `count`.
+    fn columns_change(engine: Engine) -> [String; 2] {
+        let (uuid, text, int) = match engine {
+            Engine::Postgres => ("uuid", "text", "bigint"),
+            Engine::Sqlite => ("BLOB", "TEXT", "INTEGER"),
+        };
+        let shop = SnapshotColumn {
+            references: Some("shops".into()),
+            ..column("shop_id", uuid)
+        };
+        let shops = table("shops", vec![column("id", uuid), column("name", text)]);
+        let before = Snapshot {
+            engine,
+            tables: vec![
+                table(
+                    "orders",
+                    vec![
+                        column("id", uuid),
+                        shop.clone(),
+                        SnapshotColumn {
+                            check: Some("quantity >= 0".into()),
+                            ..column("quantity", int)
+                        },
+                        SnapshotColumn {
+                            nullable: true,
+                            ..column("note", text)
+                        },
+                    ],
+                ),
+                shops.clone(),
+            ],
+        };
+        let after = Snapshot {
+            engine,
+            tables: vec![
+                table(
+                    "orders",
+                    vec![
+                        column("id", uuid),
+                        shop,
+                        SnapshotColumn {
+                            nullable: true,
+                            check: Some("count >= 0".into()),
+                            ..column("count", int)
+                        },
+                        SnapshotColumn {
+                            check: Some("status IN ('pending', 'paid')".into()),
+                            ..column("status", text)
+                        },
+                    ],
+                ),
+                shops,
+            ],
+        };
+        [
+            migrate(&Snapshot::empty(engine), &before, &[]),
+            migrate(
+                &before,
+                &after,
+                &["orders.quantity=count", "drop orders.note"],
+            ),
+        ]
+    }
+
+    /// `orders` becomes `purchases`, without its shop, with a narrower `status` and `total`;
+    /// `shops` goes.
+    fn tables_change(engine: Engine) -> String {
+        let (uuid, text, int, small) = match engine {
+            Engine::Postgres => ("uuid", "text", "bigint", "integer"),
+            Engine::Sqlite => ("BLOB", "TEXT", "INTEGER", "INTEGER"),
+        };
+        let status = |values: &str| SnapshotColumn {
+            check: Some(format!("status IN ({values})")),
+            ..column("status", text)
+        };
+        let before = Snapshot {
+            engine,
+            tables: vec![
+                table(
+                    "orders",
+                    vec![
+                        column("id", uuid),
+                        SnapshotColumn {
+                            references: Some("shops".into()),
+                            ..column("shop_id", uuid)
+                        },
+                        status("'a', 'b'"),
+                        column("total", int),
+                    ],
+                ),
+                table("shops", vec![column("id", uuid)]),
+            ],
+        };
+        let after = Snapshot {
+            engine,
+            tables: vec![table(
+                "purchases",
+                vec![column("id", uuid), status("'a'"), column("total", small)],
+            )],
+        };
+        migrate(&before, &after, &["orders=purchases"])
+    }
+
+    // Both checked on PostgreSQL 18 and SQLite 3, with rows kept.
+
+    #[test]
+    fn postgres_alters_in_place() {
+        let [created, changed] = columns_change(Engine::Postgres);
+        assert_eq!(
+            created,
+            "\
+CREATE TABLE shops (
+    id uuid PRIMARY KEY,
+    name text NOT NULL
+);
+CREATE TABLE orders (
+    id uuid PRIMARY KEY,
+    shop_id uuid NOT NULL CONSTRAINT orders_shop_id_fkey REFERENCES shops,
+    quantity bigint NOT NULL CONSTRAINT orders_quantity_check CHECK (quantity >= 0),
+    note text
+);"
+        );
+        assert_eq!(
+            changed,
+            "\
+ALTER TABLE orders RENAME COLUMN quantity TO count;
+ALTER TABLE orders RENAME CONSTRAINT orders_quantity_check TO orders_count_check;
+ALTER TABLE orders ADD COLUMN status text CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid'));
+ALTER TABLE orders ALTER COLUMN count DROP NOT NULL;
+
+-- data: orders.status
+
+ALTER TABLE orders ALTER COLUMN status SET NOT NULL;
+ALTER TABLE orders DROP COLUMN note;"
+        );
+        assert_eq!(
+            tables_change(Engine::Postgres),
+            "\
+ALTER TABLE orders RENAME TO purchases;
+ALTER TABLE purchases RENAME CONSTRAINT orders_pkey TO purchases_pkey;
+ALTER TABLE purchases RENAME CONSTRAINT orders_shop_id_fkey TO purchases_shop_id_fkey;
+ALTER TABLE purchases RENAME CONSTRAINT orders_status_check TO purchases_status_check;
+ALTER TABLE purchases DROP CONSTRAINT purchases_status_check;
+ALTER TABLE purchases ADD CONSTRAINT purchases_status_check CHECK (status IN ('a'));
+ALTER TABLE purchases ALTER COLUMN total TYPE integer USING total::integer;
+ALTER TABLE purchases DROP COLUMN shop_id;
+DROP TABLE shops;"
+        );
+    }
+
+    #[test]
+    fn sqlite_rebuilds_the_table() {
+        let [created, changed] = columns_change(Engine::Sqlite);
+        assert!(
+            created.contains("    id BLOB NOT NULL PRIMARY KEY,\n"),
+            "{created}"
+        );
+        assert_eq!(
+            changed,
+            "\
+ALTER TABLE orders RENAME COLUMN quantity TO count;
+ALTER TABLE orders ADD COLUMN status TEXT CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid'));
+
+-- data: orders.status
+
+CREATE TABLE _balise_new_orders (
+    id BLOB NOT NULL PRIMARY KEY,
+    shop_id BLOB NOT NULL CONSTRAINT orders_shop_id_fkey REFERENCES shops,
+    count INTEGER CONSTRAINT orders_count_check CHECK (count >= 0),
+    status TEXT NOT NULL CONSTRAINT orders_status_check CHECK (status IN ('pending', 'paid'))
+);
+INSERT INTO _balise_new_orders (id, shop_id, count, status) SELECT id, shop_id, count, status FROM orders;
+DROP TABLE orders;
+ALTER TABLE _balise_new_orders RENAME TO orders;"
+        );
+        assert_eq!(
+            tables_change(Engine::Sqlite),
+            "\
+ALTER TABLE orders RENAME TO purchases;
+CREATE TABLE _balise_new_purchases (
+    id BLOB NOT NULL PRIMARY KEY,
+    status TEXT NOT NULL CONSTRAINT purchases_status_check CHECK (status IN ('a')),
+    total INTEGER NOT NULL
+);
+INSERT INTO _balise_new_purchases (id, status, total) SELECT id, status, total FROM purchases;
+DROP TABLE purchases;
+ALTER TABLE _balise_new_purchases RENAME TO purchases;
+DROP TABLE shops;"
+        );
+    }
+}

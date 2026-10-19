@@ -217,6 +217,161 @@ fn the_schema_is_the_models_with_the_engine_types() {
     );
 }
 
+/// A project with the `orm` module on `engine`, and `models` in `src/shops/mod.rs`.
+fn with_models(root: &Path, engine: &str, models: &str) {
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    if !manifest.contains("\"orm\"") {
+        let manifest = manifest.replacen(
+            "balise = { path = ",
+            "balise = { features = [\"orm\"], path = ",
+            1,
+        );
+        std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    }
+    std::fs::write(
+        root.join("balise.toml"),
+        format!("database = \"{engine}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "mod orders;\nmod shops;\n\nfn main() {\n    balise::run!();\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src/shops")).unwrap();
+    std::fs::write(
+        root.join("src/shops/mod.rs"),
+        format!("use balise::prelude::*;\n\n#[derive(Model)]\npub struct Shop {{\n    pub id: ShopId,\n{models}}}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn migrations_follow_the_models() {
+    let root = project("migrate");
+    let draft = root.join("migrations/draft/up.sql");
+    with_models(&root, "postgres", "    pub name: String,\n");
+
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out,
+        "Draft migration: migrations/draft/up.sql\n  create table `shops`\nFreeze it once the change is done: balise migrate freeze"
+    );
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    assert!(
+        sql.ends_with("-- generated\nCREATE TABLE shops (\n    id uuid PRIMARY KEY,\n    name text NOT NULL\n);\n"),
+        "{sql}"
+    );
+    // Up to date, the draft passes the check, but not the check of CI.
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check", "--ci"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("DB0011"), "{out}");
+
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("Frozen: migrations/0001_create_shops/up.sql\n"),
+        "{out}"
+    );
+    assert!(!draft.exists());
+    let frozen = std::fs::read_to_string(root.join("migrations/0001_create_shops/up.sql")).unwrap();
+    assert!(
+        frozen.starts_with("-- Migration 0001_create_shops, frozen"),
+        "{frozen}"
+    );
+    assert!(
+        root.join("migrations/0001_create_shops/schema.json")
+            .exists()
+    );
+
+    // `name` becomes `title`, and a required `city` appears: renamed, or dropped?
+    with_models(
+        &root,
+        "postgres",
+        "    pub title: String,\n    pub city: String,\n",
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("DB0005"), "{out}");
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("DB0005: `shops.name` disappears and `shops.title` appears: renamed, or dropped?\n  fix: Say which, and the draft is written: `balise migrate --rename shops.name=title`"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["migrate", "--rename", "shops.nom=title"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.starts_with("DB0006: `--rename shops.nom=title` matches no change"),
+        "{out}"
+    );
+
+    let (out, code) = balise(&root, &["migrate", "--rename", "shops.name=title"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("  rename column `shops.name` to `title`  breaking\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("To write: the data step of `shops.city`"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("DB0007: The draft migration has 1 step to write"),
+        "{out}"
+    );
+
+    // What is written by hand is kept when the draft is written again.
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    assert!(sql.contains("-- rename: shops.name=title\n"), "{sql}");
+    let written = sql.replace(
+        "-- write: an UPDATE that fills `shops.city` on the existing rows, then delete this line",
+        "UPDATE shops SET city = 'Paris';",
+    );
+    std::fs::write(&draft, &written).unwrap();
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&draft).unwrap(), written);
+
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("DB0008: "), "{out}");
+    let (out, code) = balise(&root, &["migrate", "freeze", "--breaking"], false);
+    assert_eq!(code, 0, "{out}");
+    let name = "migrations/0002_rename_shops_name_and_more/up.sql";
+    assert!(out.starts_with(&format!("Frozen: {name}\n")), "{out}");
+    let frozen = std::fs::read_to_string(root.join(name)).unwrap();
+    assert!(
+        frozen.contains("-- breaking: deploy with downtime\n"),
+        "{frozen}"
+    );
+    assert!(
+        frozen.contains("UPDATE shops SET city = 'Paris';"),
+        "{frozen}"
+    );
+
+    // A model changed without its migration.
+    with_models(
+        &root,
+        "postgres",
+        "    pub title: String,\n    pub city: String,\n    pub note: Option<String>,\n",
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("DB0004  The models differ from the last migration: add column `shops.note`"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["migrate", "--breaking"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0002: "), "{out}");
+}
+
 #[test]
 fn a_project_that_does_not_build_cannot_answer() {
     let root = project("broken");

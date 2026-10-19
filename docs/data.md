@@ -1,6 +1,6 @@
 # Data
 
-Status: draft. Models, their ids, field types and schema are implemented (`balise schema`); the database, migrations and queries describe the target design.
+Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), and so is writing migrations (`balise migrate`, without a database); applying them, the database and queries describe the target design.
 
 The `orm` module gives applications a database layer that follows the same conventions as the rest of Balise. Following principle 7 ([architecture.md](architecture.md)), Balise owns everything the agent sees (models, queries, migrations, errors) and delegates the database wire protocols to existing drivers, which are never exposed.
 
@@ -113,8 +113,8 @@ struct Order {
 }
 ```
 
-- **Snapshot.** `schema.snapshot`, versioned with the code, records the schema as of the last migration. `balise migrate` compares the models with the snapshot, not with a live database: the diff is deterministic and works offline.
-- **Drift check.** `balise check` fails if the models and the snapshot disagree, so a model change without its migration is caught.
+- **Snapshot.** Each migration is a directory of `migrations/`, versioned with the code: its SQL, and `schema.json`, the schema after it (tables, columns, SQL types, constraints, the engine; not where models are declared, so moving code changes nothing). `balise migrate` compares the models with the snapshot, not with a live database: the diff is deterministic and works offline.
+- **Drift check.** The app does not start, and `balise check` fails, when the models and the last snapshot disagree, so a model change without its migration is caught.
 - **Compile-time checks.** Queries are checked against the models' Rust types, with no database at compile time.
 - **Generated SQL.** Balise writes the migration SQL for the project's database. The agent never writes DDL by hand.
 - **Importing an existing database** (`balise db import`) is planned later, to start from a database that already exists.
@@ -142,19 +142,21 @@ END;
 ALTER TABLE products ALTER COLUMN category SET NOT NULL;
 ```
 
-- A migration with an unwritten data step cannot be applied: `balise migrate` stops with an error pointing to it.
+- A data step comes with a `-- write:` line saying what to write, deleted once the SQL is written. A migration with a step left to write is neither frozen nor applied (`DB0007`), and rewriting the draft keeps what was written.
 - Data steps are written in the project's SQL dialect, and `balise check` runs them against a test database. A step too complex for SQL can be written in Rust, inside the migration's transaction, but never with the models: they change after the migration is written, and the step would stop compiling. It uses `db.sql` with its own row structs, declared in the migration file, and imports nothing from `crate::`. `balise check` validates its SQL against the snapshot of that migration, not the current one, so the step keeps compiling and stays correct forever.
 - Generated steps handle each engine's limits (SQLite, for example, rebuilds the table to add a `NOT NULL` constraint).
-- `balise migrate new --sql` creates an empty migration for anything the models cannot express.
+- `balise migrate --sql` adds a part to the draft for anything the models cannot express, written by hand and kept like the data steps.
 
 ## Draft migrations
 
 Balise cannot see production from dev, so "deployed" is recorded, not guessed.
 
-- **There is at most one draft**, which the agent can regenerate freely. Removing a resource rewrites it instead of stacking a drop; squashing a feature's changes is the same mechanism.
+- **There is at most one draft**, in `migrations/draft/`, generated from the last frozen snapshot, which the agent can regenerate freely. Removing a resource rewrites it instead of stacking a drop; squashing a feature's changes is the same mechanism.
 - **`balise migrate freeze`** names the draft and makes it a regular migration. A frozen migration is never rewritten: later changes go to a new draft.
 - **Guard rails**: `balise check --ci` fails while a draft remains, and a release build refuses to embed one. Staging and production only ever apply frozen migrations.
-- **In dev, the database is rebuilt** when the draft is rewritten, then filled again by the seeds. This is why seeds matter: data that only exists in the dev database is lost at the next rebuild, and `balise migrate` says so before rebuilding.
+- **`balise dev` regenerates the draft** after each build, and logs a summary of what changed ("draft rewritten: add column `orders.note`"). Forgetting `balise migrate` does not exist in the dev loop; the command remains to give a decision (`--rename`, `--drop`), outside `balise dev`, and to freeze. The decisions given are recorded in the draft, so a regeneration keeps them.
+- **In dev, the database moves forward, it is not rebuilt.** It records the snapshot it is at; when the draft changes, the diff from that state to the models is applied: adding a column keeps every row. A data step of the draft runs on the existing rows, so it is tried on real dev data.
+- **It is rebuilt only when it cannot move forward**: its frozen migrations are not the project's (after switching branches, or a freeze made elsewhere), or a data step fails. Then it is filled again by the seeds, and the message says why it was rebuilt.
 
 ### Compatible and breaking changes
 
@@ -163,7 +165,7 @@ Migrations applied at startup are safe during a rolling deploy as long as they k
 - **compatible**: a table, a nullable column, an index;
 - **breaking**: a drop, a rename, a new `NOT NULL`.
 
-A breaking change is split over two versions (add, then remove in the next one), or marked `--breaking`, a [sensitive decision](agent-experience.md#sensitive-decisions), reported as "deploy with downtime". For teams that migrate in a separate step, a setting makes startup fail when a migration is pending.
+A breaking change is split over two versions (add, then remove in the next one), or frozen with `--breaking`, a [sensitive decision](agent-experience.md#sensitive-decisions), reported as "deploy with downtime". It is decided at `balise migrate freeze`: in a draft, which only reaches the dev database, a breaking change is harmless. For teams that migrate in a separate step, a setting makes startup fail when a migration is pending.
 
 ### Never interactive
 
@@ -718,7 +720,7 @@ A `LIKE '%…%'` is sometimes the right choice, an index on everything slows wri
 
 ## Drivers
 
-Delegated and invisible. The first option that works is used to start; tokio-postgres with rusqlite and sqlx-core are compared later, in the log of alternatives ([alternatives.md](alternatives.md)). SQLite calls run on the blocking pool so they never hold the event loop. A driver is rewritten only if a measurement justifies it.
+Delegated and invisible: tokio-postgres for PostgreSQL, with a connection pool written in Balise, and rusqlite for SQLite, each behind a feature of the module; sqlx-core and an existing pool (deadpool-postgres) are compared later, in the log of alternatives ([alternatives.md](alternatives.md)). SQLite calls run on the blocking pool so they never hold the event loop. The database URL is a secret: `DATABASE_URL`, or a file through `DATABASE_URL_FILE`. A driver is rewritten only if a measurement justifies it.
 
 ## Test data
 
