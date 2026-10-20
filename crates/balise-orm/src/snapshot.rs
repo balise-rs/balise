@@ -83,6 +83,41 @@ impl Snapshot {
         self.tables.iter().find(|table| table.name == name)
     }
 
+    /// The schema with the column `from` of `table` named `to`, as the models will declare it
+    /// once its field is renamed: in its `CHECK`, and in its keys and their names.
+    pub fn with_column_renamed(&self, table: &str, from: &str, to: &str) -> Snapshot {
+        let mut renamed = self.clone();
+        let Some(found) = renamed.tables.iter_mut().find(|t| t.name == table) else {
+            return renamed;
+        };
+        for column in found.columns.iter_mut().filter(|c| c.name == from) {
+            column.name = to.to_string();
+            column.check = column.check.as_ref().map(|check| {
+                crate::diff::replace_word(check, &crate::sql::ident(from), &crate::sql::ident(to))
+            });
+        }
+        let indexes = std::mem::take(&mut found.indexes);
+        found.indexes = sorted(
+            indexes
+                .into_iter()
+                .map(|index| {
+                    let named =
+                        index.name == Index::new(table, index.columns.clone(), index.unique).name;
+                    let columns: Vec<String> = index
+                        .columns
+                        .iter()
+                        .map(|c| if c == from { to.to_string() } else { c.clone() })
+                        .collect();
+                    match named {
+                        true => Index::new(table, columns, index.unique),
+                        false => Index { columns, ..index },
+                    }
+                })
+                .collect(),
+        );
+        renamed
+    }
+
     /// Reads a `schema.json`, or what `./app schema` answers: the keys it has besides these
     /// are left aside.
     pub fn from_value(value: &Value) -> Result<Snapshot, String> {

@@ -1,0 +1,42 @@
+error[E0277]: CMP0039: the rows of `Order` belong to their owners: say whose before loading them through a relation
+  --> tests/ui-orm/relation_unscoped.rs:32:23
+   |
+32 |     Shop::get(db, id).with(|s| s.orders.limit(20)).await
+   |                       ^^^^ whose rows?
+   |
+   = help: the trait `balise_orm::relation::ScopeChosen<Order>` is not implemented for `balise::__private::orm::Unscoped`
+   = note: fix: Choose the scope on the relation: `.with(|s| s.orders.owned_by(owner).limit(20))`, or `.all_owners("reason")` for an admin screen or a job.
+   = note: more: balise explain CMP0039
+help: the trait `balise_orm::relation::ScopeChosen<T>` is implemented for `balise_orm::relation::Scoped`
+  --> $WORKSPACE/crates/balise-orm/src/relation.rs
+   |
+   | impl<T> ScopeChosen<T> for Scoped {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `balise::__private::orm::Via<Shop>` to implement `balise_orm::relation::ScopeChosen<Order>`
+   = note: required for `ToMany<Shop, Order, Bounded, balise::__private::orm::Via<Shop>>` to implement `Load<Shop>`
+note: required by a bound in `Get::<M>::with`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |     pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self {
+   |                    ^^^^^^^ required by this bound in `Get::<M>::with`
+
+error[E0277]: CMP0039: the rows of `Order` belong to their owners: say whose before loading them through a relation
+  --> tests/ui-orm/relation_unscoped.rs:36:21
+   |
+36 |     Review::query().with(|r| r.order).limit(20).all(db).await
+   |                     ^^^^ whose rows?
+   |
+   = help: the trait `balise_orm::relation::ScopeChosen<Order>` is not implemented for `balise::__private::orm::Unscoped`
+   = note: fix: Choose the scope on the relation: `.with(|s| s.orders.owned_by(owner).limit(20))`, or `.all_owners("reason")` for an admin screen or a job.
+   = note: more: balise explain CMP0039
+help: the trait `balise_orm::relation::ScopeChosen<T>` is implemented for `balise_orm::relation::Scoped`
+  --> $WORKSPACE/crates/balise-orm/src/relation.rs
+   |
+   | impl<T> ScopeChosen<T> for Scoped {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `ToOne<Review, Order, balise::__private::orm::Unscoped>` to implement `Load<Review>`
+note: required by a bound in `balise::query::Query::<M, B>::with`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |     pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self {
+   |                    ^^^^^^^ required by this bound in `Query::<M, B>::with`

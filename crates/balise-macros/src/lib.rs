@@ -177,9 +177,15 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// `Option`), `.count(db)`, `.exists(db)`, or `.all(db)` after `.limit(n)` or
 /// `.unbounded(reason)`.
 ///
+/// Relations: `shop: BelongsTo<Shop>` holds the id (`order.shop.id()`), and `orders:
+/// HasMany<Order>` on `Shop`, without a column, is its other side. They load with the rows,
+/// one query each: `.with(|o| o.shop)` on a query or a `get`, then `order.shop.loaded()`;
+/// `.with(|s| s.orders.limit(20))` for a `HasMany`, bounded like a query.
+///
 /// On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
 /// give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
-/// On a field: `#[field(column = "…")]`. A model is never returned by a handler: its view
+/// On a field: `#[field(column = "…")]`; on a `HasMany` whose model has several fields to
+/// this one, `#[relation(by = field)]`. A model is never returned by a handler: its view
 /// derives `Output`, with `#[output(from = Order)]`.
 #[doc(alias(
     "entity",
@@ -190,7 +196,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
     "activerecord",
     "fromrow"
 ))]
-#[proc_macro_derive(Model, attributes(model, field, unique, index))]
+#[proc_macro_derive(Model, attributes(model, field, relation, unique, index))]
 pub fn derive_model(item: TokenStream) -> TokenStream {
     derive(item, model::expand)
 }

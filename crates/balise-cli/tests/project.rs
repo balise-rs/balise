@@ -385,6 +385,59 @@ fn migrations_follow_the_models() {
     assert!(out.starts_with("CLI0002: "), "{out}");
 }
 
+/// `balise rename` renames the field in its model and records the rename in the draft; the
+/// uses of the old name left in the code are reported with the new one.
+#[test]
+fn a_renamed_field_is_recorded_then_reported() {
+    let root = new_project("rename", &["--no-example"]);
+    with_models(&root, "sqlite", "    pub name: String,\n");
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    // A use of the field, outside the model.
+    let models = root.join("src/shops/mod.rs");
+    let source = std::fs::read_to_string(&models).unwrap()
+        + "\npub fn label(shop: &Shop) -> &str {\n    &shop.name\n}\n";
+    std::fs::write(&models, source).unwrap();
+
+    let (out, code) = balise(&root, &["rename", "shops.nom", "title"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("DB0033: `shops.nom` cannot be renamed: `Shop` has no field `nom`\n  fix: Name one of its fields: `id`, `name`."),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["rename", "shops.name", "title"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("Renamed `Shop.name` to `title` in src/shops/mod.rs:"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "Recorded in the draft migration: --rename shops.name=title, which keeps the data"
+        ),
+        "{out}"
+    );
+    let source = std::fs::read_to_string(&models).unwrap();
+    assert!(source.contains("    pub title: String,\n"), "{source}");
+    assert!(source.contains("    &shop.name\n"), "{source}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("-- rename: shops.name=title\n"), "{draft}");
+    assert!(
+        draft.contains("ALTER TABLE shops RENAME COLUMN name TO title;"),
+        "{draft}"
+    );
+
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("error CMP0041  `Shop` has no field `name`: it was renamed to `title` in the draft migration\n"),
+        "{out}"
+    );
+    assert!(out.contains("fix: Use `title`, its name now."), "{out}");
+}
+
 #[test]
 fn a_project_that_does_not_build_cannot_answer() {
     let root = project("broken");

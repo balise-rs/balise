@@ -49,13 +49,23 @@ impl PanicReport {
         }
     }
 
-    /// The `RUN0006` event: `what` reads like `` `orders::get` `` or `A task`.
+    /// The `RUN0006` event: `what` reads like `` `orders::get` `` or `A task`. A panic of
+    /// Balise whose message starts with a code, `DB0032: …`, is that code's event.
     pub fn event(&self, what: &str) -> Event {
-        let mut event = Event::coded(
-            Level::Error,
-            RUN0006,
-            &[("what", what), ("message", &self.message)],
-        );
+        let coded = self.message.split_once(": ").and_then(|(code, message)| {
+            let code = crate::error_codes::find(code)?;
+            Some(Event {
+                fix: Some(code.format_fix(&[])),
+                ..Event::new(Level::Error, message).with_code(code)
+            })
+        });
+        let mut event = coded.unwrap_or_else(|| {
+            Event::coded(
+                Level::Error,
+                RUN0006,
+                &[("what", what), ("message", &self.message)],
+            )
+        });
         event.location = self.location.map(|(file, line)| format!("{file}:{line}"));
         if !self.backtrace.is_empty() {
             event
@@ -378,6 +388,21 @@ mod tests {
         let (report, _) = catching(|| panic!("boom")).unwrap_err();
         assert_eq!(report.message, "boom");
         assert_eq!(report.event("A task").message, "A task panicked: boom");
+    }
+
+    #[test]
+    fn a_panic_of_balise_keeps_its_code() {
+        let (report, _) =
+            catching(|| panic!("DB0032: A relation was read without being loaded: x")).unwrap_err();
+        let event = report.event("A task");
+        assert_eq!(event.code.map(|c| c.code()), Some("DB0032"));
+        assert_eq!(event.message, "A relation was read without being loaded: x");
+        assert!(
+            event
+                .fix
+                .unwrap()
+                .starts_with("Load it with the read of the row")
+        );
     }
 
     #[test]

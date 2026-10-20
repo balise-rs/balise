@@ -105,7 +105,12 @@ impl<M: Model> Locked<M> {
             );
             let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
             match rows.rows.into_iter().next() {
-                Some(values) => read_row(values, at),
+                Some(values) => {
+                    // The relations loaded stay, unless the update changed where they lead.
+                    let mut written: M = read_row(values, at)?;
+                    written.keep_loaded(row);
+                    Ok(written)
+                }
                 None => Err(gone::<M>(&before[0], at)),
             }
         }

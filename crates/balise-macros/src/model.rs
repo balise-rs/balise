@@ -118,10 +118,58 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut new_values = Vec::new();
     let mut updated_at = quote!(::core::option::Option::None);
     let mut user_field = None;
-    for (index, field) in fields.iter().enumerate() {
+    // Each field with a column, and its column: what `#[unique]` and `owned_by` name.
+    let mut field_columns: Vec<(String, String)> = Vec::new();
+    // `shop: BelongsTo<Shop>` and `coupon: Option<BelongsTo<Coupon>>`: the field, its
+    // target, and whether it is optional.
+    let mut belongs: Vec<(Ident, Type, bool)> = Vec::new();
+    // `orders: HasMany<Order>`, with the field of `Order` it goes through, when named.
+    let mut has_many: Vec<(Ident, Type, Option<Ident>)> = Vec::new();
+    for field in fields.iter() {
         let ident = field.ident.as_ref().expect("named fields");
         let field_name = ident.unraw().to_string();
         let ty = &field.ty;
+        let relation_attr = field.attrs.iter().find(|a| a.path().is_ident("relation"));
+        // The other side of a `BelongsTo`: no column.
+        if let Some(child) = generic_of(ty, "HasMany") {
+            if let Some(attr) = field.attrs.iter().find(|a| a.path().is_ident("field")) {
+                return Err(invalid(
+                    attr.span(),
+                    "a `HasMany` has no column: `#[field(…)]` does not apply to it",
+                ));
+            }
+            let mut by = None;
+            if let Some(attr) = relation_attr {
+                attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("by") {
+                        by = Some(meta.value()?.parse::<Ident>()?);
+                        Ok(())
+                    } else {
+                        Err(invalid(
+                            meta.path.span(),
+                            "unknown attribute; expected `by = <field>`, the field of the other model that refers to this one",
+                        ))
+                    }
+                })?;
+            }
+            reads.push(quote! { #ident: #private::orm::HasMany::unloaded() });
+            new_values.push(quote! { #ident: #private::orm::HasMany::unloaded() });
+            has_many.push((ident.clone(), child.clone(), by));
+            continue;
+        }
+        if generic_of(ty, "Option").is_some_and(|inner| generic_of(inner, "HasMany").is_some()) {
+            return Err(invalid(
+                ty.span(),
+                "a `HasMany` is never optional: none is an empty list, `HasMany<…>`",
+            ));
+        }
+        if let Some(attr) = relation_attr {
+            return Err(invalid(
+                attr.span(),
+                "`#[relation(…)]` goes on a field of type `HasMany<…>`",
+            ));
+        }
+        let index = column_names.len();
         if matches!(field_name.as_str(), "created_at" | "updated_at")
             && last_ident(ty).is_none_or(|i| i != "DateTime")
         {
@@ -139,10 +187,17 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
         // `Option<BelongsTo<T>>` refers to a row of `T` too, stored in `{field}_id`.
-        let target =
-            generic_of(generic_of(ty, "Option").unwrap_or(ty), "BelongsTo").and_then(last_ident);
+        let target_type = generic_of(generic_of(ty, "Option").unwrap_or(ty), "BelongsTo");
+        let target = target_type.and_then(last_ident);
         if target.is_some_and(|t| t == "User") {
             user_field = Some(ident.clone());
+        }
+        if let Some(target_type) = target_type {
+            belongs.push((
+                ident.clone(),
+                target_type.clone(),
+                generic_of(ty, "Option").is_some(),
+            ));
         }
         let mut column = match target {
             Some(_) => format!("{field_name}_id"),
@@ -250,6 +305,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         columns_values
             .push(quote! { #ident: #private::orm::Column::new(#column, #index, #nullable) });
         column_names.push(column.clone());
+        field_columns.push((field_name.clone(), column.clone()));
         // At the field's type: a type Balise cannot store is reported once, there.
         reads.push(quote_spanned! {ty.span()=>
             #ident: #private::orm::field(&mut values, #field_name, <#ty as #private::Shaped>::load)?
@@ -297,7 +353,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         let mut columns = Vec::new();
         for field in &names {
-            match column_names_of(fields, &column_names, field) {
+            match column_names_of(&field_columns, field) {
                 Some(column) => columns.push(column),
                 None => {
                     return Err(invalid(
@@ -387,13 +443,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             )
         }
     };
-    let column_of = |field: &Ident| {
-        fields
-            .iter()
-            .zip(&column_names)
-            .find(|(f, _)| f.ident.as_ref().is_some_and(|i| i.unraw() == field.unraw()))
-            .map(|(_, column)| column.clone())
-    };
+    let column_of = |field: &Ident| column_names_of(&field_columns, field);
     let owned = match &owner {
         Owner::By(user) => {
             let field = fields
@@ -433,10 +483,92 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         _ => quote!(),
     };
     // A public model reads its rows directly; an owned one says whose first.
-    let public = match owner {
-        Owner::By(_) | Owner::Through(_) => quote!(),
-        _ => quote!(impl #private::orm::Public for #name {}),
+    let (public, relation_scope) = match &owner {
+        Owner::By(_) | Owner::Through(_) => (quote!(), quote!(#private::orm::Unscoped)),
+        _ => (
+            quote!(impl #private::orm::Public for #name {}),
+            quote!(#private::orm::Free),
+        ),
     };
+    let through = match &owner {
+        Owner::Through(field) => Some(field.unraw().to_string()),
+        _ => None,
+    };
+
+    // Relations: each `BelongsTo` field, and each `HasMany`.
+    let relations_struct = format_ident!("{}Relations", name);
+    let mut relation_fields = Vec::new();
+    let mut relation_values = Vec::new();
+    let mut parents = Vec::new();
+    for (ident, target, optional) in &belongs {
+        // The row a model is owned through has its owner: loading it needs no scope.
+        let scope = match through.as_deref() == Some(ident.unraw().to_string().as_str()) {
+            true => quote!(#private::orm::Free),
+            false => quote!(<#target as #private::orm::Model>::RelationScope),
+        };
+        relation_fields.push(quote_spanned! {target.span()=>
+            pub #ident: #private::orm::ToOne<#name, #target, #scope>
+        });
+        let slot = match optional {
+            true => quote!(__balise_row.#ident.as_mut()),
+            false => quote!(::core::option::Option::Some(&mut __balise_row.#ident)),
+        };
+        relation_values.push(quote! {
+            #ident: #private::orm::ToOne::new(|__balise_row: &mut #name| #slot)
+        });
+        // The other side of a `HasMany<Self>` on the target: when one field leads there.
+        let target_name = last_ident(target).map(|i| i.to_string());
+        let alone = belongs
+            .iter()
+            .filter(|(_, other, _)| last_ident(other).map(|i| i.to_string()) == target_name)
+            .count()
+            == 1;
+        if alone {
+            let parent_scope = match through.as_deref() == Some(ident.unraw().to_string().as_str())
+            {
+                true => quote!(#private::orm::Free),
+                false => relation_scope.clone(),
+            };
+            parents.push(quote! {
+                impl #private::orm::Parent<#target> for #name {
+                    type Scope = #parent_scope;
+                    fn key() -> #private::orm::Column<#name, #private::orm::Id<#target>> {
+                        <#name as #private::orm::Model>::columns().#ident
+                    }
+                }
+            });
+        }
+    }
+    for (ident, child, by) in &has_many {
+        let slot =
+            quote_spanned!(child.span()=> |__balise_row: &mut #name| &mut __balise_row.#ident);
+        // Without `by`, through the one field of the target that refers here: a target
+        // without one is reported once, at the field's type.
+        let (value, scope) = match by {
+            Some(by) => (
+                quote_spanned! {by.span()=>
+                    #private::orm::ToMany::new(<#child as #private::orm::Model>::columns().#by, #slot)
+                },
+                quote!(<#child as #private::orm::Model>::RelationScope),
+            ),
+            None => (
+                // The path written here, not `#private`, so that the error has this span.
+                quote_spanned!(child.span()=> ::balise::__private::orm::ToMany::by_parent(#slot)),
+                quote!(#private::orm::Via<#name>),
+            ),
+        };
+        relation_fields.push(quote_spanned! {child.span()=>
+            pub #ident: #private::orm::ToMany<#name, #child, #private::orm::Unbounded, #scope>
+        });
+        relation_values.push(quote! { #ident: #value });
+    }
+    let relation_idents: Vec<&Ident> = belongs
+        .iter()
+        .map(|(ident, ..)| ident)
+        .chain(has_many.iter().map(|(ident, ..)| ident))
+        .collect();
+    let relations_doc =
+        format!("The relations of `{name}`, as the closure of `.with()` receives them.");
 
     let vis = &input.vis;
     let words = snake.replace('_', " ");
@@ -526,6 +658,11 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             fn columns() -> #columns_struct {
                 #columns_struct { #(#columns_values),* }
             }
+            type Relations = #relations_struct;
+            fn relations() -> #relations_struct {
+                #relations_struct { #(#relation_values),* }
+            }
+            type RelationScope = #relation_scope;
             fn from_row(
                 values: ::std::vec::Vec<#private::Stored>,
             ) -> ::core::result::Result<Self, ::std::string::String> {
@@ -534,6 +671,22 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
             fn to_row(&self) -> ::std::vec::Vec<#private::Stored> {
                 ::std::vec![#(#writes),*]
+            }
+            fn row_id(&self) -> #private::orm::Id<Self> {
+                self.id
+            }
+            #[allow(unused_variables)]
+            fn keep_loaded(&mut self, before: Self) {
+                #(#private::orm::Relation::keep(&mut self.#relation_idents, before.#relation_idents);)*
+            }
+            fn duplicate(&self) -> Self {
+                #[allow(unused_mut)]
+                let mut copy = <Self as #private::orm::Model>::from_row(
+                    <Self as #private::orm::Model>::to_row(self),
+                )
+                .expect("a row reads back its own values");
+                #(copy.#relation_idents = ::core::clone::Clone::clone(&self.#relation_idents);)*
+                copy
             }
         }
 
@@ -560,6 +713,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         #vis struct #columns_struct {
             #(#columns_fields),*
         }
+
+        #[doc = #relations_doc]
+        #[doc(hidden)]
+        #vis struct #relations_struct {
+            #(#relation_fields),*
+        }
+
+        #(#parents)*
 
         #public
 
@@ -685,16 +846,13 @@ impl FieldDeclaration {
     }
 }
 
-/// The column of the field `field`.
-fn column_names_of(
-    fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
-    columns: &[String],
-    field: &Ident,
-) -> Option<String> {
-    fields
+/// The column of the field `field`; none for a field without one.
+fn column_names_of(field_columns: &[(String, String)], field: &Ident) -> Option<String> {
+    let field = field.unraw().to_string();
+    field_columns
         .iter()
-        .position(|f| f.ident.as_ref().is_some_and(|i| i.unraw() == field.unraw()))
-        .map(|i| columns[i].clone())
+        .find(|(name, _)| *name == field)
+        .map(|(_, column)| column.clone())
 }
 
 /// Words of SQL a `check` uses besides columns: operators, literals, and what follows `::`

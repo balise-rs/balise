@@ -49,7 +49,7 @@ frontend/src/
 - No `static mut`, global state, `std::sync::Mutex`, `RefCell`, `tokio::spawn` or `println!`: use `State`, `Shared`, `balise::spawn` and `balise::log`.
 - Front end: call the API only through `frontend/src/balise`; never `fetch` `/api` directly.
 - Add a dependency with `balise add <package>`, never by editing `Cargo.toml` or `package.json`.
-- Rename a model field with `balise rename <model>.<field> <new>`, never by hand: the migration must know it is a rename.
+- Rename a model field with `balise rename <table>.<field> <new>`, never by hand: the migration must know it is a rename.
 - Lines between `balise:<resource>` and `/balise:<resource>` markers belong to generators: keep them together, so `balise remove resource` can find them.
 - Some changes are decisions, not fixes: raising a budget, `.accept`, `.unbounded`, `.all_owners`, `raw_unscoped`, a breaking migration, a new dependency. `.balise/policy.toml` says who takes each one. When it is the user, tell them to run `balise approve`; when it is you, use the `approve` tool with a reason. Never edit `.balise/policy.toml` or `.balise/approvals.toml`.
 

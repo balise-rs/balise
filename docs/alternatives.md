@@ -56,6 +56,7 @@ Option A is the one implemented first.
 | 2026-10-10 | Query API | Closures over a column struct (`\|o\| o.quantity.gt(3)`) | Macro translating Rust expressions (`q!(o.quantity > 3)`) | Agents, compile | to test |
 | 2026-10-10 | Loading for responses | Driven by the `Output` (`ShopView::query()`) | `.with()` only | Agents (adoption), runtime | experimental, dropped if not adopted |
 | 2026-10-10 | Loading relations to many rows | One query with `IN (…)` per relation | Join | Runtime, at several volumes | to test |
+| 2026-10-20 | Loading relations to one row (`order.shop`) | One query with `IN (…)` per relation, like relations to many rows | A join on the query of the rows: one query fewer, but the columns of the target repeated on each row, and nesting through joins | Runtime: queries and bytes read, with few and many rows sharing a target | to test |
 | 2026-10-10 | Columns loaded | Only those used by the `Output` | Whole row | Runtime | to test |
 | 2026-10-10 | Primary keys | UUIDv7, typed and prefixed | Auto-incremented integer | Runtime (index size, insert and join speed) | to test |
 | 2026-10-10 | Transactions | Lazy transaction per request | Explicit transactions only | Runtime (cost, lock duration), agents (missing transactions) | to test |

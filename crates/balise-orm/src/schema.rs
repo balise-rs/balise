@@ -355,6 +355,11 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
                         ("type".into(), text(&column.sql)),
                         ("nullable".into(), Value::Bool(column.nullable)),
                     ];
+                    // The field it comes from, when its name differs: what `balise rename`
+                    // names.
+                    if column.field != column.name {
+                        fields.push(("field".into(), text(column.field)));
+                    }
                     if let Some(default) = &column.default {
                         fields.push(("default".into(), text(default)));
                     }

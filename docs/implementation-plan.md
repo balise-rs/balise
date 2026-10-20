@@ -121,11 +121,7 @@ Done !
 Done !
 
 ### 6.6 Relations and loading
-Deduce relations from foreign keys, implement `.with()` and the loading strategies. Then try loading driven by `Output`, as an experiment.
-- More: [data.md](data.md#relations)
-- To decide: paginating a relation ([data.md](data.md#open-questions))
-- `balise rename`, which renames a field in the model and in the code, and records the rename in the draft; errors that use the history of renames ([data.md](data.md#renames))
-- Later, in dev: report a `.loaded()` on a relation loaded only in some branches ([data.md](data.md#loaded-data))
+Done !
 
 ### 6.7 Pagination
 Complete pagination: numbered pages, totals, `prev_cursor`, and `Page<T>` in the generated client.
@@ -232,6 +228,7 @@ Add `queries` and `response_size` to `budgets.toml` (which already holds `body_s
 - Every test request checks its route's budget; no per-test assertion; raising a budget is a sensitive decision
 - Also: `balise approve` and `balise approvals`, with this first type of sensitive decision; `balise explain budgets` ([agent-experience.md](agent-experience.md#sensitive-decisions))
 - `balise migrate freeze --breaking` becomes a pending decision under the policy's `breaking_migration`; it is only recorded in the migration so far
+- Then the commands for agents that change the project become MCP tools together (`migrate`, `rename`): a sensitive decision is held by the policy, whatever the channel; only the commands that need a person stay out ([agent-experience.md](agent-experience.md#tools))
 - Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
 ### 9.4 `balise audit` and audit at scale
@@ -278,6 +275,7 @@ Build the scripted load benchmark and use it to settle the runtime entries.
 ### 11.3 Agent evaluations on every release
 Run the agent tasks headless on every release, on a fresh project, and have an agent read the transcripts; invented names feed the traps. Metrics compared between releases only once runs are numerous enough to mean something.
 - More: [agent-experience.md](agent-experience.md#evaluating-the-agent-experience)
+- Loading driven by `Output` (`ShopView::query()`), built when the evaluations show agents forgetting `.with()` or loading too much ([data.md](data.md#loading-driven-by-the-output-experimental))
 
 ### 11.4 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.

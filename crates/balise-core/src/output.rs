@@ -43,6 +43,40 @@ impl<T: Output> IntoResponse for T {
     }
 }
 
+/// A field of a model as `#[output(from = Order)]` copies it into the view: the value itself,
+/// or, with the `orm` module, the view of a relation it loaded (`RelationField`). Used by
+/// `#[derive(Output)]`.
+#[doc(hidden)]
+pub struct OutputField<S>(std::cell::Cell<Option<S>>);
+
+impl<S> OutputField<S> {
+    pub fn new(value: S) -> OutputField<S> {
+        OutputField(std::cell::Cell::new(Some(value)))
+    }
+
+    pub fn take(&self) -> S {
+        self.0.take().expect("a field is copied once")
+    }
+}
+
+/// A field copied as it is: found after `RelationField`, which takes the field by value.
+#[doc(hidden)]
+pub trait PlainField<S> {
+    fn into_field(self) -> S;
+}
+
+impl<S> PlainField<S> for &OutputField<S> {
+    fn into_field(self) -> S {
+        self.take()
+    }
+}
+
+/// The ORM's conversion of a relation; without it, implemented by nothing.
+#[doc(hidden)]
+pub trait RelationField<V> {
+    fn into_field(self) -> V;
+}
+
 /// Writes one field, `"name":value`, preceded by a comma unless it is the first.
 pub fn write_field<T: OutputValue>(out: &mut String, first: bool, name: &str, value: &T) {
     if !first {

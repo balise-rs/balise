@@ -29,6 +29,7 @@ use crate::db::{Access, Db, located};
 use crate::id::Id;
 use crate::model::{Model, Owned};
 use crate::owner::Owner;
+use crate::relation::{Load, Loader, load_all};
 use crate::schema::Engine;
 use crate::sql::ident;
 use crate::write::{Assignments, Locked, assignments, columns};
@@ -37,7 +38,7 @@ use crate::write::{Assignments, Locked, assignments, columns};
 /// Written by `#[derive(Model)]`.
 pub struct Column<M, V> {
     pub(crate) name: &'static str,
-    index: usize,
+    pub(crate) index: usize,
     nullable: bool,
     model: PhantomData<fn() -> (M, V)>,
 }
@@ -229,9 +230,17 @@ impl Condition {
 #[derive(Debug, Clone, Copy)]
 pub struct Sort {
     column: &'static str,
-    index: usize,
+    pub(crate) index: usize,
     nullable: bool,
     descending: bool,
+}
+
+impl Sort {
+    /// As `ORDER BY` writes it, empty values last.
+    pub(crate) fn sql(&self) -> String {
+        let direction = if self.descending { "DESC" } else { "ASC" };
+        format!("{} {direction} NULLS LAST", ident(self.column))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -291,7 +300,7 @@ impl Sql {
         }
     }
 
-    fn expr(&mut self, expr: &Expr) -> String {
+    pub(crate) fn expr(&mut self, expr: &Expr) -> String {
         match expr {
             Expr::Compare { column, op, value } => {
                 let value = self.param(value.clone());
@@ -489,14 +498,7 @@ impl<M: Model> Rows<M> {
 
     /// A query on them: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`…
     pub fn query(self) -> Query<M, Unbounded> {
-        Query {
-            filters: Vec::new(),
-            sorts: Vec::new(),
-            limit: None,
-            everything: false,
-            scope: self.scope,
-            state: PhantomData,
-        }
+        Query::scoped(self.scope)
     }
 }
 
@@ -507,13 +509,41 @@ type State<M, B> = PhantomData<fn() -> (M, B)>;
 /// parameters are Balise's, never written: the second says whether it is bounded.
 #[must_use = "a query runs only with a terminal method: `.page(db, page)`, `.one(db)`, `.first(db)`…"]
 pub struct Query<M, B> {
-    filters: Vec<Expr>,
+    pub(crate) filters: Vec<Expr>,
     sorts: Vec<Sort>,
     limit: Option<u64>,
     /// `.unbounded(reason)` was said.
     everything: bool,
     scope: Option<Expr>,
+    /// The relations `.with()` loads with the rows.
+    loaders: Vec<Box<dyn Loader<M>>>,
     state: State<M, B>,
+}
+
+impl<M: Model> Query<M, Unbounded> {
+    /// The rows `scope` keeps, every row for `None`.
+    pub(crate) fn scoped(scope: Option<Expr>) -> Query<M, Unbounded> {
+        Query {
+            filters: Vec::new(),
+            sorts: Vec::new(),
+            limit: None,
+            everything: false,
+            scope,
+            loaders: Vec::new(),
+            state: PhantomData,
+        }
+    }
+
+    /// Every row it matches, with its relations.
+    pub(crate) async fn read(
+        self,
+        db: Db,
+        at: &'static Location<'static>,
+    ) -> Result<Vec<M>, Error> {
+        self.rows(db, Access::Read, None, None, at)
+            .await
+            .map(|(rows, _)| rows)
+    }
 }
 
 impl<M: Model, B> Query<M, B> {
@@ -524,8 +554,26 @@ impl<M: Model, B> Query<M, B> {
             limit: self.limit,
             everything: self.everything,
             scope: self.scope,
+            loaders: self.loaders,
             state: PhantomData,
         }
+    }
+
+    /// Loads a relation with the rows: `.with(|o| o.shop)`, `.with(|s| s.orders.limit(20))`,
+    /// read with `order.shop.loaded()`. One query per relation, whatever the number of rows.
+    #[doc(alias(
+        "include",
+        "includes",
+        "preload",
+        "eager_load",
+        "join",
+        "prefetch_related",
+        "select_related",
+        "populate"
+    ))]
+    pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self {
+        self.loaders.push(relation(M::relations()).loader());
+        self
     }
 
     /// Keeps the rows that match: `.filter(|o| o.quantity.gt(3))`. Several filters all
@@ -621,8 +669,11 @@ impl<M: Model, B> Query<M, B> {
     #[track_caller]
     pub fn exists(self, db: Db) -> impl Future<Output = Result<bool, Error>> + Send {
         let at = Location::caller();
+        // Whether a row is there: its relations are not needed.
+        let mut query = self;
+        query.loaders.clear();
         async move {
-            let (rows, _) = self.rows(db, Access::Read, Some(1), None, at).await?;
+            let (rows, _) = query.rows(db, Access::Read, Some(1), None, at).await?;
             Ok(!rows.is_empty())
         }
     }
@@ -734,7 +785,7 @@ impl<M: Model, B> Query<M, B> {
 
     /// The rows, each with the values of its sort keys.
     async fn rows(
-        self,
+        mut self,
         db: Db,
         access: Access,
         limit: Option<u64>,
@@ -744,13 +795,7 @@ impl<M: Model, B> Query<M, B> {
         let keys = self.keys();
         let mut sql = Sql::new(db.engine());
         let filter = self.where_clause(&mut sql, after);
-        let order: Vec<String> = keys
-            .iter()
-            .map(|key| {
-                let direction = if key.descending { "DESC" } else { "ASC" };
-                format!("{} {direction} NULLS LAST", ident(key.column))
-            })
-            .collect();
+        let order: Vec<String> = keys.iter().map(Sort::sql).collect();
         let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
         // SQLite has no row locks: the transaction holds the database's.
         let lock = match (access, sql.engine) {
@@ -770,6 +815,9 @@ impl<M: Model, B> Query<M, B> {
             sorted.push(keys.iter().map(|key| row[key.index].clone()).collect());
             models.push(read_row(row, at)?);
         }
+        // The relations, once the rows are read: on the transaction when the rows are locked.
+        let loaders = std::mem::take(&mut self.loaders);
+        load_all(loaders, db, &mut models, at).await?;
         Ok((models, sorted))
     }
 }
@@ -805,6 +853,13 @@ pub struct Get<M> {
 }
 
 impl<M: Model> Get<M> {
+    /// Loads a relation with the row: `.with(|o| o.shop)`, read with `order.shop.loaded()`.
+    #[doc(alias("include", "includes", "preload", "eager_load", "join", "populate"))]
+    pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self {
+        self.query = self.query.with(relation);
+        self
+    }
+
     /// The row, locked until the end of the request's transaction: what `update` and
     /// `delete` need. It opens the transaction.
     #[doc(alias("lock", "select_for_update", "with_lock"))]
@@ -835,6 +890,15 @@ pub struct GetMany<M> {
     db: Db,
     query: Query<M, Unbounded>,
     at: &'static Location<'static>,
+}
+
+impl<M: Model> GetMany<M> {
+    /// Loads a relation with the rows: `.with(|o| o.shop)`, read with `order.shop.loaded()`.
+    #[doc(alias("include", "includes", "preload", "eager_load", "join", "populate"))]
+    pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self {
+        self.query = self.query.with(relation);
+        self
+    }
 }
 
 impl<M: Model> IntoFuture for GetMany<M> {

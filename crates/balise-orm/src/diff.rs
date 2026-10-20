@@ -227,7 +227,7 @@ fn kind(index: &Index) -> &'static str {
 }
 
 /// `text` with the whole word `from` replaced by `to`: a column renamed in a `CHECK`.
-fn replace_word(text: &str, from: &str, to: &str) -> String {
+pub(crate) fn replace_word(text: &str, from: &str, to: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';

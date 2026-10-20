@@ -189,7 +189,7 @@ Agents often write names they know from other frameworks (Axum's `Json`, Django'
   Each trap says what kind of name it is, read from rustc's message: a crate (`tracing`), a type (`Json`), a derive (`Validate`), an attribute (`#[validate]`), a macro (`info!`), a method (`into_inner()`), a field (`.0`). `info!` is a trap as a macro, never as a variable of the project. Two mistakes rustc reports without a name are recognized by what they underline: a `Path(id)` pattern (E0532) and `.0` on a parameter (E0610). Every name a trap's fix gives exists in Balise, which a test checks.
 - When the crate of another framework is a dependency, its types resolve: a handler parameter or return type from it keeps its code (`CMP0006`, `CMP0007`), with the trap's fix.
 
-- The same rewriting covers predictable mistakes on Balise's own types: `NewOrder { status: OrderStatus::Paid, … }` gives rustc's E0560 ("no field `status`"), rewritten as `CMP0037`, "`NewOrder` has no field `status`: it has a default", with the fix `.with_status(…)`.
+- The same rewriting covers predictable mistakes on Balise's own types: `NewOrder { status: OrderStatus::Paid, … }` gives rustc's E0560 ("no field `status`"), rewritten as `CMP0037`, "`NewOrder` has no field `status`: it has a default", with the fix `.with_status(…)`. A field that a migration renamed (E0609, E0560, E0026 on the model, its `NewOrder`, its columns or its relations) is rewritten as `CMP0041`, "`Order` has no field `size`: it was renamed to `height` in migration 0007", read from the renames the migrations record.
 - **`#[diagnostic::on_unimplemented]`**, stable in Rust, for a few targeted cases where a trait bound is involved: a handler parameter or return type Balise does not accept, a model returned from a handler. Those messages show up in `cargo check` and in the editor too.
 
 The list of traps started from what agents trained on other frameworks write (Axum, Actix Web, Rocket, Poem, Salvo, serde, validator, tracing, anyhow, thiserror, lazy_static, dotenv), and grows with agent evaluations ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience)). The ORM's traps (`save`, `objects.filter`…) come with the ORM, since their fix must name an API that exists. `balise search` answers with the same traps, and `balise explain api` and `llms.txt` list them.
@@ -239,6 +239,8 @@ A panic in a handler becomes a `500`, and in a task stops the task, with one `RU
          fix: Fix the code at the location shown: a panic is a bug, such as an `unwrap()` on a value that can be missing. Return an error with `?` for what can fail.
          more: balise explain RUN0006
 ```
+
+A panic Balise raises for a bug of the code has its own code instead: reading a relation that was not loaded is `DB0032`, at the line that reads it, with its fix. Its message starts with the code, which the event takes, so a test shows it too.
 
 A panic that cannot be caught leaves a crash report, published by the next start (`RUN0007`). Details: [engine.md](engine.md#panics-and-supervision).
 

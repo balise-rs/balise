@@ -1,16 +1,14 @@
 //! Models: structs that derive `Model`, one table each. The derive implements [`Model`] and
 //! registers what the schema needs: each field, its column and its shape.
 
-use std::fmt;
-
 use balise_core::input::Rule;
-use balise_core::shape::{Shape, Shaped, Stored};
+use balise_core::shape::{Shape, Stored};
 
 use crate::id::Id;
 use crate::query::Condition;
 
 /// A struct that derives `Model`. Written by the derive, never by hand.
-pub trait Model: Sized + Send + 'static {
+pub trait Model: Sized + Send + Sync + 'static {
     /// Its table: `orders`.
     const TABLE: &'static str;
     /// The prefix of its ids: `order`.
@@ -28,10 +26,27 @@ pub trait Model: Sized + Send + 'static {
     /// The columns the closures of a query receive: `|o| o.quantity.gt(3)`.
     type Columns;
     fn columns() -> Self::Columns;
-    /// Reads a row: one value per column, in order.
+    /// Its relations, as the closure of `.with()` receives them: `|o| o.shop`.
+    type Relations;
+    fn relations() -> Self::Relations;
+    /// What a relation to it needs before it loads: `Free` for a public model, `Unscoped`
+    /// for one whose rows belong to their owners.
+    #[doc(hidden)]
+    type RelationScope;
+    /// Reads a row: one value per column, in order. Its relations are not loaded.
     fn from_row(values: Vec<Stored>) -> Result<Self, String>;
     /// Its values, one per column, in order.
     fn to_row(&self) -> Vec<Stored>;
+    /// Its id.
+    #[doc(hidden)]
+    fn row_id(&self) -> Id<Self>;
+    /// Takes the relations `before` loaded that still refer to the same rows: the row an
+    /// update returns.
+    #[doc(hidden)]
+    fn keep_loaded(&mut self, before: Self);
+    /// A copy, its relations loaded as they are: for a view of a row other rows share.
+    #[doc(hidden)]
+    fn duplicate(&self) -> Self;
 }
 
 /// The value of a model's field, for `from_row`. Used by `#[derive(Model)]`.
@@ -45,61 +60,6 @@ pub fn field<T>(
         .next()
         .ok_or_else(|| format!("no value for `{name}`"))?;
     load(value).map_err(|reason| format!("`{name}` is {reason}"))
-}
-
-/// A field that refers to a row of another model: `shop: BelongsTo<Shop>`, stored in the
-/// column `shop_id` with a foreign key to `shops`. With the `orm` module.
-#[doc(alias("foreign_key", "references", "relation", "belongs_to", "many_to_one"))]
-pub struct BelongsTo<T>(Id<T>);
-
-impl<T: Model> BelongsTo<T> {
-    /// The id of the row it refers to.
-    pub fn id(&self) -> Id<T> {
-        self.0
-    }
-}
-
-impl<T> From<Id<T>> for BelongsTo<T> {
-    fn from(id: Id<T>) -> BelongsTo<T> {
-        BelongsTo(id)
-    }
-}
-
-impl<T> Clone for BelongsTo<T> {
-    fn clone(&self) -> BelongsTo<T> {
-        *self
-    }
-}
-
-impl<T> Copy for BelongsTo<T> {}
-
-impl<T> PartialEq for BelongsTo<T> {
-    fn eq(&self, other: &BelongsTo<T>) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl<T> Eq for BelongsTo<T> {}
-
-impl<T: Model> fmt::Debug for BelongsTo<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
-    }
-}
-
-impl<T: Model> Shaped for BelongsTo<T> {
-    fn shape() -> Shape {
-        Shape::Reference {
-            table: T::TABLE,
-            prefix: T::PREFIX,
-        }
-    }
-    fn store(&self) -> Stored {
-        self.0.store()
-    }
-    fn load(value: Stored) -> Result<BelongsTo<T>, String> {
-        Id::load(value).map(BelongsTo)
-    }
 }
 
 /// Who a model's rows belong to: every query on an owned model will choose its scope.

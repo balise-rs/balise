@@ -34,15 +34,22 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
-    // `#[output(from = Order)]`: `order.into()` copies the fields of the same name.
+    // `#[output(from = Order)]`: `order.into()` copies the fields of the same name, a loaded
+    // relation as its view: `shop: ShopView` from `shop: BelongsTo<Shop>`.
     let from = from.map(|source| {
         let copies = fields.iter().map(|field| {
             let ident = field.ident.as_ref().expect("named fields");
-            quote_spanned!(ident.span()=> #ident: __balise_source.#ident)
+            quote_spanned!(ident.span()=>
+                #ident: #private::OutputField::new(__balise_source.#ident).into_field()
+            )
         });
         quote! {
             impl ::core::convert::From<#source> for #name {
                 fn from(__balise_source: #source) -> Self {
+                    // A relation becomes the view of what it loaded; any other field is
+                    // copied as it is.
+                    #[allow(unused_imports)]
+                    use #private::{PlainField as _, RelationField as _};
                     Self { #(#copies),* }
                 }
             }

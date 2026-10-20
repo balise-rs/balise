@@ -74,7 +74,9 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
     let mut json = String::new();
     balise_core::json::write_value(&mut json, &to_value(Engine::Postgres, &postgres[1..2]));
     assert!(
-        json.contains(r#"{"name":"user_id","type":"uuid","nullable":false,"references":"users"}"#),
+        json.contains(
+            r#"{"name":"user_id","type":"uuid","nullable":false,"field":"user","references":"users"}"#
+        ),
         "{json}"
     );
     assert!(json.contains(r#"{"name":"status","type":"text","nullable":false,"check":"status IN ('pending', 'paid')"}"#), "{json}");

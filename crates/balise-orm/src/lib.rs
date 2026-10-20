@@ -18,6 +18,7 @@ mod owner;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod pool;
 mod query;
+mod relation;
 mod schema;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod scope;
@@ -40,13 +41,16 @@ pub mod sql;
 pub use db::{Db, Params, Row, row_column};
 pub use id::Id;
 pub use model::{
-    BelongsTo, FieldInfo, IndexInfo, MODELS, Model, ModelInfo, Owned, Ownership, field, models,
-    owned,
+    FieldInfo, IndexInfo, MODELS, Model, ModelInfo, Owned, Ownership, field, models, owned,
 };
 pub use owner::Owner;
 pub use query::{
     Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany, HasOwners, IsBounded,
     One, Public, Query, Read, Rows, Sort, Unbounded,
+};
+pub use relation::{
+    BelongsTo, Free, HasMany, Load, Loader, Parent, Relation, RelationBounded, RelationField,
+    ScopeChosen, Scoped, ToMany, ToOne, Unscoped, Via,
 };
 pub use schema::{Engine, Table, check, tables, to_value};
 pub use settings::{ENGINE, URL};

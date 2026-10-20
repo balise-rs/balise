@@ -75,6 +75,13 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
 - A model `owned_by` its users says whose rows first, then reads them the same way:
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
   `Order::all_owners("reason").query()` for an admin screen.
+- Relations: `shop: BelongsTo<Shop>` holds the id, `order.shop.id()`; its other side,
+  `orders: HasMany<Order>` on `Shop`, has no column. Load them with the rows, one query each:
+  `.with(|o| o.shop)` on a query or a `get`, then `order.shop.loaded()` (`&Shop`). A
+  `HasMany` is bounded like a query: `.with(|s| s.orders.order_by(…).limit(20))`, or
+  `.unbounded("reason")`; to an owned model, it says whose: `s.orders.owned_by(owner)`.
+  Reading a relation not loaded panics (`DB0032`): it never runs a query. A view with
+  `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`.
 - Rules and constraints go on the model's fields, once: `#[field(min = 1, max = 100)]`,
   `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`,
@@ -96,8 +103,10 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
   migration of another tool. `balise dev` writes the draft migration
   (`migrations/draft/up.sql`) after each build, and applies it to the dev database, which
   keeps its rows. Outside `balise dev`: `balise migrate`.
-- A field renamed or removed is a question, asked as an error: answer it with
-  `balise migrate --rename shops.name=title`, or `balise migrate --drop shops.name`.
+- Rename a field with `balise rename shops.name title`: it renames it in the model and
+  records the rename in the draft, which keeps the data; `balise check` then shows each use
+  of the old name. A field renamed by hand, or removed, is a question asked as an error:
+  answer it with `balise migrate --rename shops.name=title`, or `--drop shops.name`.
 - A new required field of a table with rows: write the `UPDATE` that fills it under the
   `-- write:` line of the draft, then delete that line.
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never

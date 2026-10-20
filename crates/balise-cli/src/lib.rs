@@ -62,6 +62,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::routes::COMMAND,
     &commands::schema::COMMAND,
     &commands::migrate::COMMAND,
+    &commands::rename::COMMAND,
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
     &commands::trace::COMMAND,

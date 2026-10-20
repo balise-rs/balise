@@ -162,8 +162,11 @@ struct OrderView {
     id: OrderId,
     total_cents: i64,
     note: Option<String>,
+    shop: ShopView,         // the view of `order.shop`, loaded with `.with(|o| o.shop)`
 }
 ```
+
+A field of the model that is a relation becomes the view of what it loaded: `ShopView` for a `BelongsTo<Shop>`, `Vec<LineView>` for a `HasMany<Line>`, `Option<ShopView>` for an `Option<BelongsTo<Shop>>`. Load it with the row (`Order::owned_by(&user).get(db, id).with(|o| o.shop)`): a relation not loaded panics with `DB0032` ([data.md](data.md#loaded-data)).
  
 | Return type | Status |
 | --- | --- |
@@ -266,6 +269,7 @@ let order = Order::create(db, NewOrder { user: user.owner(), … }).await?;   //
 - `user` is the handler's `CurrentUser` parameter.
 - Someone else's row answers `404`, as if it did not exist.
 - Screens that need every row (admin, jobs) use `.all_owners("reason")`, a [sensitive decision](agent-experience.md#sensitive-decisions).
+- A relation to an owned model says whose too: `Shop::get(db, id).with(|s| s.orders.owned_by(&user).limit(20))`. The lines of an order owned through it need nothing: they have the order's owner.
 - Details, and models owned through another model: [data.md](data.md#ownership).
 
 ## Shared state

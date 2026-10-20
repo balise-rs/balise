@@ -540,4 +540,87 @@ gives to a new row. It leaves out two kinds of fields:
     Order::create(db, NewOrder { quantity: 2, note: None }.with_status(OrderStatus::Paid)).await?;
 "#,
     }
+    CMP0038 {
+        title: "A relation without a bound",
+        message: "Loading a relation reads every `{model}` row it holds, and it says neither how many nor why all",
+        fix: "Bound it, `.with(|s| s.orders.limit(20))`, with `.order_by(…)` to say which; or say why every row is needed: `.with(|s| s.orders.unbounded(\"an invoice lists every line\"))`. A page of them is a query: `Order::query().filter(|o| o.shop.eq(id)).page(db, page)`.",
+        explanation: r#"
+A relation to many rows, `HasMany<Order>`, grows with the data, like a query. Loading it
+says how many rows of each it expects, or why it needs them all:
+
+    Shop::get(db, id).with(|s| s.orders.order_by(|o| o.created_at.desc()).limit(20))
+    Order::owned_by(owner).get(db, id).with(|o| o.lines.unbounded("an invoice lists every line"))
+
+The limit applies to each row: the 20 latest orders of each shop. A list a client pages
+through is a query with a filter, not a relation:
+
+    Order::query().filter(|o| o.shop.eq(shop_id)).page(db, page).await?
+
+The reason of `.unbounded()` is required: every unbounded relation is listed in the audit.
+"#,
+    }
+    CMP0039 {
+        title: "A relation to rows of their owners",
+        message: "The rows of `{model}` belong to their owners: say whose before loading them through a relation",
+        fix: "Choose the scope on the relation: `.with(|s| s.orders.owned_by(owner).limit(20))`, or `.all_owners(\"reason\")` for an admin screen or a job.",
+        explanation: r#"
+A relation leads to the rows of another model. When they belong to their owners
+(`owned_by`, `owned_through`), loading them says whose, as a query does:
+
+    Shop::get(db, id).with(|s| s.orders.owned_by(owner).limit(20))
+    Review::query().with(|r| r.order.all_owners("moderation screen"))
+
+A relation that follows the ownership needs nothing: the lines of an order owned through it
+(`#[model(owned_through = order)]`), and the order of a line, have the owner of the row
+already read.
+
+    Order::owned_by(owner).get(db, id).with(|o| o.lines.unbounded("every line"))
+
+To one row (`BelongsTo`), a row of another owner answers `404`, as reading it by its id
+would.
+"#,
+    }
+    CMP0040 {
+        title: "A HasMany without its BelongsTo",
+        message: "`HasMany<{child}>` on `{model}` needs one field `BelongsTo<{model}>` on `{child}`",
+        fix: "Add a field of type `BelongsTo<{model}>` to `{child}`; with several, say which one with `#[relation(by = field)]` on the `HasMany`.",
+        explanation: r#"
+`HasMany<Order>` has no column: it is the other side of a `BelongsTo<Shop>` field on
+`Order`, whose column holds the shop's id.
+
+    #[derive(Model)]
+    pub struct Shop {
+        pub id: ShopId,
+        pub orders: HasMany<Order>,     // the orders whose `shop` is this shop
+    }
+
+    #[derive(Model)]
+    pub struct Order {
+        pub id: OrderId,
+        pub shop: BelongsTo<Shop>,
+    }
+
+With two fields to the same model, the `HasMany` says which:
+
+    #[relation(by = author)]
+    pub posts: HasMany<Post>,
+
+A relation between many rows on both sides goes through a model of its own, with a
+`BelongsTo` to each (`ProductTag`), which can hold columns of its own.
+"#,
+    }
+    CMP0041 {
+        title: "A field renamed",
+        message: "`{model}` has no field `{field}`: it was renamed to `{new}` in {migration}",
+        fix: "Use `{new}`, its name now.",
+        explanation: r#"
+`balise rename orders.size height` renames a field in its model and records the rename in
+the draft migration, which renames the column and keeps its data. The code that uses the
+old name is left as it is: `balise check` reports each use with the new name, read from
+the migrations.
+
+A rename is always recorded: a field that disappears while another appears is never taken
+for a rename, so that no data is renamed by guess.
+"#,
+    }
 }

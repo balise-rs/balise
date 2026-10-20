@@ -1,0 +1,20 @@
+error[E0277]: CMP0038: loading a relation reads every `Order` row it holds, and it says neither how many nor why all
+  --> tests/ui-orm/relation_unbounded.rs:18:23
+   |
+18 |     Shop::get(db, id).with(|s| s.orders).await
+   |                       ^^^^ a relation without `.limit(n)` or `.unbounded(reason)`
+   |
+   = help: the trait `balise_orm::relation::RelationBounded<Order>` is not implemented for `balise::query::Unbounded`
+   = note: fix: Bound it, `.with(|s| s.orders.limit(20))`, with `.order_by(…)` to say which; or say why every row is needed: `.with(|s| s.orders.unbounded("an invoice lists every line"))`. A page of them is a query: `Order::query().filter(|o| o.shop.eq(id)).page(db, page)`.
+   = note: more: balise explain CMP0038
+help: the trait `balise_orm::relation::RelationBounded<T>` is implemented for `Bounded`
+  --> $WORKSPACE/crates/balise-orm/src/relation.rs
+   |
+   | impl<T> RelationBounded<T> for Bounded {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `ToMany<Shop, Order, balise::query::Unbounded, balise::__private::orm::Via<Shop>>` to implement `Load<Shop>`
+note: required by a bound in `Get::<M>::with`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |     pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self {
+   |                    ^^^^^^^ required by this bound in `Get::<M>::with`

@@ -188,9 +188,9 @@ A breaking change is split over two versions (add, then remove in the next one),
 
 A rename is recorded in the migration history, never in the model: no `renamed_from` attribute, no dead code left after the migration.
 
-- **A rename is an action, not a guess.** `balise rename orders.taille hauteur` (also an MCP tool) renames the field in the model, updates references in the code, and records the rename in the pending migration.
+- **A rename is an action, not a guess.** `balise rename orders.taille hauteur` renames the field in its model's declaration (its attributes included), and records the rename of its column in the draft migration, with the schema the models will have. It is not an MCP tool: it changes the project. The other uses of the field are left to the compiler: renaming them needs the resolution of names that only rustc or rust-analyzer has.
 - **A manual rename is never guessed.** When a column disappears and another with a compatible type appears, `balise migrate` stops with an error giving both commands: `--rename orders.taille=hauteur` or `--drop orders.taille` ([Never interactive](#never-interactive)).
-- **Errors use the history.** When code uses an old name, `balise check` reads the migration history: "`taille` was renamed to `hauteur` in migration 0007".
+- **Errors use the history.** When code uses an old name, `balise check` reads the renames the migrations record, the draft's included: "`Order` has no field `taille`: it was renamed to `hauteur` in migration 0007" (`CMP0041`), on a field access, a struct literal (`NewOrder { taille: … }`), a pattern, or a query's closure (`o.taille`).
 - **Reusing an old name.** Renaming `taille` to `hauteur` and adding a new `taille` in the same change cannot be detected by a diff: it looks like "`taille` unchanged, `hauteur` added", and the old data would stay in `taille` with a new meaning. Two safeguards:
   - `AGENTS.md` requires `balise rename` for every rename, which records it before the new field exists;
   - every generated migration is summarized before it is applied ("add `hauteur`, keep `taille`, 1,240 rows kept"), so the mistake is visible before it happens.
@@ -418,7 +418,7 @@ struct OrderLine { id: OrderLineId, order: BelongsTo<Order>, … }
 - **`Order::all_owners(reason)`** is for admin screens and jobs. Like `.unbounded()`, the reason is required, every use is listed in the audit, and adding one is a [sensitive decision](agent-experience.md#sensitive-decisions).
 - **The mechanism belongs to the ORM**, not to the `auth` module: it works the same with an in-house authentication.
 - **No bypass through other paths:**
-  - loading an owned relation from a parent that is not owned (the reviews of a public product) needs a scope on the relation itself: `.with(|p| p.reviews.owned_by(&user))`, or `.all_owners(reason)`;
+  - loading a relation to an owned model needs a scope on the relation itself (`CMP0039`): `.with(|p| p.reviews.owned_by(&user).limit(20))`, or `.all_owners(reason)`, unless the relation follows the ownership ([Owned relations](#owned-relations));
   - `upsert` on an owned model includes the owner in its conflict key, so it can never overwrite another user's row;
   - raw SQL on an owned table goes through `db.raw_unscoped(reason, …)`, listed in the audit, a [sensitive decision](agent-experience.md#sensitive-decisions) like the other escape hatches;
   - mass assignment of the owner is impossible: `OwnerId<User>` is not deserializable ([Naming](#naming)).
@@ -447,28 +447,35 @@ struct Shop {
 }
 ```
 
-- `BelongsTo<Shop>` is the only field for the relation: it holds the foreign key (`order.shop.id()`, always available) and, once loaded, the shop. The column is named `shop_id`.
-- `HasMany<Order>` must match a `BelongsTo<Shop>` on `Order`, or it does not compile. With two keys to the same model (`author` and `reviewer`, both `BelongsTo<User>`), it says which: `#[relation(by = author)] posts: HasMany<Post>`.
+- `BelongsTo<Shop>` is the only field for the relation: it holds the foreign key (`order.shop.id()`, always available) and, once loaded, the shop. The column is named `shop_id`. `Option<BelongsTo<Shop>>` is a relation that may lead nowhere.
+- `HasMany<Order>` must match a `BelongsTo<Shop>` on `Order`, or it does not compile (`CMP0040`). With two keys to the same model (`author` and `reviewer`, both `BelongsTo<User>`), it says which: `#[relation(by = author)] posts: HasMany<Post>`. A model can refer to itself: `parent: Option<BelongsTo<Category>>` and `children: HasMany<Category>`.
 - Many-to-many relations always go through an explicit join model (`ProductTag`), which can carry its own columns.
 
 ### Loaded data
 
 ```rust
-let order = Order::owned_by(&user).query().with(|o| o.shop).one(db).await?;
+let order = Order::owned_by(&user).get(db, id).with(|o| o.shop).await?;
 let shop = order.shop.loaded();        // &Shop, loaded by .with()
 let shop_id = order.shop.id();         // always available, no query
+
+let shop = Shop::get(db, id)
+    .with(|s| s.orders.owned_by(&user).order_by(|o| o.created_at.desc()).limit(20))
+    .await?;
+let orders = shop.orders.loaded();     // &[Order], the 20 latest
 ```
 
+- `.with()` goes on a query, on `get` and on `get_many`; its closure receives the model's relations (a struct the derive writes, distinct from its columns), and returns one. Each relation is one more `.with()`; relations of relations nest: `.with(|l| l.order.with(|o| o.shop))`.
 - `.loaded()` returns `&Shop` for a `BelongsTo`, `&[Order]` for a `HasMany`. The name says what it requires; `get` would suggest an `Option`, as in `Vec::get`.
-- **A relation that was not loaded panics**, with a code and the fix ("add `.with(|o| o.shop)` on line 42"): it is a programming error, like an index out of bounds, not a case to handle. In a request, the panic is caught and becomes a `500` with the code in the logs; tests catch it.
-- Because reading is infallible, converting to an `Output` that includes a relation stays a plain `.into()`, and `Page::map` needs no `try_map`.
+- **A relation that was not loaded panics** with `DB0032`, at the line that reads it, with the fix (load it with `.with(…)` on the read of the row): it is a programming error, like an index out of bounds, not a case to handle. In a request, the panic is caught and becomes a `500` with its code in the logs; tests catch it.
+- Because reading is infallible, converting to an `Output` that includes a relation stays a plain `.into()`, and `Page::map` needs no `try_map`: with `#[output(from = Order)]`, a field `shop: ShopView` is the view of the loaded `shop`, `lines: Vec<LineView>` the views of the loaded lines. A row several rows share (the shop of many orders) is loaded once and copied for each view.
+- An update keeps what was loaded, unless it changes where a relation leads (`o.shop = other_id.into()`).
 - There is no `Deref` to the related model: a dereference that panics would surprise, and it would hide `.id()`.
 - Reading a relation never runs a hidden query.
 - Later, in dev: report a `.loaded()` on a relation that, for the same route, is sometimes loaded and sometimes not (a `.with()` in one branch only), which tests may miss.
 
 ### Loading strategy
 
-Balise chooses how to load each relation: a join for a relation to one row (`order.shop`), one query with `IN (…)` per relation to many rows (`shop.orders`). The number of queries depends on the number of relation levels, never on the number of rows.
+Each relation loaded is one query with `IN (…)` on the ids of the rows read, to one row (`order.shop`) as to many (`shop.orders`): the number of queries depends on the relations, never on the number of rows. A join for a relation to one row is in the [log of alternatives](alternatives.md). A limit on a relation to many rows applies to each row, with a window function (`row_number() OVER (PARTITION BY shop_id …)`) that both engines have.
 
 ### N+1 queries
 
@@ -482,7 +489,17 @@ The default `.with()` works, and Balise says when it is not the best approach.
 
 ### Bounded relations
 
-Loading a relation to many rows follows the same rule as queries: `.with(|s| s.orders.limit(20))`, or `.unbounded(reason)` when loading everything is intended. Without either, it is a compile error.
+Loading a relation to many rows follows the same rule as queries: `.with(|s| s.orders.limit(20))`, or `.unbounded(reason)` when loading everything is intended. Without either, it is a compile error (`CMP0038`). `.order_by(…)` says which rows a limit keeps; the id comes last, as in queries.
+
+A relation is never paged: a list a client pages through is a query with a filter, `Order::query().filter(|o| o.shop.eq(shop_id)).page(db, page)`, which has the cursor, the order and the filters a page needs.
+
+### Owned relations
+
+A relation to an owned model leads to other owners' rows, so it says whose, like a query: `.with(|s| s.orders.owned_by(&user).limit(20))`, or `.all_owners(reason)`. Without either, it is a compile error (`CMP0039`).
+
+- **A relation that follows the ownership needs nothing.** The lines of an order (`OrderLine` declared `owned_through = order`) belong to the order's owner, and so does the order of a line: the row already read was read in a scope. Only the field a model is owned through counts: `User.orders` is not on the path, since a user row is public.
+- **To one row, a row out of the scope answers `404`**, as reading it by id would: `.with(|r| r.order.owned_by(&user))` on a review of someone else's order fails the read, it does not leave a hole.
+- Inheriting the scope of the query the relation starts from was rejected: it would be implicit, and a public model's query has no scope to inherit.
 
 ### Loading driven by the output (experimental)
 
@@ -805,4 +822,3 @@ From the review of the mock-up by agents (2026-10-11):
 
 - **`.with()` has two meanings**: loading a relation on a query, and setting fields on a factory (`Order::fake().with(|o| …)`), Factories could take a `NewOrder`-like literal with defaults instead.
 - **`get` has five meanings**: the route attribute, the handler name, `Order::get`, a relation's `.get()`, and the test client's `app.get`. And one row can be read four ways: `get` / `.one()` (error when missing), `find` / `.first()` (`Option`), plus `Model::list` next to `query().page()`. `find` returning an `Option` is the opposite of Rails, which agents know.
-- **Paginating a relation**: `.with(|s| s.orders.limit(20))` exists, a page of a relation with a cursor (a shop's orders) does not.

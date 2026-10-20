@@ -47,6 +47,10 @@ impl<T: Model> Id<T> {
 }
 
 impl<T> Id<T> {
+    pub(crate) fn bits(self) -> u128 {
+        self.bits
+    }
+
     fn from_bits(bits: u128) -> Id<T> {
         Id {
             bits,
@@ -206,11 +210,21 @@ mod tests {
                 const UPDATED_AT: Option<usize> = None;
                 type Columns = ();
                 fn columns() {}
+                type Relations = ();
+                fn relations() {}
+                type RelationScope = ();
                 fn from_row(_: Vec<Stored>) -> Result<$name, String> {
                     Ok($name)
                 }
                 fn to_row(&self) -> Vec<Stored> {
                     Vec::new()
+                }
+                fn row_id(&self) -> Id<$name> {
+                    Id::from_bits(0)
+                }
+                fn keep_loaded(&mut self, _: $name) {}
+                fn duplicate(&self) -> $name {
+                    $name
                 }
             }
             impl crate::write::NewRow for $name {

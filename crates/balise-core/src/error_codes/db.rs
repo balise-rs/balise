@@ -500,6 +500,43 @@ On a model owned by its users, the key includes the field that leads to the owne
 an upsert never touches another owner's row.
 "#,
     }
+    DB0032 {
+        title: "A relation read before it was loaded",
+        message: "A relation was read without being loaded: {relation}",
+        fix: "Load it with the read of the row: `.with(|row| row.<field>)` on its query or its `get`, then read it with `.loaded()`. The location shown is the read of the relation.",
+        explanation: r#"
+A relation is loaded with the row that holds it, never when it is read:
+
+    let order = Order::owned_by(owner).get(db, id).with(|o| o.shop).await?;
+    let shop = order.shop.loaded();              // &Shop
+    let shop_id = order.shop.id();               // always there, no query
+
+    let shop = Shop::get(db, id).with(|s| s.orders.limit(20)).await?;
+    let orders = shop.orders.loaded();           // &[Order]
+
+Reading one that was not loaded is a bug of the code, like an index out of bounds: it
+panics with this code, so that the request answers `500` and the test that reaches it fails.
+Converting a row to its view (`order.into()`) reads the relations the view has, so they are
+loaded first too.
+
+Each relation loaded is one query, whatever the number of rows: `.with()` on a query of
+100 orders loads their shops with a second query, never 100.
+"#,
+    }
+    DB0033 {
+        title: "Nothing to rename",
+        message: "`{target}` cannot be renamed: {reason}",
+        fix: "{fix}",
+        explanation: r#"
+`balise rename orders.size height` renames the field `size` of the model of the table
+`orders`, in its declaration, and records the rename of its column in the draft migration,
+so that the data is kept. It names a field as `table.field`, with the table `balise schema`
+shows, and its new name in snake case.
+
+The code that uses the old name is left as it is: `balise check` reports each use with the
+new name (`CMP0041`).
+"#,
+    }
     DB0042 {
         title: "Row not found",
         message: "No {model} {which}",
