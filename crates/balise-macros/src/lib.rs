@@ -190,7 +190,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
     "activerecord",
     "fromrow"
 ))]
-#[proc_macro_derive(Model, attributes(model, field))]
+#[proc_macro_derive(Model, attributes(model, field, unique, index))]
 pub fn derive_model(item: TokenStream) -> TokenStream {
     derive(item, model::expand)
 }

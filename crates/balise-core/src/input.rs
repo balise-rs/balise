@@ -282,6 +282,24 @@ pub trait InputValue: Sized {
         let found = describe(&value);
         Self::from_json(value).ok_or(found)
     }
+
+    /// The number `min` and `max` compare, for the rules a model declares.
+    #[doc(hidden)]
+    fn number(&self) -> Option<f64> {
+        None
+    }
+
+    /// The text `email` and `url` read.
+    #[doc(hidden)]
+    fn text(&self) -> Option<&str> {
+        None
+    }
+
+    /// The length `length` measures, with its unit.
+    #[doc(hidden)]
+    fn measure(&self) -> Option<(usize, &'static str)> {
+        None
+    }
 }
 
 /// Reads a value written as text, such as a date or an enum: a text that does not parse is
@@ -431,6 +449,14 @@ impl InputValue for String {
     fn from_text(text: &str) -> Option<String> {
         Some(text.to_string())
     }
+
+    fn text(&self) -> Option<&str> {
+        Some(self)
+    }
+
+    fn measure(&self) -> Option<(usize, &'static str)> {
+        Some(rules::Measured::measure(self))
+    }
 }
 
 impl InputValue for bool {
@@ -468,6 +494,10 @@ macro_rules! integer_value {
             fn from_text(text: &str) -> Option<$t> {
                 text.parse().ok()
             }
+
+            fn number(&self) -> Option<f64> {
+                Some(*self as f64)
+            }
         }
     )*};
 }
@@ -502,6 +532,10 @@ impl InputValue for f64 {
     fn from_text(text: &str) -> Option<f64> {
         text.parse().ok().filter(|n: &f64| n.is_finite())
     }
+
+    fn number(&self) -> Option<f64> {
+        Some(*self)
+    }
 }
 
 impl<T: InputValue> InputValue for Vec<T> {
@@ -535,6 +569,102 @@ impl<T: InputValue> InputValue for Vec<T> {
         }
         text.split(',').map(T::from_text).collect()
     }
+
+    fn measure(&self) -> Option<(usize, &'static str)> {
+        Some(rules::Measured::measure(self))
+    }
+}
+
+/// A rule of a field, as data: what a model declares on its field, which an input linked to
+/// it with `#[input(model = …)]` applies to its field of the same name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Rule {
+    Min {
+        value: f64,
+        shown: &'static str,
+    },
+    Max {
+        value: f64,
+        shown: &'static str,
+    },
+    Length {
+        min: Option<usize>,
+        max: Option<usize>,
+    },
+    Email,
+    Url,
+}
+
+impl Rule {
+    /// Checks `value`, read by the rule's kind; a value the rule does not read passes.
+    pub fn check<T: InputValue>(&self, value: &T) -> Result<(), String> {
+        match self {
+            Rule::Min { value: min, shown } => match value.number() {
+                Some(n) if n < *min => Err(format!("must be at least {shown}")),
+                _ => Ok(()),
+            },
+            Rule::Max { value: max, shown } => match value.number() {
+                Some(n) if n > *max => Err(format!("must be at most {shown}")),
+                _ => Ok(()),
+            },
+            Rule::Length { min, max } => match value.measure() {
+                Some((length, unit)) => rules::fits(length, unit, *min, *max),
+                None => Ok(()),
+            },
+            Rule::Email => value.text().map_or(Ok(()), rules::email_text),
+            Rule::Url => value.text().map_or(Ok(()), rules::url_text),
+        }
+    }
+
+    /// As the attribute declares it: `min = 1`, `length(max = 500)`, `email`.
+    pub fn declared(&self) -> String {
+        match self {
+            Rule::Min { shown, .. } => format!("min = {shown}"),
+            Rule::Max { shown, .. } => format!("max = {shown}"),
+            Rule::Length { min, max } => {
+                let bounds: Vec<String> = [("min", min), ("max", max)]
+                    .iter()
+                    .filter_map(|(name, bound)| bound.map(|b| format!("{name} = {b}")))
+                    .collect();
+                format!("length({})", bounds.join(", "))
+            }
+            Rule::Email => "email".to_string(),
+            Rule::Url => "url".to_string(),
+        }
+    }
+
+    /// Whether this rule, an input's, lets through a value that `other`, its model's of the
+    /// same kind, refuses.
+    pub fn looser_than(&self, other: &Rule) -> bool {
+        let lower =
+            |a: Option<usize>, b: Option<usize>| matches!((a, b), (Some(a), Some(b)) if a < b);
+        match (self, other) {
+            (Rule::Min { value: a, .. }, Rule::Min { value: b, .. }) => a < b,
+            (Rule::Max { value: a, .. }, Rule::Max { value: b, .. }) => a > b,
+            (Rule::Length { min: a, max: c }, Rule::Length { min: b, max: d }) => {
+                lower(*a, *b) || lower(*d, *c)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The rules of one field.
+#[derive(Debug)]
+pub struct FieldRules {
+    pub field: &'static str,
+    pub rules: &'static [Rule],
+}
+
+/// A model's rules, which `#[derive(Model)]` declares and inputs linked to it read.
+#[diagnostic::on_unimplemented(
+    message = "CMP0036: `{Self}` is not a model, and an input links to a model",
+    label = "not a model",
+    note = "fix: Name a struct that derives `Model` in `#[input(model = …)]`, or remove the attribute: an input without a model declares its own rules.",
+    note = "more: balise explain CMP0036"
+)]
+pub trait ModelRules {
+    const RULES: &'static [FieldRules];
 }
 
 /// The validation rules, called by the code the derive generates. Each returns what the
@@ -626,6 +756,15 @@ pub mod rules {
         max: Option<usize>,
     ) -> Result<(), String> {
         let (length, unit) = value.measure();
+        fits(length, unit, min, max)
+    }
+
+    pub(crate) fn fits(
+        length: usize,
+        unit: &str,
+        min: Option<usize>,
+        max: Option<usize>,
+    ) -> Result<(), String> {
         let fits = min.is_none_or(|min| length >= min) && max.is_none_or(|max| length <= max);
         if fits {
             return Ok(());
@@ -641,7 +780,10 @@ pub mod rules {
     /// One `@` with text on both sides, and a dot in the domain. Whether the address exists
     /// is only known by sending to it.
     pub fn email<T: Text>(value: &T) -> Result<(), String> {
-        let text = value.text();
+        email_text(value.text())
+    }
+
+    pub(crate) fn email_text(text: &str) -> Result<(), String> {
         let valid = match text.split_once('@') {
             Some((local, domain)) => {
                 !local.is_empty()
@@ -662,7 +804,10 @@ pub mod rules {
 
     /// An `http` or `https` URL with a host.
     pub fn url<T: Text>(value: &T) -> Result<(), String> {
-        let text = value.text();
+        url_text(value.text())
+    }
+
+    pub(crate) fn url_text(text: &str) -> Result<(), String> {
         let rest = text
             .strip_prefix("https://")
             .or_else(|| text.strip_prefix("http://"));
@@ -674,6 +819,19 @@ pub mod rules {
             Ok(())
         } else {
             Err("must be an http or https URL".to_string())
+        }
+    }
+
+    /// The rules `model` declares on the field `name`, which an input with
+    /// `#[input(model = …)]` inherits: what the first refused requires.
+    pub fn inherited<T: InputValue>(
+        value: &T,
+        name: &str,
+        model: &[FieldRules],
+    ) -> Result<(), String> {
+        match model.iter().find(|field| field.field == name) {
+            Some(field) => field.rules.iter().try_for_each(|rule| rule.check(value)),
+            None => Ok(()),
         }
     }
 

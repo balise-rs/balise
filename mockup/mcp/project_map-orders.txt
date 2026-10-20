@@ -3,7 +3,7 @@ orders · src/orders/ · 6 routes · front end: frontend/src/pages/orders/
 Model Order · src/orders/model.rs · table orders · owned by User (user) · ~1M rows
   id          OrderId, shown as ord_…
   user        BelongsTo<User>, column user_id, on delete restrict
-  quantity    u32, check quantity > 0
+  quantity    u32, 1..=100
   note        String?, max 500 characters
   status      OrderStatus (pending | cancelled), default pending
   created_at  DateTime
@@ -20,8 +20,8 @@ Routes · src/orders/mod.rs · every route needs a signed-in user (401) and read
   budgets: defaults (list 2 queries, 100 KB; others 2 queries, 10 KB), no override
 
 Inputs · src/orders/api.rs
-  CreateOrder   quantity: u32 = 1, 1..=100 · note: String?, max 500 (from the model)
-  UpdateOrder   every field Patch<…>: absent unchanged, null clears note · quantity: 1..=100 · note: max 500 (from the model)
+  CreateOrder   quantity: u32 = 1 · note: String? · rules from the model: quantity 1..=100, note max 500
+  UpdateOrder   every field Patch<…>: absent unchanged, null clears note · rules from the model: quantity 1..=100, note max 500
   OrderFilters  status: OrderStatus?
 
 Outputs · src/orders/api.rs

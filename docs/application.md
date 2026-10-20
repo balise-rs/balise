@@ -102,13 +102,15 @@ An `Input` never goes to the database as a whole: the handler copies the fields 
 #[input(model = Order)]     // the model's rules apply to fields of the same name
 struct CreateOrder {
     product_id: ProductId,               // required
-    #[input(default = 1, min = 1, max = 100)]
-    quantity: u32,                       // defaults to 1
+    #[input(default = 1, max = 10)]
+    quantity: u32,                       // defaults to 1; 1..=100 from `Order`, at most 10 here
     note: Option<String>,                // optional
     #[input(email)]
     contact: String,                     // required, must be an email
 }
 ```
+
+With `#[input(model = Order)]`, each field also gets the rules `Order` declares on its field of the same name (`#[field(min = 1, max = 100)]`): the same vocabulary, declared once. The input can add rules, never loosen them: a looser one stops the startup (`RUN0011`). A field the model does not have keeps its own rules only ([data.md](data.md#constraints-declared-once)).
  
 Validation attributes:
  

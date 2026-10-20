@@ -8,8 +8,9 @@
 use balise_core::config::Config;
 use balise_core::error_codes::{DB0001, RUN0009, RUN0010};
 use balise_core::event::{Event, Level};
+use balise_core::input::Rule;
 use balise_core::json::Value;
-use balise_core::shape::Shape;
+use balise_core::shape::{Shape, Stored};
 
 use crate::model::{FieldInfo, ModelInfo, Ownership, models};
 use crate::sql::ident;
@@ -57,6 +58,8 @@ pub struct Table {
     pub ownership: Ownership,
     /// Its columns in declaration order, `id` first.
     pub columns: Vec<Column>,
+    /// Its unique keys and indexes, an index on each foreign key included.
+    pub indexes: Vec<Index>,
     pub file: &'static str,
     pub line: u32,
 }
@@ -67,13 +70,42 @@ pub struct Column {
     pub name: &'static str,
     /// The field it comes from, when its name differs: `shop` for `shop_id`.
     pub field: &'static str,
-    /// `bigint`, `timestamptz`, `TEXT`…
-    pub sql: &'static str,
+    /// `bigint`, `timestamptz`, `varchar(120)`, `TEXT`…
+    pub sql: String,
     pub nullable: bool,
-    /// A `CHECK` the type needs: `quantity >= 0`, `status IN ('pending', 'paid')`.
+    /// What the type and the rules need, `quantity >= 1 AND quantity <= 100`, with the
+    /// field's own `check`.
     pub check: Option<String>,
+    /// The name of the `CHECK`, when the model sets it.
+    pub constraint: Option<&'static str>,
+    /// The value of a new row that does not set it, as SQL writes it: `'pending'`.
+    pub default: Option<String>,
     /// The table a foreign key refers to.
     pub references: Option<&'static str>,
+    /// `cascade` or `set null`; none is `restrict`.
+    pub on_delete: Option<&'static str>,
+}
+
+/// A unique key or an index, on columns of its table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Index {
+    /// `orders_reference_key`, `orders_shop_id_idx`.
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+}
+
+impl Index {
+    /// An index named as PostgreSQL would: `orders_user_id_reference_key` for a unique key,
+    /// `orders_shop_id_idx` otherwise.
+    pub fn new(table: &str, columns: Vec<String>, unique: bool) -> Index {
+        let kind = if unique { "key" } else { "idx" };
+        Index {
+            name: format!("{table}_{}_{kind}", columns.join("_")),
+            columns,
+            unique,
+        }
+    }
 }
 
 /// The tables of every model, sorted by name, for `engine`.
@@ -91,12 +123,28 @@ fn table(model: &ModelInfo, engine: Engine) -> Result<Table, Event> {
         .iter()
         .map(|field| column(field, engine).map_err(|reason| unstorable(model, field, &reason)))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut indexes: Vec<Index> = model
+        .indexes
+        .iter()
+        .map(|index| {
+            let columns = index.columns.iter().map(|c| c.to_string()).collect();
+            Index::new(model.table, columns, index.unique)
+        })
+        .collect();
+    // A foreign key is followed both ways: to find a row's children, and to check, when a
+    // row is deleted, that none is left. A key that starts with it serves as its index.
+    for column in columns.iter().filter(|column| column.references.is_some()) {
+        if !indexes.iter().any(|index| index.columns[0] == column.name) {
+            indexes.push(Index::new(model.table, vec![column.name.into()], false));
+        }
+    }
     Ok(Table {
         model: model.name,
         name: model.table,
         prefix: model.prefix,
         ownership: model.ownership,
         columns,
+        indexes,
         file: model.file,
         line: model.line,
     })
@@ -111,7 +159,12 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
     let postgres = engine == Engine::Postgres;
     let pick = |pg: &'static str, lite: &'static str| if postgres { pg } else { lite };
     let name = ident(field.column);
-    let non_negative = Some(format!("{name} >= 0"));
+    // A `min` of zero or more says the rest: `quantity >= 1` needs no `quantity >= 0`.
+    let at_least_zero = field
+        .rules
+        .iter()
+        .any(|rule| matches!(rule, Rule::Min { value, .. } if *value >= 0.0));
+    let non_negative = (!at_least_zero).then(|| format!("{name} >= 0"));
     let mut references = None;
     let (sql, check) = match shape {
         Shape::Text => (pick("text", "TEXT"), None),
@@ -164,14 +217,76 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
             return Err("`Option<Option<T>>` cannot be told from `Option<T>` in a column".into());
         }
     };
+    // The rules a column holds, besides its type's: `length(max)` sizes PostgreSQL's text.
+    let mut sql = sql.to_string();
+    let mut checks: Vec<String> = check.into_iter().collect();
+    for rule in field.rules {
+        match rule {
+            Rule::Min { shown, .. } => checks.push(format!("{name} >= {shown}")),
+            Rule::Max { shown, .. } => checks.push(format!("{name} <= {shown}")),
+            Rule::Length { min, max } => {
+                if let Some(min) = min {
+                    checks.push(format!("length({name}) >= {min}"));
+                }
+                match max {
+                    Some(max) if postgres && *shape == Shape::Text => {
+                        sql = format!("varchar({max})")
+                    }
+                    Some(max) => checks.push(format!("length({name}) <= {max}")),
+                    None => {}
+                }
+            }
+            Rule::Email | Rule::Url => {}
+        }
+    }
+    checks.extend(field.check.map(|check| format!("({check})")));
+    let check = match checks.len() {
+        0 => None,
+        _ => Some(checks.join(" AND ")),
+    };
+    let default = field.default.map(|value| literal(&value(), engine));
     Ok(Column {
         name: field.column,
         field: field.name,
         sql,
         nullable,
         check,
+        constraint: field.constraint,
+        default,
         references,
+        on_delete: field.on_delete,
     })
+}
+
+/// A value as SQL writes it in a `DEFAULT`.
+fn literal(value: &Stored, engine: Engine) -> String {
+    let postgres = engine == Engine::Postgres;
+    let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    match value {
+        Stored::Null => "NULL".into(),
+        Stored::Bool(b) if postgres => b.to_string().to_uppercase(),
+        Stored::Bool(b) => i64::from(*b).to_string(),
+        Stored::Integer(n) => n.to_string(),
+        Stored::Float(n) => format!("{n:?}"),
+        Stored::Text(t) => text(t),
+        Stored::Bytes(bytes) => {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            match postgres {
+                true => format!("'\\x{hex}'"),
+                false => format!("X'{hex}'"),
+            }
+        }
+        Stored::Uuid(bits) => {
+            let hex = format!("{bits:032x}");
+            match postgres {
+                true => text(&hex),
+                false => format!("X'{hex}'"),
+            }
+        }
+        Stored::DateTime(at) if postgres => text(&at.to_string()),
+        Stored::DateTime(at) => text(&at.sortable_text()),
+        Stored::Date(date) => text(&date.to_string()),
+    }
 }
 
 fn too_large(shape: &Shape) -> String {
@@ -237,16 +352,39 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
                 .map(|column| {
                     let mut fields = vec![
                         ("name".into(), text(column.name)),
-                        ("type".into(), text(column.sql)),
+                        ("type".into(), text(&column.sql)),
                         ("nullable".into(), Value::Bool(column.nullable)),
                     ];
+                    if let Some(default) = &column.default {
+                        fields.push(("default".into(), text(default)));
+                    }
                     if let Some(check) = &column.check {
                         fields.push(("check".into(), text(check)));
+                    }
+                    if let Some(constraint) = column.constraint {
+                        fields.push(("constraint".into(), text(constraint)));
                     }
                     if let Some(references) = column.references {
                         fields.push(("references".into(), text(references)));
                     }
+                    if let Some(on_delete) = column.on_delete {
+                        fields.push(("on_delete".into(), text(on_delete)));
+                    }
                     Value::Object(fields)
+                })
+                .collect();
+            let indexes = table
+                .indexes
+                .iter()
+                .map(|index| {
+                    Value::Object(vec![
+                        ("name".into(), text(&index.name)),
+                        (
+                            "columns".into(),
+                            Value::Array(index.columns.iter().map(|c| text(c)).collect()),
+                        ),
+                        ("unique".into(), Value::Bool(index.unique)),
+                    ])
                 })
                 .collect();
             Value::Object(vec![
@@ -259,6 +397,7 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
                     text(&format!("{}:{}", table.file, table.line)),
                 ),
                 ("columns".into(), Value::Array(columns)),
+                ("indexes".into(), Value::Array(indexes)),
             ])
         })
         .collect();
@@ -294,6 +433,11 @@ mod tests {
             name,
             column: name,
             shape,
+            rules: &[],
+            default: None,
+            on_delete: None,
+            check: None,
+            constraint: None,
         }
     }
 
@@ -330,7 +474,55 @@ mod tests {
             prefix: "shop",
         };
         let column = column(&field("shop", shop), Engine::Postgres).unwrap();
-        assert_eq!((column.sql, column.references), ("uuid", Some("shops")));
+        assert_eq!(
+            (column.sql.as_str(), column.references),
+            ("uuid", Some("shops"))
+        );
+    }
+
+    #[test]
+    fn rules_and_checks_are_constraints_of_the_column() {
+        let quantity = FieldInfo {
+            rules: &[
+                Rule::Min {
+                    value: 1.0,
+                    shown: "1",
+                },
+                Rule::Max {
+                    value: 100.0,
+                    shown: "100",
+                },
+            ],
+            check: Some("quantity % 2 = 0"),
+            ..field(
+                "quantity",
+                Shape::Integer {
+                    bits: 32,
+                    signed: false,
+                },
+            )
+        };
+        let checked = column(&quantity, Engine::Postgres).unwrap();
+        assert_eq!(
+            checked.check.as_deref(),
+            Some("quantity >= 1 AND quantity <= 100 AND (quantity % 2 = 0)")
+        );
+        let note = FieldInfo {
+            rules: &[Rule::Length {
+                min: None,
+                max: Some(500),
+            }],
+            default: Some(|| Stored::Text("it's".into())),
+            ..field("note", Shape::Text)
+        };
+        let postgres = column(&note, Engine::Postgres).unwrap();
+        assert_eq!(
+            (postgres.sql.as_str(), postgres.check),
+            ("varchar(500)", None)
+        );
+        assert_eq!(postgres.default.as_deref(), Some("'it''s'"));
+        let sqlite = column(&note, Engine::Sqlite).unwrap();
+        assert_eq!(sqlite.check.as_deref(), Some("length(note) <= 500"));
     }
 
     #[test]

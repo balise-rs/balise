@@ -1,6 +1,6 @@
 # Data
 
-Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), migrations (written by `balise migrate` and `balise dev`, applied when the app starts), reading rows (`get`, queries, cursor pages and raw SQL), and writes with their transactions. Defaults, constraints, relations and what follows describe the target design.
+Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), migrations (written by `balise migrate` and `balise dev`, applied when the app starts), reading rows (`get`, queries, cursor pages and raw SQL), and writes with their transactions. constraints declared in models, with their violations naming the field. Relations, the rest of the types and what follows describe the target design.
 
 The `orm` module gives applications a database layer that follows the same conventions as the rest of Balise. Following principle 7 ([architecture.md](architecture.md)), Balise owns everything the agent sees (models, queries, migrations, errors) and delegates the database wire protocols to existing drivers, which are never exposed.
 
@@ -76,7 +76,7 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
 - Models are singular (`Order`); tables are plural (`orders`).
 - One row is read two ways, each with its behavior: `get` by id and `.one()` on a query answer `404` when it is missing; `.first()` on a query returns an `Option`, when a missing row is a normal case. There is no `find`, whose meaning differs from one ORM to another, and no `Model::list`: a list is `Order::owned_by(&user).query().page(db, page)`.
 - **`create` takes a `NewOrder`**, a struct generated with the model, with every field but those Balise fills in (`id`, `created_at`, `updated_at`), all public, and returns the row as written. A missing field is rustc's own error (E0063). The handler copies the fields it accepts from the `Input` one by one: an `Input` never reaches the database as a whole.
-- **Fields with a declared default** (in the model or the database, such as a `status` that starts `pending`) are not in `NewOrder`. To set one, chain `.with_status(OrderStatus::Paid)` on the `NewOrder`; it returns an `Insert<Order>` that accepts more `.with_*`, and `create` takes either form. Fields managed by Balise (`id`, `created_at`, `updated_at`) have no `with_`.
+- **Fields with a default** (`#[field(default = OrderStatus::Pending)]`) are not in `NewOrder`. To set one, chain `.with_status(OrderStatus::Paid)` on the `NewOrder`; it returns an `OrderInsert` that accepts more `.with_*`, and `create` takes either form. Writing the field in `NewOrder { … }` is rustc's E0560, which `balise check` rewrites as `CMP0037` with this fix. Fields managed by Balise (`id`, `created_at`, `updated_at`) have no `with_`.
 - **`update` takes a closure** over `&mut Order`, with plain assignments. Balise compares before and after and writes only what changed. A patch input applies itself: `order.update(db, |o| input.apply_to(o))`.
 - **Only a locked row can be written** ([Locking rows](#locking-rows)): `update` and `delete` exist on `Locked<Order>`, returned by `.for_update()`, not on `Order`.
 - Methods that concern one model are written as methods on it, in `model.rs` (`impl Order { fn is_late(&self) … }`).
@@ -102,9 +102,9 @@ Models declare everything the database needs: columns, types, defaults, constrai
 #[index(shop, created_at)]
 struct Order {
     id: OrderId,
-    #[field(on_delete = restrict)]
+    #[field(on_delete = cascade)]
     shop: BelongsTo<Shop>,
-    #[field(default = 1, check = "quantity > 0")]
+    #[field(default = 1, min = 1, max = 100)]
     quantity: u32,
     #[field(unique)]
     reference: String,
@@ -263,7 +263,7 @@ Every Rust type maps to one precise SQL type, visible, and specific to the proje
 | `bool` | `boolean` | `INTEGER` (0 or 1) |
 | `f64` | `double precision` | `REAL` |
 | `String` | `text` | `TEXT` |
-| `String` with `max_length = 120` | `varchar(120)` | `TEXT` + `CHECK (length(x) <= 120)` |
+| `String` with `length(max = 120)` | `varchar(120)` | `TEXT` + `CHECK (length(x) <= 120)` |
 | `Vec<u8>` | `bytea` | `BLOB` |
 | `Decimal` | `numeric(p, s)` | not available |
 | a model's id (`OrderId`), `BelongsTo<T>` | `uuid` | `BLOB` (16 bytes) |
@@ -358,32 +358,40 @@ Declared in the model:
 
 | Constraint | Declaration |
 | --- | --- |
+| rules | `#[field(min = 1, max = 100)]`, `#[field(length(max = 500))]`, `#[field(email)]`, `#[field(url)]` |
+| check | `#[field(check = "quantity % 2 = 0")]` |
 | unique | `#[field(unique)]`, or `#[unique(shop, reference)]` on the model |
-| check | `#[field(check = "quantity > 0")]` |
-| foreign key | `#[field(references = Shop, on_delete = restrict)]` |
-| default | `#[field(default = 1)]` |
+| foreign key | a `BelongsTo<Shop>` field; `#[field(on_delete = cascade)]` or `set_null` (on an `Option<BelongsTo<…>>`), `restrict` by default |
+| default | `#[field(default = OrderStatus::Pending)]`, a Rust value of the field's type |
 | index | `#[index(shop, created_at)]` on the model |
 
-Check expressions are written in the project's SQL dialect and validated against the schema snapshot.
+- **One vocabulary of rules**, the same as inputs': `min`, `max`, `length(min = …, max = …)`, `email`, `url`. `min`, `max` and `length` are a `CHECK` of the column too (`length(max)` is the size of a `varchar` on PostgreSQL); `email` and `url` are checked by the app only. A fixed set of values is an enum that derives `Enum`.
+- **`check = "…"`** is the escape hatch, in the project's SQL dialect, checked by the database only. The words of the expression that are neither SQL nor a function must be columns of the table: another one is a compile error that lists the columns.
+- **Every foreign key gets an index**, unless a key or an index of the model starts with its column: a row's children are found, and a delete is checked, without reading the whole table.
+- Names are derived (`orders_user_id_reference_key`, `orders_shop_id_idx`, `orders_quantity_check`); `#[field(constraint = "…")]` names the `CHECK` of a column of an existing database.
+- A default is written into the migration too (`DEFAULT 'pending'`), so that a required column with a default needs no data step.
 
 ### Constraint violations
 
-Constraint names lead back to fields, so every violation becomes a Balise error naming the field:
+Constraint names lead back to fields, so every violation becomes a Balise error naming the field. PostgreSQL names the constraint; SQLite names the columns of a unique key and the `CHECK`, not the foreign key, which Balise finds by reading on the connection of the write.
 
 | Violation | Response |
 | --- | --- |
-| unique | `409`: "`reference` already exists" |
-| foreign key on insert | `422`: "`shop_id`: shop `sho_…` does not exist" |
-| foreign key on delete | `409`: "the shop still has 12 orders" |
-| check | `422`: the field and the rule |
+| unique | `409` `DB0027`: "A `Order` with this `user` and `reference` already exists" |
+| foreign key on insert | `422` `DB0028`: "`shop` of `Order` refers to a `Shop` that does not exist", with the field |
+| foreign key on delete | `409` `DB0029`: "The `Shop` is still referenced by rows of `orders`, through `Order.shop`" |
+| check | `422` `DB0030`: the field and the rule, with the field |
+
+The values are never repeated: a log keeps the message. The rows that still refer to a deleted one are not counted: counting a large table, at the time of an error, would cost more than it tells.
 
 ### Constraints declared once
 
-`#[input(model = Order)]` links an `Input` to its model: the model's rules apply to the input's fields of the same name, then to the validation generated for the front end ([web.md](web.md#forms)). `max_length = 120` or `check = "quantity > 0"` on `Order` protect the database, the API and the form. The model's derive generates one hidden validation function per field, and the input's derive calls them by name, without needing to see the model.
+`#[input(model = Order)]` links an `Input` to its model: the model's rules apply to the input's fields of the same name, then to the validation generated for the front end ([web.md](web.md#forms)). `length(max = 500)` or `min = 1` on `Order` protect the database, the API and the form.
 
-- Rules add up: the model's always apply, and the `Input`'s are added to them. An `Input` can add rules, never loosen them.
-- Rules that contradict each other (`min = 0` on the input against `check = "quantity > 0"` on the model) are reported by `balise check`, which gives a readable message; compile-time assertions would not.
-- Checks that cannot be translated outside SQL stay database-only, and their violation is still reported on the right field.
+- The rules are data, which the model's derive registers and the input reads by field name when it checks a request. A field of the input that the model does not have, `password` in `SignUp`, has its own rules only.
+- The link is explicit: an input without `#[input(model = …)]` inherits nothing, even with fields of the same names. Naming a struct that is not a model is `CMP0036`.
+- Rules add up: the model's always apply, and the `Input`'s are added to them. An `Input` can add rules, never loosen them: a looser rule (`min = 0` on the input against `min = 1` on the model) stops the startup with `RUN0011`, which names both.
+- Checks that cannot be translated outside SQL stay database-only, and their violation is still reported on the right field (`DB0030`).
 
 ## Ownership
 
@@ -688,15 +696,16 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 | `Order::create_many(db, new_orders)` | insert many rows in one query, from a `Vec<NewOrder>` |
 | `Order::owned_by(&user).query().filter(…).update(db, …)` | bulk update |
 | `Order::owned_by(&user).query().filter(…).delete(db)` | bulk delete |
-| `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update on a unique key; on an owned model, the key includes the owner |
+| `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update the row with the same unique key, `\|o\| (o.shop, o.day)` for several columns; on an owned model, the key includes the field to the owner |
 
 - A bulk update or delete without a filter needs `.unbounded(reason)`, like `.all()`; without either, it fails with `DB0026` before writing. The scope of an owned model is not a filter: emptying one user's rows says why.
-- A unique violation becomes a `409` naming the field.
+- A unique violation becomes a `409` naming the field (`DB0027`). An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`.
+- An upsert keeps the row's id and `created_at`, and writes every other column of the new row.
 - Inserts return the full row, including values set by the database (`RETURNING`).
 
 ### Deletes and cascades
 
-The foreign key declares what happens on delete: `#[field(references = Shop, on_delete = restrict)]`, with `restrict`, `cascade` or `set_null`. The default is `restrict`: deleting a shop that still has orders fails with a clear error instead of erasing data silently.
+The foreign key declares what happens on delete: `#[field(on_delete = cascade)]` on a `BelongsTo` field, with `restrict`, `cascade` or `set_null` (on an `Option<BelongsTo<…>>`). The default is `restrict`: deleting a shop that still has orders fails with `DB0029`, which names the table and the field, instead of erasing data silently.
 
 ## Non-optimal queries
 
@@ -796,5 +805,4 @@ From the review of the mock-up by agents (2026-10-11):
 
 - **`.with()` has two meanings**: loading a relation on a query, and setting fields on a factory (`Order::fake().with(|o| …)`), Factories could take a `NewOrder`-like literal with defaults instead.
 - **`get` has five meanings**: the route attribute, the handler name, `Order::get`, a relation's `.get()`, and the test client's `app.get`. And one row can be read four ways: `get` / `.one()` (error when missing), `find` / `.first()` (`Option`), plus `Model::list` next to `query().page()`. `find` returning an `Option` is the opposite of Rails, which agents know.
-- **Two vocabularies for constraints**: `max_length` and SQL `check` on models, `length(max)` and `min` / `max` on inputs. Inheritance by field name is unpredictable: in the mock-up, `SignUp.email` gets `max 254` from `User`, `SignIn.email` gets nothing. One vocabulary, and an explicit link between an input and its model.
 - **Paginating a relation**: `.with(|s| s.orders.limit(20))` exists, a page of a relation with a cursor (a shop's orders) does not.

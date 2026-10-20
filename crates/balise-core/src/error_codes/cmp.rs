@@ -502,4 +502,42 @@ The row stays locked until the request's transaction ends. Writes that compute t
 in SQL need no lock: `Product::query().filter(…).update(db, |p| p.stock.decrement(1))`.
 "#,
     }
+    CMP0036 {
+        title: "An input linked to a struct that is not a model",
+        message: "`{name}` is not a model, and an input links to a model",
+        fix: "Name a struct that derives `Model` in `#[input(model = …)]`, or remove the attribute: an input without a model declares its own rules.",
+        explanation: r#"
+`#[input(model = Order)]` links an input to the model it fills: each field of the input
+inherits the rules the model declares on its field of the same name, and an input of a
+partial update gets `apply_to`. The model is a struct that derives `Model`:
+
+    #[derive(Model)]
+    struct Order {
+        id: OrderId,
+        #[field(min = 1, max = 100)]
+        quantity: u32,
+    }
+
+    #[derive(Input)]
+    #[input(model = Order)]
+    struct CreateOrder {
+        quantity: u32,          // checked: from 1 to 100
+    }
+"#,
+    }
+    CMP0037 {
+        title: "A field a new row does not take",
+        message: "`{new}` has no field `{field}`: {why}",
+        fix: "{fix}",
+        explanation: r#"
+`NewOrder`, which `#[derive(Model)]` writes with `Order`, has the fields the application
+gives to a new row. It leaves out two kinds of fields:
+
+- `id`, `created_at` and `updated_at`, which Balise fills in;
+- the fields with a default (`#[field(default = OrderStatus::Pending)]`), set when needed
+  with `.with_<field>(…)` after the struct:
+
+    Order::create(db, NewOrder { quantity: 2, note: None }.with_status(OrderStatus::Paid)).await?;
+"#,
+    }
 }

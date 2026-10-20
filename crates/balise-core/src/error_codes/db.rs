@@ -417,6 +417,89 @@ When it is, the reason says so, and the audit lists it:
     Draft::owned_by(&user).query().unbounded("the user empties their drafts").delete(db).await?;
 "#,
     }
+    DB0027 {
+        title: "A unique key already taken",
+        message: "A `{model}` with this {fields} already exists",
+        fix: "Choose another {fields}, or change the existing row: `{model}::upsert(db, new, |row| …)` inserts or updates on the key.",
+        explanation: r#"
+A unique key, `#[field(unique)]` or `#[unique(…)]` on the model, keeps two rows from having
+the same values: the database refused this write, answered `409`. The value is not repeated
+in the message, which a log keeps.
+
+    #[derive(Model)]
+    #[unique(user, reference)]
+    struct Order { … }
+
+To insert a row or update the one with the same key, in one statement:
+
+    Order::upsert(db, new_order, |o| o.reference).await?;
+"#,
+    }
+    DB0028 {
+        title: "A reference to a row that does not exist",
+        message: "`{field}` of `{model}` refers to a `{parent}` that does not exist",
+        fix: "Check the id given for `{field}`: read the `{parent}` first, or let the client choose among existing ones.",
+        explanation: r#"
+A `BelongsTo<T>` field holds the id of a row of `T`, and the database checks that the row
+exists: a write with an id of no row is refused, answered `422` with the field named.
+
+An id read from a request may be of a row deleted since, or of another kind of row: reading
+it first gives a `404` that names it.
+"#,
+    }
+    DB0029 {
+        title: "A row still referenced",
+        message: "The `{model}` is still referenced by rows of `{table}`, through `{child}.{field}`",
+        fix: "Delete or move those rows first, or declare `#[field(on_delete = cascade)]` on `{child}.{field}` if they go with it.",
+        explanation: r#"
+A row that others refer to is not deleted: by default, a foreign key restricts, so that
+deleting a shop never erases its orders silently. The delete is refused, answered `409`.
+
+What happens to the rows that refer to a deleted one is declared on their field:
+
+    #[field(on_delete = cascade)]    // deleted with it
+    order: BelongsTo<Order>,
+
+    #[field(on_delete = set_null)]   // emptied, on an `Option<BelongsTo<…>>`
+    coupon: Option<BelongsTo<Coupon>>,
+"#,
+    }
+    DB0030 {
+        title: "A value the column refuses",
+        message: "`{field}` of `{model}` breaks its rule: `{check}`",
+        fix: "Give `{field}` a value that meets the rule; an input linked to `{model}` with `#[input(model = …)]` checks it before the database.",
+        explanation: r#"
+The rules declared on a model's field are constraints of its column too: `min`, `max`,
+`length` and `check = "…"` become a `CHECK` of the database, which refused this write,
+answered `422` with the field named.
+
+An input linked to the model inherits its rules and refuses the value with a clear message
+before it reaches the database:
+
+    #[derive(Input)]
+    #[input(model = Order)]
+    struct CreateOrder { quantity: u32 }
+"#,
+    }
+    DB0031 {
+        title: "An upsert on columns that are not a key",
+        message: "`{model}::upsert` is on {columns}, which no unique key of `{model}` has",
+        fix: "Declare the key on the model, `#[unique({fields})]`, or upsert on a key it has.",
+        explanation: r#"
+`upsert` inserts a row, or updates the row with the same values in a unique key: the
+database finds that row through the key, which the model declares.
+
+    #[derive(Model)]
+    #[model(owned_by = User)]
+    #[unique(user, reference)]
+    struct Order { … }
+
+    Order::upsert(db, new_order, |o| o.reference).await?;
+
+On a model owned by its users, the key includes the field that leads to the owner, so that
+an upsert never touches another owner's row.
+"#,
+    }
     DB0042 {
         title: "Row not found",
         message: "No {model} {which}",

@@ -12,6 +12,7 @@ use crate::config::{Config, Setting};
 use crate::event::Event;
 use crate::file::FileSpec;
 use crate::handler::{HandlerFn, Method, ResponseFuture};
+use crate::input::FieldRules;
 use crate::json::Value;
 use crate::page::PageDeclared;
 use crate::state::StateKey;
@@ -155,6 +156,68 @@ pub fn task_scoped(task: TaskFuture) -> TaskFuture {
         .fold(task, |future, scope| (scope.task)(future))
 }
 
+/// An input linked to a model with `#[input(model = …)]`: its own rules and its model's, so
+/// that the app refuses to start when the input loosens one.
+pub struct LinkedInput {
+    pub name: &'static str,
+    pub model: &'static str,
+    pub model_rules: fn() -> &'static [FieldRules],
+    pub rules: &'static [FieldRules],
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static LINKED_INPUTS: [LinkedInput];
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_linked_input {
+    ($name:ident, $input:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::LINKED_INPUTS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::LinkedInput = $input;
+    };
+}
+
+/// An input rule looser than its model's (`RUN0011`): the model's applies, and the input's
+/// misleads whoever reads it.
+#[allow(clippy::result_large_err)] // at startup only: the size costs nothing
+pub fn check_linked_inputs() -> Result<(), Event> {
+    check_inputs(&LINKED_INPUTS)
+}
+
+#[allow(clippy::result_large_err)]
+fn check_inputs(inputs: &[LinkedInput]) -> Result<(), Event> {
+    for input in inputs {
+        let model = (input.model_rules)();
+        for field in input.rules {
+            let Some(inherited) = model.iter().find(|m| m.field == field.field) else {
+                continue;
+            };
+            for rule in field.rules {
+                if let Some(looser) = inherited.rules.iter().find(|m| rule.looser_than(m)) {
+                    let mut event = Event::coded(
+                        crate::event::Level::Error,
+                        crate::error_codes::RUN0011,
+                        &[
+                            ("input", input.name),
+                            ("field", field.field),
+                            ("rule", &rule.declared()),
+                            ("model", input.model),
+                            ("model_rule", &looser.declared()),
+                        ],
+                    );
+                    event.location = Some(format!("{}:{}", input.file, input.line));
+                    return Err(event);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A command of a dev build added by an optional module, for the CLI: `schema`. It answers
 /// in JSON, or with the event that stops it.
 pub struct AppCommand {
@@ -211,4 +274,63 @@ macro_rules! __register_app_command {
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::AppCommand = $command;
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::Rule;
+
+    fn model() -> &'static [FieldRules] {
+        &[FieldRules {
+            field: "quantity",
+            rules: &[
+                Rule::Min {
+                    value: 1.0,
+                    shown: "1",
+                },
+                Rule::Max {
+                    value: 100.0,
+                    shown: "100",
+                },
+            ],
+        }]
+    }
+
+    fn input(rules: &'static [FieldRules]) -> LinkedInput {
+        LinkedInput {
+            name: "CreateOrder",
+            model: "Order",
+            model_rules: model,
+            rules,
+            file: "src/orders/api.rs",
+            line: 7,
+        }
+    }
+
+    #[test]
+    fn an_input_adds_rules_and_never_loosens_its_models() {
+        let tighter = input(&[FieldRules {
+            field: "quantity",
+            rules: &[Rule::Max {
+                value: 10.0,
+                shown: "10",
+            }],
+        }]);
+        assert!(check_inputs(&[tighter]).is_ok());
+        let looser = input(&[FieldRules {
+            field: "quantity",
+            rules: &[Rule::Min {
+                value: 0.0,
+                shown: "0",
+            }],
+        }]);
+        let event = check_inputs(&[looser]).unwrap_err();
+        assert_eq!(event.code, Some(crate::error_codes::RUN0011));
+        assert_eq!(
+            event.message,
+            "`CreateOrder.quantity` declares `min = 0`, looser than `min = 1` on `Order`"
+        );
+        assert_eq!(event.location.as_deref(), Some("src/orders/api.rs:7"));
+    }
 }

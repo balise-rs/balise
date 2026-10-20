@@ -42,6 +42,16 @@ pub struct Column<M, V> {
     model: PhantomData<fn() -> (M, V)>,
 }
 
+// Written by hand: a derive would require `M` and `V` to be `Copy` too. `|o| o.reference`
+// gives a column by value.
+impl<M, V> Clone for Column<M, V> {
+    fn clone(&self) -> Column<M, V> {
+        *self
+    }
+}
+
+impl<M, V> Copy for Column<M, V> {}
+
 impl<M, V> Column<M, V> {
     #[doc(hidden)]
     pub const fn new(name: &'static str, index: usize, nullable: bool) -> Column<M, V> {

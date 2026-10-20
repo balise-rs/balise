@@ -31,7 +31,6 @@ async fn create(input: Body<CreateOrder>, db: Db) -> Result<Created<OrderView>> 
             unit_price_cents: input.unit_price_cents,
             note: input.note,
             contact: input.contact,
-            status: OrderStatus::Pending,
         },
     )
     .await?;

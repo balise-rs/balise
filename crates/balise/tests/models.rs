@@ -98,7 +98,7 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
     let types: Vec<(&str, &str, bool)> = lines
         .columns
         .iter()
-        .map(|c| (c.name, c.sql, c.nullable))
+        .map(|c| (c.name, c.sql.as_str(), c.nullable))
         .collect();
     assert_eq!(
         types,

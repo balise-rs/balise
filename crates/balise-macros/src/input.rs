@@ -42,6 +42,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut names = Vec::new();
     let mut files = Vec::new();
     let mut patches = Vec::new();
+    let mut own_rules = Vec::new();
     for field in fields {
         let ident = field.ident.as_ref().expect("named fields");
         let ty = &field.ty;
@@ -49,6 +50,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let local = format_ident!("__balise_{}", json_name);
         let rules = FieldRules::parse(field)?;
         let file = rules.file(field, &json_name)?;
+        let is_file = file.is_some();
 
         let read = match &rules.default {
             Some(default) => {
@@ -72,7 +74,22 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         if let Some(spec) = file {
             files.push(spec);
         }
-        let checks = rules.checks(&private);
+        let mut checks = rules.checks(&private);
+        if rules.any() {
+            let data = rules.data(&private);
+            own_rules.push(quote!(#private::FieldRules { field: #json_name, rules: #data }));
+        }
+        // The model's rules first, then the input's own, which add to them.
+        if let Some(path) = model.as_ref().filter(|_| !is_file) {
+            checks.insert(
+                0,
+                quote_spanned!(ty.span()=> #private::rules::inherited(
+                    __balise_value,
+                    #json_name,
+                    <#path as #private::ModelRules>::RULES,
+                )),
+            );
+        }
         // Without rules, nothing reads the value: a type Balise cannot read is reported once.
         let checks = (!checks.is_empty()).then(|| {
             quote! {
@@ -99,15 +116,11 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         names.push(json_name);
     }
 
-    // `#[input(model = …)]` links the input to its model: an input of a partial update
-    // applies its `Patch` fields to a row of it, and only them.
-    let model = model.map(|path| match patches.is_empty() {
-        true => quote! {
-            const _: () = {
-                let _ = ::core::marker::PhantomData::<#path>;
-            };
-        },
-        false => {
+    // `#[input(model = …)]` links the input to its model: it inherits the model's rules,
+    // registered so that the app refuses an input rule that loosens one, and an input of a
+    // partial update applies its `Patch` fields to a row of it, and only them.
+    let model = model.map(|path| {
+        let apply = (!patches.is_empty()).then(|| {
             let doc = "Sets the fields of `row` that the client sent: each `Patch` field of this input, to the field of the same name. Inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.";
             let applies = patches.iter().map(|ident| {
                 quote_spanned! {ident.span()=>
@@ -122,6 +135,27 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
             }
+        });
+        let input_name = name.to_string();
+        let model_name = path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+            .unwrap_or_default();
+        let registration = format_ident!(
+            "__BALISE_LINKED_INPUT_{}",
+            crate::enums::snake_case(&input_name).to_uppercase()
+        );
+        quote! {
+            #apply
+            #private::__register_linked_input!(#registration, #private::LinkedInput {
+                name: #input_name,
+                model: #model_name,
+                model_rules: || <#path as #private::ModelRules>::RULES,
+                rules: &[#(#own_rules),*],
+                file: ::core::file!(),
+                line: ::core::line!(),
+            });
         }
     });
 
@@ -207,7 +241,7 @@ pub(crate) fn unknown(meta: &ParseNestedMeta, derive: &str, expected: &str) -> s
 }
 
 /// Whether a field holds an `f64`: `f64`, `Option<f64>`, `Patch<f64>`.
-fn is_float(ty: &syn::Type) -> bool {
+pub(crate) fn is_float(ty: &syn::Type) -> bool {
     let syn::Type::Path(path) = ty else {
         return false;
     };
@@ -225,7 +259,7 @@ fn is_float(ty: &syn::Type) -> bool {
 
 /// `0` as `0.0` on a field that holds an `f64`, so that a bound or a default is written as
 /// for any number.
-fn float_if(lit: Lit, float: bool) -> Lit {
+pub(crate) fn float_if(lit: Lit, float: bool) -> Lit {
     match lit {
         Lit::Int(int) if float && int.suffix().is_empty() => Lit::Float(syn::LitFloat::new(
             &format!("{}.0", int.base10_digits()),
@@ -237,7 +271,7 @@ fn float_if(lit: Lit, float: bool) -> Lit {
 
 /// The rules declared on one field, each with the span of its attribute.
 #[derive(Default)]
-struct FieldRules {
+pub(crate) struct FieldRules {
     min: Option<(Ident, Lit)>,
     max: Option<(Ident, Lit)>,
     length: Option<(Ident, Option<LitInt>, Option<LitInt>)>,
@@ -260,6 +294,9 @@ impl FieldRules {
                 let Some(ident) = meta.path.get_ident().cloned() else {
                     return Err(unknown(&meta, "Input", FIELD_ATTRIBUTES));
                 };
+                if rules.rule(&meta, &ident, float, "Input")? {
+                    return Ok(());
+                }
                 let twice = || {
                     invalid(
                         ident.span(),
@@ -268,54 +305,6 @@ impl FieldRules {
                     )
                 };
                 match ident.to_string().as_str() {
-                    "min" | "max" => {
-                        let bound = float_if(meta.value()?.parse()?, float);
-                        let slot = if ident == "min" {
-                            &mut rules.min
-                        } else {
-                            &mut rules.max
-                        };
-                        if slot.replace((ident.clone(), bound)).is_some() {
-                            return Err(twice());
-                        }
-                    }
-                    "length" => {
-                        let (mut min, mut max) = (None, None);
-                        meta.parse_nested_meta(|bound| {
-                            if bound.path.is_ident("min") {
-                                min = Some(bound.value()?.parse::<LitInt>()?);
-                            } else if bound.path.is_ident("max") {
-                                max = Some(bound.value()?.parse::<LitInt>()?);
-                            } else {
-                                return Err(invalid(
-                                    bound.path.span(),
-                                    "Input",
-                                    "`length` takes `min = …` and `max = …`",
-                                ));
-                            }
-                            Ok(())
-                        })?;
-                        if min.is_none() && max.is_none() {
-                            return Err(invalid(
-                                ident.span(),
-                                "Input",
-                                "`length` needs `min = …`, `max = …` or both",
-                            ));
-                        }
-                        if rules.length.replace((ident.clone(), min, max)).is_some() {
-                            return Err(twice());
-                        }
-                    }
-                    "email" | "url" => {
-                        let slot = if ident == "email" {
-                            &mut rules.email
-                        } else {
-                            &mut rules.url
-                        };
-                        if slot.replace(ident.clone()).is_some() {
-                            return Err(twice());
-                        }
-                    }
                     "one_of" => {
                         let content;
                         syn::parenthesized!(content in meta.input);
@@ -376,6 +365,76 @@ impl FieldRules {
             })?;
         }
         Ok(rules)
+    }
+
+    /// A rule shared by models and inputs, parsed into `self`: whether `ident` is one.
+    pub(crate) fn rule(
+        &mut self,
+        meta: &ParseNestedMeta,
+        ident: &Ident,
+        float: bool,
+        derive: &str,
+    ) -> syn::Result<bool> {
+        let rules = self;
+        let twice = || {
+            invalid(
+                ident.span(),
+                derive,
+                &format!("`{ident}` is declared twice"),
+            )
+        };
+        match ident.to_string().as_str() {
+            "min" | "max" => {
+                let bound = float_if(meta.value()?.parse()?, float);
+                let slot = if ident == "min" {
+                    &mut rules.min
+                } else {
+                    &mut rules.max
+                };
+                if slot.replace((ident.clone(), bound)).is_some() {
+                    return Err(twice());
+                }
+            }
+            "length" => {
+                let (mut min, mut max) = (None, None);
+                meta.parse_nested_meta(|bound| {
+                    if bound.path.is_ident("min") {
+                        min = Some(bound.value()?.parse::<LitInt>()?);
+                    } else if bound.path.is_ident("max") {
+                        max = Some(bound.value()?.parse::<LitInt>()?);
+                    } else {
+                        return Err(invalid(
+                            bound.path.span(),
+                            derive,
+                            "`length` takes `min = …` and `max = …`",
+                        ));
+                    }
+                    Ok(())
+                })?;
+                if min.is_none() && max.is_none() {
+                    return Err(invalid(
+                        ident.span(),
+                        derive,
+                        "`length` needs `min = …`, `max = …` or both",
+                    ));
+                }
+                if rules.length.replace((ident.clone(), min, max)).is_some() {
+                    return Err(twice());
+                }
+            }
+            "email" | "url" => {
+                let slot = if ident == "email" {
+                    &mut rules.email
+                } else {
+                    &mut rules.url
+                };
+                if slot.replace(ident.clone()).is_some() {
+                    return Err(twice());
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// For a field that holds files, its `FileSpec`; `None` for other fields. Everything is
@@ -489,9 +548,51 @@ impl FieldRules {
         }))
     }
 
+    /// The rules shared with models, as data: `&[Rule::Min { … }, …]`.
+    pub(crate) fn data(&self, private: &TokenStream) -> TokenStream {
+        let rule = quote!(#private::Rule);
+        let mut data = Vec::new();
+        let bound = |lit: &Lit| {
+            let shown = quote!(#lit).to_string();
+            quote!({ value: #lit as f64, shown: #shown })
+        };
+        if let Some((_, lit)) = &self.min {
+            let bound = bound(lit);
+            data.push(quote!(#rule::Min #bound));
+        }
+        if let Some((_, lit)) = &self.max {
+            let bound = bound(lit);
+            data.push(quote!(#rule::Max #bound));
+        }
+        if let Some((_, min, max)) = &self.length {
+            let bound = |b: &Option<LitInt>| match b {
+                Some(b) => quote!(::core::option::Option::Some(#b)),
+                None => quote!(::core::option::Option::None),
+            };
+            let (min, max) = (bound(min), bound(max));
+            data.push(quote!(#rule::Length { min: #min, max: #max }));
+        }
+        if self.email.is_some() {
+            data.push(quote!(#rule::Email));
+        }
+        if self.url.is_some() {
+            data.push(quote!(#rule::Url));
+        }
+        quote!(&[#(#data),*])
+    }
+
+    /// Whether a rule shared with models is declared.
+    pub(crate) fn any(&self) -> bool {
+        self.min.is_some()
+            || self.max.is_some()
+            || self.length.is_some()
+            || self.email.is_some()
+            || self.url.is_some()
+    }
+
     /// One call per rule, each spanned on its attribute so that a rule on the wrong type
     /// points at the rule.
-    fn checks(&self, private: &TokenStream) -> Vec<TokenStream> {
+    pub(crate) fn checks(&self, private: &TokenStream) -> Vec<TokenStream> {
         let mut checks = Vec::new();
         let rules = quote!(#private::rules);
         if let Some((ident, bound)) = &self.min {

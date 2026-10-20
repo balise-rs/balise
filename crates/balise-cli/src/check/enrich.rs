@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use balise_core::error_codes::{CMP0021, CMP0022, CMP0023, CMP0024, CMP0025, CMP0026};
+use balise_core::error_codes::{CMP0021, CMP0022, CMP0023, CMP0024, CMP0025, CMP0026, CMP0037};
 use balise_core::json::Value;
 
 use super::diagnostic::{Diagnostic, Severity, array, is_local, message_children, text};
@@ -20,6 +20,9 @@ pub fn rustc(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
         {
             diagnostic.fix = Some(trap.instead.to_string());
         }
+        return;
+    }
+    if diagnostic.code == "E0560" && new_row(diagnostic) {
         return;
     }
     let first_name = quoted(&diagnostic.message).map(str::to_string);
@@ -82,6 +85,42 @@ fn trap(diagnostic: &Diagnostic, name: &str) -> Option<(String, &'static Trap)> 
         }
         _ => None,
     }
+}
+
+/// E0560 on the struct of a new row, `NewOrder`: the field has a default, or Balise fills
+/// it in. Whether the diagnostic was rewritten.
+fn new_row(diagnostic: &mut Diagnostic) -> bool {
+    // `struct `NewOrder` has no field named `status``
+    let mut names = diagnostic.message.split('`').skip(1).step_by(2);
+    let (Some(new), Some(field)) = (names.next(), names.next()) else {
+        return false;
+    };
+    let new = last_segment(new);
+    let is_new_row = new
+        .strip_prefix("New")
+        .is_some_and(|model| model.starts_with(|c: char| c.is_ascii_uppercase()));
+    if !is_new_row {
+        return false;
+    }
+    let (new, field) = (new.to_string(), field.to_string());
+    let (why, fix) = match field.as_str() {
+        "id" | "created_at" | "updated_at" => (
+            "Balise fills it in".to_string(),
+            format!(
+                "Remove `{field}`: a new row gets its id and its timestamps when it is created."
+            ),
+        ),
+        _ => (
+            "it has a default".to_string(),
+            format!("Set it after the struct: `{new} {{ … }}.with_{field}(value)`."),
+        ),
+    };
+    diagnostic.recode(
+        CMP0037,
+        &[("new", &new), ("field", &field), ("why", &why)],
+        &[("fix", &fix)],
+    );
+    true
 }
 
 /// The first line the diagnostic underlines: before, underlined, after.

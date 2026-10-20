@@ -6,7 +6,7 @@
 //! SQLite cannot alter a column: its table is rebuilt, with the columns copied.
 
 use crate::diff::Change;
-use crate::schema::Engine;
+use crate::schema::{Engine, Index};
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
 
 /// A part of a migration.
@@ -25,6 +25,7 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
     let mut before = Vec::new();
     let mut data = Vec::new();
     let mut after = Vec::new();
+    let mut keys = Vec::new();
     let renamed = |name: &str| -> String {
         changes
             .iter()
@@ -41,7 +42,11 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
         for change in changes {
             let table = match change {
                 Change::DropColumn { table, .. } | Change::AlterColumn { table, .. } => table,
-                Change::AddColumn { table, column } if !column.nullable => table,
+                Change::AddColumn { table, column }
+                    if !column.nullable && column.default.is_none() =>
+                {
+                    table
+                }
                 _ => continue,
             };
             if !rebuilt.contains(&table.as_str()) {
@@ -101,7 +106,25 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
                     }
                 }
             }
-            Change::CreateTable(table) => before.push(create(table, &table.name, postgres)),
+            Change::CreateTable(table) => {
+                before.push(create(table, &table.name, postgres));
+                before.extend(
+                    table
+                        .indexes
+                        .iter()
+                        .map(|index| create_index(&table.name, index)),
+                );
+            }
+            // With a default, a required column fills the rows it is added to.
+            Change::AddColumn { table, column } if !column.nullable && column.default.is_some() => {
+                if !rebuilt.contains(&table.as_str()) {
+                    before.push(format!(
+                        "ALTER TABLE {} ADD COLUMN {};",
+                        ident(table),
+                        definition(table, column, false, postgres)
+                    ));
+                }
+            }
             Change::AddColumn { table, column } => {
                 if !rebuilt.contains(&table.as_str()) || !column.nullable {
                     // A required column is added empty, filled, then made required.
@@ -144,8 +167,33 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
                 }
             }
             Change::DropTable(table) => after.push(format!("DROP TABLE {};", ident(table))),
+            // A table rebuilt gets its keys again, from the new schema.
+            Change::AddIndex { table, .. }
+            | Change::DropIndex { table, .. }
+            | Change::RenameIndex { table, .. }
+                if rebuilt.contains(&table.as_str()) => {}
+            // After the data steps: a unique key needs the rows filled.
+            Change::AddIndex { table, index } => keys.push(create_index(table, index)),
+            Change::DropIndex { index, .. } => {
+                before.push(format!("DROP INDEX {};", ident(&index.name)))
+            }
+            Change::RenameIndex { table, from, to } => {
+                if postgres {
+                    before.push(format!(
+                        "ALTER INDEX {} RENAME TO {};",
+                        ident(&from.name),
+                        ident(&to.name)
+                    ));
+                } else {
+                    before.push(format!("DROP INDEX {};", ident(&from.name)));
+                    before.push(create_index(table, to));
+                }
+            }
         }
     }
+
+    // New keys first after the data steps, which fill what a unique key checks.
+    after.splice(0..0, keys);
 
     // Rebuilt before the tables are dropped, which they may have referred to.
     let drops = after
@@ -160,7 +208,7 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
         let old_table = old.table(&renamed(name));
         let exists = |column: &SnapshotColumn| {
             let added = changes.iter().any(|change| {
-                matches!(change, Change::AddColumn { table, column: c } if table == name && c.name == column.name && !c.nullable)
+                matches!(change, Change::AddColumn { table, column: c } if table == name && c.name == column.name && !c.nullable && c.default.is_none())
             });
             let renamed_to = changes.iter().find_map(|change| match change {
                 Change::RenameColumn { table, from, to } if table == name && *to == column.name => {
@@ -195,6 +243,7 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
             ident(&scratch),
             ident(name)
         ));
+        rebuilds.extend(table.indexes.iter().map(|index| create_index(name, index)));
     }
     after.splice(drops..drops, rebuilds);
 
@@ -226,13 +275,15 @@ fn alter(
 ) {
     let prefix = format!("ALTER TABLE {}", ident(table));
     let column = ident(&to.name);
-    if from.check.is_some() && from.check != to.check {
+    let check_changed = from.check != to.check || from.constraint != to.constraint;
+    let key_changed = from.references != to.references || from.on_delete != to.on_delete;
+    if from.check.is_some() && check_changed {
         before.push(format!(
             "{prefix} DROP CONSTRAINT {};",
-            ident(&constraint(table, &to.name, "check"))
+            ident(&check_name(table, from))
         ));
     }
-    if from.references.is_some() && from.references != to.references {
+    if from.references.is_some() && key_changed {
         before.push(format!(
             "{prefix} DROP CONSTRAINT {};",
             ident(&constraint(table, &to.name, "fkey"))
@@ -249,23 +300,56 @@ fn alter(
     } else if !from.nullable && to.nullable {
         before.push(format!("{prefix} ALTER COLUMN {column} DROP NOT NULL;"));
     }
-    if let Some(check) = to.check.as_ref().filter(|_| from.check != to.check) {
+    if from.default != to.default {
+        before.push(match &to.default {
+            Some(default) => format!("{prefix} ALTER COLUMN {column} SET DEFAULT {default};"),
+            None => format!("{prefix} ALTER COLUMN {column} DROP DEFAULT;"),
+        });
+    }
+    if let Some(check) = to.check.as_ref().filter(|_| check_changed) {
         before.push(format!(
             "{prefix} ADD CONSTRAINT {} CHECK ({check});",
-            ident(&constraint(table, &to.name, "check"))
+            ident(&check_name(table, to))
         ));
     }
-    if let Some(references) = to
-        .references
-        .as_ref()
-        .filter(|_| from.references != to.references)
-    {
+    if let Some(references) = to.references.as_ref().filter(|_| key_changed) {
         before.push(format!(
-            "{prefix} ADD CONSTRAINT {} FOREIGN KEY ({column}) REFERENCES {};",
+            "{prefix} ADD CONSTRAINT {} FOREIGN KEY ({column}) REFERENCES {}{};",
             ident(&constraint(table, &to.name, "fkey")),
-            ident(references)
+            ident(references),
+            on_delete(to)
         ));
     }
+}
+
+/// `CREATE INDEX`, or `CREATE UNIQUE INDEX` for a unique key.
+fn create_index(table: &str, index: &Index) -> String {
+    let unique = if index.unique { "UNIQUE " } else { "" };
+    let columns: Vec<String> = index.columns.iter().map(|c| ident(c)).collect();
+    format!(
+        "CREATE {unique}INDEX {} ON {} ({});",
+        ident(&index.name),
+        ident(table),
+        columns.join(", ")
+    )
+}
+
+/// ` ON DELETE CASCADE`, or nothing for `restrict`.
+fn on_delete(column: &SnapshotColumn) -> String {
+    match &column.on_delete {
+        Some(rule) => format!(" ON DELETE {}", rule.to_uppercase()),
+        None => String::new(),
+    }
+}
+
+/// The name of a column's `CHECK`: the model's, or `orders_quantity_check`.
+pub fn check_name(table: &str, column: &SnapshotColumn) -> String {
+    named_check(table, &column.name, column.constraint.as_deref())
+}
+
+/// The name of the `CHECK` of `column`, given by the model or derived.
+pub fn named_check(table: &str, column: &str, given: Option<&str>) -> String {
+    given.map_or_else(|| constraint(table, column, "check"), str::to_string)
 }
 
 /// `CREATE TABLE`, under `name`: the table's own, or the one it is rebuilt under.
@@ -296,31 +380,39 @@ fn definition(table: &str, column: &SnapshotColumn, primary: bool, postgres: boo
     } else if !column.nullable {
         out.push_str(" NOT NULL");
     }
+    if let Some(default) = &column.default {
+        out.push_str(&format!(" DEFAULT {default}"));
+    }
     if let Some(check) = &column.check {
         out.push_str(&format!(
             " CONSTRAINT {} CHECK ({check})",
-            ident(&constraint(table, &column.name, "check"))
+            ident(&check_name(table, column))
         ));
     }
     if let Some(references) = &column.references {
         out.push_str(&format!(
-            " CONSTRAINT {} REFERENCES {}",
+            " CONSTRAINT {} REFERENCES {}{}",
             ident(&constraint(table, &column.name, "fkey")),
-            ident(references)
+            ident(references),
+            on_delete(column)
         ));
     }
     out
 }
 
 /// The name of a column's constraint, as PostgreSQL would choose it: `orders_shop_id_fkey`.
-fn constraint(table: &str, column: &str, kind: &str) -> String {
+pub fn constraint(table: &str, column: &str, kind: &str) -> String {
     format!("{table}_{column}_{kind}")
 }
 
 /// The constraints a column has, by kind.
 fn constraints(column: &SnapshotColumn) -> [(&'static str, bool); 2] {
     [
-        ("check", column.check.is_some()),
+        // A check named by the model keeps its name.
+        (
+            "check",
+            column.check.is_some() && column.constraint.is_none(),
+        ),
         ("fkey", column.references.is_some()),
     ]
 }
@@ -543,7 +635,10 @@ mod migration_tests {
             sql: sql.into(),
             nullable: false,
             check: None,
+            constraint: None,
+            default: None,
             references: None,
+            on_delete: None,
         }
     }
 
@@ -551,6 +646,7 @@ mod migration_tests {
         SnapshotTable {
             name: name.into(),
             columns,
+            indexes: Vec::new(),
         }
     }
 
@@ -577,6 +673,94 @@ mod migration_tests {
         let diff = diff(before, after, &decisions).unwrap();
         assert!(diff.unused.is_empty(), "{:?}", diff.unused);
         render(&steps(&diff.changes, before, after))
+    }
+
+    /// `orders` gains a unique key, an index renamed with its table, a required column with a
+    /// default, and a foreign key that cascades.
+    fn keys_change(engine: Engine) -> String {
+        let (id, text) = match engine {
+            Engine::Postgres => ("uuid", "text"),
+            Engine::Sqlite => ("BLOB", "TEXT"),
+        };
+        let shop = SnapshotColumn {
+            references: Some("shops".into()),
+            ..column("shop_id", id)
+        };
+        let before = Snapshot {
+            engine,
+            tables: vec![
+                table("shops", vec![column("id", id)]),
+                SnapshotTable {
+                    indexes: vec![Index::new("orders", vec!["shop_id".into()], false)],
+                    ..table(
+                        "orders",
+                        vec![column("id", id), shop.clone(), column("reference", text)],
+                    )
+                },
+            ],
+        };
+        let after = Snapshot {
+            engine,
+            tables: vec![
+                table("shops", vec![column("id", id)]),
+                SnapshotTable {
+                    indexes: vec![
+                        Index::new("purchases", vec!["reference".into()], true),
+                        Index::new("purchases", vec!["shop_id".into()], false),
+                    ],
+                    ..table(
+                        "purchases",
+                        vec![
+                            column("id", id),
+                            SnapshotColumn {
+                                on_delete: Some("cascade".into()),
+                                ..shop
+                            },
+                            column("reference", text),
+                            SnapshotColumn {
+                                default: Some("'pending'".into()),
+                                ..column("status", text)
+                            },
+                        ],
+                    )
+                },
+            ],
+        };
+        migrate(&before, &after, &["orders=purchases"])
+    }
+
+    #[test]
+    fn keys_follow_their_table_on_postgres() {
+        assert_eq!(
+            keys_change(Engine::Postgres),
+            "ALTER TABLE orders RENAME TO purchases;
+ALTER TABLE purchases RENAME CONSTRAINT orders_pkey TO purchases_pkey;
+ALTER TABLE purchases RENAME CONSTRAINT orders_shop_id_fkey TO purchases_shop_id_fkey;
+ALTER TABLE purchases ADD COLUMN status text NOT NULL DEFAULT 'pending';
+ALTER TABLE purchases DROP CONSTRAINT purchases_shop_id_fkey;
+ALTER TABLE purchases ADD CONSTRAINT purchases_shop_id_fkey FOREIGN KEY (shop_id) REFERENCES shops ON DELETE CASCADE;
+ALTER INDEX orders_shop_id_idx RENAME TO purchases_shop_id_idx;
+CREATE UNIQUE INDEX purchases_reference_key ON purchases (reference);"
+        );
+    }
+
+    #[test]
+    fn sqlite_rebuilds_a_table_with_its_keys() {
+        assert_eq!(
+            keys_change(Engine::Sqlite),
+            "ALTER TABLE orders RENAME TO purchases;
+CREATE TABLE _balise_new_purchases (
+    id BLOB NOT NULL PRIMARY KEY,
+    shop_id BLOB NOT NULL CONSTRAINT purchases_shop_id_fkey REFERENCES shops ON DELETE CASCADE,
+    reference TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+);
+INSERT INTO _balise_new_purchases (id, shop_id, reference) SELECT id, shop_id, reference FROM purchases;
+DROP TABLE purchases;
+ALTER TABLE _balise_new_purchases RENAME TO purchases;
+CREATE UNIQUE INDEX purchases_reference_key ON purchases (reference);
+CREATE INDEX purchases_shop_id_idx ON purchases (shop_id);"
+        );
     }
 
     /// `shops` and `orders`; then `orders` gains a required `status`, loses `note`, and its

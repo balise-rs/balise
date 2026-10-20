@@ -152,7 +152,8 @@ async fn rows_are_created_updated_and_deleted() {
             .unwrap();
         let names: Vec<&str> = many.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["P0", "P1", "P2"]);
-        assert!(Product::create_many(db, []).await.unwrap().is_empty());
+        let none: [NewProduct; 0] = [];
+        assert!(Product::create_many(db, none).await.unwrap().is_empty());
 
         // A lock needs a transaction: handlers and tasks have one, a test opens it.
         let error = Product::get(db, tea.id).for_update().await.unwrap_err();

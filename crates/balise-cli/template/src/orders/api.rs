@@ -4,25 +4,21 @@ use balise::prelude::*;
 
 use super::model::{Order, OrderId, OrderStatus};
 
+/// Checked with the rules of `Order`, field by field.
 #[derive(Input)]
 #[input(model = Order)]
 pub struct CreateOrder {
-    #[input(default = 1, min = 1, max = 100)]
+    #[input(default = 1)]
     pub quantity: u32,
-    #[input(min = 1)]
     pub unit_price_cents: i64,
-    #[input(length(max = 500))]
     pub note: Option<String>,
-    #[input(email)]
     pub contact: String,
 }
 
 #[derive(Input)]
 #[input(model = Order)]
 pub struct UpdateOrder {
-    #[input(min = 1, max = 100)]
     pub quantity: Patch<u32>,
-    #[input(length(max = 500))]
     pub note: Patch<Option<String>>,
 }
 

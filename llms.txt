@@ -654,7 +654,7 @@ Its id.
 
 ### query
 
-module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)` and `.for_update()` return, and what their closures receive.
@@ -957,15 +957,24 @@ A query on them: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`…
 
 ### query::Write::create
 
-`fn create(db: Db, new: Self::New) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
+`fn create(db: Db, new: impl NewRow<Model = Self>) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
 
 Inserts a row, and returns it as written: `Order::create(db, NewOrder { … })`.
 
 ### query::Write::create_many
 
-`fn create_many(db: Db, new: impl IntoIterator<Item = Self::New>) -> impl Future<Output = Result<Vec<Self>, Error>> + Send` · method of `query::Write`
+`fn create_many<N: NewRow<Model = Self>>(db: Db, new: impl IntoIterator<Item = N>) -> impl Future<Output = Result<Vec<Self>, Error>> + Send` · method of `query::Write`
 
 Inserts rows in one query per few thousand, and returns them as written, in order.
+
+### query::Write::upsert
+
+`fn upsert<K: Key<Self>>(db: Db, new: impl NewRow<Model = Self>, key: impl FnOnce(&Self::Columns) -> K) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
+
+Inserts a row, or updates the row with the same values in a unique key the model
+declares: `Order::upsert(db, new_order, |o| o.reference)`, `|o| (o.shop, o.day)` for
+several columns. On a model owned by its users, the key includes the field to the
+owner, so that another owner's row is never touched. The row as written is returned.
 
 ### query::Write::update
 
@@ -1145,6 +1154,8 @@ database.pool_wait = "5s"
 - `CMP0033` Whose rows?
 - `CMP0034` A public model has no owner
 - `CMP0035` A write on a row that is not locked
+- `CMP0036` An input linked to a struct that is not a model
+- `CMP0037` A field a new row does not take
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -1171,6 +1182,11 @@ database.pool_wait = "5s"
 - `DB0024` The transaction could not commit
 - `DB0025` Two transactions waited for each other
 - `DB0026` A bulk write on every row
+- `DB0027` A unique key already taken
+- `DB0028` A reference to a row that does not exist
+- `DB0029` A row still referenced
+- `DB0030` A value the column refuses
+- `DB0031` An upsert on columns that are not a key
 - `DB0042` Row not found
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
@@ -1217,6 +1233,7 @@ database.pool_wait = "5s"
 - `RUN0008` Shutdown timeout reached
 - `RUN0009` Two models share a name in the database
 - `RUN0010` A model field cannot be stored
+- `RUN0011` An input loosens a rule of its model
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type

@@ -26,13 +26,14 @@
       {
         "name": "quantity",
         "type": "u32",
-        "check": "quantity > 0"
+        "min": 1,
+        "max": 100
       },
       {
         "name": "note",
         "type": "String",
         "optional": true,
-        "max_length": 500
+        "length": { "max": 500 }
       },
       {
         "name": "status",
@@ -195,13 +196,14 @@
           "type": "u32",
           "default": 1,
           "min": 1,
-          "max": 100
+          "max": 100,
+          "rule_from": "model"
         },
         {
           "name": "note",
           "type": "String",
           "optional": true,
-          "max_length": 500,
+          "length": { "max": 500 },
           "rule_from": "model"
         }
       ]
@@ -213,12 +215,13 @@
           "name": "quantity",
           "type": "Patch<u32>",
           "min": 1,
-          "max": 100
+          "max": 100,
+          "rule_from": "model"
         },
         {
           "name": "note",
           "type": "Patch<Option<String>>",
-          "max_length": 500,
+          "length": { "max": 500 },
           "rule_from": "model"
         }
       ]

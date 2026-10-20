@@ -7,7 +7,7 @@ use super::model::{Order, OrderStatus};
 #[derive(Input)]
 #[input(model = Order)]
 pub struct CreateOrder {
-    #[input(default = 1, min = 1, max = 100)]
+    #[input(default = 1)]
     pub quantity: u32,
     pub note: Option<String>,
 }
@@ -15,7 +15,6 @@ pub struct CreateOrder {
 #[derive(Input)]
 #[input(model = Order)]
 pub struct UpdateOrder {
-    #[input(min = 1, max = 100)]
     pub quantity: Patch<u32>,
     pub note: Patch<Option<String>>,
 }

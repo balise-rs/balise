@@ -4,7 +4,6 @@ use balise::__private::{FieldErrors, Fields, Input, Output};
 use balise::prelude::*;
 
 #[derive(Debug, Input)]
-#[input(model = Order)]
 struct CreateOrder {
     #[input(default = 1, min = 1, max = 100)]
     quantity: u32,
@@ -18,9 +17,6 @@ struct CreateOrder {
     #[input(url)]
     r#ref: Option<String>,
 }
-
-/// Stands for the model until the ORM: `#[input(model = …)]` only names it for now.
-struct Order;
 
 #[derive(Debug, PartialEq, Input)]
 struct UpdateOrder {

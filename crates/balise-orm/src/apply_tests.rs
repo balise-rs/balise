@@ -56,7 +56,10 @@ fn column(name: &str, sql: &str, nullable: bool) -> SnapshotColumn {
         sql: sql.into(),
         nullable,
         check: None,
+        constraint: None,
+        default: None,
         references: None,
+        on_delete: None,
     }
 }
 
@@ -77,6 +80,7 @@ fn shops(engine: Engine, columns: &[(&str, bool)]) -> Snapshot {
         tables: vec![SnapshotTable {
             name: "shops".into(),
             columns: all,
+            indexes: Vec::new(),
         }],
     }
 }

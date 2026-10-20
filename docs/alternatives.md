@@ -62,10 +62,12 @@ Option A is the one implemented first.
 | 2026-10-11 | Ownership enforcement | Compile-time `.owned_by()` in the ORM | Also PostgreSQL row-level security policies generated from `owned_by`, as defense in depth | Runtime (query cost), agents (bypasses caught) | to test |
 | 2026-10-11 | Converting a page | Synchronous `.map(f)` only | `.try_map(f)` for fallible conversions | Agents (cases where a conversion can fail) | to test when a real case appears |
 | 2026-10-11 | Bounded queries on a page's ids | `.unbounded(reason)` when filtering on `page.ids()` | An `is_in` on a page's ids counts as bounded | Agents (`.unbounded()` noise), compile (cost of tracking the bound) | to test |
-| 2026-10-11 | Optional fields at creation | Generated `.with_<field>()` returning `Insert<Order>` | Default field values in Rust structs (`NewOrder { user, .. }`), once stable | Check when the language feature is stabilized, then agents | to test |
+| 2026-10-11 | Optional fields at creation | Generated `.with_<field>()` returning an `OrderInsert` | Default field values in Rust structs (`NewOrder { user, .. }`), once stable | Check when the language feature is stabilized, then agents | to test |
 | 2026-10-11 | Concurrent edits by people | Row locks (`.for_update()`) only | Optimistic locking with `#[model(versioned)]` for models edited by several people at once | Agents, runtime (conflicts in long edits) | to test |
 | 2026-10-11 | Thresholds for agent decisions | A policy per type: `human` or `agent` | Thresholds within a type (`agent_up_to = "2x"` for budgets, a minimum age for dependencies) | Agents (decisions taken), human review load | to test |
 | 2026-10-10 | Test isolation | Fresh database per test, copied from a template | Transaction rolled back after each test | Runtime (test suite duration) | to test |
+| 2026-10-20 | Amounts | Integer minor units (`total_cents: i64`), on both engines | `Decimal`, `numeric(p, s)` on PostgreSQL only, sent as a string in JSON | Agents (amounts written, rounding mistakes), a real case that needs fractions of a minor unit | to test |
+| 2026-10-20 | Rules inherited from a model | Data the model's derive registers, read by field name when an input is checked; contradictions stop the startup | A hidden function per field, called by the input's derive: checked at compile time, but each field of the input that is not the model's must say so | Agents (fields marked or forgotten), runtime (cost of reading the rules) | to test |
 
 ### Agent experience
 

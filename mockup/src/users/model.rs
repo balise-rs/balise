@@ -7,7 +7,7 @@ use balise::prelude::*;
 #[auth::user]
 pub struct User {
     pub id: UserId,
-    #[field(unique, max_length = 254)]
+    #[field(unique, email, length(max = 254))]
     pub email: String,
     pub password_hash: PasswordHash,
     pub created_at: DateTime,

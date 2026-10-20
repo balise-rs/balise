@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use balise_core::input::Rule;
 use balise_core::shape::{Shape, Shaped, Stored};
 
 use crate::id::Id;
@@ -24,8 +25,6 @@ pub trait Model: Sized + Send + 'static {
     const COLUMNS: &'static [&'static str];
     /// Where `updated_at` is among its columns, which a write sets.
     const UPDATED_AT: Option<usize>;
-    /// What `create` takes: `NewOrder`.
-    type New: crate::write::NewRow<Model = Self>;
     /// The columns the closures of a query receive: `|o| o.quantity.gt(3)`.
     type Columns;
     fn columns() -> Self::Columns;
@@ -143,16 +142,35 @@ pub struct ModelInfo {
     pub prefix: &'static str,
     pub ownership: Ownership,
     pub fields: fn() -> Vec<FieldInfo>,
+    /// Its keys: `#[unique(…)]`, `#[index(…)]`, and the fields declared `unique`.
+    pub indexes: &'static [IndexInfo],
     /// Where it is declared: `src/orders/model.rs:12`.
     pub file: &'static str,
     pub line: u32,
 }
 
-/// A field of a model: its name, its column and its shape.
+/// A field of a model: its name, its column, its shape and what `#[field(…)]` declares.
 pub struct FieldInfo {
     pub name: &'static str,
     pub column: &'static str,
     pub shape: Shape,
+    /// `min`, `max`, `length`: a `CHECK` in the database too.
+    pub rules: &'static [Rule],
+    /// The value of a new row that does not set it, stored.
+    pub default: Option<fn() -> Stored>,
+    /// For a `BelongsTo`: `cascade` or `set null`; `restrict` when none.
+    pub on_delete: Option<&'static str>,
+    /// `check = "…"`, in the engine's SQL.
+    pub check: Option<&'static str>,
+    /// The name of the column's `CHECK`, for an existing database.
+    pub constraint: Option<&'static str>,
+}
+
+/// A key of a model: columns that are unique together, or an index to find rows by them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexInfo {
+    pub columns: &'static [&'static str],
+    pub unique: bool,
 }
 
 #[doc(hidden)]

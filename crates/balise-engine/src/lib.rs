@@ -67,6 +67,9 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
     if let Err(event) = error_codes::check_app_codes() {
         fail(event);
     }
+    if let Err(event) = registry::check_linked_inputs() {
+        fail(event);
+    }
     for check in registry::startup_checks() {
         if let Err(event) = check() {
             fail(event);

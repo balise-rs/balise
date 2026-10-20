@@ -135,11 +135,34 @@ enum Outcome {
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 impl Statement<'_> {
-    async fn on(&self, link: Link<'_>) -> Result<Outcome, Failure> {
-        match self {
-            Statement::Fetch(sql, params) => link.fetch(sql, params).await.map(Outcome::Rows),
-            Statement::Execute(sql, params) => link.execute(sql, params).await.map(Outcome::Count),
+    /// Runs on `link`; a failure is the error of the call at `at`, naming the field of the
+    /// constraint it broke.
+    async fn on(&self, link: Link<'_>, at: &'static Location<'static>) -> Result<Outcome, Error> {
+        let (sql, params) = match self {
+            Statement::Fetch(sql, params) | Statement::Execute(sql, params) => (*sql, *params),
+        };
+        let result = match self {
+            Statement::Fetch(..) => link.fetch(sql, params).await.map(Outcome::Rows),
+            Statement::Execute(..) => link.execute(sql, params).await.map(Outcome::Count),
+        };
+        #[allow(unused_mut)]
+        let mut failure = match result {
+            Ok(outcome) => return Ok(outcome),
+            Err(failure) => failure,
+        };
+        // SQLite does not say which foreign key: found by reading, on the same connection.
+        #[cfg(feature = "sqlite")]
+        if let (
+            Link::Sqlite(_),
+            Some(crate::violation::Violation::ForeignKey {
+                constraint: None, ..
+            }),
+        ) = (link, &failure.violation)
+            && let Some(found) = crate::violation::find_foreign_key(link, sql, params).await
+        {
+            failure.violation = Some(found);
         }
+        Err(failed(failure, link, at))
     }
 }
 
@@ -242,10 +265,7 @@ impl Db {
                 {
                     scope::locks::record(pid, at);
                 }
-                statement
-                    .on(link)
-                    .await
-                    .map_err(|failure| failed(failure, link, at))
+                statement.on(link, at).await
             }
             None => free(&database, access, &statement, at).await,
         }
@@ -569,11 +589,7 @@ async fn free(
             // One pool: reads and writes alike.
             let _ = access;
             let lease = pool.get().await.map_err(|why| unavailable(why, at))?;
-            let link = Link::Postgres(&lease);
-            statement
-                .on(link)
-                .await
-                .map_err(|failure| failed(failure, link, at))
+            statement.on(Link::Postgres(&lease), at).await
         }
         #[cfg(feature = "sqlite")]
         Database::Sqlite { writer, readers } => {
@@ -582,11 +598,7 @@ async fn free(
                 Access::Write | Access::Lock => writer,
             };
             let lease = pool.get().await.map_err(|why| unavailable(why, at))?;
-            let link = Link::Sqlite(&lease);
-            statement
-                .on(link)
-                .await
-                .map_err(|failure| failed(failure, link, at))
+            statement.on(Link::Sqlite(&lease), at).await
         }
     }
 }
@@ -638,7 +650,13 @@ fn failed(failure: Failure, link: Link<'_>, at: &'static Location<'static>) -> E
         return located(Error::coded(500, DB0025, &[("other", &other)]), at)
             .with_cause(failure.cause);
     }
-    let _ = link;
+    if let Some(error) = failure
+        .violation
+        .as_ref()
+        .and_then(|violation| crate::violation::error(violation, link.engine(), at))
+    {
+        return error.with_cause(failure.cause);
+    }
     let fix = "Read the cause: the database names what it could not run.";
     located(
         Error::coded(500, DB0018, &[("cause", &failure.cause), ("fix", fix)]),

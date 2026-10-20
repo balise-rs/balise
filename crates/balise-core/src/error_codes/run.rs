@@ -123,4 +123,25 @@ Most of these are reported when the code compiles; this one comes from a type th
 could not recognize, such as an alias, so the app does not start.
 "#,
     }
+    RUN0011 {
+        title: "An input loosens a rule of its model",
+        message: "`{input}.{field}` declares `{rule}`, looser than `{model_rule}` on `{model}`",
+        fix: "Remove `{rule}` from the input: it inherits `{model_rule}` from `{model}`. An input adds rules to its model's, never loosens them.",
+        explanation: r#"
+An input linked to its model with `#[input(model = Order)]` inherits the rules the model
+declares on each field of the same name: `#[field(min = 1, max = 100)] quantity: u32` on
+`Order` checks `quantity` in `CreateOrder` too. The input can add rules, which apply on top:
+
+    #[derive(Input)]
+    #[input(model = Order)]
+    struct CreateOrder {
+        #[input(max = 10)]      // fewer at once through this route: allowed
+        quantity: u32,
+    }
+
+A looser rule, `min = 0` on the input against `min = 1` on the model, would never apply:
+the model's rule still refuses `0`. The app does not start, so that the code says what is
+checked.
+"#,
+    }
 }

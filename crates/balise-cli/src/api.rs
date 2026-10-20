@@ -176,6 +176,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
                     "all_owners",
                     "create",
                     "create_many",
+                    "upsert",
                 ]
                 .contains(&function)
             {

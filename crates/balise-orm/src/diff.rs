@@ -8,6 +8,7 @@
 use balise_core::error_codes::{DB0005, DB0010};
 use balise_core::event::{Event, Level};
 
+use crate::schema::Index;
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
 use crate::sql::ident;
 
@@ -78,6 +79,21 @@ pub enum Change {
         from: SnapshotColumn,
         to: SnapshotColumn,
     },
+    /// A unique key or an index of a table that exists.
+    AddIndex {
+        table: String,
+        index: Index,
+    },
+    DropIndex {
+        table: String,
+        index: Index,
+    },
+    /// The same key, named after a table or a column renamed.
+    RenameIndex {
+        table: String,
+        from: Index,
+        to: Index,
+    },
 }
 
 impl Change {
@@ -122,7 +138,32 @@ impl Change {
                         None => "refers to no table".into(),
                     });
                 }
+                if from.on_delete != to.on_delete {
+                    let rule = to.on_delete.as_deref().unwrap_or("restrict");
+                    what.push(format!("on delete {rule}"));
+                }
+                if from.default != to.default {
+                    what.push(match &to.default {
+                        Some(default) => format!("DEFAULT {default}"),
+                        None => "no DEFAULT".into(),
+                    });
+                }
+                if from.constraint != to.constraint && from.check == to.check {
+                    what.push("CHECK renamed".into());
+                }
                 format!("change column `{table}.{}`: {}", to.name, what.join(", "))
+            }
+            Change::AddIndex { index, .. } => {
+                format!(
+                    "add {} `{}` ({})",
+                    kind(index),
+                    index.name,
+                    index.columns.join(", ")
+                )
+            }
+            Change::DropIndex { index, .. } => format!("drop {} `{}`", kind(index), index.name),
+            Change::RenameIndex { from, to, .. } => {
+                format!("rename {} `{}` to `{}`", kind(to), from.name, to.name)
             }
         }
     }
@@ -132,7 +173,11 @@ impl Change {
     pub fn breaking(&self) -> bool {
         match self {
             Change::CreateTable(_) => false,
-            Change::AddColumn { column, .. } => !column.nullable,
+            // The running version inserts rows without it: the default fills it.
+            Change::AddColumn { column, .. } => !column.nullable && column.default.is_none(),
+            // The running version may write a row that the key refuses.
+            Change::AddIndex { index, .. } => index.unique,
+            Change::DropIndex { .. } | Change::RenameIndex { .. } => false,
             Change::AlterColumn { from, to, .. } => {
                 (from.sql != to.sql && !wider(&from.sql, &to.sql))
                     || (from.nullable && !to.nullable)
@@ -150,7 +195,7 @@ impl Change {
     /// The column whose existing rows need a value written by hand: `orders.category`.
     pub fn data_step(&self) -> Option<String> {
         match self {
-            Change::AddColumn { table, column } if !column.nullable => {
+            Change::AddColumn { table, column } if !column.nullable && column.default.is_none() => {
                 Some(format!("{table}.{}", column.name))
             }
             Change::AlterColumn { table, from, to } if from.nullable && !to.nullable => {
@@ -170,8 +215,35 @@ impl Change {
             Change::DropColumn { table, column } => format!("drop_{table}_{column}"),
             Change::RenameColumn { table, from, .. } => format!("rename_{table}_{from}"),
             Change::AlterColumn { table, to, .. } => format!("change_{table}_{}", to.name),
+            Change::AddIndex { index, .. } => format!("add_{}", index.name),
+            Change::DropIndex { index, .. } => format!("drop_{}", index.name),
+            Change::RenameIndex { from, .. } => format!("rename_{}", from.name),
         }
     }
+}
+
+fn kind(index: &Index) -> &'static str {
+    if index.unique { "unique key" } else { "index" }
+}
+
+/// `text` with the whole word `from` replaced by `to`: a column renamed in a `CHECK`.
+fn replace_word(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    while let Some(at) = rest.find(from) {
+        let before = rest[..at].chars().last().or_else(|| out.chars().last());
+        let after = rest[at + from.len()..].chars().next();
+        out.push_str(&rest[..at]);
+        if before.is_some_and(word) || after.is_some_and(word) {
+            out.push_str(from);
+        } else {
+            out.push_str(to);
+        }
+        rest = &rest[at + from.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// An integer type for a larger one: every value still fits.
@@ -296,6 +368,7 @@ pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Di
     let mut adds = Vec::new();
     let mut alters = Vec::new();
     let mut drops = Vec::new();
+    let mut index_changes = Vec::new();
     for old_table in &old.tables {
         let Some(name) = new_name(&old_table.name) else {
             continue;
@@ -387,10 +460,7 @@ pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Di
                 let (old_ident, new_ident) = (ident(&from.name), ident(&to.name));
                 from.check = from
                     .check
-                    .map(|check| match check.strip_prefix(&old_ident) {
-                        Some(rest) if rest.starts_with(' ') => format!("{new_ident}{rest}"),
-                        _ => check,
-                    });
+                    .map(|check| replace_word(&check, &old_ident, &new_ident));
                 from.name = to.name.clone();
             }
             from.references = from
@@ -404,11 +474,61 @@ pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Di
                 });
             }
         }
+
+        // Keys, compared by their columns under their new names: a key named after a table
+        // or a column renamed is renamed with it.
+        let renamed_columns_of = |columns: &[String]| -> Vec<String> {
+            columns
+                .iter()
+                .map(|c| {
+                    new_column(c)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| c.clone())
+                })
+                .collect()
+        };
+        let mut matched = vec![false; new_table.indexes.len()];
+        for old_index in &old_table.indexes {
+            let columns = renamed_columns_of(&old_index.columns);
+            let same = new_table
+                .indexes
+                .iter()
+                .position(|i| i.columns == columns && i.unique == old_index.unique);
+            match same {
+                Some(i) => {
+                    matched[i] = true;
+                    if new_table.indexes[i].name != old_index.name {
+                        index_changes.push(Change::RenameIndex {
+                            table: name.clone(),
+                            from: old_index.clone(),
+                            to: new_table.indexes[i].clone(),
+                        });
+                    }
+                }
+                // A key on a column dropped goes with it.
+                None if columns.iter().all(|c| column_of(new_table, c).is_some()) => {
+                    index_changes.push(Change::DropIndex {
+                        table: name.clone(),
+                        index: old_index.clone(),
+                    });
+                }
+                None => {}
+            }
+        }
+        for (index, matched) in new_table.indexes.iter().zip(matched) {
+            if !matched {
+                index_changes.push(Change::AddIndex {
+                    table: name.clone(),
+                    index: index.clone(),
+                });
+            }
+        }
     }
     changes.extend(column_renames);
     changes.extend(created(&added));
     changes.extend(adds);
     changes.extend(alters);
+    changes.extend(index_changes);
     changes.extend(drops);
     changes.extend(
         dropped(old, &dropped_tables)
@@ -499,7 +619,10 @@ mod tests {
             sql: sql.into(),
             nullable: false,
             check: None,
+            constraint: None,
+            default: None,
             references: None,
+            on_delete: None,
         }
     }
 
@@ -509,6 +632,7 @@ mod tests {
         SnapshotTable {
             name: name.into(),
             columns: all,
+            indexes: Vec::new(),
         }
     }
 

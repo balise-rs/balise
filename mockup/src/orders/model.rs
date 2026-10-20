@@ -10,9 +10,9 @@ use crate::users::User;
 pub struct Order {
     pub id: OrderId,
     pub user: BelongsTo<User>,
-    #[field(check = "quantity > 0")]
+    #[field(min = 1, max = 100)]
     pub quantity: u32,
-    #[field(max_length = 500)]
+    #[field(length(max = 500))]
     pub note: Option<String>,
     #[field(default = OrderStatus::Pending)]
     pub status: OrderStatus,

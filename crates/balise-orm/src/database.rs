@@ -16,6 +16,7 @@ use balise_core::shape::Stored;
 use crate::codec::{self, Rows};
 use crate::schema::Engine;
 use crate::settings::URL;
+use crate::violation::Violation;
 
 /// How long the app waits before each new attempt to connect: a database started with it may
 /// not accept connections yet.
@@ -125,6 +126,8 @@ pub(crate) struct Failure {
     /// PostgreSQL stopped this transaction to end a deadlock; the detail names the processes,
     /// never values.
     pub deadlock: Option<String>,
+    /// A constraint refused the write.
+    pub violation: Option<Violation>,
 }
 
 impl Failure {
@@ -132,6 +135,7 @@ impl Failure {
         Failure {
             cause: cause.into(),
             deadlock: None,
+            violation: None,
         }
     }
 }
@@ -313,10 +317,9 @@ impl Link<'_> {
                     (connection.clone(), sql.to_string(), params.to_vec());
                 blocking(move || {
                     let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
-                    sqlite_fetch(&connection, &sql, &params)
+                    sqlite_fetch(&connection, &sql, &params).map_err(sqlite_failure)
                 })
                 .await
-                .map_err(Failure::new)
             }
         }
     }
@@ -336,10 +339,9 @@ impl Link<'_> {
                     connection
                         .execute(&sql, rusqlite::params_from_iter(params))
                         .map(|n| n as u64)
-                        .map_err(|error| error.to_string())
+                        .map_err(sqlite_failure)
                 })
                 .await
-                .map_err(Failure::new)
             }
         }
     }
@@ -365,6 +367,15 @@ impl Link<'_> {
                     .await
                     .map_err(Failure::new)
             }
+        }
+    }
+
+    pub fn engine(self) -> Engine {
+        match self {
+            #[cfg(feature = "postgres")]
+            Link::Postgres(_) => Engine::Postgres,
+            #[cfg(feature = "sqlite")]
+            Link::Sqlite(_) => Engine::Sqlite,
         }
     }
 
@@ -471,6 +482,7 @@ fn postgres_failure(error: &tokio_postgres::Error) -> Failure {
     Failure {
         cause: postgres_cause(error),
         deadlock,
+        violation: error.as_db_error().and_then(crate::violation::postgres),
     }
 }
 
@@ -479,26 +491,39 @@ fn sqlite_fetch(
     connection: &rusqlite::Connection,
     sql: &str,
     params: &[Stored],
-) -> Result<Rows, String> {
-    let mut statement = connection.prepare(sql).map_err(|e| e.to_string())?;
+) -> Result<Rows, rusqlite::Error> {
+    let mut statement = connection.prepare(sql)?;
     let names: Vec<String> = statement
         .column_names()
         .iter()
         .map(|name| name.to_string())
         .collect();
     let params: Vec<_> = params.iter().map(codec::sqlite::param).collect();
-    let mut rows = statement
-        .query(rusqlite::params_from_iter(params))
-        .map_err(|e| e.to_string())?;
+    let mut rows = statement.query(rusqlite::params_from_iter(params))?;
     let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+    while let Some(row) = rows.next()? {
         let values = (0..names.len())
             .map(|i| row.get_ref(i).map(codec::sqlite::column))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
+            .collect::<Result<Vec<_>, _>>()?;
         out.push(values);
     }
     Ok(Rows { names, rows: out })
+}
+
+/// A failed statement on SQLite, with the constraint it broke.
+#[cfg(feature = "sqlite")]
+fn sqlite_failure(error: rusqlite::Error) -> Failure {
+    let violation = match &error {
+        rusqlite::Error::SqliteFailure(failure, message) => {
+            crate::violation::sqlite(failure.extended_code, message.as_deref().unwrap_or(""))
+        }
+        _ => None,
+    };
+    Failure {
+        cause: error.to_string(),
+        deadlock: None,
+        violation,
+    }
 }
 
 /// Why a connection could not open.
@@ -511,12 +536,18 @@ enum OpenFailure {
 
 /// SQLite's calls block: on the blocking pool, so that they never hold the event loop.
 #[cfg(feature = "sqlite")]
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+async fn blocking<T: Send + 'static, E: From<String> + Send + 'static>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E> {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|error| Err(error.to_string()))
+        .unwrap_or_else(|error| Err(E::from(error.to_string())))
+}
+
+impl From<String> for Failure {
+    fn from(cause: String) -> Failure {
+        Failure::new(cause)
+    }
 }
 
 /// Why a connection could not open, as the system says it: `connection refused (os error

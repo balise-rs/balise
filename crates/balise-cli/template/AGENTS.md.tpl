@@ -76,8 +76,15 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
   `Order::all_owners("reason").query()` for an admin screen.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`.
+- Rules and constraints go on the model's fields, once: `#[field(min = 1, max = 100)]`,
+  `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`,
+  `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
+  `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
+  rules, never loosen them. A violation is an error naming the field (`409`, `422`).
 - Insert: `Shop::create(db, NewShop { … }).await?`, `NewShop` written by the derive with
-  every field but `id` and the timestamps. Change or delete a row once locked:
+  every field but `id`, the timestamps and those with a default, set with
+  `NewShop { … }.with_<field>(value)`. Insert or update on a unique key:
+  `Shop::upsert(db, NewShop { … }, |s| s.name)`. Change or delete a row once locked:
   `let shop = Shop::get(db, id).for_update().await?;` then `shop.update(db, |s| s.name = name)`
   or `shop.delete(db)`; a patch input: `shop.update(db, |s| input.apply_to(s))`.
 - Counters and bulk changes in SQL, without a lock:

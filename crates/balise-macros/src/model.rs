@@ -9,11 +9,11 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{DeriveInput, GenericArgument, Ident, LitStr, PathArguments, Type};
+use syn::{DeriveInput, Expr, GenericArgument, Ident, LitStr, PathArguments, Type};
 
 use crate::enums::snake_case;
 use crate::error;
-use crate::input::named_fields;
+use crate::input::{FieldRules, is_float, named_fields};
 
 /// Who owns the rows, as declared.
 enum Owner {
@@ -104,6 +104,11 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let private = quote!(::balise::__private);
     let mut infos = Vec::new();
+    let mut model_rules = Vec::new();
+    let mut rule_checks = Vec::new();
+    let mut defaults = Vec::new();
+    let mut checks: Vec<(LitStr, String)> = Vec::new();
+    let mut indexes = Vec::new();
     let mut columns_fields = Vec::new();
     let mut columns_values = Vec::new();
     let mut column_names = Vec::new();
@@ -133,7 +138,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 ),
             ));
         }
-        let target = generic_of(ty, "BelongsTo").and_then(last_ident);
+        // `Option<BelongsTo<T>>` refers to a row of `T` too, stored in `{field}_id`.
+        let target =
+            generic_of(generic_of(ty, "Option").unwrap_or(ty), "BelongsTo").and_then(last_ident);
         if target.is_some_and(|t| t == "User") {
             user_field = Some(ident.clone());
         }
@@ -141,24 +148,93 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             Some(_) => format!("{field_name}_id"),
             None => field_name.clone(),
         };
-        for attr in field.attrs.iter().filter(|a| a.path().is_ident("field")) {
-            attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("column") {
-                    column = meta.value()?.parse::<LitStr>()?.value();
-                    Ok(())
-                } else {
-                    Err(invalid(
-                        meta.path.span(),
-                        "unknown attribute; expected `column = \"…\"`",
-                    ))
-                }
-            })?;
+        let declared = FieldDeclaration::parse(field)?;
+        if let Some(column_name) = &declared.column {
+            column = column_name.value();
         }
+        let managed = matches!(field_name.as_str(), "id" | "created_at" | "updated_at");
+        if let Some(default) = declared.default.as_ref().filter(|_| managed) {
+            return Err(invalid(
+                default.span(),
+                &format!("Balise fills in `{field_name}`: it has no default"),
+            ));
+        }
+        if let Some(on_delete) = &declared.on_delete {
+            let reference = generic_of(generic_of(ty, "Option").unwrap_or(ty), "BelongsTo");
+            if reference.is_none() {
+                return Err(invalid(
+                    on_delete.span(),
+                    "`on_delete` goes on a field of type `BelongsTo<…>`",
+                ));
+            }
+            if on_delete == "set_null" && generic_of(ty, "Option").is_none() {
+                return Err(invalid(
+                    on_delete.span(),
+                    "`on_delete = set_null` empties the field: its type is `Option<BelongsTo<…>>`",
+                ));
+            }
+        }
+        if let Some(constraint) = &declared.constraint
+            && declared.check.is_none()
+            && !declared.rules.any()
+        {
+            return Err(invalid(
+                constraint.span(),
+                "`constraint` names the `CHECK` of the column: declare `check = \"…\"`, `min`, `max` or `length` with it",
+            ));
+        }
+        if let Some(check) = &declared.check {
+            checks.push((check.clone(), name.to_string()));
+        }
+        if declared.unique.is_some() {
+            indexes.push(quote!(#private::orm::IndexInfo { columns: &[#column], unique: true }));
+        }
+        // The rules are data, which inputs linked to the model read; their types are checked
+        // here, on the field.
+        let rules_data = declared.rules.data(&private);
+        if declared.rules.any() {
+            model_rules
+                .push(quote!(#private::FieldRules { field: #field_name, rules: #rules_data }));
+            let calls = declared.rules.checks(&private);
+            rule_checks.push(quote! {
+                if let ::core::option::Option::Some(__balise_value) =
+                    #private::InputField::inner(&__balise_row.#ident)
+                {
+                    #(let _ = #calls;)*
+                }
+            });
+        }
+        let default = match &declared.default {
+            Some(expr) => quote_spanned! {expr.span()=>
+                ::core::option::Option::Some(|| {
+                    let __balise_value: #ty = #expr;
+                    <#ty as #private::Shaped>::store(&__balise_value)
+                })
+            },
+            None => quote!(::core::option::Option::None),
+        };
+        let on_delete = match declared.on_delete.as_ref().map(|i| i.to_string()) {
+            Some(rule) => {
+                let sql = rule.replace('_', " ");
+                quote!(::core::option::Option::Some(#sql))
+            }
+            None => quote!(::core::option::Option::None),
+        };
+        let some_text = |text: &Option<LitStr>| match text {
+            Some(text) => quote!(::core::option::Option::Some(#text)),
+            None => quote!(::core::option::Option::None),
+        };
+        let (check, constraint) = (some_text(&declared.check), some_text(&declared.constraint));
         infos.push(quote_spanned! {ty.span()=>
             #private::orm::FieldInfo {
                 name: #field_name,
                 column: #column,
                 shape: <#ty as #private::Shaped>::shape(),
+                rules: #rules_data,
+                default: #default,
+                on_delete: #on_delete,
+                check: #check,
+                constraint: #constraint,
             }
         });
         // What a query compares the column with: the id for a `BelongsTo`, the value inside
@@ -188,11 +264,67 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
                 new_values.push(quote! { #ident: __balise_now })
             }
-            _ => {
-                let docs = field.attrs.iter().filter(|a| a.path().is_ident("doc"));
-                new_fields.push(quote! { #(#docs)* pub #ident: #ty });
-                new_values.push(quote! { #ident: self.#ident });
+            // A field with a default is set by `with_<field>`.
+            _ => match &declared.default {
+                Some(expr) => {
+                    new_values.push(quote! { #ident: #expr });
+                    let with = format_ident!("with_{}", ident.unraw());
+                    defaults.push((ident.clone(), ty.clone(), with));
+                }
+                None => {
+                    let docs = field.attrs.iter().filter(|a| a.path().is_ident("doc"));
+                    new_fields.push(quote! { #(#docs)* pub #ident: #ty });
+                    new_values.push(quote! { #ident: self.#ident });
+                }
+            },
+        }
+    }
+
+    // `#[unique(shop, reference)]` and `#[index(shop, created_at)]`, by field name.
+    for attr in &input.attrs {
+        let unique = attr.path().is_ident("unique");
+        if !unique && !attr.path().is_ident("index") {
+            continue;
+        }
+        let names = attr.parse_args_with(
+            syn::punctuated::Punctuated::<Ident, syn::Token![,]>::parse_terminated,
+        )?;
+        if names.is_empty() {
+            return Err(invalid(
+                attr.span(),
+                "it names the fields of the key: `#[unique(shop, reference)]`",
+            ));
+        }
+        let mut columns = Vec::new();
+        for field in &names {
+            match column_names_of(fields, &column_names, field) {
+                Some(column) => columns.push(column),
+                None => {
+                    return Err(invalid(
+                        field.span(),
+                        &format!("`{name}` has no field `{field}`"),
+                    ));
+                }
             }
+        }
+        indexes
+            .push(quote!(#private::orm::IndexInfo { columns: &[#(#columns),*], unique: #unique }));
+    }
+
+    // A `check` names columns of the table: one it does not have is a mistake of the model.
+    for (check, _) in &checks {
+        if let Some(unknown) = unknown_column(&check.value(), &column_names) {
+            return Err(invalid(
+                check.span(),
+                &format!(
+                    "`{unknown}` is not a column of `{name}`; its columns are {}",
+                    column_names
+                        .iter()
+                        .map(|c| format!("`{c}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
         }
     }
 
@@ -318,8 +450,66 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         format!("The columns of `{name}`, as the closures of its queries receive them.");
     let new_struct = format_ident!("New{}", name);
     let new_doc = format!(
-        "A new `{name}`, for `{name}::create(db, {new_struct} {{ … }})`: every field but the id and the timestamps, which Balise fills in."
+        "A new `{name}`, for `{name}::create(db, {new_struct} {{ … }})`: every field but the id, the timestamps, which Balise fills in, and those with a default, set with `.with_<field>(…)`."
     );
+    // With defaults: `NewOrder { … }.with_status(…)` gives an `OrderInsert`, which takes more.
+    let insert = (!defaults.is_empty()).then(|| {
+        let insert_struct = format_ident!("{}Insert", name);
+        let insert_doc = format!(
+            "A new `{name}` with fields set over their defaults: `{new_struct} {{ … }}.with_<field>(…)`, for `{name}::create`."
+        );
+        let on_new = defaults.iter().map(|(ident, ty, with)| {
+            let doc = format!("Sets `{ident}`, which has a default.");
+            quote! {
+                #[doc = #doc]
+                pub fn #with(self, #ident: #ty) -> #insert_struct {
+                    #insert_struct(#private::orm::NewRow::into_model(self)).#with(#ident)
+                }
+            }
+        });
+        let on_insert = defaults.iter().map(|(ident, ty, with)| {
+            let doc = format!("Sets `{ident}`, which has a default.");
+            quote! {
+                #[doc = #doc]
+                pub fn #with(mut self, #ident: #ty) -> #insert_struct {
+                    self.0.#ident = #ident;
+                    self
+                }
+            }
+        });
+        quote! {
+            impl #new_struct {
+                #(#on_new)*
+            }
+
+            #[doc = #insert_doc]
+            #vis struct #insert_struct(#name);
+
+            impl #insert_struct {
+                #(#on_insert)*
+            }
+
+            impl #private::orm::NewRow for #insert_struct {
+                type Model = #name;
+                fn into_model(self) -> #name {
+                    self.0
+                }
+            }
+        }
+    });
+    let rules_impl = quote! {
+        impl #private::ModelRules for #name {
+            const RULES: &'static [#private::FieldRules] = &[#(#model_rules),*];
+        }
+    };
+    let rule_checks = (!rule_checks.is_empty()).then(|| {
+        quote! {
+            // The rules of each field apply to its type: checked here, never called.
+            const _: fn(&#name) = |__balise_row| {
+                #(#rule_checks)*
+            };
+        }
+    });
     Ok(quote! {
         #[doc = #id_doc]
         #vis type #id_alias = #private::orm::Id<#name>;
@@ -332,7 +522,6 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             const ID_EXPECTED: &'static str = #id_expected;
             const COLUMNS: &'static [&'static str] = &[#(#column_names),*];
             const UPDATED_AT: ::core::option::Option<usize> = #updated_at;
-            type New = #new_struct;
             type Columns = #columns_struct;
             fn columns() -> #columns_struct {
                 #columns_struct { #(#columns_values),* }
@@ -362,6 +551,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
+        #insert
+        #rules_impl
+        #rule_checks
+
         #[doc = #columns_doc]
         #[doc(hidden)]
         #vis struct #columns_struct {
@@ -386,10 +579,213 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             prefix: #prefix,
             ownership: #ownership,
             fields: #fields_fn,
+            indexes: &[#(#indexes),*],
             file: ::core::file!(),
             line: ::core::line!(),
         });
     })
+}
+
+/// What `#[field(…)]` declares on one field.
+#[derive(Default)]
+struct FieldDeclaration {
+    column: Option<LitStr>,
+    rules: FieldRules,
+    unique: Option<Ident>,
+    default: Option<Expr>,
+    on_delete: Option<Ident>,
+    check: Option<LitStr>,
+    constraint: Option<LitStr>,
+}
+
+const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `unique`, `default = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`";
+
+impl FieldDeclaration {
+    fn parse(field: &syn::Field) -> syn::Result<FieldDeclaration> {
+        let mut declared = FieldDeclaration::default();
+        let float = is_float(&field.ty);
+        for attr in field.attrs.iter().filter(|a| a.path().is_ident("field")) {
+            attr.parse_nested_meta(|meta| {
+                let unknown = || {
+                    invalid(
+                        meta.path.span(),
+                        &format!("unknown attribute; expected {FIELD_ATTRIBUTES}"),
+                    )
+                };
+                let Some(key) = meta.path.get_ident().cloned() else {
+                    return Err(unknown());
+                };
+                if declared.rules.rule(&meta, &key, float, "Model")? {
+                    return Ok(());
+                }
+                let twice = || invalid(key.span(), &format!("`{key}` is declared twice"));
+                match key.to_string().as_str() {
+                    "column" => {
+                        if declared.column.replace(meta.value()?.parse()?).is_some() {
+                            return Err(twice());
+                        }
+                    }
+                    "unique" => {
+                        if declared.unique.replace(key.clone()).is_some() {
+                            return Err(twice());
+                        }
+                    }
+                    "default" => {
+                        let value: Expr = meta.value()?.parse()?;
+                        let value = match value {
+                            Expr::Lit(mut lit) => {
+                                lit.lit = crate::input::float_if(lit.lit, float);
+                                Expr::Lit(lit)
+                            }
+                            value => value,
+                        };
+                        if declared.default.replace(value).is_some() {
+                            return Err(twice());
+                        }
+                    }
+                    "on_delete" => {
+                        let rule: Ident = meta.value()?.parse()?;
+                        if !["restrict", "cascade", "set_null"].contains(&rule.to_string().as_str())
+                        {
+                            return Err(invalid(
+                                rule.span(),
+                                "`on_delete` is `restrict` (the default), `cascade` or `set_null`",
+                            ));
+                        }
+                        if declared.on_delete.replace(rule).is_some() {
+                            return Err(twice());
+                        }
+                    }
+                    "check" => {
+                        if declared.check.replace(meta.value()?.parse()?).is_some() {
+                            return Err(twice());
+                        }
+                    }
+                    "constraint" => {
+                        if declared
+                            .constraint
+                            .replace(meta.value()?.parse()?)
+                            .is_some()
+                        {
+                            return Err(twice());
+                        }
+                    }
+                    "one_of" => {
+                        return Err(invalid(
+                            key.span(),
+                            "a model stores a fixed set of values as an enum that derives `Enum`",
+                        ));
+                    }
+                    _ => return Err(unknown()),
+                }
+                Ok(())
+            })?;
+        }
+        Ok(declared)
+    }
+}
+
+/// The column of the field `field`.
+fn column_names_of(
+    fields: &syn::punctuated::Punctuated<syn::Field, syn::token::Comma>,
+    columns: &[String],
+    field: &Ident,
+) -> Option<String> {
+    fields
+        .iter()
+        .position(|f| f.ident.as_ref().is_some_and(|i| i.unraw() == field.unraw()))
+        .map(|i| columns[i].clone())
+}
+
+/// Words of SQL a `check` uses besides columns: operators, literals, and what follows `::`
+/// or precedes `(`, types and functions.
+const CHECK_WORDS: &[&str] = &[
+    "and",
+    "or",
+    "not",
+    "null",
+    "is",
+    "in",
+    "like",
+    "ilike",
+    "glob",
+    "similar",
+    "to",
+    "between",
+    "true",
+    "false",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "escape",
+    "collate",
+    "distinct",
+    "from",
+    "any",
+    "all",
+    "some",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "interval",
+];
+
+/// The first word of `check` that is no column, when there is one.
+fn unknown_column(check: &str, columns: &[String]) -> Option<String> {
+    let chars: Vec<char> = check.chars().collect();
+    let mut i = 0;
+    let mut previous = ' ';
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' || c == '"' {
+            // A quoted text, or a quoted name.
+            let quote = c;
+            let start = i + 1;
+            i += 1;
+            while i < chars.len() && chars[i] != quote {
+                i += 1;
+            }
+            if quote == '"' {
+                let word: String = chars[start..i.min(chars.len())].iter().collect();
+                if !columns.contains(&word) {
+                    return Some(word);
+                }
+            }
+            i += 1;
+            previous = quote;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let next = chars[i..].iter().find(|c| !c.is_whitespace());
+            let cast = previous == ':';
+            let call = next == Some(&'(');
+            let known = CHECK_WORDS.contains(&word.to_lowercase().as_str());
+            if !cast && !call && !known && !columns.contains(&word) {
+                return Some(word);
+            }
+            previous = 'a';
+            continue;
+        }
+        if c.is_ascii_digit() {
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '.') {
+                i += 1;
+            }
+            previous = '0';
+            continue;
+        }
+        if !c.is_whitespace() {
+            previous = c;
+        }
+        i += 1;
+    }
+    None
 }
 
 /// `order_line` gives `order_lines`, `category` gives `categories`, `address` gives
@@ -471,6 +867,25 @@ mod tests {
         assert_eq!(plural("day"), "days");
         assert_eq!(plural("address"), "addresses");
         assert_eq!(plural("box"), "boxes");
+    }
+
+    #[test]
+    fn a_check_names_columns_only() {
+        let columns = ["quantity".to_string(), "status".to_string()];
+        assert_eq!(unknown_column("quantity > 0", &columns), None);
+        assert_eq!(
+            unknown_column(
+                "status IN ('paid', 'sent') AND length(status) < 10",
+                &columns
+            ),
+            None
+        );
+        assert_eq!(unknown_column("quantity::bigint >= 1.5", &columns), None);
+        assert_eq!(unknown_column("qty > 0", &columns), Some("qty".to_string()));
+        assert_eq!(
+            unknown_column("\"Quantity\" > 0", &columns),
+            Some("Quantity".to_string())
+        );
     }
 
     #[test]

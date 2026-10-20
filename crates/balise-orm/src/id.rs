@@ -204,7 +204,6 @@ mod tests {
                 const ID_EXPECTED: &'static str = concat!($prefix, " id (`", $prefix, "_…`)");
                 const COLUMNS: &'static [&'static str] = &["id"];
                 const UPDATED_AT: Option<usize> = None;
-                type New = $name;
                 type Columns = ();
                 fn columns() {}
                 fn from_row(_: Vec<Stored>) -> Result<$name, String> {

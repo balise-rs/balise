@@ -146,7 +146,10 @@ pub trait Write: Model {
     /// Inserts a row, and returns it as written: `Order::create(db, NewOrder { … })`.
     #[doc(alias("insert", "new", "save", "add", "insert_into", "create!"))]
     #[track_caller]
-    fn create(db: Db, new: Self::New) -> impl Future<Output = Result<Self, Error>> + Send {
+    fn create(
+        db: Db,
+        new: impl NewRow<Model = Self>,
+    ) -> impl Future<Output = Result<Self, Error>> + Send {
         let at = Location::caller();
         let row = new.into_model().to_row();
         async move {
@@ -158,9 +161,9 @@ pub trait Write: Model {
     /// Inserts rows in one query per few thousand, and returns them as written, in order.
     #[doc(alias("insert_many", "insert_all", "bulk_create", "bulk_insert"))]
     #[track_caller]
-    fn create_many(
+    fn create_many<N: NewRow<Model = Self>>(
         db: Db,
-        new: impl IntoIterator<Item = Self::New>,
+        new: impl IntoIterator<Item = N>,
     ) -> impl Future<Output = Result<Vec<Self>, Error>> + Send {
         let at = Location::caller();
         let rows: Vec<Vec<Stored>> = new
@@ -168,6 +171,50 @@ pub trait Write: Model {
             .map(|new| new.into_model().to_row())
             .collect();
         insert::<Self>(db, rows, at)
+    }
+
+    /// Inserts a row, or updates the row with the same values in a unique key the model
+    /// declares: `Order::upsert(db, new_order, |o| o.reference)`, `|o| (o.shop, o.day)` for
+    /// several columns. On a model owned by its users, the key includes the field to the
+    /// owner, so that another owner's row is never touched. The row as written is returned.
+    #[doc(alias("insert_or_update", "on_conflict", "create_or_update", "merge"))]
+    #[track_caller]
+    fn upsert<K: Key<Self>>(
+        db: Db,
+        new: impl NewRow<Model = Self>,
+        key: impl FnOnce(&Self::Columns) -> K,
+    ) -> impl Future<Output = Result<Self, Error>> + Send {
+        let at = Location::caller();
+        let row = new.into_model().to_row();
+        let key = key(&Self::columns()).columns();
+        async move {
+            let key = unique_key::<Self>(db, key, at)?;
+            let mut sql = insert_sql::<Self>(db.engine(), &[row], false);
+            let updated: Vec<String> = Self::COLUMNS
+                .iter()
+                .enumerate()
+                .filter(|(i, column)| *i != 0 && **column != "created_at" && !key.contains(column))
+                .map(|(_, column)| format!("{0} = excluded.{0}", ident(column)))
+                .collect();
+            // With nothing else to change, the row is still returned.
+            let updated = match updated.is_empty() {
+                true => format!("{0} = excluded.{0}", ident(key[0])),
+                false => updated.join(", "),
+            };
+            let key: Vec<String> = key.iter().map(|c| ident(c)).collect();
+            sql.text.push_str(&format!(
+                " ON CONFLICT ({}) DO UPDATE SET {updated} RETURNING {}",
+                key.join(", "),
+                columns::<Self>()
+            ));
+            let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
+            let values = rows
+                .rows
+                .into_iter()
+                .next()
+                .expect("an upsert returns its row");
+            read_row(values, at)
+        }
     }
 
     /// Writes a locked row only: see [`Locked::update`].
@@ -206,6 +253,106 @@ impl<T: Send + 'static> std::future::IntoFuture for NotLocked<T> {
 }
 
 impl<M: Model> Write for M {}
+
+/// The columns of an upsert's key: `|o| o.reference`, or a tuple of them.
+pub trait Key<M> {
+    #[doc(hidden)]
+    fn columns(self) -> Vec<&'static str>;
+}
+
+impl<M, V> Key<M> for Column<M, V> {
+    fn columns(self) -> Vec<&'static str> {
+        vec![self.name]
+    }
+}
+
+macro_rules! keys {
+    ($(($($name:ident: $value:ident),+)),*) => {$(
+        impl<M, $($value),+> Key<M> for ($(Column<M, $value>,)+) {
+            #[allow(non_snake_case)]
+            fn columns(self) -> Vec<&'static str> {
+                let ($($name,)+) = self;
+                vec![$($name.name),+]
+            }
+        }
+    )*};
+}
+
+keys!((a: A, b: B), (a: A, b: B, c: C), (a: A, b: B, c: C, d: D));
+
+/// The unique key of `M` with these columns, and the column to the owner of an owned model:
+/// its columns in the key's order, or `DB0031`.
+fn unique_key<M: Model>(
+    db: Db,
+    mut columns: Vec<&'static str>,
+    at: &'static Location<'static>,
+) -> Result<Vec<&'static str>, Error> {
+    let tables = crate::schema::tables(db.engine()).map_err(|event| {
+        located(
+            Error::coded(
+                500,
+                balise_core::error_codes::DB0018,
+                &[("cause", &event.message), ("fix", "Read the cause.")],
+            ),
+            at,
+        )
+    })?;
+    let table = tables
+        .iter()
+        .find(|table| table.name == M::TABLE)
+        .expect("every model has its table");
+    let to_owner = match table.ownership {
+        crate::model::Ownership::OwnedBy { field, .. }
+        | crate::model::Ownership::OwnedThrough { field } => table
+            .columns
+            .iter()
+            .find(|c| c.field == field)
+            .map(|c| c.name),
+        crate::model::Ownership::Public => None,
+    };
+    if let Some(owner) = to_owner
+        && !columns.contains(&owner)
+    {
+        columns.insert(0, owner);
+    }
+    let found = table.indexes.iter().find(|index| {
+        index.unique
+            && index.columns.len() == columns.len()
+            && columns.iter().all(|c| index.columns.iter().any(|i| i == c))
+    });
+    match found {
+        Some(index) => Ok(index
+            .columns
+            .iter()
+            .filter_map(|c| columns.iter().find(|k| *k == c).copied())
+            .collect()),
+        None => {
+            let fields: Vec<&str> = columns
+                .iter()
+                .map(|c| {
+                    table
+                        .columns
+                        .iter()
+                        .find(|column| column.name == *c)
+                        .map_or(*c, |column| column.field)
+                })
+                .collect();
+            let shown: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+            Err(located(
+                Error::coded(
+                    500,
+                    balise_core::error_codes::DB0031,
+                    &[
+                        ("model", M::RUST_NAME),
+                        ("columns", &shown.join(" and ")),
+                        ("fields", &fields.join(", ")),
+                    ],
+                ),
+                at,
+            ))
+        }
+    }
+}
 
 /// The columns of `M`, for a `SELECT` or a `RETURNING`.
 pub(crate) fn columns<M: Model>() -> String {

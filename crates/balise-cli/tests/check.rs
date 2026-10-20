@@ -260,6 +260,70 @@ async fn d(_body: axum::Json<u32>) -> Hello {
     assert!(out.ends_with("✗ 10 errors · 0 warnings"), "{out}");
 }
 
+/// A field of a new row that has a default, or that Balise fills in: set after the struct,
+/// or left out.
+#[test]
+fn a_new_row_says_how_to_set_its_defaults() {
+    let root = project("new_row");
+    add(
+        &root,
+        r#"use balise::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum Status {
+    Pending,
+    Paid,
+}
+
+#[derive(Model)]
+#[model(public)]
+pub struct Ticket {
+    pub id: TicketId,
+    pub title: String,
+    #[field(default = Status::Pending)]
+    pub status: Status,
+    pub created_at: DateTime,
+}
+
+pub fn new_ticket() -> (NewTicket, NewTicket) {
+    let paid = NewTicket {
+        title: String::new(),
+        status: Status::Paid,
+    };
+    let dated = NewTicket {
+        title: String::new(),
+        created_at: DateTime::now(),
+    };
+    (paid, dated)
+}
+"#,
+    );
+    let found = found(&root);
+    for expected in [("CMP0037", 22), ("CMP0037", 26)] {
+        let expected = (expected.0.to_string(), expected.1);
+        assert!(found.contains(&expected), "{expected:?} in {found:?}");
+    }
+    let (out, _) = balise(&root, &["check"], &RUST);
+    assert!(
+        out.contains(
+            "error CMP0037  `NewTicket` has no field `status`: it has a default
+"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("fix: Set it after the struct: `NewTicket { … }.with_status(value)`."),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "error CMP0037  `NewTicket` has no field `created_at`: Balise fills it in
+"
+        ),
+        "{out}"
+    );
+}
+
 #[test]
 fn state_logs_and_threads_go_through_balise() {
     let root = project("lints");

@@ -115,25 +115,10 @@ Done !
 Done !
 ```
 ### 6.4 Writes and transactions
-Implement the lazy transaction per request and per task, writes on locked rows, patch inputs, closure updates, atomic operations, bulk writes and the side effects after commit. Then the example resource, `orders`, keeps its rows in the database.
-- More: [data.md](data.md#writes-and-transactions)
-- `NewOrder` is generated with the model, with every field the application provides; `Order::create` and `create_many` insert and return the rows
-- The transaction commits when the handler or the task returns `Ok`, and rolls back on `Err`, a timeout or a panic; the core and the engine only know generic hooks around a request and a task, which the ORM fills
-- `Locked<Order>` from `.for_update()` on `get`, `.one()` and `.first()`; `update` and `delete` only on it, `CMP0035` otherwise; the deadlock code, with both locations when PostgreSQL names the other process
-- `Patch<T>` exists; the `Input` derive generates `apply_to` for inputs with `#[input(model = …)]` and `Patch` fields, which applies them and only them
-- SQLite gets one writer connection, held by a transaction, and `pool_size` reader connections
-- `Db` becomes a task service (`FromTask`), each task with its own transaction; `db.transaction(…)` outside a request or a task, a savepoint inside; `db.independent()` (queued on SQLite); `db.after_commit`
-- The example resource is a public model in the database, with its first migration frozen in the template; without the ORM, `balise new` generates no example
-- The response files of `mockup/outputs/` checked end to end on the mock-up's routes: `DB0003` on `POST /orders` here, `DB0042` with `CurrentUser` in 8.4
-- Also: the traps of other ORMs' writes (`save`, `create!`, `insert_into`) ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))
+Done !
 
-### 6.5 Types and constraints
-Implement the type mapping per engine, enums as text with `CHECK`, constraints declared in models, and the conversion of violations into errors naming the field. Inputs inherit model constraints.
-- More: [data.md](data.md#types), [data.md](data.md#constraints)
-- To decide: one vocabulary for model and input constraints, and an explicit input-to-model link ([data.md](data.md#open-questions)); `#[input(model = …)]`, which only checks that the model exists so far, applies the model's rules
-- To decide: an exact decimal for amounts (`Decimal`, found by `search money`)
-- Fields with a default: `with_<field>` on a `NewOrder`, which gives an `Insert<Order>` ([data.md](data.md#naming)), and the rewriting of E0560 on such a field (`.with_status(…)`) ([errors-and-logs.md](errors-and-logs.md#hallucination-traps))
-- Unique constraints, a `409` naming the field on a violation, and `upsert` on a unique key ([data.md](data.md#bulk-writes-and-conflicts))
+### 6.5 Constraints
+Done !
 
 ### 6.6 Relations and loading
 Deduce relations from foreign keys, implement `.with()` and the loading strategies. Then try loading driven by `Output`, as an experiment.
@@ -146,7 +131,14 @@ Deduce relations from foreign keys, implement `.with()` and the loading strategi
 Complete pagination: numbered pages, totals, `prev_cursor`, and `Page<T>` in the generated client.
 - More: [data.md](data.md#pagination)
 
-### 6.8 Factories and seeds
+### 6.8 Types
+Complete the type mapping: `Json<T>`, `Time`, the types of one engine, native enums and `sql_type`, and the guardrails on money and on the JavaScript boundary.
+- More: [data.md](data.md#types)
+- `balise::pg::{Citext, Inet, Interval, TsVector, Range<T>}` and arrays on PostgreSQL; an array on SQLite is a compile error suggesting `Json<Vec<T>>` or a child table
+- An `f64` on a field named like an amount is flagged, with integer minor units as the fix; an `i64` beyond 2⁵³ in JSON is an error
+- `Decimal` waits: amounts in minor units (`total_cents: i64`) work on both engines ([alternatives.md](alternatives.md))
+
+### 6.9 Factories and seeds
 Derive factories from models and inputs, with reproducible seeds, the `dev` dataset and generated validation tests.
 - More: [data.md](data.md#test-data)
 - To decide: fresh database or rollback per test ([alternatives.md](alternatives.md))

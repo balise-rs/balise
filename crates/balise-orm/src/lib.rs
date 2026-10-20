@@ -22,6 +22,8 @@ mod schema;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod scope;
 mod settings;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod violation;
 mod write;
 
 // What `balise migrate` computes, without a database: the CLI links them, and so will the
@@ -38,7 +40,8 @@ pub mod sql;
 pub use db::{Db, Params, Row, row_column};
 pub use id::Id;
 pub use model::{
-    BelongsTo, FieldInfo, MODELS, Model, ModelInfo, Owned, Ownership, field, models, owned,
+    BelongsTo, FieldInfo, IndexInfo, MODELS, Model, ModelInfo, Owned, Ownership, field, models,
+    owned,
 };
 pub use owner::Owner;
 pub use query::{
@@ -47,7 +50,9 @@ pub use query::{
 };
 pub use schema::{Engine, Table, check, tables, to_value};
 pub use settings::{ENGINE, URL};
-pub use write::{Assignments, Independent, Locked, NewRow, Number, Set, Writable, Write};
+pub use write::{
+    Assignments, Independent, Key, Locked, NewRow, NotLocked, Number, Set, Writable, Write,
+};
 
 #[doc(hidden)]
 pub use linkme as __linkme;

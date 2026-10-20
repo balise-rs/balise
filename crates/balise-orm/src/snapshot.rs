@@ -7,7 +7,7 @@
 
 use balise_core::json::{self, Value};
 
-use crate::schema::{Engine, Table};
+use crate::schema::{Engine, Index, Table};
 
 /// The schema of a database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub struct Snapshot {
 pub struct SnapshotTable {
     pub name: String,
     pub columns: Vec<SnapshotColumn>,
+    /// Sorted by name.
+    pub indexes: Vec<Index>,
 }
 
 /// A column, with the SQL of its engine.
@@ -31,8 +33,14 @@ pub struct SnapshotColumn {
     pub sql: String,
     pub nullable: bool,
     pub check: Option<String>,
+    /// The name of its `CHECK`, when it is not `{table}_{column}_check`.
+    pub constraint: Option<String>,
+    /// Its `DEFAULT`, as SQL writes it.
+    pub default: Option<String>,
     /// The table its foreign key refers to.
     pub references: Option<String>,
+    /// `cascade` or `set null`; none is `restrict`.
+    pub on_delete: Option<String>,
 }
 
 impl Snapshot {
@@ -55,12 +63,16 @@ impl Snapshot {
                     .iter()
                     .map(|column| SnapshotColumn {
                         name: column.name.to_string(),
-                        sql: column.sql.to_string(),
+                        sql: column.sql.clone(),
                         nullable: column.nullable,
                         check: column.check.clone(),
+                        constraint: column.constraint.map(str::to_string),
+                        default: column.default.clone(),
                         references: column.references.map(str::to_string),
+                        on_delete: column.on_delete.map(str::to_string),
                     })
                     .collect(),
+                indexes: sorted(table.indexes.clone()),
             })
             .collect();
         tables.sort_by(|a, b| a.name.cmp(&b.name));
@@ -89,15 +101,39 @@ impl Snapshot {
                         .ok_or_else(|| format!("a column of `{name}` without `type`"))?,
                     nullable: matches!(get(column, "nullable"), Some(Value::Bool(true))),
                     check: field("check"),
+                    constraint: field("constraint"),
+                    default: field("default"),
                     references: field("references"),
+                    on_delete: field("on_delete"),
                 });
             }
             if columns.is_empty() {
                 return Err(format!("the table `{name}` has no column"));
             }
+            // Snapshots written before indexes have none.
+            let mut indexes = Vec::new();
+            if get(table, "indexes").is_some() {
+                for index in array(table, "indexes")? {
+                    let index_name = text(index, "name")
+                        .ok_or_else(|| format!("an index of `{name}` without `name`"))?;
+                    let columns = array(index, "columns")?
+                        .iter()
+                        .filter_map(|c| match c {
+                            Value::String(c) => Some(c.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    indexes.push(Index {
+                        name: index_name.to_string(),
+                        columns,
+                        unique: matches!(get(index, "unique"), Some(Value::Bool(true))),
+                    });
+                }
+            }
             tables.push(SnapshotTable {
                 name: name.to_string(),
                 columns,
+                indexes: sorted(indexes),
             });
         }
         tables.sort_by(|a, b| a.name.cmp(&b.name));
@@ -122,7 +158,27 @@ impl Snapshot {
                 out.push_str("        ");
                 json::write_value(&mut out, &column.to_value());
             }
-            out.push_str("\n      ]\n    }");
+            out.push_str("\n      ]");
+            if !table.indexes.is_empty() {
+                out.push_str(",\n      \"indexes\": [\n");
+                for (j, index) in table.indexes.iter().enumerate() {
+                    if j > 0 {
+                        out.push_str(",\n");
+                    }
+                    out.push_str("        ");
+                    let columns = index.columns.iter().map(|c| Value::String(c.clone()));
+                    json::write_value(
+                        &mut out,
+                        &Value::Object(vec![
+                            ("name".into(), Value::String(index.name.clone())),
+                            ("columns".into(), Value::Array(columns.collect())),
+                            ("unique".into(), Value::Bool(index.unique)),
+                        ]),
+                    );
+                }
+                out.push_str("\n      ]");
+            }
+            out.push_str("\n    }");
         }
         if !self.tables.is_empty() {
             out.push_str("\n  ");
@@ -140,14 +196,28 @@ impl SnapshotColumn {
             ("type".into(), text(&self.sql)),
             ("nullable".into(), Value::Bool(self.nullable)),
         ];
+        if let Some(default) = &self.default {
+            fields.push(("default".into(), text(default)));
+        }
         if let Some(check) = &self.check {
             fields.push(("check".into(), text(check)));
+        }
+        if let Some(constraint) = &self.constraint {
+            fields.push(("constraint".into(), text(constraint)));
         }
         if let Some(references) = &self.references {
             fields.push(("references".into(), text(references)));
         }
+        if let Some(on_delete) = &self.on_delete {
+            fields.push(("on_delete".into(), text(on_delete)));
+        }
         Value::Object(fields)
     }
+}
+
+fn sorted(mut indexes: Vec<Index>) -> Vec<Index> {
+    indexes.sort_by(|a, b| a.name.cmp(&b.name));
+    indexes
 }
 
 fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -181,7 +251,10 @@ mod tests {
             sql: sql.into(),
             nullable: false,
             check: None,
+            constraint: None,
+            default: None,
             references: None,
+            on_delete: None,
         }
     }
 
@@ -200,9 +273,12 @@ mod tests {
                     },
                     SnapshotColumn {
                         references: Some("shops".into()),
+                        on_delete: Some("cascade".into()),
+                        default: Some("'x'".into()),
                         ..column("shop_id", "uuid")
                     },
                 ],
+                indexes: vec![Index::new("orders", vec!["shop_id".into()], false)],
             }],
         };
         let text = snapshot.to_json();
