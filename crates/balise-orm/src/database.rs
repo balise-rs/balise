@@ -19,7 +19,7 @@ use crate::settings::URL;
 
 /// How long the app waits before each new attempt to connect: a database started with it may
 /// not accept connections yet.
-const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+const RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
 
 /// The SQLite file when `DATABASE_URL` does not name one, in the storage folder.
 const SQLITE_FILE: &str = "database.sqlite3";
@@ -77,9 +77,63 @@ impl Address {
 /// An open connection.
 pub enum Connection {
     #[cfg(feature = "postgres")]
-    Postgres(tokio_postgres::Client),
+    Postgres(PgConnection),
     #[cfg(feature = "sqlite")]
-    Sqlite(std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>),
+    Sqlite(SqliteConnection),
+}
+
+/// A connection to PostgreSQL, with the id of its server process, which errors about locks
+/// name.
+#[cfg(feature = "postgres")]
+pub struct PgConnection {
+    pub client: tokio_postgres::Client,
+    pub pid: i32,
+}
+
+/// A connection to SQLite, whose calls run on the blocking pool.
+#[cfg(feature = "sqlite")]
+#[derive(Clone)]
+pub struct SqliteConnection(std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>);
+
+#[cfg(feature = "postgres")]
+impl crate::pool::Pooled for PgConnection {
+    fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl crate::pool::Pooled for SqliteConnection {
+    fn is_closed(&self) -> bool {
+        false
+    }
+}
+
+/// A connection a statement runs on, wherever it comes from: a pool, a transaction.
+#[derive(Clone, Copy)]
+pub(crate) enum Link<'a> {
+    #[cfg(feature = "postgres")]
+    Postgres(&'a PgConnection),
+    #[cfg(feature = "sqlite")]
+    Sqlite(&'a SqliteConnection),
+}
+
+/// Why a statement failed: the cause, without the values of rows.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub cause: String,
+    /// PostgreSQL stopped this transaction to end a deadlock; the detail names the processes,
+    /// never values.
+    pub deadlock: Option<String>,
+}
+
+impl Failure {
+    fn new(cause: impl Into<String>) -> Failure {
+        Failure {
+            cause: cause.into(),
+            deadlock: None,
+        }
+    }
 }
 
 impl Connection {
@@ -89,8 +143,8 @@ impl Connection {
         loop {
             match Connection::try_open(address, engine).await {
                 Ok(connection) => return Ok(connection),
-                Err(Failure::Fatal(event)) => return Err(event),
-                Err(Failure::Unreachable(cause)) => match waits.next() {
+                Err(OpenFailure::Fatal(event)) => return Err(event),
+                Err(OpenFailure::Unreachable(cause)) => match waits.next() {
                     Some(wait) => tokio::time::sleep(*wait).await,
                     None => {
                         let attempts = RETRIES.len() + 1;
@@ -111,9 +165,9 @@ impl Connection {
     }
 
     #[allow(unused_variables)]
-    async fn try_open(address: &Address, engine: Engine) -> Result<Connection, Failure> {
+    async fn try_open(address: &Address, engine: Engine) -> Result<Connection, OpenFailure> {
         let no_driver = || {
-            Failure::Fatal(Event::coded(
+            OpenFailure::Fatal(Event::coded(
                 Level::Error,
                 DB0015,
                 &[("engine", engine.name())],
@@ -124,7 +178,7 @@ impl Connection {
             Address::Postgres(url) => {
                 let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
                     .await
-                    .map_err(|error| Failure::Unreachable(postgres_cause(&error)))?;
+                    .map_err(|error| OpenFailure::Unreachable(connect_cause(&error)))?;
                 tokio::spawn(async move {
                     if let Err(error) = connection.await {
                         Event::new(Level::Error, "The connection to the database closed")
@@ -132,7 +186,12 @@ impl Connection {
                             .emit();
                     }
                 });
-                Ok(Connection::Postgres(client))
+                let pid = client
+                    .query_one("SELECT pg_backend_pid()", &[])
+                    .await
+                    .and_then(|row| row.try_get::<_, i32>(0))
+                    .map_err(|error| OpenFailure::Unreachable(postgres_cause(&error)))?;
+                Ok(Connection::Postgres(PgConnection { client, pid }))
             }
             #[cfg(feature = "sqlite")]
             Address::Sqlite(path) => {
@@ -140,20 +199,20 @@ impl Connection {
                     && !parent.as_os_str().is_empty()
                 {
                     std::fs::create_dir_all(parent)
-                        .map_err(|error| Failure::Unreachable(error.to_string()))?;
+                        .map_err(|error| OpenFailure::Unreachable(error.to_string()))?;
                 }
                 let connection = rusqlite::Connection::open(path)
-                    .map_err(|error| Failure::Unreachable(error.to_string()))?;
+                    .map_err(|error| OpenFailure::Unreachable(error.to_string()))?;
                 // SQLite checks foreign keys only when asked, on each connection.
                 connection
                     // Readers do not wait for a writer, which waits for the others a while.
                     .execute_batch(
                         "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
                     )
-                    .map_err(|error| Failure::Unreachable(error.to_string()))?;
-                Ok(Connection::Sqlite(std::sync::Arc::new(
+                    .map_err(|error| OpenFailure::Unreachable(error.to_string()))?;
+                Ok(Connection::Sqlite(SqliteConnection(std::sync::Arc::new(
                     std::sync::Mutex::new(connection),
-                )))
+                ))))
             }
             #[allow(unreachable_patterns)]
             _ => Err(no_driver()),
@@ -172,23 +231,18 @@ impl Connection {
     /// Runs statements, separated by `;`, comments included. The cause of a failure, without
     /// the values of rows.
     pub async fn batch(&self, sql: &str) -> Result<(), String> {
+        self.link()
+            .batch(sql)
+            .await
+            .map_err(|failure| failure.cause)
+    }
+
+    pub(crate) fn link(&self) -> Link<'_> {
         match self {
             #[cfg(feature = "postgres")]
-            Connection::Postgres(client) => client
-                .batch_execute(sql)
-                .await
-                .map_err(|error| postgres_cause(&error)),
+            Connection::Postgres(connection) => Link::Postgres(connection),
             #[cfg(feature = "sqlite")]
-            Connection::Sqlite(connection) => {
-                let (connection, sql) = (connection.clone(), sql.to_string());
-                blocking(move || {
-                    let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
-                    connection
-                        .execute_batch(&sql)
-                        .map_err(|error| error.to_string())
-                })
-                .await
-            }
+            Connection::Sqlite(connection) => Link::Sqlite(connection),
         }
     }
 
@@ -196,8 +250,9 @@ impl Connection {
     pub async fn rows(&self, sql: &str) -> Result<Vec<Vec<Option<String>>>, String> {
         match self {
             #[cfg(feature = "postgres")]
-            Connection::Postgres(client) => {
-                let messages = client
+            Connection::Postgres(connection) => {
+                let messages = connection
+                    .client
                     .simple_query(sql)
                     .await
                     .map_err(|error| postgres_cause(&error))?;
@@ -214,7 +269,7 @@ impl Connection {
                     .collect())
             }
             #[cfg(feature = "sqlite")]
-            Connection::Sqlite(connection) => {
+            Connection::Sqlite(SqliteConnection(connection)) => {
                 let (connection, sql) = (connection.clone(), sql.to_string());
                 blocking(move || {
                     let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
@@ -246,15 +301,14 @@ impl Connection {
     }
 }
 
-// PostgreSQL's connections are the pool's, which calls `postgres_fetch` and `postgres_execute`.
-#[cfg(feature = "sqlite")]
-impl Connection {
-    /// The rows of a statement with its parameters, `?1`… on SQLite.
-    pub async fn fetch(&self, sql: &str, params: &[Stored]) -> Result<Rows, String> {
+impl Link<'_> {
+    /// The rows of a statement with its parameters, `$1`… on PostgreSQL, `?1`… on SQLite.
+    pub async fn fetch(self, sql: &str, params: &[Stored]) -> Result<Rows, Failure> {
         match self {
             #[cfg(feature = "postgres")]
-            Connection::Postgres(client) => postgres_fetch(client, sql, params).await,
-            Connection::Sqlite(connection) => {
+            Link::Postgres(connection) => postgres_fetch(&connection.client, sql, params).await,
+            #[cfg(feature = "sqlite")]
+            Link::Sqlite(SqliteConnection(connection)) => {
                 let (connection, sql, params) =
                     (connection.clone(), sql.to_string(), params.to_vec());
                 blocking(move || {
@@ -262,16 +316,18 @@ impl Connection {
                     sqlite_fetch(&connection, &sql, &params)
                 })
                 .await
+                .map_err(Failure::new)
             }
         }
     }
 
     /// Runs a statement that returns no rows; how many rows it changed.
-    pub async fn execute(&self, sql: &str, params: &[Stored]) -> Result<u64, String> {
+    pub async fn execute(self, sql: &str, params: &[Stored]) -> Result<u64, Failure> {
         match self {
             #[cfg(feature = "postgres")]
-            Connection::Postgres(client) => postgres_execute(client, sql, params).await,
-            Connection::Sqlite(connection) => {
+            Link::Postgres(connection) => postgres_execute(&connection.client, sql, params).await,
+            #[cfg(feature = "sqlite")]
+            Link::Sqlite(SqliteConnection(connection)) => {
                 let (connection, sql, params) =
                     (connection.clone(), sql.to_string(), params.to_vec());
                 blocking(move || {
@@ -283,17 +339,74 @@ impl Connection {
                         .map_err(|error| error.to_string())
                 })
                 .await
+                .map_err(Failure::new)
             }
+        }
+    }
+
+    /// Runs statements without parameters, separated by `;`.
+    pub async fn batch(self, sql: &str) -> Result<(), Failure> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Link::Postgres(connection) => connection
+                .client
+                .batch_execute(sql)
+                .await
+                .map_err(|error| postgres_failure(&error)),
+            #[cfg(feature = "sqlite")]
+            Link::Sqlite(connection) => {
+                let sql = sql.to_string();
+                connection
+                    .run(move |connection| {
+                        connection
+                            .execute_batch(&sql)
+                            .map_err(|error| error.to_string())
+                    })
+                    .await
+                    .map_err(Failure::new)
+            }
+        }
+    }
+
+    /// The id of the server process, on PostgreSQL.
+    #[cfg(feature = "postgres")]
+    pub fn pid(self) -> Option<i32> {
+        match self {
+            Link::Postgres(connection) => Some(connection.pid),
+            #[cfg(feature = "sqlite")]
+            Link::Sqlite(_) => None,
         }
     }
 }
 
+#[cfg(feature = "sqlite")]
+impl SqliteConnection {
+    /// Runs `work` on the connection, on the blocking pool.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&rusqlite::Connection) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let connection = self.0.clone();
+        blocking(move || {
+            let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
+            work(&connection)
+        })
+        .await
+    }
+
+    /// Runs `sql` at once, without waiting: what ends a transaction that was dropped.
+    pub fn now(&self, sql: &str) {
+        let connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = connection.execute_batch(sql);
+    }
+}
+
 #[cfg(feature = "postgres")]
-pub(crate) async fn postgres_fetch(
+async fn postgres_fetch(
     client: &tokio_postgres::Client,
     sql: &str,
     params: &[Stored],
-) -> Result<Rows, String> {
+) -> Result<Rows, Failure> {
     use codec::postgres::{Column, Param};
     let params: Vec<Param> = params.iter().map(Param).collect();
     let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
@@ -301,11 +414,11 @@ pub(crate) async fn postgres_fetch(
     let statement = client
         .prepare(sql)
         .await
-        .map_err(|error| postgres_cause(&error))?;
+        .map_err(|error| postgres_failure(&error))?;
     let rows = client
         .query(&statement, &refs)
         .await
-        .map_err(|error| postgres_cause(&error))?;
+        .map_err(|error| postgres_failure(&error))?;
     let names = statement
         .columns()
         .iter()
@@ -327,16 +440,17 @@ pub(crate) async fn postgres_fetch(
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Failure::new)?;
     Ok(Rows { names, rows })
 }
 
 #[cfg(feature = "postgres")]
-pub(crate) async fn postgres_execute(
+async fn postgres_execute(
     client: &tokio_postgres::Client,
     sql: &str,
     params: &[Stored],
-) -> Result<u64, String> {
+) -> Result<u64, Failure> {
     use codec::postgres::Param;
     let params: Vec<Param> = params.iter().map(Param).collect();
     let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
@@ -344,7 +458,20 @@ pub(crate) async fn postgres_execute(
     client
         .execute(sql, &refs)
         .await
-        .map_err(|error| postgres_cause(&error))
+        .map_err(|error| postgres_failure(&error))
+}
+
+/// A failed statement on PostgreSQL; a deadlock keeps its detail, which names processes.
+#[cfg(feature = "postgres")]
+fn postgres_failure(error: &tokio_postgres::Error) -> Failure {
+    let deadlock = error
+        .as_db_error()
+        .filter(|db| *db.code() == tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED)
+        .map(|db| db.detail().unwrap_or_default().to_string());
+    Failure {
+        cause: postgres_cause(error),
+        deadlock,
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -376,7 +503,7 @@ fn sqlite_fetch(
 
 /// Why a connection could not open.
 #[allow(clippy::large_enum_variant)] // at startup only: the size costs nothing
-enum Failure {
+enum OpenFailure {
     /// Worth trying again: the database may not be up yet.
     Unreachable(String),
     Fatal(Event),
@@ -390,6 +517,25 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .unwrap_or_else(|error| Err(error.to_string()))
+}
+
+/// Why a connection could not open, as the system says it: `connection refused (os error
+/// 111)`. A refusal of the server keeps its message and code.
+#[cfg(feature = "postgres")]
+fn connect_cause(error: &tokio_postgres::Error) -> String {
+    if error.as_db_error().is_some() {
+        return postgres_cause(error);
+    }
+    let mut source: &dyn std::error::Error = error;
+    while let Some(deeper) = source.source() {
+        source = deeper;
+    }
+    let text = source.to_string();
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => text,
+    }
 }
 
 /// A PostgreSQL error as a cause: its code and message, never its detail, which can quote

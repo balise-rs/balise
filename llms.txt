@@ -546,11 +546,59 @@ takes it, so a query is seen where it runs: `Shop::get(db, id)`. It is `Copy`: p
 as many times as needed. With the driver of the project's engine (feature `postgres` or
 `sqlite`).
 
+A request's writes form one transaction, opened at its first write and committed when
+the handler returns `Ok`; an error rolls them back. A task (`balise::spawn`) has its own
+`db`, with the same rules.
+
 ```
 #[get("/shops/{id}")]
 async fn get(id: Path<ShopId>, db: Db) -> Result<ShopView> {
     Ok(Shop::get(db, id).await?.into())
 }
+```
+
+### Db::transaction
+
+`pub fn transaction<T, F, Fut>(self, work: F) -> impl Future<Output = Result<T, Error>> + Send where F: FnOnce(Db) -> Fut + Send, Fut: Future<Output = Result<T, Error>> + Send, T: Send` · method of `Db`
+
+Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
+otherwise. For a test or a startup function; handlers and tasks have one already, and
+inside them it is a savepoint: an error rolls back what `work` wrote, and only that.
+
+```
+db.transaction(async move |db| {
+    let order = Order::all_owners("test").get(db, id).for_update().await?;
+    order.update(db, |o| o.quantity = 2).await?;
+    Ok(())
+})
+.await?;
+```
+
+### Db::after_commit
+
+`pub fn after_commit(self, work: impl Future<Output = Result<(), Error>> + Send + 'static)` · method of `Db`
+
+Runs `work` once the transaction of the request or task commits: a message to send, a
+cache to clear. It is dropped if the request fails, and runs at the end of the request
+if it wrote nothing. Its error is logged with this line.
+
+```
+db.after_commit(async move {
+    prices.refresh(product_id).await?;
+    Ok(())
+});
+```
+
+### Db::independent
+
+`pub fn independent(self) -> crate::write::Independent` · method of `Db`
+
+A `db` whose inserts are kept even if the request fails: sign-in attempts, an audit
+log. On PostgreSQL, they use a second connection and commit at once; on SQLite, they
+wait for the end of the request's transaction, committed or not.
+
+```
+db.independent().create(NewSignInAttempt { email, at: DateTime::now() }).await?;
 ```
 
 ### Db::sql
@@ -606,11 +654,11 @@ Its id.
 
 ### query
 
-module, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Unbounded`
+module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
 
-Queries of the `orm` module: what `Shop::query()`, `Shop::get(db, id)` and
-`Order::owned_by(owner)` return, and what their closures receive. Never named in a
-handler: the methods return them.
+Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
+`Order::owned_by(owner)` and `.for_update()` return, and what their closures receive.
+Rarely named in a handler: the methods return them.
 
 ### query::Column::eq
 
@@ -690,6 +738,26 @@ Holding `text`, with its case: `o.name.contains("tea")`.
 
 Starting with `text`, with its case.
 
+### query::Column::set
+
+`pub fn set(&self, value: impl crate::query::Comparable<V>) -> Set<M>` · method of `query::Column`
+
+Sets the column to `value` in every row a bulk update writes.
+
+### query::Column::increment
+
+`pub fn increment(&self, n: V) -> Set<M>` · method of `query::Column`
+
+Adds `n`, computed by the database, so that concurrent requests add up:
+`SET stock = stock + 1`.
+
+### query::Column::decrement
+
+`pub fn decrement(&self, n: V) -> Set<M>` · method of `query::Column`
+
+Subtracts `n`, computed by the database: `SET stock = stock - 1`. A `check` keeps it
+from going below zero.
+
 ### query::Comparable::stored
 
 `fn stored(self) -> Stored` · method of `query::Comparable`
@@ -705,6 +773,50 @@ Both.
 `pub fn or(self, other: Condition) -> Condition` · method of `query::Condition`
 
 Either.
+
+### query::First::for_update
+
+`pub fn for_update(self) -> ForUpdate<First<M>>` · method of `query::First`
+
+The row, locked until the end of the request's transaction.
+
+### query::Get::for_update
+
+`pub fn for_update(self) -> ForUpdate<Get<M>>` · method of `query::Get`
+
+The row, locked until the end of the request's transaction: what `update` and
+`delete` need. It opens the transaction.
+
+### query::Independent::create
+
+`pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send` · method of `query::Independent`
+
+Inserts a row outside the request's transaction, and returns it as written.
+
+### query::Locked::update
+
+`pub fn update(self, db: Db, change: impl FnOnce(&mut M)) -> impl Future<Output = Result<M, Error>> + Send` · method of `query::Locked`
+
+Changes fields of the row, with plain assignments: `|o| o.status = Status::Paid`.
+Only what changed is written, `updated_at` with it; the row as written is returned.
+
+### query::Locked::delete
+
+`pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send` · method of `query::Locked`
+
+Deletes the row.
+
+### query::NewRow::into_model
+
+`fn into_model(self) -> Self::Model` · method of `query::NewRow`
+
+The row it makes: a new id, the timestamps of now.
+
+### query::One::for_update
+
+`pub fn for_update(self) -> ForUpdate<One<M>>` · method of `query::One`
+
+The row, locked until the end of the request's transaction.
 
 ### query::Params::values
 
@@ -732,7 +844,7 @@ At most `n` rows, for `.all(db)`.
 
 ### query::Query::unbounded
 
-`pub fn unbounded(self, reason: &'static str) -> Query<M, Bounded>` · method of `query::Query`
+`pub fn unbounded(mut self, reason: &'static str) -> Query<M, Bounded>` · method of `query::Query`
 
 Every row, deliberately, for `.all(db)`: the reason says why, and the audit lists it.
 
@@ -744,13 +856,13 @@ The rows, in the query's order: after `.limit(n)` or `.unbounded(reason)`.
 
 ### query::Query::one
 
-`pub fn one(self, db: Db) -> impl Future<Output = Result<M, Error>> + Send` · method of `query::Query`
+`pub fn one(self, db: Db) -> One<M>` · method of `query::Query`
 
 The only row the query matches: none is a `404` (`DB0042`).
 
 ### query::Query::first
 
-`pub fn first(self, db: Db) -> impl Future<Output = Result<Option<M>, Error>> + Send` · method of `query::Query`
+`pub fn first(self, db: Db) -> First<M>` · method of `query::Query`
 
 The first row in the query's order, or `None`: when a missing row is a normal case.
 
@@ -772,6 +884,19 @@ Whether the query matches a row.
 
 A page of the rows, in the query's order, from `page`'s cursor: what a list handler
 returns, converted with `.map(f)`.
+
+### query::Query::update
+
+`pub fn update<A: Assignments<M>>(self, db: Db, change: impl FnOnce(&M::Columns) -> A) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::Query`
+
+Changes every row the query matches, in SQL: `|p| p.stock.decrement(1)`, or a tuple
+of changes. Atomic, so it needs no lock. How many rows changed.
+
+### query::Query::delete
+
+`pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::Query`
+
+Deletes every row the query matches. How many rows were deleted.
 
 ### query::Read::get
 
@@ -829,6 +954,30 @@ The rows of these ids among them, in one query, in the order of their ids.
 `pub fn query(self) -> Query<M, Unbounded>` · method of `query::Rows`
 
 A query on them: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`…
+
+### query::Write::create
+
+`fn create(db: Db, new: Self::New) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
+
+Inserts a row, and returns it as written: `Order::create(db, NewOrder { … })`.
+
+### query::Write::create_many
+
+`fn create_many(db: Db, new: impl IntoIterator<Item = Self::New>) -> impl Future<Output = Result<Vec<Self>, Error>> + Send` · method of `query::Write`
+
+Inserts rows in one query per few thousand, and returns them as written, in order.
+
+### query::Write::update
+
+`fn update(self, db: Db, change: impl FnOnce(&mut Self)) -> NotLocked<Self> where Self: Writable` · method of `query::Write`
+
+Writes a locked row only: see `Locked::update`.
+
+### query::Write::delete
+
+`fn delete(self, db: Db) -> NotLocked<()> where Self: Writable` · method of `query::Write`
+
+Deletes a locked row only: see `Locked::delete`.
 
 ### run!
 
@@ -889,6 +1038,7 @@ None of these exists in Balise; write what follows instead.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
 - `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
+- `save()` (Rails, Django and SeaORM), `save_changes()`, `insert_into` (Diesel), `create!`, `destroy()` (Rails): Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.
 - `migrate!` (SQLx), `embed_migrations!` (Diesel), `refinery`: Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
@@ -994,6 +1144,7 @@ database.pool_wait = "5s"
 - `CMP0032` A query without a bound
 - `CMP0033` Whose rows?
 - `CMP0034` A public model has no owner
+- `CMP0035` A write on a row that is not locked
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -1015,6 +1166,11 @@ database.pool_wait = "5s"
 - `DB0019` No connection free
 - `DB0020` A row that does not fit its struct
 - `DB0021` The app has no database
+- `DB0022` A database handle used after its request
+- `DB0023` A row locked outside a transaction
+- `DB0024` The transaction could not commit
+- `DB0025` Two transactions waited for each other
+- `DB0026` A bulk write on every row
 - `DB0042` Row not found
 - `DEV0001` The app stopped
 - `DEV0002` The build failed

@@ -288,14 +288,16 @@ run, and the location points to the call.
         explanation: r#"
 The app keeps a pool of connections to PostgreSQL, `pool_size` of them at most. A request
 that needs one waits for `pool_wait`, then fails with this error, answered `503`: the
-database is not down, it is busy.
+database is not down, it is busy. On SQLite, one connection writes: a request that writes
+waits for the transaction of another one the same way.
 
     [database]
     pool_size = 20
     pool_wait = "5s"
 
 Before raising the size, which the database must accept too, look for requests that hold a
-connection long: a slow query, or many queries in a loop.
+connection long: a slow query, many queries in a loop, or a transaction kept open by a slow
+call after its first write.
 "#,
     }
     DB0020 {
@@ -335,6 +337,84 @@ are applied. A build without the driver of its engine has none:
     # balise.toml
     [database]
     engine = "postgres"
+"#,
+    }
+    DB0022 {
+        title: "A database handle used after its request",
+        message: "This `db` belongs to a request or a task that has ended",
+        fix: "Give a task its own `db` as a parameter, `balise::spawn(async move |db: Db| { … })`, and capture values with `move`, never the request's `db`.",
+        explanation: r#"
+Each request and each task has its own `db`: its writes form one transaction, committed when
+the handler or the task returns `Ok`. Once it has answered, its `db` is closed, so a task
+that captured it fails with this error.
+
+A task declares its own `db` as a parameter, like a handler:
+
+    let order_id = order.id;
+    balise::spawn(async move |db: Db| {
+        Order::all_owners("receipt job").query().filter(|o| o.id.eq(order_id)).one(db).await?;
+        Ok(())
+    });
+"#,
+    }
+    DB0023 {
+        title: "A row locked outside a transaction",
+        message: "`.for_update()` locks a row until its transaction ends, and this `db` has no transaction",
+        fix: "Lock inside `db.transaction(async move |db| { … })`; handlers and tasks have a transaction already.",
+        explanation: r#"
+A locked row is kept from other writers until the transaction that locked it ends. Handlers
+and tasks run in a transaction of their own, opened at their first write or lock. Elsewhere,
+in a test or a startup function, `db.transaction` opens one:
+
+    db.transaction(async move |db| {
+        let order = Order::all_owners("test").get(db, id).for_update().await?;
+        order.update(db, |o| o.quantity = 2).await?;
+        Ok(())
+    })
+    .await?;
+"#,
+    }
+    DB0024 {
+        title: "The transaction could not commit",
+        message: "The writes of {what} could not be committed: none of them is kept",
+        fix: "Read the cause: the database says what refused the commit.",
+        explanation: r#"
+A request's writes form one transaction, committed when the handler returns `Ok`, before
+the response is sent. When the commit fails, nothing the handler wrote is kept, and the
+client gets this error instead of the handler's answer: it never sees a success that was not
+saved.
+
+The database names the cause: a connection lost during the request, a constraint checked at
+commit.
+"#,
+    }
+    DB0025 {
+        title: "Two transactions waited for each other",
+        message: "This transaction waited for rows locked by {other}, which waited for rows this one had locked",
+        fix: "Lock rows in the same order everywhere, by id for instance, or lock fewer rows at once.",
+        explanation: r#"
+`.for_update()` locks a row until the end of the transaction. When two requests lock two
+rows in opposite orders, each waits for the other: PostgreSQL detects it and stops one of
+them, with this error, and its writes are rolled back.
+
+    // one handler                         // another handler
+    let a = …get(db, a_id).for_update()    let b = …get(db, b_id).for_update()
+    let b = …get(db, b_id).for_update()    let a = …get(db, a_id).for_update()
+
+Lock in a fixed order, by id for instance, or lock only the row the decision is about.
+"#,
+    }
+    DB0026 {
+        title: "A bulk write on every row",
+        message: "`.{verb}(db)` writes every row of `{model}`: the query has no filter, and does not say why all",
+        fix: "Filter the rows with `.filter(|o| …)`, or say why every row is concerned: `.unbounded(\"reason\")` before `.{verb}(db)`.",
+        explanation: r#"
+`.update(db, …)` and `.delete(db)` on a query write every row it matches. Without a
+filter, that is every row of the table, or every row of an owner: rarely what was meant.
+When it is, the reason says so, and the audit lists it:
+
+    Session::query().filter(|s| s.expires_at.lt(now)).delete(db).await?;
+    Draft::owned_by(&user).query().unbounded("the user empties their drafts").delete(db).await?;
 "#,
     }
     DB0042 {

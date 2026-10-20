@@ -21,21 +21,22 @@ use std::panic::Location;
 use std::pin::Pin;
 
 use balise_core::error::Error;
-use balise_core::error_codes::DB0042;
+use balise_core::error_codes::{DB0026, DB0042};
 use balise_core::page::{Page, PageParams, invalid_cursor};
 use balise_core::shape::{Shaped, Stored};
 
-use crate::db::{Db, located};
+use crate::db::{Access, Db, located};
 use crate::id::Id;
 use crate::model::{Model, Owned};
 use crate::owner::Owner;
 use crate::schema::Engine;
 use crate::sql::ident;
+use crate::write::{Assignments, Locked, assignments, columns};
 
 /// A column of `M` whose values are `V`, as the closures of a query receive it: `o.quantity`.
 /// Written by `#[derive(Model)]`.
 pub struct Column<M, V> {
-    name: &'static str,
+    pub(crate) name: &'static str,
     index: usize,
     nullable: bool,
     model: PhantomData<fn() -> (M, V)>,
@@ -257,14 +258,14 @@ pub(crate) enum Expr {
 }
 
 /// SQL as it is written, with its parameters.
-struct Sql {
+pub(crate) struct Sql {
     engine: Engine,
-    text: String,
-    params: Vec<Stored>,
+    pub text: String,
+    pub params: Vec<Stored>,
 }
 
 impl Sql {
-    fn new(engine: Engine) -> Sql {
+    pub fn new(engine: Engine) -> Sql {
         Sql {
             engine,
             text: String::new(),
@@ -272,7 +273,7 @@ impl Sql {
         }
     }
 
-    fn param(&mut self, value: Stored) -> String {
+    pub fn param(&mut self, value: Stored) -> String {
         self.params.push(value);
         match self.engine {
             Engine::Postgres => format!("${}", self.params.len()),
@@ -482,6 +483,7 @@ impl<M: Model> Rows<M> {
             filters: Vec::new(),
             sorts: Vec::new(),
             limit: None,
+            everything: false,
             scope: self.scope,
             state: PhantomData,
         }
@@ -498,6 +500,8 @@ pub struct Query<M, B> {
     filters: Vec<Expr>,
     sorts: Vec<Sort>,
     limit: Option<u64>,
+    /// `.unbounded(reason)` was said.
+    everything: bool,
     scope: Option<Expr>,
     state: State<M, B>,
 }
@@ -508,6 +512,7 @@ impl<M: Model, B> Query<M, B> {
             filters: self.filters,
             sorts: self.sorts,
             limit: self.limit,
+            everything: self.everything,
             scope: self.scope,
             state: PhantomData,
         }
@@ -537,8 +542,9 @@ impl<M: Model, B> Query<M, B> {
     }
 
     /// Every row, deliberately, for `.all(db)`: the reason says why, and the audit lists it.
-    pub fn unbounded(self, reason: &'static str) -> Query<M, Bounded> {
+    pub fn unbounded(mut self, reason: &'static str) -> Query<M, Bounded> {
         let _ = reason;
+        self.everything = true;
         self.with_state()
     }
 
@@ -551,29 +557,32 @@ impl<M: Model, B> Query<M, B> {
     {
         let at = Location::caller();
         let limit = self.limit;
-        async move { self.rows(db, limit, None, at).await.map(|(rows, _)| rows) }
+        async move {
+            self.rows(db, Access::Read, limit, None, at)
+                .await
+                .map(|(rows, _)| rows)
+        }
     }
 
     /// The only row the query matches: none is a `404` (`DB0042`).
     #[doc(alias("get", "single", "find_one", "first_or_404"))]
     #[track_caller]
-    pub fn one(self, db: Db) -> impl Future<Output = Result<M, Error>> + Send {
-        let at = Location::caller();
-        async move {
-            let (mut rows, _) = self.rows(db, Some(1), None, at).await?;
-            rows.pop()
-                .ok_or_else(|| not_found::<M>("matches the query", at))
+    pub fn one(self, db: Db) -> One<M> {
+        One {
+            db,
+            query: self.with_state(),
+            at: Location::caller(),
         }
     }
 
     /// The first row in the query's order, or `None`: when a missing row is a normal case.
     #[doc(alias("find", "find_by", "first_or_none", "optional"))]
     #[track_caller]
-    pub fn first(self, db: Db) -> impl Future<Output = Result<Option<M>, Error>> + Send {
-        let at = Location::caller();
-        async move {
-            let (mut rows, _) = self.rows(db, Some(1), None, at).await?;
-            Ok(rows.pop())
+    pub fn first(self, db: Db) -> First<M> {
+        First {
+            db,
+            query: self.with_state(),
+            at: Location::caller(),
         }
     }
 
@@ -585,7 +594,7 @@ impl<M: Model, B> Query<M, B> {
             let mut sql = Sql::new(db.engine());
             let filter = self.where_clause(&mut sql, None);
             sql.text = format!("SELECT count(*) FROM {}{filter}", ident(M::TABLE));
-            let rows = db.fetch(&sql.text, &sql.params, at).await?;
+            let rows = db.fetch(Access::Read, &sql.text, &sql.params, at).await?;
             let count = rows
                 .rows
                 .into_iter()
@@ -603,7 +612,7 @@ impl<M: Model, B> Query<M, B> {
     pub fn exists(self, db: Db) -> impl Future<Output = Result<bool, Error>> + Send {
         let at = Location::caller();
         async move {
-            let (rows, _) = self.rows(db, Some(1), None, at).await?;
+            let (rows, _) = self.rows(db, Access::Read, Some(1), None, at).await?;
             Ok(!rows.is_empty())
         }
     }
@@ -625,7 +634,9 @@ impl<M: Model, B> Query<M, B> {
                 None => None,
             };
             let per_page = page.per_page() as u64;
-            let (mut items, mut raws) = self.rows(db, Some(per_page + 1), after, at).await?;
+            let (mut items, mut raws) = self
+                .rows(db, Access::Read, Some(per_page + 1), after, at)
+                .await?;
             let has_more = items.len() as u64 > per_page;
             items.truncate(per_page as usize);
             raws.truncate(per_page as usize);
@@ -638,6 +649,52 @@ impl<M: Model, B> Query<M, B> {
                 next_cursor,
                 has_more,
             })
+        }
+    }
+
+    /// Changes every row the query matches, in SQL: `|p| p.stock.decrement(1)`, or a tuple
+    /// of changes. Atomic, so it needs no lock. How many rows changed.
+    #[doc(alias("update_all", "bulk_update", "set", "increment", "decrement"))]
+    #[track_caller]
+    pub fn update<A: Assignments<M>>(
+        self,
+        db: Db,
+        change: impl FnOnce(&M::Columns) -> A,
+    ) -> impl Future<Output = Result<u64, Error>> + Send {
+        let at = Location::caller();
+        let changes = change(&M::columns()).changes();
+        async move {
+            self.everything_said("update", at)?;
+            let mut sql = Sql::new(db.engine());
+            let sets = assignments::<M>(&mut sql, changes);
+            let filter = self.where_clause(&mut sql, None);
+            sql.text = format!("UPDATE {} SET {sets}{filter}", ident(M::TABLE));
+            db.run(&sql.text, &sql.params, at).await
+        }
+    }
+
+    /// Deletes every row the query matches. How many rows were deleted.
+    #[doc(alias("delete_all", "bulk_delete", "destroy_all", "remove"))]
+    #[track_caller]
+    pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
+        let at = Location::caller();
+        async move {
+            self.everything_said("delete", at)?;
+            let mut sql = Sql::new(db.engine());
+            let filter = self.where_clause(&mut sql, None);
+            sql.text = format!("DELETE FROM {}{filter}", ident(M::TABLE));
+            db.run(&sql.text, &sql.params, at).await
+        }
+    }
+
+    /// A bulk write has a filter, or says why it writes every row: `DB0026` otherwise.
+    fn everything_said(&self, verb: &str, at: &'static Location<'static>) -> Result<(), Error> {
+        match self.filters.is_empty() && !self.everything {
+            true => Err(located(
+                Error::coded(500, DB0026, &[("verb", verb), ("model", M::RUST_NAME)]),
+                at,
+            )),
+            false => Ok(()),
         }
     }
 
@@ -669,6 +726,7 @@ impl<M: Model, B> Query<M, B> {
     async fn rows(
         self,
         db: Db,
+        access: Access,
         limit: Option<u64>,
         after: Option<Expr>,
         at: &'static Location<'static>,
@@ -676,7 +734,6 @@ impl<M: Model, B> Query<M, B> {
         let keys = self.keys();
         let mut sql = Sql::new(db.engine());
         let filter = self.where_clause(&mut sql, after);
-        let columns: Vec<String> = M::COLUMNS.iter().map(|c| ident(c)).collect();
         let order: Vec<String> = keys
             .iter()
             .map(|key| {
@@ -685,33 +742,47 @@ impl<M: Model, B> Query<M, B> {
             })
             .collect();
         let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
+        // SQLite has no row locks: the transaction holds the database's.
+        let lock = match (access, sql.engine) {
+            (Access::Lock, Engine::Postgres) => " FOR UPDATE",
+            _ => "",
+        };
         sql.text = format!(
-            "SELECT {} FROM {}{filter} ORDER BY {}{limit}",
-            columns.join(", "),
+            "SELECT {} FROM {}{filter} ORDER BY {}{limit}{lock}",
+            columns::<M>(),
             ident(M::TABLE),
             order.join(", ")
         );
-        let rows = db.fetch(&sql.text, &sql.params, at).await?;
+        let rows = db.fetch(access, &sql.text, &sql.params, at).await?;
         let mut models = Vec::with_capacity(rows.rows.len());
         let mut sorted = Vec::with_capacity(rows.rows.len());
         for row in rows.rows {
             sorted.push(keys.iter().map(|key| row[key.index].clone()).collect());
-            let model = M::from_row(row).map_err(|reason| {
-                let message = format!("a row of `{}` cannot be read: {reason}", M::TABLE);
-                let fix = "Bring the database to the migrations: `balise dev` does it, or start the app again.";
-                located(
-                    Error::coded(
-                        500,
-                        balise_core::error_codes::DB0018,
-                        &[("cause", &message), ("fix", fix)],
-                    ),
-                    at,
-                )
-            })?;
-            models.push(model);
+            models.push(read_row(row, at)?);
         }
         Ok((models, sorted))
     }
+}
+
+/// A row of `M`, read from the values of its columns in order: `DB0018` when they do not fit,
+/// a database behind its migrations.
+pub(crate) fn read_row<M: Model>(
+    values: Vec<Stored>,
+    at: &'static Location<'static>,
+) -> Result<M, Error> {
+    M::from_row(values).map_err(|reason| {
+        let message = format!("a row of `{}` cannot be read: {reason}", M::TABLE);
+        let fix =
+            "Bring the database to the migrations: `balise dev` does it, or start the app again.";
+        located(
+            Error::coded(
+                500,
+                balise_core::error_codes::DB0018,
+                &[("cause", &message), ("fix", fix)],
+            ),
+            at,
+        )
+    })
 }
 
 /// A row read by id, `Shop::get(db, id)`: a `404` when there is none.
@@ -723,17 +794,28 @@ pub struct Get<M> {
     at: &'static Location<'static>,
 }
 
+impl<M: Model> Get<M> {
+    /// The row, locked until the end of the request's transaction: what `update` and
+    /// `delete` need. It opens the transaction.
+    #[doc(alias("lock", "select_for_update", "with_lock"))]
+    pub fn for_update(self) -> ForUpdate<Get<M>> {
+        ForUpdate { read: self }
+    }
+
+    async fn read(self, access: Access) -> Result<M, Error> {
+        let Get { db, id, query, at } = self;
+        let (mut rows, _) = query.rows(db, access, Some(1), None, at).await?;
+        rows.pop()
+            .ok_or_else(|| not_found::<M>(&format!("with id {id}"), at))
+    }
+}
+
 impl<M: Model> IntoFuture for Get<M> {
     type Output = Result<M, Error>;
     type IntoFuture = Pin<Box<dyn Future<Output = Result<M, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let Get { db, id, query, at } = self;
-            let (mut rows, _) = query.rows(db, Some(1), None, at).await?;
-            rows.pop()
-                .ok_or_else(|| not_found::<M>(&format!("with id {id}"), at))
-        })
+        Box::pin(self.read(Access::Read))
     }
 }
 
@@ -752,7 +834,110 @@ impl<M: Model> IntoFuture for GetMany<M> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let GetMany { db, query, at } = self;
-            query.rows(db, None, None, at).await.map(|(rows, _)| rows)
+            query
+                .rows(db, Access::Read, None, None, at)
+                .await
+                .map(|(rows, _)| rows)
+        })
+    }
+}
+
+/// The only row a query matches, `.one(db)`: a `404` when there is none.
+#[must_use = "it reads the row once awaited: `.one(db).await?`"]
+pub struct One<M> {
+    db: Db,
+    query: Query<M, Unbounded>,
+    at: &'static Location<'static>,
+}
+
+impl<M: Model> One<M> {
+    /// The row, locked until the end of the request's transaction.
+    #[doc(alias("lock", "select_for_update", "with_lock"))]
+    pub fn for_update(self) -> ForUpdate<One<M>> {
+        ForUpdate { read: self }
+    }
+
+    async fn read(self, access: Access) -> Result<M, Error> {
+        let One { db, query, at } = self;
+        let (mut rows, _) = query.rows(db, access, Some(1), None, at).await?;
+        rows.pop()
+            .ok_or_else(|| not_found::<M>("matches the query", at))
+    }
+}
+
+impl<M: Model> IntoFuture for One<M> {
+    type Output = Result<M, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<M, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.read(Access::Read))
+    }
+}
+
+/// The first row of a query, `.first(db)`, or `None`.
+#[must_use = "it reads the row once awaited: `.first(db).await?`"]
+pub struct First<M> {
+    db: Db,
+    query: Query<M, Unbounded>,
+    at: &'static Location<'static>,
+}
+
+impl<M: Model> First<M> {
+    /// The row, locked until the end of the request's transaction.
+    #[doc(alias("lock", "select_for_update", "with_lock"))]
+    pub fn for_update(self) -> ForUpdate<First<M>> {
+        ForUpdate { read: self }
+    }
+
+    async fn read(self, access: Access) -> Result<Option<M>, Error> {
+        let First { db, query, at } = self;
+        let (mut rows, _) = query.rows(db, access, Some(1), None, at).await?;
+        Ok(rows.pop())
+    }
+}
+
+impl<M: Model> IntoFuture for First<M> {
+    type Output = Result<Option<M>, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Option<M>, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.read(Access::Read))
+    }
+}
+
+/// A read that locks its row, `.for_update()`: it gives a `Locked<M>`, which `update` and
+/// `delete` write.
+#[must_use = "it locks the row once awaited: `.for_update().await?`"]
+pub struct ForUpdate<R> {
+    read: R,
+}
+
+impl<M: Model> IntoFuture for ForUpdate<Get<M>> {
+    type Output = Result<Locked<M>, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Locked<M>, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.read.read(Access::Lock).await.map(Locked::new) })
+    }
+}
+
+impl<M: Model> IntoFuture for ForUpdate<One<M>> {
+    type Output = Result<Locked<M>, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Locked<M>, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.read.read(Access::Lock).await.map(Locked::new) })
+    }
+}
+
+impl<M: Model> IntoFuture for ForUpdate<First<M>> {
+    type Output = Result<Option<Locked<M>>, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Option<Locked<M>>, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let row = self.read.read(Access::Lock).await?;
+            Ok(row.map(Locked::new))
         })
     }
 }

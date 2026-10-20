@@ -48,13 +48,23 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
         // The build script makes cargo notice a new migration.
         .filter(|(path, _)| choices.database.is_some() || *path != "build.rs")
+        // The example's table, created by the first migration, in the SQL of the engine:
+        // `migrations/sqlite/0001_create_orders/up.sql` is `migrations/0001_create_orders/up.sql`.
+        .filter_map(|(path, content)| match path.strip_prefix("migrations/") {
+            None => Some((path.to_string(), *content)),
+            Some(rest) => {
+                let (engine, rest) = rest.split_once('/')?;
+                (choices.example && choices.database == Some(engine))
+                    .then(|| (format!("migrations/{rest}"), *content))
+            }
+        })
         .map(|(path, content)| {
             let (path, content) = match path.strip_suffix(".tpl") {
                 Some(path) => {
                     let text = String::from_utf8_lossy(content);
                     (path, fill(&text, &values, &flags).into_bytes())
                 }
-                None => (*path, content.to_vec()),
+                None => (path.as_str(), content.to_vec()),
             };
             let path = match path {
                 "gitignore" => ".gitignore",

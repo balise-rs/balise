@@ -9,5 +9,5 @@ async fn list(filters: Query<OrderFilters>, page: PageParams, db: Db) -> Result<
     if let Some(status) = filters.status {
         query = query.filter(|o| o.status.eq(status));
     }
-    Ok(query.page(db, page).await?.into())
+    Ok(query.page(db, page).await?.map(OrderView::from))
 }

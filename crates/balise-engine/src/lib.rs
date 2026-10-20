@@ -466,7 +466,12 @@ async fn handle(
                 request_id: request_id.clone(),
                 error_details: details,
             };
-            let handler = Catch(tasks::watch((route.invoke)(request), "a handler"));
+            let answering = registry::Answering {
+                request_id: request_id.clone(),
+                error_details: details,
+            };
+            let handler = registry::request_scoped((route.invoke)(request), &answering);
+            let handler = Catch(tasks::watch(handler, "a handler"));
             let handler = REQUEST.scope((request_id.clone(), route), handler);
             // A timeout cancels the handler, reading of the body included.
             let response = match tokio::time::timeout(limits.timeout, handler).await {

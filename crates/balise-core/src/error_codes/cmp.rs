@@ -483,4 +483,23 @@ If the rows of this model do belong to users, declare it: `#[model(owned_by = Us
 a field `user: BelongsTo<User>`.
 "#,
     }
+    CMP0035 {
+        title: "A write on a row that is not locked",
+        message: "`{model}` is read-only here: lock the row before writing it",
+        fix: "Read it with `.for_update()`, then write: `let row = ….get(db, id).for_update().await?;` and `row.update(db, |r| …)` or `row.delete(db)`.",
+        explanation: r#"
+Reading a row, checking it, then writing it is safe only if no other request changes it in
+between. So `update` and `delete` exist on a locked row only, a `Locked<Order>`, which
+`.for_update()` gives:
+
+    let order = Order::owned_by(&user).get(db, id).for_update().await?;
+    if order.status != OrderStatus::Pending {
+        return Err(OrderError::NotPending.into());
+    }
+    let order = order.update(db, |o| o.status = OrderStatus::Cancelled).await?;
+
+The row stays locked until the request's transaction ends. Writes that compute their value
+in SQL need no lock: `Product::query().filter(…).update(db, |p| p.stock.decrement(1))`.
+"#,
+    }
 }

@@ -1,30 +1,4 @@
 error[E0277]: CMP0010: `HashMap<String, u32>` cannot be a field of a model
- --> tests/ui-orm/model_field_type.rs:3:10
-  |
-3 | #[derive(Model)]
-  |          ^^^^^ Balise cannot store this type
-  |
-  = help: the trait `balise::__private::Shaped` is not implemented for `HashMap<String, u32>`
-  = note: fix: Use text, numbers, booleans, `DateTime`, `Date`, an enum that derives `Enum`, an id, `BelongsTo<T>`, and `Option` of them.
-  = note: more: balise explain CMP0010
-  = help: the following other types implement trait `balise::__private::Shaped`:
-            BelongsTo<T>
-            Date
-            DateTime
-            Id<T>
-            Option<T>
-            String
-            Vec<T>
-            bool
-          and $N others
-note: required by a bound in `balise::__private::orm::field`
- --> $WORKSPACE/crates/balise-orm/src/model.rs
-  |
-  | pub fn field<T: Shaped>(values: &mut std::vec::IntoIter<Stored>, name: &str) -> Result<T, String> {
-  |                 ^^^^^^ required by this bound in `field`
-  = note: this error originates in the derive macro `Model` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: CMP0010: `HashMap<String, u32>` cannot be a field of a model
  --> tests/ui-orm/model_field_type.rs:6:16
   |
 6 |     pub items: std::collections::HashMap<String, u32>,

@@ -1,6 +1,6 @@
 # Data
 
-Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), migrations (written by `balise migrate` and `balise dev`, applied when the app starts), and reading rows: `get`, queries, cursor pages and raw SQL. Writes and what follows describe the target design.
+Status: draft. Models, their ids, field types and schema are implemented (`balise schema`), migrations (written by `balise migrate` and `balise dev`, applied when the app starts), reading rows (`get`, queries, cursor pages and raw SQL), and writes with their transactions. Defaults, constraints, relations and what follows describe the target design.
 
 The `orm` module gives applications a database layer that follows the same conventions as the rest of Balise. Following principle 7 ([architecture.md](architecture.md)), Balise owns everything the agent sees (models, queries, migrations, errors) and delegates the database wire protocols to existing drivers, which are never exposed.
 
@@ -71,10 +71,11 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
 | `….get(db, id).for_update()` | the row, locked until the end of the request: a `Locked<Order>` |
 | `order.update(db, \|o\| …)` | change fields of a locked row; only what changed is written |
 | `order.delete(db)` | delete a locked row |
+| `Order::create_many(db, new_orders)` | insert many rows, in one query per few thousand values |
 
 - Models are singular (`Order`); tables are plural (`orders`).
 - One row is read two ways, each with its behavior: `get` by id and `.one()` on a query answer `404` when it is missing; `.first()` on a query returns an `Option`, when a missing row is a normal case. There is no `find`, whose meaning differs from one ORM to another, and no `Model::list`: a list is `Order::owned_by(&user).query().page(db, page)`.
-- **`create` takes a `NewOrder`**, a struct generated with the model, with only the fields the application must provide, all public. A missing field is rustc's own error (E0063). The handler copies the fields it accepts from the `Input` one by one: an `Input` never reaches the database as a whole.
+- **`create` takes a `NewOrder`**, a struct generated with the model, with every field but those Balise fills in (`id`, `created_at`, `updated_at`), all public, and returns the row as written. A missing field is rustc's own error (E0063). The handler copies the fields it accepts from the `Input` one by one: an `Input` never reaches the database as a whole.
 - **Fields with a declared default** (in the model or the database, such as a `status` that starts `pending`) are not in `NewOrder`. To set one, chain `.with_status(OrderStatus::Paid)` on the `NewOrder`; it returns an `Insert<Order>` that accepts more `.with_*`, and `create` takes either form. Fields managed by Balise (`id`, `created_at`, `updated_at`) have no `with_`.
 - **`update` takes a closure** over `&mut Order`, with plain assignments. Balise compares before and after and writes only what changed. A patch input applies itself: `order.update(db, |o| input.apply_to(o))`.
 - **Only a locked row can be written** ([Locking rows](#locking-rows)): `update` and `delete` exist on `Locked<Order>`, returned by `.for_update()`, not on `Order`.
@@ -168,7 +169,7 @@ The app applies the migrations when it starts, before it serves:
 - Each migration runs in one transaction with its record, under a PostgreSQL advisory lock, so several instances starting together do not race. It is announced first, with the rows of the tables it alters ("Applying the migration `0002_add_shops_city` (1,240 rows in `shops`)").
 - A database ahead of the version that starts (a newer one applied a migration this one does not know) is left as it is: during a rolling deploy, the previous version still starts.
 - The URL is a secret setting of the `orm` module, `url` in `[database]`, read from `DATABASE_URL` (or `DATABASE_URL_FILE`). SQLite needs none: the file `database.sqlite3` in the storage folder by default. The connection is tried again for a few seconds before `DB0003`.
-- The connection of the migrations becomes the first of the app's. PostgreSQL keeps `pool_size` connections at most (10), opened when needed; a request that finds none free waits `pool_wait` (5 s), then fails with `DB0019` (`503`). SQLite keeps one connection, in WAL mode.
+- The connection of the migrations becomes the first of the app's. PostgreSQL keeps `pool_size` connections at most (10), opened when needed; a request that finds none free waits `pool_wait` (5 s), then fails with `DB0019` (`503`). SQLite, in WAL mode, keeps one connection that writes and `pool_size` that read ([Lazy transaction per request](#lazy-transaction-per-request)).
 
 ### Compatible and breaking changes
 
@@ -587,11 +588,17 @@ For relations, `.with()` stays the way: these helpers are for what has no foreig
 
 Every request runs in a transaction that opens lazily:
 
-- it opens at the first write, or at the first `.for_update()`;
-- it commits when the handler succeeds, and rolls back when it returns an error;
+- it opens at the first write, or at the first `.for_update()`, and the request's reads go through it from then on, so they see its writes;
+- it commits when the handler returns `Ok`, before the response is sent, and rolls back when it returns an error, panics or runs out of time; a commit that fails answers `DB0024` instead of the handler's response;
 - a handler that only reads never opens one.
 
-A handler that writes to two tables is atomic without the agent thinking about it, and read-only handlers pay nothing. `db.transaction(|tx| …)` stays available for background tasks and fine control. Dev instrumentation flags a network call made while a transaction is open: it holds the transaction's locks during the call (on SQLite, it blocks every write of the application, so the flag is a warning there).
+A handler that writes to two tables is atomic without the agent thinking about it, and read-only handlers pay nothing. The core knows nothing of it: every handler and every task runs inside the scopes the modules register, and the ORM's opens the transaction.
+
+Outside a request or a task (a test, a startup function), each write commits at once, and `db.transaction(async move |db| { … })` gives a transaction, committed when the closure returns `Ok`. Inside a request or a task, `db.transaction` is a savepoint: its error rolls back what it wrote, and only that.
+
+On SQLite, one connection writes, held by a transaction from its `BEGIN IMMEDIATE` to its end, and `pool_size` connections read, which WAL lets read while it writes; a request waiting for the writer longer than `pool_wait` gets `DB0019`.
+
+Dev instrumentation flags a network call made while a transaction is open: it holds the transaction's locks during the call (on SQLite, it blocks every write of the application, so the flag is a warning there).
 
 ### Locking rows
 
@@ -605,22 +612,24 @@ if order.status != OrderStatus::Pending {
 order.update(db, |o| o.status = OrderStatus::Cancelled).await?;
 ```
 
-- `get` without `.for_update()` returns an `Order`, read-only. `update`, `delete` and `apply_to` exist only on `Locked<Order>`, which reads like an `Order` (an infallible `Deref`).
-- Forgetting `.for_update()` is a compile error, with a code and the exact fix: nothing to judge. Generated `update` and `delete` handlers already have it.
+- `get` without `.for_update()` returns an `Order`, read-only. `update` and `delete` exist only on `Locked<Order>`, which reads like an `Order` (an infallible `Deref`). `.one(db)` and `.first(db)` on a query lock their row the same way.
+- Forgetting `.for_update()` is a compile error, `CMP0035`, with the exact fix: nothing to judge. Generated `update` and `delete` handlers already have it.
+- Outside a request or a task, `.for_update()` needs `db.transaction`: `DB0023` otherwise.
 - `.for_update()` opens the request's transaction and locks the row until the commit (`SELECT … FOR UPDATE` on PostgreSQL, `BEGIN IMMEDIATE` on SQLite, which locks the whole database for writes).
-- Two requests that lock two rows in opposite orders deadlock; PostgreSQL detects it and Balise reports it with its own code, the two locations and the fix (lock in a fixed order, or lock fewer rows).
+- Two requests that lock two rows in opposite orders deadlock; PostgreSQL detects it and Balise reports it with its own code, `DB0025`, the line of the other request's `.for_update()` and the fix (lock in a fixed order, or lock fewer rows).
 - Writes through a query (`query().filter(…).update(…)`, atomic counters) need no lock: they are atomic already.
 
 ### Writes that survive the request
 
-Some writes must be kept even when the request fails: failed sign-in attempts, rate-limit counters, an audit log. `db.independent()` gives a `Db` whose writes are not part of the request's transaction:
+Some writes must be kept even when the request fails: failed sign-in attempts, rate-limit counters, an audit log. `db.independent()` gives a handle whose inserts are not part of the request's transaction:
 
 ```rust
 db.independent().create(NewSignInAttempt { … }).await?;   // kept even if the request fails
 ```
 
 - On PostgreSQL, it uses a second connection from the pool, committed at once: a handler using it holds two connections, to keep in mind when sizing the pool.
-- On SQLite, a second writer would wait for the request's lock, so independent writes are queued and run as soon as the request's transaction ends, committed or rolled back. They are still kept when the request fails; they are just not visible before the request ends.
+- On SQLite, a second writer would wait for the request's lock, so independent inserts are queued and run as soon as the request's transaction ends, committed or rolled back. They are still kept when the request fails; they are just not visible before the request ends, and `create` returns the row as Balise built it.
+- It inserts only: what must survive a failure is a new row, never a change of the request's.
 - The `auth` module uses it for sign-in attempts and rate limits. For the application, it is a named escape hatch, listed in the audit.
 
 ### Side effects after commit
@@ -631,13 +640,14 @@ Each side effect is handled according to what losing it costs:
 | --- | --- | --- |
 | `channels.publish()` | after the commit, from memory | lost: realtime events are ephemeral, clients reload on reconnection |
 | `mailer.send()` | written to the `balise_outbox` table in the request's transaction, sent by a worker | kept: sent at least once |
-| `db.after_commit(async { … })` | after the commit; at the end of the request if no transaction was opened; dropped after a rollback | lost |
+| `db.after_commit(async { … })` | after the commit, before the response; at the end of the request if it wrote nothing; dropped when the request fails | lost |
 | `balise::spawn(async move \|db: Db\| { … })` | at once, never deferred | lost |
 
 - **`balise_outbox`** is an internal table managed by Balise: it appears in the snapshot and the migrations, and the agent never edits it. Mails are delivered at least once, with retries; each carries a stable `Message-ID`, so a resend can be recognized. With several instances, the worker claims mails with `FOR UPDATE SKIP LOCKED`.
 - `mailer.send()` returns an error only for an invalid address: sending happens later.
 - **Without the `orm` module**, there is no outbox: `mailer.send()` sends from memory after the request, and is lost on a crash. The durable integration compiles only when both `mail` and `orm` are enabled.
-- **`balise::spawn`** has the same meaning everywhere. A task declares its services as parameters, like a handler (`async move |db: Db, mailer: Mailer| { … }`), and captures values with `move`. Its task gets its own `Db` and follows the rules of a request: lazy transaction, committed if the future returns `Ok`, rolled back on `Err`. A request's `Db` used after its request ended returns an error with a code; `balise check` also warns when a closure passed to `spawn` captures the request's `db`.
+- `db.after_commit` runs once the request's `db` is closed: what it writes goes through a task, `balise::spawn`.
+- **`balise::spawn`** has the same meaning everywhere. A task declares its services as parameters, like a handler (`async move |db: Db, mailer: Mailer| { … }`), and captures values with `move`. Its task gets its own `Db` and follows the rules of a request: lazy transaction, committed if the future returns `Ok`, rolled back on `Err`. A request's `Db` used after its request ended returns `DB0022`; `balise check` will also warn when a closure passed to `spawn` captures the request's `db`.
 - A durable job queue, built on the outbox, is a later module.
 
 ### Partial updates
@@ -654,7 +664,7 @@ let order = Order::owned_by(&user).get(db, id).for_update().await?;
 order.update(db, |o| input.apply_to(o)).await?;
 ```
 
-`Patch<T>` is one type for every field of a partial update: absent leaves the field unchanged, a value sets it, and `null` clears a nullable field. `null` on a field that is not nullable is a `422`. The derive generates `apply_to`, and the TypeScript type marks each field optional.
+`Patch<T>` is one type for every field of a partial update: absent leaves the field unchanged, a value sets it, and `null` clears a nullable field. `null` on a field that is not nullable is a `422`. With `#[input(model = Order)]`, the derive generates `apply_to`, which sets each `Patch` field of the input to the model's field of the same name, and only them: a `Patch` field the model does not have is a compile error on that field. The TypeScript type marks each field optional.
 
 ### Updates in business logic
 
@@ -663,11 +673,11 @@ let order = Order::owned_by(&user).get(db, id).for_update().await?;
 order.update(db, |o| o.status = Status::Paid).await?;
 ```
 
-One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise compares before and after and writes only what changed. There is no `save()`.
+One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise compares before and after and writes only what changed, `updated_at` with it, and returns the row as written. There is no `save()`.
 
 ### Concurrent writes
 
-- Atomic operations for read-modify-write go through a query, whose closure works on columns, not values: `Product::query().filter(|p| p.id.eq(id)).update(db, |p| p.stock.decrement(1))` generates `SET stock = stock - 1`, together with a constraint such as `check = "stock >= 0"`.
+- Atomic operations for read-modify-write go through a query, whose closure works on columns, not values: `Product::query().filter(|p| p.id.eq(id)).update(db, |p| p.stock.decrement(1))` generates `SET stock = stock - 1`, together with a constraint such as `check = "stock >= 0"`. A column is changed with `.set(value)`, `.increment(n)` or `.decrement(n)`, several with a tuple: `|p| (p.stock.decrement(1), p.note.set("on sale"))`.
 - Dev instrumentation detects the "read, then write back a computed value" pattern on numeric columns and suggests the atomic form.
 - Read, check, write on one row: [Locking rows](#locking-rows). Atomic counters and row locks do not overlap: a counter computed by SQL needs no lock, a decision taken in Rust needs one.
 
@@ -680,7 +690,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 | `Order::owned_by(&user).query().filter(…).delete(db)` | bulk delete |
 | `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update on a unique key; on an owned model, the key includes the owner |
 
-- A bulk update or delete without a filter follows the rule of `.all()`: it needs `.unbounded(reason)`.
+- A bulk update or delete without a filter needs `.unbounded(reason)`, like `.all()`; without either, it fails with `DB0026` before writing. The scope of an owned model is not a filter: emptying one user's rows says why.
 - A unique violation becomes a `409` naming the field.
 - Inserts return the full row, including values set by the database (`RETURNING`).
 

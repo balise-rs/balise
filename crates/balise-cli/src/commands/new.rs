@@ -228,7 +228,8 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
         }
     };
 
-    let example = match parsed.has("--no-example") {
+    // The example keeps its orders in the database.
+    let example = match parsed.has("--no-example") || database.is_none() {
         true => false,
         false if context.interactive => ask::confirm(
             context,
@@ -441,7 +442,8 @@ fn equivalent_command(plan: &Plan) -> String {
         Some(db) => command.push_str(&format!(" --db {db}")),
         None => command.push_str(" --no-orm"),
     }
-    if !plan.example {
+    // Without the database, there is no example to leave out.
+    if !plan.example && plan.database.is_some() {
         command.push_str(" --no-example");
     }
     if let Some(path) = &plan.balise_path {

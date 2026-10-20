@@ -6,7 +6,7 @@
       "name": "Page<T>",
       "kind": "type",
       "summary": "Return type of a paginated list, cursor pagination by default",
-      "example": "async fn list(page: PageParams, user: CurrentUser, db: Db) -> Result<Page<OrderView>> {\n    Ok(Order::owned_by(&user).query().page(db, page).await?.into())\n}"
+      "example": "async fn list(page: PageParams, user: CurrentUser, db: Db) -> Result<Page<OrderView>> {\n    Ok(Order::owned_by(&user).query().page(db, page).await?.map(OrderView::from))\n}"
     },
     {
       "name": "PageParams",

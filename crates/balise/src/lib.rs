@@ -16,9 +16,10 @@ pub mod prelude {
     pub use balise_macros::{Model, Row};
     #[cfg(feature = "orm")]
     pub use balise_orm::{BelongsTo, Db, Id, Owner};
-    // How a model reads its rows: `Shop::get(db, id)`, `Order::owned_by(owner).query()`.
+    // How a model reads and writes its rows: `Shop::get(db, id)`,
+    // `Order::owned_by(owner).query()`, `Order::create(db, NewOrder { … })`.
     #[cfg(feature = "orm")]
-    pub use balise_orm::Read as _;
+    pub use balise_orm::{Read as _, Write as _};
 }
 
 pub use balise_core::error::{Error, Result};
@@ -37,14 +38,15 @@ pub use balise_macros::{Model, Row};
 #[cfg(feature = "orm")]
 pub use balise_orm::{BelongsTo, Db, Id, Owner};
 
-/// Queries of the `orm` module: what `Shop::query()`, `Shop::get(db, id)` and
-/// `Order::owned_by(owner)` return, and what their closures receive. Never named in a
-/// handler: the methods return them.
+/// Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
+/// `Order::owned_by(owner)` and `.for_update()` return, and what their closures receive.
+/// Rarely named in a handler: the methods return them.
 #[cfg(feature = "orm")]
 pub mod query {
     pub use balise_orm::{
-        Bounded, Column, Comparable, Condition, Get, GetMany, HasOwners, IsBounded, Params, Public,
-        Query, Read, Row, Rows, Sort, Unbounded,
+        Assignments, Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
+        HasOwners, Independent, IsBounded, Locked, NewRow, Number, One, Params, Public, Query,
+        Read, Row, Rows, Set, Sort, Unbounded, Writable, Write,
     };
 }
 
@@ -150,7 +152,7 @@ pub mod __private {
         FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, respond,
     };
     pub use balise_core::input::{
-        Fields, FileField, Input, InputField, InputValue, read_text, rules,
+        Fields, FileField, Input, InputField, InputValue, apply_patch, read_text, rules,
     };
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};
@@ -159,15 +161,18 @@ pub mod __private {
     pub use balise_core::registry::{Route, routes};
     pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
+    pub use balise_core::time::DateTime;
     pub use balise_core::{__register_app_code, __register_route};
     pub use balise_macros::__run;
 
     /// What `#[derive(Model)]` writes names.
     #[cfg(feature = "orm")]
     pub mod orm {
+        #[cfg(feature = "postgres")]
+        pub use balise_orm::test_database_unopened;
         pub use balise_orm::{
             __register_model, Column, Condition, Db, FieldInfo, HasOwners, Id, Model, ModelInfo,
-            Owned, Ownership, Public, Row, field, owned, row_column,
+            NewRow, Owned, Ownership, Public, Row, field, owned, row_column,
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};

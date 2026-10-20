@@ -41,6 +41,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut idents = Vec::new();
     let mut names = Vec::new();
     let mut files = Vec::new();
+    let mut patches = Vec::new();
     for field in fields {
         let ident = field.ident.as_ref().expect("named fields");
         let ty = &field.ty;
@@ -90,17 +91,37 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             let #local = #read;
             #checks
         });
+        if is_patch(ty) {
+            patches.push(ident);
+        }
         locals.push(local);
         idents.push(ident);
         names.push(json_name);
     }
 
-    // `#[input(model = …)]` takes effect with the ORM; until then, the path is only checked.
-    let model = model.map(|path| {
-        quote! {
+    // `#[input(model = …)]` links the input to its model: an input of a partial update
+    // applies its `Patch` fields to a row of it, and only them.
+    let model = model.map(|path| match patches.is_empty() {
+        true => quote! {
             const _: () = {
                 let _ = ::core::marker::PhantomData::<#path>;
             };
+        },
+        false => {
+            let doc = "Sets the fields of `row` that the client sent: each `Patch` field of this input, to the field of the same name. Inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.";
+            let applies = patches.iter().map(|ident| {
+                quote_spanned! {ident.span()=>
+                    #private::apply_patch(&self.#ident, &mut row.#ident);
+                }
+            });
+            quote! {
+                impl #name {
+                    #[doc = #doc]
+                    pub fn apply_to(&self, row: &mut #path) {
+                        #(#applies)*
+                    }
+                }
+            }
         }
     });
 
@@ -123,6 +144,18 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         #model
     })
+}
+
+/// Whether a field is a `Patch<…>`, which `apply_to` sets.
+fn is_patch(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Patch"),
+        _ => false,
+    }
 }
 
 /// The fields of a struct with named fields and no generics, or a `CMP0008` error.

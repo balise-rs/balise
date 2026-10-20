@@ -11,10 +11,11 @@ use crate::config::load::Files;
 use crate::config::{Config, Setting};
 use crate::event::Event;
 use crate::file::FileSpec;
-use crate::handler::{HandlerFn, Method};
+use crate::handler::{HandlerFn, Method, ResponseFuture};
 use crate::json::Value;
 use crate::page::PageDeclared;
 use crate::state::StateKey;
+use crate::task::TaskFuture;
 
 #[doc(hidden)]
 pub use linkme as __linkme;
@@ -122,6 +123,38 @@ pub fn startup_tasks() -> &'static [StartupTask] {
     &STARTUP_TASKS
 }
 
+/// What an optional module does around each handler and each task: the ORM gives them a
+/// transaction, opened at their first write and committed when they succeed.
+pub struct Scope {
+    pub request: fn(ResponseFuture, Answering) -> ResponseFuture,
+    pub task: fn(TaskFuture) -> TaskFuture,
+}
+
+/// What a scope needs to answer with an error of its own: a commit that failed.
+#[derive(Debug, Clone)]
+pub struct Answering {
+    pub request_id: String,
+    pub error_details: bool,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static SCOPES: [Scope];
+
+/// A handler's future inside the scopes of the optional modules built in.
+pub fn request_scoped(handler: ResponseFuture, answering: &Answering) -> ResponseFuture {
+    SCOPES.iter().fold(handler, |future, scope| {
+        (scope.request)(future, answering.clone())
+    })
+}
+
+/// A task's future inside the scopes of the optional modules built in.
+pub fn task_scoped(task: TaskFuture) -> TaskFuture {
+    SCOPES
+        .iter()
+        .fold(task, |future, scope| (scope.task)(future))
+}
+
 /// A command of a dev build added by an optional module, for the CLI: `schema`. It answers
 /// in JSON, or with the event that stops it.
 pub struct AppCommand {
@@ -157,6 +190,16 @@ macro_rules! __register_startup_task {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUP_TASKS)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::StartupTask = $task;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_scope {
+    ($name:ident, $scope:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::SCOPES)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Scope = $scope;
     };
 }
 

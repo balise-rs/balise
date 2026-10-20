@@ -203,10 +203,21 @@ mod tests {
                 const RUST_NAME: &'static str = stringify!($name);
                 const ID_EXPECTED: &'static str = concat!($prefix, " id (`", $prefix, "_…`)");
                 const COLUMNS: &'static [&'static str] = &["id"];
+                const UPDATED_AT: Option<usize> = None;
+                type New = $name;
                 type Columns = ();
                 fn columns() {}
                 fn from_row(_: Vec<Stored>) -> Result<$name, String> {
                     Ok($name)
+                }
+                fn to_row(&self) -> Vec<Stored> {
+                    Vec::new()
+                }
+            }
+            impl crate::write::NewRow for $name {
+                type Model = $name;
+                fn into_model(self) -> $name {
+                    self
                 }
             }
         };

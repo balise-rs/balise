@@ -6,79 +6,50 @@ mod model;
 use balise::prelude::*;
 
 use api::{CreateOrder, OrderError, OrderFilters, OrderView, UpdateOrder};
-use model::{Order, Orders};
+use model::{NewOrder, Order, OrderId, OrderStatus};
 
 #[get("/orders")]
-async fn list(
-    page: PageParams,
-    filters: Query<OrderFilters>,
-    orders: State<Shared<Orders>>,
-) -> Vec<OrderView> {
-    let orders = orders.read().await;
-    orders
-        .all()
-        .filter(|order| {
-            filters
-                .status
-                .as_ref()
-                .is_none_or(|status| *status == order.status)
-        })
-        .skip(page.offset())
-        .take(page.per_page())
-        .map(OrderView::from)
-        .collect()
+async fn list(page: PageParams, filters: Query<OrderFilters>, db: Db) -> Result<Page<OrderView>> {
+    let mut orders = Order::query().order_by(|o| o.created_at.desc());
+    if let Some(status) = filters.status {
+        orders = orders.filter(|o| o.status.eq(status));
+    }
+    Ok(orders.page(db, page).await?.map(OrderView::from))
 }
 
 #[get("/orders/{id}")]
-async fn get(id: Path<u32>, orders: State<Shared<Orders>>) -> Result<OrderView> {
-    let orders = orders.read().await;
-    let order = orders.find(id).ok_or(OrderError::NotFound { id })?;
-    Ok(OrderView::from(order))
+async fn get(id: Path<OrderId>, db: Db) -> Result<OrderView> {
+    Ok(Order::get(db, id).await?.into())
 }
 
 #[post("/orders")]
-async fn create(
-    input: Body<CreateOrder>,
-    orders: State<Shared<Orders>>,
-) -> Result<Created<OrderView>> {
-    let mut orders = orders.write().await;
-    let order = orders.insert(Order {
-        quantity: input.quantity,
-        unit_price_cents: input.unit_price_cents,
-        note: input.note,
-        contact: input.contact,
-        ..Order::default()
-    });
+async fn create(input: Body<CreateOrder>, db: Db) -> Result<Created<OrderView>> {
+    let order = Order::create(
+        db,
+        NewOrder {
+            quantity: input.quantity,
+            unit_price_cents: input.unit_price_cents,
+            note: input.note,
+            contact: input.contact,
+            status: OrderStatus::Pending,
+        },
+    )
+    .await?;
     balise::log::info!(order_id = order.id, "Order created");
-    Ok(Created(OrderView::from(order)))
+    Ok(Created(order.into()))
 }
 
 #[patch("/orders/{id}")]
-async fn update(
-    id: Path<u32>,
-    input: Body<UpdateOrder>,
-    orders: State<Shared<Orders>>,
-) -> Result<OrderView> {
-    let mut orders = orders.write().await;
-    let order = orders.find_mut(id).ok_or(OrderError::NotFound { id })?;
-    if order.status == "cancelled" {
-        return Err(OrderError::Cancelled { id }.into());
+async fn update(id: Path<OrderId>, input: Body<UpdateOrder>, db: Db) -> Result<OrderView> {
+    let order = Order::get(db, id).for_update().await?;
+    if order.status == OrderStatus::Cancelled {
+        return Err(OrderError::Cancelled.into());
     }
-    if let Patch::Set(quantity) = input.quantity {
-        order.quantity = quantity;
-    }
-    if let Patch::Set(note) = input.note {
-        order.note = note;
-    }
-    Ok(OrderView::from(&*order))
+    Ok(order.update(db, |o| input.apply_to(o)).await?.into())
 }
 
 #[delete("/orders/{id}")]
-async fn delete(id: Path<u32>, orders: State<Shared<Orders>>) -> Result<NoContent> {
-    orders
-        .write()
-        .await
-        .remove(id)
-        .ok_or(OrderError::NotFound { id })?;
+async fn delete(id: Path<OrderId>, db: Db) -> Result<NoContent> {
+    Order::get(db, id).for_update().await?.delete(db).await?;
     Ok(NoContent)
 }

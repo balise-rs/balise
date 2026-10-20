@@ -1,0 +1,502 @@
+//! Writes and transactions on real databases: SQLite in a temporary file, and PostgreSQL when
+//! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty (`just
+//! test-postgres`). In a test binary of its own: the models of a binary are its tables.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use balise::__private::routes;
+use balise::prelude::*;
+use balise::{__private::orm::Engine, __private::orm::test_database};
+use balise_core::config::Config;
+use balise_core::router::Router;
+use balise_engine::Server;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    pub name: String,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Product {
+    pub id: ProductId,
+    /// What the shop calls it.
+    pub name: String,
+    pub stock: i64,
+    pub note: Option<String>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+pub struct Order {
+    pub id: OrderId,
+    pub user: BelongsTo<User>,
+    pub product: BelongsTo<Product>,
+    pub quantity: u32,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Attempt {
+    pub id: AttemptId,
+    pub email: String,
+}
+
+#[derive(Input)]
+#[input(model = Product)]
+pub struct UpdateProduct {
+    pub name: Patch<String>,
+    pub note: Patch<Option<String>>,
+}
+
+#[derive(Output)]
+#[output(from = Product)]
+pub struct ProductView {
+    pub id: ProductId,
+    pub name: String,
+    pub stock: i64,
+}
+
+#[derive(AppError)]
+pub enum ProductError {
+    #[error(
+        status = 409,
+        code = "PRD0001",
+        message = "The product is out of stock",
+        fix = "Order another product."
+    )]
+    OutOfStock,
+}
+
+#[post("/products")]
+async fn create(db: Db) -> Result<Created<ProductView>> {
+    let product = Product::create(db, new_product("Tea", 2)).await?;
+    Ok(Created(product.into()))
+}
+
+/// Writes, then fails: nothing it wrote is kept, but its independent insert is.
+#[post("/products/failing")]
+async fn failing(db: Db) -> Result<ProductView> {
+    Product::create(db, new_product("Lost", 1)).await?;
+    db.independent()
+        .create(NewAttempt {
+            email: "kept@example.com".to_string(),
+        })
+        .await?;
+    db.after_commit(async { panic!("a failed request commits nothing") });
+    Err(ProductError::OutOfStock.into())
+}
+
+#[post("/products/{id}/sell")]
+async fn sell(id: Path<ProductId>, db: Db) -> Result<ProductView> {
+    let product = Product::get(db, id).for_update().await?;
+    if product.stock == 0 {
+        return Err(ProductError::OutOfStock.into());
+    }
+    let product = product.update(db, |p| p.stock -= 1).await?;
+    Ok(product.into())
+}
+
+fn new_product(name: &str, stock: i64) -> NewProduct {
+    NewProduct {
+        name: name.to_string(),
+        stock,
+        note: None,
+    }
+}
+
+/// The databases to run on: a fresh SQLite file, and PostgreSQL when given. `Db` is the one
+/// last opened, so each is opened when its turn comes.
+fn databases(test: &str) -> Vec<(Engine, String)> {
+    let path = std::env::temp_dir().join(format!("balise-writes-{test}.sqlite3"));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
+    match std::env::var("BALISE_TEST_POSTGRES") {
+        Ok(url) => targets.push((Engine::Postgres, url)),
+        Err(_) => {
+            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+        }
+    }
+    targets
+}
+
+/// One test at a time: they share the database of `Db`.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn owner(id: UserId) -> Owner<User> {
+    Owner::trusted(id, "the user of the test")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_are_created_updated_and_deleted() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("rows") {
+        let db = test_database(engine, &url).await.unwrap();
+
+        let tea = Product::create(db, new_product("Tea", 3)).await.unwrap();
+        assert_eq!((tea.name.as_str(), tea.stock), ("Tea", 3));
+        assert_eq!(tea.created_at, tea.updated_at);
+        assert_eq!(Product::get(db, tea.id).await.unwrap().stock, 3);
+
+        let many = Product::create_many(db, (0..3).map(|i| new_product(&format!("P{i}"), i)))
+            .await
+            .unwrap();
+        let names: Vec<&str> = many.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["P0", "P1", "P2"]);
+        assert!(Product::create_many(db, []).await.unwrap().is_empty());
+
+        // A lock needs a transaction: handlers and tasks have one, a test opens it.
+        let error = Product::get(db, tea.id).for_update().await.unwrap_err();
+        assert_eq!(error.code(), "DB0023");
+
+        let id = tea.id;
+        let updated = db
+            .transaction(async move |db| {
+                let tea = Product::get(db, id).for_update().await?;
+                assert_eq!(tea.stock, 3);
+                let input = UpdateProduct {
+                    name: Patch::Set("Green tea".to_string()),
+                    note: Patch::Unchanged,
+                };
+                tea.update(db, |p| {
+                    input.apply_to(p);
+                    p.stock += 1;
+                })
+                .await
+            })
+            .await
+            .unwrap();
+        assert_eq!((updated.name.as_str(), updated.stock), ("Green tea", 4));
+        assert!(updated.updated_at > tea.updated_at);
+        assert_eq!(updated.created_at, tea.created_at);
+        assert_eq!(Product::get(db, id).await.unwrap().name, "Green tea");
+
+        // Nothing changed, nothing written.
+        let same = db
+            .transaction(async move |db| {
+                let tea = Product::get(db, id).for_update().await?;
+                tea.update(db, |p| p.stock = 4).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(same.updated_at, updated.updated_at);
+
+        db.transaction(async move |db| {
+            let tea = Product::query()
+                .filter(|p| p.name.eq("Green tea"))
+                .one(db)
+                .for_update()
+                .await?;
+            tea.delete(db).await
+        })
+        .await
+        .unwrap();
+        assert!(Product::get(db, id).await.is_err());
+        let none = db
+            .transaction(async move |db| {
+                Product::query()
+                    .filter(|p| p.name.eq("Green tea"))
+                    .first(db)
+                    .for_update()
+                    .await
+            })
+            .await
+            .unwrap();
+        assert!(none.is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_keeps_all_or_nothing() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("transactions") {
+        let db = test_database(engine, &url).await.unwrap();
+
+        let error = db
+            .transaction(async move |db| {
+                Product::create(db, new_product("Lost", 1)).await?;
+                Err::<(), Error>(ProductError::OutOfStock.into())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "PRD0001");
+        assert_eq!(Product::query().count(db).await.unwrap(), 0);
+
+        // Inside a transaction, another one is a savepoint: its error rolls back its writes
+        // only.
+        db.transaction(async move |db| {
+            Product::create(db, new_product("Kept", 1)).await?;
+            let inner = db
+                .transaction(async move |db| {
+                    Product::create(db, new_product("Lost", 1)).await?;
+                    Err::<(), Error>(ProductError::OutOfStock.into())
+                })
+                .await;
+            assert!(inner.is_err());
+            // A transaction reads its own writes.
+            assert_eq!(Product::query().count(db).await?, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let names: Vec<String> = Product::query()
+            .limit(10)
+            .all(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["Kept"]);
+
+        // A `db` kept after its transaction is closed.
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        db.transaction(async move |db| {
+            let _ = sender.send(db);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let ended = receiver.await.unwrap();
+        let error = Product::query().count(ended).await.unwrap_err();
+        assert_eq!(error.code(), "DB0022");
+
+        // After the commit only.
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        db.transaction(async move |db| {
+            db.after_commit(async move {
+                let _ = sender.send(());
+                Ok(())
+            });
+            Product::create(db, new_product("Seen", 1)).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(receiver.await.is_ok());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bulk_writes_compute_in_sql() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("bulk") {
+        let db = test_database(engine, &url).await.unwrap();
+        let products = Product::create_many(db, [new_product("Tea", 5), new_product("Rice", 1)])
+            .await
+            .unwrap();
+        let tea = products[0].id;
+
+        let changed = Product::query()
+            .filter(|p| p.id.eq(tea))
+            .update(db, |p| (p.stock.decrement(2), p.note.set("on sale")))
+            .await
+            .unwrap();
+        assert_eq!(changed, 1);
+        let read = Product::get(db, tea).await.unwrap();
+        assert_eq!((read.stock, read.note.as_deref()), (3, Some("on sale")));
+        assert!(read.updated_at > products[0].updated_at);
+
+        let error = Product::query()
+            .update(db, |p| p.stock.increment(1))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0026");
+        assert_eq!(
+            error.message(),
+            "`.update(db)` writes every row of `Product`: the query has no filter, and does not say why all"
+        );
+        let all = Product::query()
+            .unbounded("a test restocks every product")
+            .update(db, |p| p.stock.increment(10))
+            .await
+            .unwrap();
+        assert_eq!(all, 2);
+
+        // Owned rows: the scope applies to bulk writes too.
+        let users = User::create_many(
+            db,
+            ["Alice", "Bob"].map(|name| NewUser {
+                name: name.to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let (alice, bob) = (users[0].id, users[1].id);
+        let orders = [alice, alice, bob].map(|user| NewOrder {
+            user: user.into(),
+            product: tea.into(),
+            quantity: 1,
+        });
+        Order::create_many(db, orders).await.unwrap();
+        let deleted = Order::owned_by(owner(alice))
+            .query()
+            .unbounded("a test empties Alice's orders")
+            .delete(db)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 2);
+        let left = Order::all_owners("a test").query().count(db).await.unwrap();
+        assert_eq!(left, 1);
+        let error = Order::owned_by(owner(bob))
+            .query()
+            .delete(db)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0026");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_row_waits_for_the_other_writer() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("locks") {
+        let db = test_database(engine, &url).await.unwrap();
+        let id = Product::create(db, new_product("Tea", 10))
+            .await
+            .unwrap()
+            .id;
+        let sell = move || {
+            tokio::spawn(async move {
+                db.transaction(async move |db| {
+                    let product = Product::get(db, id).for_update().await?;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    product.update(db, |p| p.stock -= 1).await?;
+                    Ok(())
+                })
+                .await
+            })
+        };
+        let (first, second) = (sell(), sell());
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+        // Without the lock, both would have read 10 and written 9.
+        assert_eq!(Product::get(db, id).await.unwrap().stock, 8);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deadlock_names_the_other_lock() {
+    let _one = ONE.lock().await;
+    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
+        eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+        return;
+    };
+    let db = test_database(Engine::Postgres, &url).await.unwrap();
+    let products = Product::create_many(db, [new_product("A", 1), new_product("B", 1)])
+        .await
+        .unwrap();
+    let (a, b) = (products[0].id, products[1].id);
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let lock = move |first: ProductId, then: ProductId| {
+        let both = both.clone();
+        tokio::spawn(async move {
+            db.transaction(async move |db| {
+                Product::get(db, first).for_update().await?;
+                both.wait().await;
+                Product::get(db, then).for_update().await?;
+                Ok(())
+            })
+            .await
+        })
+    };
+    let (one, other) = (lock(a, b), lock(b, a));
+    let results = [one.await.unwrap(), other.await.unwrap()];
+    let errors: Vec<&Error> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+    assert_eq!(errors.len(), 1, "{results:?}");
+    assert_eq!(errors[0].code(), "DB0025");
+    assert!(
+        errors[0]
+            .message()
+            .contains("locked by `.for_update()` at crates/balise/tests/writes.rs:"),
+        "{}",
+        errors[0].message()
+    );
+}
+
+async fn start() -> std::net::SocketAddr {
+    let config = Config::default();
+    let server = Server::new(
+        Router::build(routes(), &config.api_base()).unwrap(),
+        &config,
+    );
+    let listener = balise_engine::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(balise_engine::serve(
+        listener,
+        Arc::new(server),
+        std::future::pending(),
+    ));
+    address
+}
+
+async fn request(address: std::net::SocketAddr, method: &str, path: &str) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let raw = format!(
+        "{method} /api{path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    stream.write_all(raw.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    response
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_commits_when_its_handler_succeeds() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("requests") {
+        let db = test_database(engine, &url).await.unwrap();
+        let address = start().await;
+
+        let response = request(address, "POST", "/products").await;
+        assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+        let tea = Product::query().one(db).await.unwrap();
+        assert_eq!(tea.stock, 2);
+
+        let response = request(address, "POST", "/products/failing").await;
+        assert!(response.starts_with("HTTP/1.1 409"), "{response}");
+        assert_eq!(Product::query().count(db).await.unwrap(), 1);
+        // The independent insert is kept; on SQLite, it ran once the request ended.
+        assert_eq!(Attempt::query().count(db).await.unwrap(), 1);
+
+        let path = format!("/products/{}/sell", tea.id);
+        let sales: Vec<_> = (0..3)
+            .map(|_| {
+                let path = path.clone();
+                tokio::spawn(async move { request(address, "POST", &path).await })
+            })
+            .collect();
+        let mut statuses = Vec::new();
+        for sale in sales {
+            statuses.push(sale.await.unwrap()[9..12].to_string());
+        }
+        statuses.sort();
+        assert_eq!(statuses, ["200", "200", "409"]);
+        assert_eq!(Product::get(db, tea.id).await.unwrap().stock, 0);
+
+        // A task has its own transaction, committed when it returns `Ok`.
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        balise::spawn(async move |db: Db| {
+            Product::create(db, new_product("From a task", 1)).await?;
+            let _ = sender.send(());
+            Ok(())
+        });
+        receiver.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let made = Product::query()
+            .filter(|p| p.name.eq("From a task"))
+            .exists(db)
+            .await
+            .unwrap();
+        assert!(made);
+    }
+}

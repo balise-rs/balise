@@ -1,0 +1,419 @@
+//! Writes: `Order::create(db, NewOrder { … })`, `update` and `delete` on a row locked by
+//! `.for_update()`, and bulk writes through a query, whose closures work on columns.
+//!
+//! ```ignore
+//! let order = Order::create(db, NewOrder { user, quantity: 2, note: None }).await?;
+//! let order = Order::owned_by(&user).get(db, id).for_update().await?;
+//! let order = order.update(db, |o| o.quantity = 3).await?;
+//! Product::query().filter(|p| p.id.eq(id)).update(db, |p| p.stock.decrement(1)).await?;
+//! ```
+
+use std::future::Future;
+use std::marker::PhantomData;
+use std::ops::Deref;
+use std::panic::Location;
+
+use balise_core::error::Error;
+use balise_core::error_codes::DB0042;
+use balise_core::shape::{Shaped, Stored};
+use balise_core::time::DateTime;
+
+use crate::db::{Access, Db, located};
+use crate::model::Model;
+use crate::query::{Column, Sql, read_row};
+use crate::schema::Engine;
+use crate::sql::ident;
+
+/// The fields of a new row of a model: `NewOrder`, which `#[derive(Model)]` writes with every
+/// field but the id and the timestamps, which Balise fills in.
+pub trait NewRow: Send + 'static {
+    type Model: Model;
+    /// The row it makes: a new id, the timestamps of now.
+    fn into_model(self) -> Self::Model;
+}
+
+/// A row read with `.for_update()`, locked until the end of the request's transaction: the
+/// only rows `update` and `delete` write. It reads like the row: `order.status`.
+#[doc(alias("for_update", "lock", "select_for_update"))]
+pub struct Locked<M> {
+    row: M,
+}
+
+impl<M> Locked<M> {
+    pub(crate) fn new(row: M) -> Locked<M> {
+        Locked { row }
+    }
+}
+
+impl<M> Deref for Locked<M> {
+    type Target = M;
+
+    fn deref(&self) -> &M {
+        &self.row
+    }
+}
+
+impl<M: std::fmt::Debug> std::fmt::Debug for Locked<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.row.fmt(f)
+    }
+}
+
+impl<M: Model> Locked<M> {
+    /// Changes fields of the row, with plain assignments: `|o| o.status = Status::Paid`.
+    /// Only what changed is written, `updated_at` with it; the row as written is returned.
+    #[doc(alias("save", "set", "modify", "patch", "update_attributes"))]
+    #[track_caller]
+    pub fn update(
+        self,
+        db: Db,
+        change: impl FnOnce(&mut M),
+    ) -> impl Future<Output = Result<M, Error>> + Send {
+        let at = Location::caller();
+        let mut row = self.row;
+        let before = row.to_row();
+        change(&mut row);
+        let mut after = row.to_row();
+        async move {
+            let mut changed: Vec<usize> = (1..M::COLUMNS.len())
+                .filter(|&i| before[i] != after[i])
+                .collect();
+            if changed.is_empty() {
+                return Ok(row);
+            }
+            if let Some(i) = M::UPDATED_AT
+                && !changed.contains(&i)
+            {
+                after[i] = DateTime::now().store();
+                changed.push(i);
+            }
+            let mut sql = Sql::new(db.engine());
+            let sets: Vec<String> = changed
+                .iter()
+                .map(|&i| {
+                    let value = sql.param(after[i].clone());
+                    format!("{} = {value}", ident(M::COLUMNS[i]))
+                })
+                .collect();
+            let id = sql.param(before[0].clone());
+            sql.text = format!(
+                "UPDATE {} SET {} WHERE {} = {id} RETURNING {}",
+                ident(M::TABLE),
+                sets.join(", "),
+                ident(M::COLUMNS[0]),
+                columns::<M>()
+            );
+            let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
+            match rows.rows.into_iter().next() {
+                Some(values) => read_row(values, at),
+                None => Err(gone::<M>(&before[0], at)),
+            }
+        }
+    }
+
+    /// Deletes the row.
+    #[doc(alias("destroy", "remove", "delete_one"))]
+    #[track_caller]
+    pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send {
+        let at = Location::caller();
+        let id = self.row.to_row().swap_remove(0);
+        async move {
+            let mut sql = Sql::new(db.engine());
+            let param = sql.param(id);
+            sql.text = format!(
+                "DELETE FROM {} WHERE {} = {param}",
+                ident(M::TABLE),
+                ident(M::COLUMNS[0])
+            );
+            db.run(&sql.text, &sql.params, at).await.map(|_| ())
+        }
+    }
+}
+
+/// A row that can be written: a `Locked<…>`, which `.for_update()` gives. Implemented by no
+/// model, so that writing one that is not locked says how to lock it.
+#[diagnostic::on_unimplemented(
+    message = "CMP0035: `{Self}` is read-only here: lock the row before writing it",
+    label = "not locked",
+    note = "fix: Read it with `.for_update()`, then write: `let row = ….get(db, id).for_update().await?;` and `row.update(db, |r| …)` or `row.delete(db)`.",
+    note = "more: balise explain CMP0035"
+)]
+pub trait Writable {}
+
+/// How a model writes its rows: `Order::create(db, NewOrder { … })`. For every model,
+/// written by no one: `use balise::prelude::*` brings it.
+pub trait Write: Model {
+    /// Inserts a row, and returns it as written: `Order::create(db, NewOrder { … })`.
+    #[doc(alias("insert", "new", "save", "add", "insert_into", "create!"))]
+    #[track_caller]
+    fn create(db: Db, new: Self::New) -> impl Future<Output = Result<Self, Error>> + Send {
+        let at = Location::caller();
+        let row = new.into_model().to_row();
+        async move {
+            let mut rows = insert::<Self>(db, vec![row], at).await?;
+            Ok(rows.pop().expect("one row inserted, one returned"))
+        }
+    }
+
+    /// Inserts rows in one query per few thousand, and returns them as written, in order.
+    #[doc(alias("insert_many", "insert_all", "bulk_create", "bulk_insert"))]
+    #[track_caller]
+    fn create_many(
+        db: Db,
+        new: impl IntoIterator<Item = Self::New>,
+    ) -> impl Future<Output = Result<Vec<Self>, Error>> + Send {
+        let at = Location::caller();
+        let rows: Vec<Vec<Stored>> = new
+            .into_iter()
+            .map(|new| new.into_model().to_row())
+            .collect();
+        insert::<Self>(db, rows, at)
+    }
+
+    /// Writes a locked row only: see [`Locked::update`].
+    #[track_caller]
+    fn update(self, db: Db, change: impl FnOnce(&mut Self)) -> NotLocked<Self>
+    where
+        Self: Writable,
+    {
+        let _ = (db, change);
+        NotLocked(PhantomData)
+    }
+
+    /// Deletes a locked row only: see [`Locked::delete`].
+    #[track_caller]
+    fn delete(self, db: Db) -> NotLocked<()>
+    where
+        Self: Writable,
+    {
+        let _ = db;
+        NotLocked(PhantomData)
+    }
+}
+
+/// What a write on a row that is not locked would give: it does not compile (`CMP0035`), and
+/// this type keeps the error to that one line.
+#[doc(hidden)]
+pub struct NotLocked<T>(PhantomData<fn() -> T>);
+
+impl<T: Send + 'static> std::future::IntoFuture for NotLocked<T> {
+    type Output = Result<T, Error>;
+    type IntoFuture = std::future::Pending<Result<T, Error>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        std::future::pending()
+    }
+}
+
+impl<M: Model> Write for M {}
+
+/// The columns of `M`, for a `SELECT` or a `RETURNING`.
+pub(crate) fn columns<M: Model>() -> String {
+    let columns: Vec<String> = M::COLUMNS.iter().map(|c| ident(c)).collect();
+    columns.join(", ")
+}
+
+/// How many values one statement holds at most: SQLite allows 32766.
+const VALUES_PER_STATEMENT: usize = 32_000;
+
+/// Inserts rows, a statement per few thousand values, and reads them back.
+async fn insert<M: Model>(
+    db: Db,
+    rows: Vec<Vec<Stored>>,
+    at: &'static Location<'static>,
+) -> Result<Vec<M>, Error> {
+    let per_statement = (VALUES_PER_STATEMENT / M::COLUMNS.len()).max(1);
+    let mut written = Vec::with_capacity(rows.len());
+    for chunk in rows.chunks(per_statement) {
+        let sql = insert_sql::<M>(db.engine(), chunk, true);
+        let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
+        for values in rows.rows {
+            written.push(read_row(values, at)?);
+        }
+    }
+    Ok(written)
+}
+
+/// `INSERT INTO … VALUES (…), (…)`, with `RETURNING` the columns when `returning`.
+fn insert_sql<M: Model>(engine: Engine, rows: &[Vec<Stored>], returning: bool) -> Sql {
+    let mut sql = Sql::new(engine);
+    let values: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let params: Vec<String> = row.iter().map(|v| sql.param(v.clone())).collect();
+            format!("({})", params.join(", "))
+        })
+        .collect();
+    let returning = match returning {
+        true => format!(" RETURNING {}", columns::<M>()),
+        false => String::new(),
+    };
+    sql.text = format!(
+        "INSERT INTO {} ({}) VALUES {}{returning}",
+        ident(M::TABLE),
+        columns::<M>(),
+        values.join(", ")
+    );
+    sql
+}
+
+/// A locked row that is no longer there: deleted in the same transaction.
+fn gone<M: Model>(id: &Stored, at: &'static Location<'static>) -> Error {
+    let which = match id {
+        Stored::Text(id) => format!("with id {id}"),
+        _ => "with this id".to_string(),
+    };
+    located(
+        Error::coded(404, DB0042, &[("model", M::RUST_NAME), ("which", &which)]),
+        at,
+    )
+}
+
+/// A `db` whose inserts are kept even if the request fails: `db.independent()`.
+#[derive(Debug, Clone, Copy)]
+pub struct Independent {
+    scope: u64,
+}
+
+impl Independent {
+    pub(crate) fn new(scope: u64) -> Independent {
+        Independent { scope }
+    }
+
+    /// Inserts a row outside the request's transaction, and returns it as written.
+    #[track_caller]
+    pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send {
+        let at = Location::caller();
+        let model = new.into_model();
+        async move {
+            let db = Db::free();
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            if let Some(scope) = Db::must_queue(self.scope).await {
+                let sql = insert_sql::<N::Model>(db.engine(), &[model.to_row()], false);
+                scope.queue(crate::scope::Queued {
+                    sql: sql.text,
+                    params: sql.params,
+                    at,
+                });
+                return Ok(model);
+            }
+            let _ = self.scope;
+            let mut rows = insert::<N::Model>(db, vec![model.to_row()], at).await?;
+            Ok(rows.pop().expect("one row inserted, one returned"))
+        }
+    }
+}
+
+/// A change of a column in a bulk update: `p.stock.decrement(1)`, `p.status.set(…)`.
+#[must_use = "a change is given to `.update(db, |p| …)`"]
+pub struct Set<M> {
+    column: &'static str,
+    change: Change,
+    model: PhantomData<fn() -> M>,
+}
+
+enum Change {
+    To(Stored),
+    Add(Stored),
+    Subtract(Stored),
+}
+
+impl<M, V: Shaped> Column<M, V> {
+    fn change(&self, change: Change) -> Set<M> {
+        Set {
+            column: self.name,
+            change,
+            model: PhantomData,
+        }
+    }
+
+    /// Sets the column to `value` in every row a bulk update writes.
+    pub fn set(&self, value: impl crate::query::Comparable<V>) -> Set<M> {
+        self.change(Change::To(value.stored()))
+    }
+}
+
+/// A number a column can be incremented by.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a number: only a column of numbers is incremented",
+    label = "not a number",
+    note = "fix: Set the column instead: `.set(value)`."
+)]
+pub trait Number: Shaped {}
+
+macro_rules! numbers {
+    ($($t:ty),*) => {$(impl Number for $t {})*};
+}
+
+numbers!(i8, i16, i32, i64, u8, u16, u32, f64);
+
+impl<M, V: Number> Column<M, V> {
+    /// Adds `n`, computed by the database, so that concurrent requests add up:
+    /// `SET stock = stock + 1`.
+    #[doc(alias("increase", "add", "atomic", "counter", "+="))]
+    pub fn increment(&self, n: V) -> Set<M> {
+        self.change(Change::Add(n.store()))
+    }
+
+    /// Subtracts `n`, computed by the database: `SET stock = stock - 1`. A `check` keeps it
+    /// from going below zero.
+    #[doc(alias("decrease", "subtract", "atomic", "counter", "-="))]
+    pub fn decrement(&self, n: V) -> Set<M> {
+        self.change(Change::Subtract(n.store()))
+    }
+}
+
+/// What a bulk update changes: one change, or a tuple of them.
+pub trait Assignments<M> {
+    #[doc(hidden)]
+    fn changes(self) -> Vec<Set<M>>;
+}
+
+impl<M> Assignments<M> for Set<M> {
+    fn changes(self) -> Vec<Set<M>> {
+        vec![self]
+    }
+}
+
+macro_rules! assignments {
+    ($($name:ident),+) => {
+        impl<M> Assignments<M> for ($(assignments!(@set $name M),)+) {
+            #[allow(non_snake_case)]
+            fn changes(self) -> Vec<Set<M>> {
+                let ($($name,)+) = self;
+                vec![$($name),+]
+            }
+        }
+    };
+    (@set $name:ident $model:ident) => { Set<$model> };
+}
+
+assignments!(A);
+assignments!(A, B);
+assignments!(A, B, C);
+assignments!(A, B, C, D);
+assignments!(A, B, C, D, E);
+
+/// The `SET` of a bulk update, `updated_at` with it.
+pub(crate) fn assignments<M: Model>(sql: &mut Sql, changes: Vec<Set<M>>) -> String {
+    let mut sets: Vec<String> = changes
+        .iter()
+        .map(|set| {
+            let column = ident(set.column);
+            match &set.change {
+                Change::To(value) => format!("{column} = {}", sql.param(value.clone())),
+                Change::Add(value) => format!("{column} = {column} + {}", sql.param(value.clone())),
+                Change::Subtract(value) => {
+                    format!("{column} = {column} - {}", sql.param(value.clone()))
+                }
+            }
+        })
+        .collect();
+    if let Some(i) = M::UPDATED_AT
+        && !changes.iter().any(|set| set.column == M::COLUMNS[i])
+    {
+        let now = sql.param(DateTime::now().store());
+        sets.push(format!("{} = {now}", ident(M::COLUMNS[i])));
+    }
+    sets.join(", ")
+}

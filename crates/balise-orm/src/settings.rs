@@ -14,7 +14,8 @@ pub const ENGINE: &str = "database.engine";
 /// A secret: it holds a password.
 pub const URL: &str = "database.url";
 
-/// How many connections the app keeps to PostgreSQL at most.
+/// How many connections the app keeps at most: to PostgreSQL, or SQLite's readers beside its
+/// one writer.
 pub const POOL_SIZE: &str = "database.pool_size";
 
 /// How long a request waits for a free connection before failing.

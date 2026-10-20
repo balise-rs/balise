@@ -73,7 +73,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Query<T>` | Query string, parsed into an `Input` struct |
 | `Body<T>` | JSON body, parsed into an `Input` struct; `multipart/form-data` when it has [files](#files) |
 | `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
-| `Db` | The app's database, passed to every query: `Order::get(db, id)` (with the `orm` module) |
+| `Db` | The app's database, passed to every query and write: `Order::owned_by(&user).get(db, id)`. The request's writes form one transaction, committed when the handler returns `Ok` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
 | `CurrentUser` | The signed-in user, or a 401 (requires the `auth` feature) |
 | `RequestId` | The request identifier, as it appears in logs |
@@ -320,7 +320,7 @@ balise::spawn(async move |cache: State<PriceCache>| {
 });
 ```
 
-- A task's logs carry the request that started it; an error or a panic is logged with the line of `spawn`. Its services are its own: with the `orm` module, `db: Db` is a new connection with the rules of a request, never the request's.
+- A task's logs carry the request that started it; an error or a panic is logged with the line of `spawn`. Its services are its own: with the `orm` module, `db: Db` is the task's own, with the rules of a request: its writes commit when it returns `Ok`. The request's `db`, captured, is closed once the request has answered (`DB0022`).
 - What comes from the request (the current user, the input) is not a service: capture it with `move`.
 - Work that must happen only if the request's writes are saved goes in `db.after_commit(async move { ... })`.
 - To change a row you read, lock it: `Order::owned_by(&user).get(db, id).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).

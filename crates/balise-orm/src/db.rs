@@ -10,20 +10,27 @@ use balise_core::error::Error;
 use balise_core::error_codes::{DB0020, DB0021};
 use balise_core::handler::{FromRequest, Request};
 use balise_core::shape::{Shaped, Stored};
+use balise_core::task::FromTask;
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-use balise_core::error_codes::DB0018;
-#[cfg(feature = "postgres")]
-use balise_core::error_codes::{DB0003, DB0019};
+use balise_core::error_codes::{DB0003, DB0018, DB0019, DB0022, DB0023, DB0025};
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use crate::codec::Rows;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+use crate::database::{Failure, Link};
 use crate::schema::Engine;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+use crate::scope::{self, Held, Transaction};
 
 /// The app's database, as a handler reads it: `db: Db`. Every method that reads or writes
 /// takes it, so a query is seen where it runs: `Shop::get(db, id)`. It is `Copy`: pass it
 /// as many times as needed. With the driver of the project's engine (feature `postgres` or
 /// `sqlite`).
+///
+/// A request's writes form one transaction, opened at its first write and committed when
+/// the handler returns `Ok`; an error rolls them back. A task (`balise::spawn`) has its own
+/// `db`, with the same rules.
 ///
 /// ```ignore
 /// #[get("/shops/{id}")]
@@ -37,11 +44,14 @@ use crate::schema::Engine;
     "pool",
     "repository",
     "session",
-    "transaction"
+    "transaction",
+    "begin",
+    "commit"
 ))]
 #[derive(Debug, Clone, Copy)]
 pub struct Db {
-    _private: (),
+    /// Its request, task or transaction; `0` for none, where each write commits at once.
+    scope: u64,
 }
 
 #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
@@ -54,9 +64,13 @@ pub struct Rows {
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) enum Database {
     #[cfg(feature = "postgres")]
-    Postgres(crate::pool::Pool),
+    Postgres(crate::pool::Pool<crate::database::PgConnection>),
+    /// One writer, held by a transaction, and readers, which read while it writes.
     #[cfg(feature = "sqlite")]
-    Sqlite(crate::database::Connection),
+    Sqlite {
+        writer: crate::pool::Pool<crate::database::SqliteConnection>,
+        readers: crate::pool::Pool<crate::database::SqliteConnection>,
+    },
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -73,20 +87,66 @@ fn current() -> Option<Arc<Database>> {
     DATABASE.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The `db` of the request or task running.
+fn scoped() -> Result<Db, Error> {
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    if current().is_some() {
+        return Ok(Db {
+            scope: scope::current(),
+        });
+    }
+    Err(Error::coded(500, DB0021, &[]))
+}
+
 impl FromRequest for Db {
     async fn from_request(_: &mut Request) -> Result<Db, Error> {
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        if current().is_some() {
-            return Ok(Db::new());
+        scoped()
+    }
+}
+
+impl FromTask for Db {
+    async fn from_task() -> Result<Db, Error> {
+        scoped()
+    }
+}
+
+/// What a statement does, which says where it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// A read: on the transaction once it is open, on any connection before.
+    Read,
+    /// A write: it opens the transaction.
+    Write,
+    /// A read that locks its rows: it opens the transaction, and needs one.
+    Lock,
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+enum Statement<'a> {
+    Fetch(&'a str, &'a [Stored]),
+    Execute(&'a str, &'a [Stored]),
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+enum Outcome {
+    Rows(Rows),
+    Count(u64),
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+impl Statement<'_> {
+    async fn on(&self, link: Link<'_>) -> Result<Outcome, Failure> {
+        match self {
+            Statement::Fetch(sql, params) => link.fetch(sql, params).await.map(Outcome::Rows),
+            Statement::Execute(sql, params) => link.execute(sql, params).await.map(Outcome::Count),
         }
-        Err(Error::coded(500, DB0021, &[]))
     }
 }
 
 impl Db {
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub(crate) fn new() -> Db {
-        Db { _private: () }
+    /// A `db` outside any request or task: each write commits at once.
+    pub(crate) fn free() -> Db {
+        Db { scope: 0 }
     }
 
     /// The engine of the app's database, which SQL is written for.
@@ -97,7 +157,7 @@ impl Db {
                 #[cfg(feature = "postgres")]
                 Database::Postgres(_) => Engine::Postgres,
                 #[cfg(feature = "sqlite")]
-                Database::Sqlite(_) => Engine::Sqlite,
+                Database::Sqlite { .. } => Engine::Sqlite,
             };
         }
         Engine::Postgres
@@ -106,27 +166,24 @@ impl Db {
     /// The rows of a statement, or the error of the call at `at`.
     pub(crate) async fn fetch(
         self,
+        access: Access,
         sql: &str,
         params: &[Stored],
         at: &'static Location<'static>,
     ) -> Result<Rows, Error> {
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         {
-            let database = current().ok_or_else(|| no_database(at))?;
-            let result = match database.as_ref() {
-                #[cfg(feature = "postgres")]
-                Database::Postgres(pool) => {
-                    let lease = pool.get().await.map_err(|why| unavailable(why, at))?;
-                    crate::database::postgres_fetch(&lease, sql, params).await
-                }
-                #[cfg(feature = "sqlite")]
-                Database::Sqlite(connection) => connection.fetch(sql, params).await,
-            };
-            result.map_err(|cause| failed(&cause, at))
+            match self
+                .statement(access, Statement::Fetch(sql, params), at)
+                .await?
+            {
+                Outcome::Rows(rows) => Ok(rows),
+                Outcome::Count(_) => unreachable!("a fetch gives rows"),
+            }
         }
         #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
         {
-            let _ = (sql, params);
+            let _ = (access, sql, params);
             Err(no_database(at))
         }
     }
@@ -140,23 +197,211 @@ impl Db {
     ) -> Result<u64, Error> {
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         {
-            let database = current().ok_or_else(|| no_database(at))?;
-            let result = match database.as_ref() {
-                #[cfg(feature = "postgres")]
-                Database::Postgres(pool) => {
-                    let lease = pool.get().await.map_err(|why| unavailable(why, at))?;
-                    crate::database::postgres_execute(&lease, sql, params).await
-                }
-                #[cfg(feature = "sqlite")]
-                Database::Sqlite(connection) => connection.execute(sql, params).await,
-            };
-            result.map_err(|cause| failed(&cause, at))
+            match self
+                .statement(Access::Write, Statement::Execute(sql, params), at)
+                .await?
+            {
+                Outcome::Count(count) => Ok(count),
+                Outcome::Rows(_) => unreachable!("an execute gives a count"),
+            }
         }
         #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
         {
             let _ = (sql, params);
             Err(no_database(at))
         }
+    }
+
+    /// Runs a statement where it belongs: on the transaction of its scope, opened by a write
+    /// or a lock, or on a connection of a pool.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn statement(
+        self,
+        access: Access,
+        statement: Statement<'_>,
+        at: &'static Location<'static>,
+    ) -> Result<Outcome, Error> {
+        let database = current().ok_or_else(|| no_database(at))?;
+        if self.scope == 0 {
+            if access == Access::Lock {
+                return Err(located(Error::coded(500, DB0023, &[]), at));
+            }
+            return free(&database, access, &statement, at).await;
+        }
+        let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
+        let mut state = scope.state.lock().await;
+        if state.transaction.is_none() && access != Access::Read {
+            state.transaction = Some(begin(&database, at).await?);
+        }
+        match &state.transaction {
+            Some(transaction) => {
+                let link = transaction.link();
+                #[cfg(feature = "postgres")]
+                if access == Access::Lock
+                    && let Some(pid) = link.pid()
+                {
+                    scope::locks::record(pid, at);
+                }
+                statement
+                    .on(link)
+                    .await
+                    .map_err(|failure| failed(failure, link, at))
+            }
+            None => free(&database, access, &statement, at).await,
+        }
+    }
+
+    /// Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
+    /// otherwise. For a test or a startup function; handlers and tasks have one already, and
+    /// inside them it is a savepoint: an error rolls back what `work` wrote, and only that.
+    ///
+    /// ```ignore
+    /// db.transaction(async move |db| {
+    ///     let order = Order::all_owners("test").get(db, id).for_update().await?;
+    ///     order.update(db, |o| o.quantity = 2).await?;
+    ///     Ok(())
+    /// })
+    /// .await?;
+    /// ```
+    #[doc(alias("begin", "commit", "rollback", "savepoint", "atomic"))]
+    #[track_caller]
+    pub fn transaction<T, F, Fut>(self, work: F) -> impl Future<Output = Result<T, Error>> + Send
+    where
+        F: FnOnce(Db) -> Fut + Send,
+        Fut: Future<Output = Result<T, Error>> + Send,
+        T: Send,
+    {
+        let at = Location::caller();
+        async move {
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            {
+                if self.scope == 0 {
+                    let id = scope::open("this transaction");
+                    let _guard = scope::Guard(id);
+                    let result = work(Db { scope: id }).await;
+                    let ended = scope::finish(id, result.is_ok()).await;
+                    return result.and_then(|value| ended.map(|()| value));
+                }
+                let savepoint = self.savepoint(at).await?;
+                let result = work(self).await;
+                self.release(savepoint, result.is_ok(), at).await?;
+                result
+            }
+            #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+            {
+                let _ = work;
+                Err(no_database(at))
+            }
+        }
+    }
+
+    /// Opens a savepoint in the transaction of the scope, opened if needed: its name.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn savepoint(self, at: &'static Location<'static>) -> Result<String, Error> {
+        let database = current().ok_or_else(|| no_database(at))?;
+        let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
+        let mut state = scope.state.lock().await;
+        if state.transaction.is_none() {
+            state.transaction = Some(begin(&database, at).await?);
+        }
+        state.savepoints += 1;
+        let name = format!("balise_{}", state.savepoints);
+        let link = state.transaction.as_ref().expect("opened above").link();
+        link.batch(&format!("SAVEPOINT {name}"))
+            .await
+            .map_err(|failure| failed(failure, link, at))?;
+        Ok(name)
+    }
+
+    /// Ends a savepoint: kept if `ok`, rolled back otherwise.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn release(
+        self,
+        name: String,
+        ok: bool,
+        at: &'static Location<'static>,
+    ) -> Result<(), Error> {
+        let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
+        let mut state = scope.state.lock().await;
+        state.savepoints = state.savepoints.saturating_sub(1);
+        let Some(transaction) = &state.transaction else {
+            return Ok(());
+        };
+        let sql = match ok {
+            true => format!("RELEASE SAVEPOINT {name}"),
+            false => format!("ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}"),
+        };
+        let link = transaction.link();
+        link.batch(&sql)
+            .await
+            .map_err(|failure| failed(failure, link, at))
+    }
+
+    /// Runs `work` once the transaction of the request or task commits: a message to send, a
+    /// cache to clear. It is dropped if the request fails, and runs at the end of the request
+    /// if it wrote nothing. Its error is logged with this line.
+    ///
+    /// ```ignore
+    /// db.after_commit(async move {
+    ///     prices.refresh(product_id).await?;
+    ///     Ok(())
+    /// });
+    /// ```
+    #[doc(alias("on_commit", "after_save", "callback", "hook"))]
+    #[track_caller]
+    pub fn after_commit(self, work: impl Future<Output = Result<(), Error>> + Send + 'static) {
+        let at = Location::caller();
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        {
+            let work = Box::pin(work);
+            if self.scope == 0 {
+                tokio::spawn(async move {
+                    if let Err(error) = work.await {
+                        scope::report(error, "after_commit_at", at);
+                    }
+                });
+                return;
+            }
+            match scope::get(self.scope) {
+                Some(scope) => scope.after_commit((work, at)),
+                None => ended(at).event().emit(),
+            }
+        }
+        #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+        {
+            let _ = work;
+            no_database(at).event().emit();
+        }
+    }
+
+    /// A `db` whose inserts are kept even if the request fails: sign-in attempts, an audit
+    /// log. On PostgreSQL, they use a second connection and commit at once; on SQLite, they
+    /// wait for the end of the request's transaction, committed or not.
+    ///
+    /// ```ignore
+    /// db.independent().create(NewSignInAttempt { email, at: DateTime::now() }).await?;
+    /// ```
+    #[doc(alias("autonomous", "outside_transaction", "audit"))]
+    pub fn independent(self) -> crate::write::Independent {
+        crate::write::Independent::new(self.scope)
+    }
+
+    /// Where the inserts of `db.independent()` go: at once, or after the transaction of the
+    /// scope on SQLite, when it holds the writer.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) async fn must_queue(scope: u64) -> Option<Arc<scope::Scope>> {
+        let sqlite = match current()?.as_ref() {
+            #[cfg(feature = "sqlite")]
+            Database::Sqlite { .. } => true,
+            #[allow(unreachable_patterns)]
+            _ => false,
+        };
+        if !sqlite {
+            return None;
+        }
+        let scope = scope::get(scope)?;
+        let open = scope.state.lock().await.transaction.is_some();
+        open.then_some(scope)
     }
 
     /// Rows of raw SQL, each read into `T` by column name: for what a query cannot say.
@@ -181,7 +426,7 @@ impl Db {
         let params = params.values();
         async move {
             let sql = placeholders(sql, self.engine());
-            let rows = self.fetch(&sql, &params, at).await?;
+            let rows = self.fetch(Access::Read, &sql, &params, at).await?;
             rows.rows
                 .into_iter()
                 .map(|values| {
@@ -306,16 +551,103 @@ fn no_database(at: &'static Location<'static>) -> Error {
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn failed(cause: &str, at: &'static Location<'static>) -> Error {
-    let fix = "Read the cause: the database names what it could not run.";
-    located(
-        Error::coded(500, DB0018, &[("cause", cause), ("fix", fix)]),
-        at,
-    )
-    .with_cause(cause)
+fn ended(at: &'static Location<'static>) -> Error {
+    located(Error::coded(500, DB0022, &[]), at)
 }
 
-#[cfg(feature = "postgres")]
+/// Runs a statement on a connection of a pool: a write commits at once.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn free(
+    database: &Database,
+    access: Access,
+    statement: &Statement<'_>,
+    at: &'static Location<'static>,
+) -> Result<Outcome, Error> {
+    match database {
+        #[cfg(feature = "postgres")]
+        Database::Postgres(pool) => {
+            // One pool: reads and writes alike.
+            let _ = access;
+            let lease = pool.get().await.map_err(|why| unavailable(why, at))?;
+            let link = Link::Postgres(&lease);
+            statement
+                .on(link)
+                .await
+                .map_err(|failure| failed(failure, link, at))
+        }
+        #[cfg(feature = "sqlite")]
+        Database::Sqlite { writer, readers } => {
+            let pool = match access {
+                Access::Read => readers,
+                Access::Write | Access::Lock => writer,
+            };
+            let lease = pool.get().await.map_err(|why| unavailable(why, at))?;
+            let link = Link::Sqlite(&lease);
+            statement
+                .on(link)
+                .await
+                .map_err(|failure| failed(failure, link, at))
+        }
+    }
+}
+
+/// Opens a transaction on a connection of its own: the writer on SQLite.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn begin(database: &Database, at: &'static Location<'static>) -> Result<Transaction, Error> {
+    let held = match database {
+        #[cfg(feature = "postgres")]
+        Database::Postgres(pool) => {
+            Held::Postgres(pool.get().await.map_err(|why| unavailable(why, at))?)
+        }
+        #[cfg(feature = "sqlite")]
+        Database::Sqlite { writer, .. } => {
+            Held::Sqlite(writer.get().await.map_err(|why| unavailable(why, at))?)
+        }
+    };
+    Transaction::begin(held).await.map_err(|failure| {
+        let fix = "Read the cause: the database names what it could not run.";
+        located(
+            Error::coded(500, DB0018, &[("cause", &failure.cause), ("fix", fix)]),
+            at,
+        )
+        .with_cause(failure.cause)
+    })
+}
+
+/// Runs the inserts of `db.independent()` that waited for a transaction to end.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn run_queued(queued: Vec<scope::Queued>) {
+    for insert in queued {
+        if let Err(error) = Db::free().run(&insert.sql, &insert.params, insert.at).await {
+            error.event().emit();
+        }
+    }
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn failed(failure: Failure, link: Link<'_>, at: &'static Location<'static>) -> Error {
+    if let Some(detail) = &failure.deadlock {
+        #[cfg(feature = "postgres")]
+        let other = link.pid().and_then(|pid| scope::locks::others(detail, pid));
+        #[cfg(not(feature = "postgres"))]
+        let other: Option<String> = {
+            let _ = (detail, link);
+            None
+        };
+        let other = other.unwrap_or_else(|| "another transaction".to_string());
+        return located(Error::coded(500, DB0025, &[("other", &other)]), at)
+            .with_cause(failure.cause);
+    }
+    let _ = link;
+    let fix = "Read the cause: the database names what it could not run.";
+    located(
+        Error::coded(500, DB0018, &[("cause", &failure.cause), ("fix", fix)]),
+        at,
+    )
+    .with_cause(failure.cause)
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn unavailable(why: crate::pool::Unavailable, at: &'static Location<'static>) -> Error {
     match why {
         crate::pool::Unavailable::Busy(wait) => {

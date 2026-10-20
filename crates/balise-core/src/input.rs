@@ -382,6 +382,15 @@ impl<T: InputField> InputField for Patch<T> {
     }
 }
 
+/// Sets `field` to the patch's value, when it has one. Used by the `apply_to` that
+/// `#[derive(Input)]` writes for an input with `#[input(model = …)]`.
+#[doc(hidden)]
+pub fn apply_patch<T: Clone + Into<F>, F>(patch: &Patch<T>, field: &mut F) {
+    if let Patch::Set(value) = patch {
+        *field = value.clone().into();
+    }
+}
+
 fn read_value<T: InputValue>(raw: Raw) -> Result<T, Problem> {
     match raw {
         Raw::Json(value) => T::read_json(value).map_err(|found| Problem::WrongType {

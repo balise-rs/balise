@@ -22,20 +22,30 @@ pub trait Model: Sized + Send + 'static {
     const ID_EXPECTED: &'static str;
     /// Its columns in declaration order, the id first.
     const COLUMNS: &'static [&'static str];
+    /// Where `updated_at` is among its columns, which a write sets.
+    const UPDATED_AT: Option<usize>;
+    /// What `create` takes: `NewOrder`.
+    type New: crate::write::NewRow<Model = Self>;
     /// The columns the closures of a query receive: `|o| o.quantity.gt(3)`.
     type Columns;
     fn columns() -> Self::Columns;
     /// Reads a row: one value per column, in order.
     fn from_row(values: Vec<Stored>) -> Result<Self, String>;
+    /// Its values, one per column, in order.
+    fn to_row(&self) -> Vec<Stored>;
 }
 
 /// The value of a model's field, for `from_row`. Used by `#[derive(Model)]`.
 #[doc(hidden)]
-pub fn field<T: Shaped>(values: &mut std::vec::IntoIter<Stored>, name: &str) -> Result<T, String> {
+pub fn field<T>(
+    values: &mut std::vec::IntoIter<Stored>,
+    name: &str,
+    load: fn(Stored) -> Result<T, String>,
+) -> Result<T, String> {
     let value = values
         .next()
         .ok_or_else(|| format!("no value for `{name}`"))?;
-    T::load(value).map_err(|reason| format!("`{name}` is {reason}"))
+    load(value).map_err(|reason| format!("`{name}` is {reason}"))
 }
 
 /// A field that refers to a row of another model: `shop: BelongsTo<Shop>`, stored in the

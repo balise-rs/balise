@@ -1,0 +1,325 @@
+//! The transaction of a request or a task. It opens at the first write or lock, holds its
+//! connection until the end, and commits when the handler or the task returns `Ok`; an
+//! `Err`, a timeout or a panic rolls it back. A request that only reads never opens one.
+//!
+//! The core knows none of this: it runs every handler and every task inside the scopes the
+//! modules register, and this one is the ORM's.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::panic::Location;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use balise_core::error::Error;
+use balise_core::error_codes::DB0024;
+use balise_core::handler::ResponseFuture;
+use balise_core::json::Value;
+use balise_core::registry::{Answering, Scope as Hooks};
+use balise_core::shape::Stored;
+use balise_core::task::TaskFuture;
+
+use crate::database::{Failure, Link};
+use crate::pool::Lease;
+
+/// What runs after the commit: `db.after_commit(async { … })`, with where it was given.
+pub(crate) type AfterCommit = (
+    Pin<Box<dyn Future<Output = Result<(), Error>> + Send>>,
+    &'static Location<'static>,
+);
+
+/// An insert of `db.independent()` that waits for the end of the transaction, on SQLite.
+pub(crate) struct Queued {
+    pub sql: String,
+    pub params: Vec<Stored>,
+    pub at: &'static Location<'static>,
+}
+
+/// A request's, a task's, or one of `db.transaction`.
+pub(crate) struct Scope {
+    /// As errors name it: `this request`.
+    pub what: &'static str,
+    pub state: tokio::sync::Mutex<State>,
+    after_commit: Mutex<Vec<AfterCommit>>,
+    queued: Mutex<Vec<Queued>>,
+}
+
+pub(crate) struct State {
+    pub transaction: Option<Transaction>,
+    /// How many savepoints of `db.transaction` are open inside it.
+    pub savepoints: u32,
+}
+
+/// An open transaction and its connection. Dropped before its end, it rolls back.
+pub(crate) struct Transaction {
+    held: Option<Held>,
+}
+
+pub(crate) enum Held {
+    #[cfg(feature = "postgres")]
+    Postgres(Lease<crate::database::PgConnection>),
+    #[cfg(feature = "sqlite")]
+    Sqlite(Lease<crate::database::SqliteConnection>),
+}
+
+impl Held {
+    fn link(&self) -> Link<'_> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Held::Postgres(lease) => Link::Postgres(lease),
+            #[cfg(feature = "sqlite")]
+            Held::Sqlite(lease) => Link::Sqlite(lease),
+        }
+    }
+
+    /// Its locks ended with its transaction.
+    fn forget_locks(&self) {
+        match self {
+            #[cfg(feature = "postgres")]
+            Held::Postgres(lease) => locks::forget(lease.pid),
+            #[cfg(feature = "sqlite")]
+            Held::Sqlite(_) => {}
+        }
+    }
+
+    /// Ends what is left of a transaction at once: a PostgreSQL connection is closed, which
+    /// rolls it back; SQLite rolls back, then gives its writer back.
+    fn abort(self) {
+        match self {
+            #[cfg(feature = "postgres")]
+            Held::Postgres(lease) => {
+                locks::forget(lease.pid);
+                lease.discard();
+            }
+            #[cfg(feature = "sqlite")]
+            Held::Sqlite(lease) => lease.now("ROLLBACK"),
+        }
+    }
+}
+
+impl Transaction {
+    /// Begins a transaction on `held`.
+    pub async fn begin(held: Held) -> Result<Transaction, Failure> {
+        let sql = match &held {
+            #[cfg(feature = "postgres")]
+            Held::Postgres(_) => "BEGIN",
+            // The writer is taken at once: a transaction that would wait for it at its
+            // first write could deadlock with another one.
+            #[cfg(feature = "sqlite")]
+            Held::Sqlite(_) => "BEGIN IMMEDIATE",
+        };
+        held.link().batch(sql).await?;
+        Ok(Transaction { held: Some(held) })
+    }
+
+    pub fn link(&self) -> Link<'_> {
+        self.held.as_ref().expect("held until it ends").link()
+    }
+
+    /// Commits, or rolls back; the connection goes back to its pool.
+    pub async fn end(mut self, commit: bool) -> Result<(), Failure> {
+        let held = self.held.take().expect("held until it ends");
+        let sql = if commit { "COMMIT" } else { "ROLLBACK" };
+        let result = held.link().batch(sql).await;
+        match result {
+            Ok(()) => held.forget_locks(),
+            Err(_) => held.abort(),
+        }
+        result
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        if let Some(held) = self.held.take() {
+            held.abort();
+        }
+    }
+}
+
+impl Scope {
+    /// Runs `work` after the commit; dropped if the transaction rolls back.
+    pub fn after_commit(&self, work: AfterCommit) {
+        self.after_commit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(work);
+    }
+
+    /// Runs an insert once the transaction ends, committed or not.
+    pub fn queue(&self, insert: Queued) {
+        self.queued
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(insert);
+    }
+}
+
+impl Drop for Scope {
+    /// A scope dropped before its end, by a timeout or a panic, still runs its queued inserts.
+    fn drop(&mut self) {
+        let queued = std::mem::take(self.queued.get_mut().unwrap_or_else(|e| e.into_inner()));
+        if !queued.is_empty()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(crate::db::run_queued(queued));
+        }
+    }
+}
+
+static SCOPES: Mutex<Option<HashMap<u64, Arc<Scope>>>> = Mutex::new(None);
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+tokio::task_local! {
+    /// The scope of the request or task running.
+    static CURRENT: u64;
+}
+
+/// Opens a scope: its id, which a `Db` carries.
+pub(crate) fn open(what: &'static str) -> u64 {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let scope = Arc::new(Scope {
+        what,
+        state: tokio::sync::Mutex::new(State {
+            transaction: None,
+            savepoints: 0,
+        }),
+        after_commit: Mutex::new(Vec::new()),
+        queued: Mutex::new(Vec::new()),
+    });
+    let mut scopes = SCOPES.lock().unwrap_or_else(|e| e.into_inner());
+    scopes.get_or_insert_with(HashMap::new).insert(id, scope);
+    id
+}
+
+/// The scope `id`, while it runs.
+pub(crate) fn get(id: u64) -> Option<Arc<Scope>> {
+    let scopes = SCOPES.lock().unwrap_or_else(|e| e.into_inner());
+    scopes.as_ref()?.get(&id).cloned()
+}
+
+fn close(id: u64) -> Option<Arc<Scope>> {
+    let mut scopes = SCOPES.lock().unwrap_or_else(|e| e.into_inner());
+    scopes.as_mut()?.remove(&id)
+}
+
+/// The scope of the request or task running, `0` outside of one.
+pub(crate) fn current() -> u64 {
+    CURRENT.try_with(|id| *id).unwrap_or(0)
+}
+
+/// Closes the scope when dropped: a request cancelled by its timeout rolls back.
+pub(crate) struct Guard(pub u64);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        close(self.0);
+    }
+}
+
+/// Ends the scope `id`: commits its transaction if `ok`, rolls it back otherwise, then runs
+/// what waited for the commit. A commit that fails is `DB0024`, and nothing waits for it.
+pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
+    let Some(scope) = close(id) else {
+        return Ok(());
+    };
+    let transaction = scope.state.lock().await.transaction.take();
+    let mut result = Ok(());
+    let committed = match transaction {
+        Some(transaction) => match transaction.end(ok).await {
+            Ok(()) => ok,
+            Err(failure) => {
+                if ok {
+                    result = Err(Error::coded(500, DB0024, &[("what", scope.what)])
+                        .with_cause(failure.cause));
+                }
+                false
+            }
+        },
+        None => ok,
+    };
+    let after_commit =
+        std::mem::take(&mut *scope.after_commit.lock().unwrap_or_else(|e| e.into_inner()));
+    if committed {
+        for (work, at) in after_commit {
+            if let Err(error) = work.await {
+                report(error, "after_commit_at", at);
+            }
+        }
+    }
+    let queued = std::mem::take(&mut *scope.queued.lock().unwrap_or_else(|e| e.into_inner()));
+    crate::db::run_queued(queued).await;
+    result
+}
+
+/// Logs the error of work the application gave, with where it gave it.
+pub(crate) fn report(error: Error, field: &str, at: &'static Location<'static>) {
+    let mut event = error.event();
+    let at = format!("{}:{}", at.file(), at.line());
+    event.fields.push((field.into(), Value::String(at)));
+    event.emit();
+}
+
+fn request(handler: ResponseFuture, answering: Answering) -> ResponseFuture {
+    Box::pin(async move {
+        let id = open("this request");
+        let _guard = Guard(id);
+        let response = CURRENT.scope(id, handler).await;
+        match finish(id, response.error.is_none()).await {
+            Ok(()) => response,
+            Err(error) => error.into_response(&answering.request_id, answering.error_details),
+        }
+    })
+}
+
+fn task(task: TaskFuture) -> TaskFuture {
+    Box::pin(async move {
+        let id = open("this task");
+        let _guard = Guard(id);
+        let result = CURRENT.scope(id, task).await;
+        let ended = finish(id, result.is_ok()).await;
+        result.and(ended)
+    })
+}
+
+balise_core::__register_scope!(TRANSACTIONS, Hooks { request, task });
+
+/// The rows each PostgreSQL process locked last, to name the other side of a deadlock.
+#[cfg(feature = "postgres")]
+pub(crate) mod locks {
+    use super::*;
+
+    static LOCKS: Mutex<Option<HashMap<i32, &'static Location<'static>>>> = Mutex::new(None);
+
+    /// The process `pid` locked rows at `at`.
+    pub fn record(pid: i32, at: &'static Location<'static>) {
+        let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        locks.get_or_insert_with(HashMap::new).insert(pid, at);
+    }
+
+    pub fn forget(pid: i32) {
+        let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(locks) = locks.as_mut() {
+            locks.remove(&pid);
+        }
+    }
+
+    /// Where the other processes of a deadlock locked rows, from the detail PostgreSQL gives:
+    /// `Process 12 waits for ShareLock on transaction 9; blocked by process 13.`
+    pub fn others(detail: &str, own: i32) -> Option<String> {
+        let locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        let locks = locks.as_ref()?;
+        detail
+            .to_lowercase()
+            .split("process ")
+            .skip(1)
+            .filter_map(|rest| {
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<i32>().ok()
+            })
+            .filter(|pid| *pid != own)
+            .find_map(|pid| locks.get(&pid))
+            .map(|at| format!("`.for_update()` at {}:{}", at.file(), at.line()))
+    }
+}

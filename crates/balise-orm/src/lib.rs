@@ -1,6 +1,7 @@
-//! ORM: models, their ids, their schema and its migrations. With the driver of its engine
-//! (feature `postgres` or `sqlite`), the app connects to the database when it starts and
-//! applies the migrations. Queries come next.
+//! ORM: models, their ids, their schema and its migrations, queries and writes. With the
+//! driver of its engine (feature `postgres` or `sqlite`), the app connects to the database
+//! when it starts and applies the migrations; each request and each task writes in a
+//! transaction of its own.
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod apply;
@@ -14,11 +15,14 @@ mod db;
 mod id;
 mod model;
 mod owner;
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod pool;
 mod query;
 mod schema;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod scope;
 mod settings;
+mod write;
 
 // What `balise migrate` computes, without a database: the CLI links them, and so will the
 // app, to bring its database to the models.
@@ -38,11 +42,12 @@ pub use model::{
 };
 pub use owner::Owner;
 pub use query::{
-    Bounded, Column, Comparable, Condition, Get, GetMany, HasOwners, IsBounded, Public, Query,
-    Read, Rows, Sort, Unbounded,
+    Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany, HasOwners, IsBounded,
+    One, Public, Query, Read, Rows, Sort, Unbounded,
 };
 pub use schema::{Engine, Table, check, tables, to_value};
 pub use settings::{ENGINE, URL};
+pub use write::{Assignments, Independent, Locked, NewRow, Number, Set, Writable, Write};
 
 #[doc(hidden)]
 pub use linkme as __linkme;
@@ -77,17 +82,12 @@ async fn start(
         let db = database::Connection::open(&address, engine).await?;
         apply::migrate(&db, &migrations, cfg!(feature = "dev")).await?;
         // The connection of the migrations is the first of the app's.
-        db::set(match db {
-            #[cfg(feature = "postgres")]
-            database::Connection::Postgres(client) => db::Database::Postgres(pool::Pool::new(
-                address,
-                settings::pool_size(config),
-                settings::pool_wait(config),
-                client,
-            )),
-            #[cfg(feature = "sqlite")]
-            sqlite => db::Database::Sqlite(sqlite),
-        });
+        db::set(connections(
+            address,
+            db,
+            settings::pool_size(config),
+            settings::pool_wait(config),
+        ));
         Ok(())
     }
     #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
@@ -139,16 +139,99 @@ pub async fn test_database(engine: Engine, url: &str) -> Result<Db, balise_core:
             format!("the tables of the models: {cause}"),
         )
     })?;
-    db::set(match db {
+    db::set(connections(
+        address,
+        db,
+        4,
+        std::time::Duration::from_secs(5),
+    ));
+    Ok(Db::free())
+}
+
+/// The pools of the app's connections, starting with `first`: on SQLite, it is the writer.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn connections(
+    address: database::Address,
+    first: database::Connection,
+    size: u32,
+    wait: std::time::Duration,
+) -> db::Database {
+    match first {
         #[cfg(feature = "postgres")]
-        database::Connection::Postgres(client) => db::Database::Postgres(pool::Pool::new(
-            address,
-            4,
-            std::time::Duration::from_secs(5),
-            client,
+        database::Connection::Postgres(first) => db::Database::Postgres(pool::Pool::new(
+            size,
+            wait,
+            Some(first),
+            opener(address, false, postgres),
         )),
         #[cfg(feature = "sqlite")]
-        sqlite => db::Database::Sqlite(sqlite),
-    });
-    Ok(Db::new())
+        database::Connection::Sqlite(first) => {
+            let sqlite = |connection| match connection {
+                database::Connection::Sqlite(connection) => Some(connection),
+                #[allow(unreachable_patterns)]
+                _ => None,
+            };
+            db::Database::Sqlite {
+                writer: pool::Pool::new(
+                    1,
+                    wait,
+                    Some(first),
+                    opener(address.clone(), false, sqlite),
+                ),
+                readers: pool::Pool::new(size, wait, None, opener(address, true, sqlite)),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+fn postgres(connection: database::Connection) -> Option<database::PgConnection> {
+    match connection {
+        database::Connection::Postgres(connection) => Some(connection),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
+
+/// For tests: makes the PostgreSQL database at `url` the database of `Db` without connecting
+/// to it; the first query does, as when the database goes down while the app runs.
+#[doc(hidden)]
+#[cfg(feature = "postgres")]
+pub fn test_database_unopened(url: &str) -> Db {
+    let address = database::Address::Postgres(url.to_string());
+    let wait = std::time::Duration::from_secs(5);
+    let open = opener(address, false, postgres);
+    db::set(db::Database::Postgres(pool::Pool::new(4, wait, None, open)));
+    Db::free()
+}
+
+/// How a pool opens a connection to `address`; a reader of SQLite never writes, so what would
+/// is a bug of Balise, not a wait for a lock.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn opener<C: Send + 'static>(
+    address: database::Address,
+    reader: bool,
+    pick: fn(database::Connection) -> Option<C>,
+) -> pool::Opener<C> {
+    use balise_core::event::{Event, Level};
+    Box::new(move || {
+        let address = address.clone();
+        Box::pin(async move {
+            let engine = match address {
+                database::Address::Postgres(_) => Engine::Postgres,
+                database::Address::Sqlite(_) => Engine::Sqlite,
+            };
+            let connection = database::Connection::open(&address, engine).await?;
+            if reader {
+                connection
+                    .batch("PRAGMA query_only = ON")
+                    .await
+                    .map_err(|cause| {
+                        Event::new(Level::Error, "A reader connection to SQLite could not open")
+                            .with_cause(cause)
+                    })?;
+            }
+            Ok(pick(connection).expect("an address opens a connection of its engine"))
+        })
+    })
 }

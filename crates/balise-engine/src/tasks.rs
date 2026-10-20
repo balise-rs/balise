@@ -14,6 +14,7 @@ use balise_core::error::Error;
 use balise_core::error_codes::PERF0002;
 use balise_core::event::{Event, Level};
 use balise_core::panic::{self, Catch};
+use balise_core::registry;
 use balise_core::task::Task;
 use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -112,7 +113,7 @@ pub fn spawn<Params>(task: impl Task<Params>) {
     let spawned_at = Location::caller();
     let context = REQUEST.try_with(Clone::clone).ok();
     let running = TASKS.enter();
-    let future = Catch(watch(task.into_future(), "a task"));
+    let future = Catch(watch(registry::task_scoped(task.into_future()), "a task"));
     let run = async move {
         let _running = running;
         let outcome = match future.await {

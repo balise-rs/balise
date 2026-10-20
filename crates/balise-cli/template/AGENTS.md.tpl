@@ -76,8 +76,15 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
   `Order::all_owners("reason").query()` for an admin screen.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`.
-- Writing rows comes in a later version of Balise: until then, keep data that changes in
-  shared state (`Shared<T>`).
+- Insert: `Shop::create(db, NewShop { … }).await?`, `NewShop` written by the derive with
+  every field but `id` and the timestamps. Change or delete a row once locked:
+  `let shop = Shop::get(db, id).for_update().await?;` then `shop.update(db, |s| s.name = name)`
+  or `shop.delete(db)`; a patch input: `shop.update(db, |s| input.apply_to(s))`.
+- Counters and bulk changes in SQL, without a lock:
+  `Shop::query().filter(|s| s.id.eq(id)).update(db, |s| s.visits.increment(1))`.
+- A request's writes are one transaction, committed when the handler returns `Ok` and rolled
+  back on an error. A task (`balise::spawn(async move |db: Db| …)`) has its own; never
+  capture the request's `db` in it.
 - The models are the source of the schema: never write `CREATE TABLE`, `ALTER TABLE`, or a
   migration of another tool. `balise dev` writes the draft migration
   (`migrations/draft/up.sql`) after each build, and applies it to the dev database, which

@@ -60,6 +60,11 @@ fn balise(cwd: &Path, args: &[&str], interactive: bool) -> (String, u8) {
 /// A new project with the example, named after the test, in a target folder shared by the
 /// tests so that Balise compiles once.
 fn project(test: &str) -> PathBuf {
+    new_project(test, &[])
+}
+
+/// A new project created with `options`.
+fn new_project(test: &str, options: &[&str]) -> PathBuf {
     static TARGET: Once = Once::new();
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -74,11 +79,9 @@ fn project(test: &str) -> PathBuf {
     std::fs::create_dir_all(&cwd).unwrap();
     let name = format!("app_{test}");
     let path = workspace.to_str().unwrap();
-    let (out, code) = balise(
-        &cwd,
-        &["new", &name, "--no-front", "--balise-path", path],
-        false,
-    );
+    let mut args = vec!["new", &name, "--no-front", "--balise-path", path];
+    args.extend(options);
+    let (out, code) = balise(&cwd, &args, false);
     assert_eq!(code, 0, "{out}");
     cwd.join(name)
 }
@@ -174,7 +177,8 @@ fn config_check_is_the_apps() {
 
 #[test]
 fn the_schema_is_the_models_with_the_engine_types() {
-    let root = project("schema");
+    // Without the example, whose model would be a table too.
+    let root = new_project("schema", &["--no-example"]);
     // A project without the database module, as `--no-orm` makes it.
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     let manifest = manifest.replacen("features = [\"postgres\"], ", "", 1);
@@ -193,7 +197,7 @@ fn the_schema_is_the_models_with_the_engine_types() {
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(
         root.join("src/main.rs"),
-        "mod orders;\nmod shops;\n\nfn main() {\n    balise::run!();\n}\n",
+        "mod shops;\n\nfn main() {\n    balise::run!();\n}\n",
     )
     .unwrap();
     std::fs::create_dir_all(root.join("src/shops")).unwrap();
@@ -244,7 +248,7 @@ fn with_models(root: &Path, engine: &str, models: &str) {
     .unwrap();
     std::fs::write(
         root.join("src/main.rs"),
-        "mod orders;\nmod shops;\n\nfn main() {\n    balise::run!();\n}\n",
+        "mod shops;\n\nfn main() {\n    balise::run!();\n}\n",
     )
     .unwrap();
     std::fs::create_dir_all(root.join("src/shops")).unwrap();
@@ -257,7 +261,7 @@ fn with_models(root: &Path, engine: &str, models: &str) {
 
 #[test]
 fn migrations_follow_the_models() {
-    let root = project("migrate");
+    let root = new_project("migrate", &["--no-example"]);
     let draft = root.join("migrations/draft/up.sql");
     with_models(&root, "postgres", "    pub name: String,\n");
 

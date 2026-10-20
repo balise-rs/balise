@@ -108,6 +108,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut columns_values = Vec::new();
     let mut column_names = Vec::new();
     let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    let mut new_fields = Vec::new();
+    let mut new_values = Vec::new();
+    let mut updated_at = quote!(::core::option::Option::None);
     let mut user_field = None;
     for (index, field) in fields.iter().enumerate() {
         let ident = field.ident.as_ref().expect("named fields");
@@ -170,7 +174,26 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         columns_values
             .push(quote! { #ident: #private::orm::Column::new(#column, #index, #nullable) });
         column_names.push(column.clone());
-        reads.push(quote! { #ident: #private::orm::field(&mut values, #field_name)? });
+        // At the field's type: a type Balise cannot store is reported once, there.
+        reads.push(quote_spanned! {ty.span()=>
+            #ident: #private::orm::field(&mut values, #field_name, <#ty as #private::Shaped>::load)?
+        });
+        writes.push(quote_spanned! {ty.span()=> <#ty as #private::Shaped>::store(&self.#ident) });
+        // The id and the timestamps are Balise's: a new row has the others.
+        match field_name.as_str() {
+            "id" => new_values.push(quote! { #ident: #private::orm::Id::new() }),
+            "created_at" | "updated_at" => {
+                if field_name == "updated_at" {
+                    updated_at = quote!(::core::option::Option::Some(#index));
+                }
+                new_values.push(quote! { #ident: __balise_now })
+            }
+            _ => {
+                let docs = field.attrs.iter().filter(|a| a.path().is_ident("doc"));
+                new_fields.push(quote! { #(#docs)* pub #ident: #ty });
+                new_values.push(quote! { #ident: self.#ident });
+            }
+        }
     }
 
     let field_type = |field: &Ident| {
@@ -293,6 +316,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let columns_struct = format_ident!("{}Columns", name);
     let columns_doc =
         format!("The columns of `{name}`, as the closures of its queries receive them.");
+    let new_struct = format_ident!("New{}", name);
+    let new_doc = format!(
+        "A new `{name}`, for `{name}::create(db, {new_struct} {{ … }})`: every field but the id and the timestamps, which Balise fills in."
+    );
     Ok(quote! {
         #[doc = #id_doc]
         #vis type #id_alias = #private::orm::Id<#name>;
@@ -304,6 +331,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             const RUST_NAME: &'static str = #model_name;
             const ID_EXPECTED: &'static str = #id_expected;
             const COLUMNS: &'static [&'static str] = &[#(#column_names),*];
+            const UPDATED_AT: ::core::option::Option<usize> = #updated_at;
+            type New = #new_struct;
             type Columns = #columns_struct;
             fn columns() -> #columns_struct {
                 #columns_struct { #(#columns_values),* }
@@ -313,6 +342,23 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             ) -> ::core::result::Result<Self, ::std::string::String> {
                 let mut values = values.into_iter();
                 ::core::result::Result::Ok(#name { #(#reads),* })
+            }
+            fn to_row(&self) -> ::std::vec::Vec<#private::Stored> {
+                ::std::vec![#(#writes),*]
+            }
+        }
+
+        #[doc = #new_doc]
+        #vis struct #new_struct {
+            #(#new_fields),*
+        }
+
+        impl #private::orm::NewRow for #new_struct {
+            type Model = #name;
+            #[allow(unused_variables)]
+            fn into_model(self) -> #name {
+                let __balise_now = #private::DateTime::now();
+                #name { #(#new_values),* }
             }
         }
 
