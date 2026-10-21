@@ -44,7 +44,7 @@ pub fn module_command(
         Ok(config) => config,
         Err(event) => return failed(&event),
     };
-    match (command.run)(&config) {
+    match (command.run)(&config, &files) {
         Ok(value) => {
             print(&value);
             0
@@ -213,14 +213,15 @@ pub(crate) fn load_config(
 
 pub(crate) fn failed(event: &Event) -> i32 {
     let code = event.code.map_or("EXT0001", |code| code.code());
-    print(&Value::Object(vec![(
-        "error".into(),
-        Value::Object(vec![
-            ("code".into(), text(code)),
-            ("message".into(), text(&event.message)),
-            ("fix".into(), text(event.fix.as_deref().unwrap_or_default())),
-        ]),
-    )]));
+    let mut error = vec![
+        ("code".into(), text(code)),
+        ("message".into(), text(&event.message)),
+        ("fix".into(), text(event.fix.as_deref().unwrap_or_default())),
+    ];
+    if let Some(location) = &event.location {
+        error.push(("location".into(), text(location)));
+    }
+    print(&Value::Object(vec![("error".into(), Value::Object(error))]));
     1
 }
 

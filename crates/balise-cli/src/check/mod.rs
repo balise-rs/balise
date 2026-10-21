@@ -6,6 +6,7 @@
 //! `balise dev`.
 
 mod diagnostic;
+pub mod draft;
 mod enrich;
 pub mod render;
 mod source;

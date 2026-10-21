@@ -248,8 +248,8 @@ the process stops at the first panic. `balise::run!()` refuses to compile such a
     }
     CMP0020 {
         title: "Resource folder not declared",
-        message: "`src/{module}/` is not declared in `src/main.rs`: its routes are never compiled",
-        fix: "Add `mod {module};` to `src/main.rs`, or remove the folder.",
+        message: "`src/{module}/` is not declared in `src/main.rs`: {what} never compiled",
+        fix: "Add `{declaration}` to `src/main.rs`, or remove the folder.",
         explanation: r#"
 Rust compiles only the modules a crate declares. A folder under `src/` without its `mod`
 line is ignored: its routes do not exist, and nothing else reports it, because nothing

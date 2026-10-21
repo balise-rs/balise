@@ -67,7 +67,7 @@ pub fn ask_with_database(
 
 /// Builds the app with `dev` in the dev container, then runs it with `args`; with
 /// `database`, the dev database is started first.
-fn ask_in_container(
+pub fn ask_in_container(
     context: &mut Context,
     root: &Path,
     command: &str,

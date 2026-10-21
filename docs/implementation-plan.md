@@ -133,9 +133,7 @@ Done !
 Done !
 
 ### 6.10 Removing a resource and checking data steps
-- `balise remove resource`, which removes a resource with its model, its migration in the draft and its seeds; where `balise generate` goes is still to plan
-- `balise check` runs the data steps of migrations against a test database ([data.md](data.md#migrations-can-be-edited)), with the databases of 6.9
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Done !
 
 ### 6.11 Test client
 Give `#[balise::test]` an `app: TestApp` that calls the app's routes in process, on the test's database ([application.md](application.md#calling-routes)): typed bodies, typed responses, `assert_json_includes`, and the generated validation tests.
@@ -167,20 +165,25 @@ Create the React template with a working example resource, and the adapter hooks
 - More: [web.md](web.md#framework-adapter)
 - To decide: hook names close to TanStack Query and consistent across hooks ([web.md](web.md#open-questions))
 
-### 7.4 Forms and shared validation
+### 7.4 `balise generate`
+Generate a resource, `balise generate resource <name>`: its folder (handlers, inputs and outputs, model, tests), its `mod` line, its pages and routes in the front end, and its lines in the datasets, each outside its folder between `balise:<name>` marks that `balise remove resource` takes away ([agent-experience.md](agent-experience.md#generators)).
+- Removing the last resource suggests it
+- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`
+
+### 7.5 Forms and shared validation
 Implement `useForm` with client-side validation from the generated rules and server errors placed under their fields.
 - More: [web.md](web.md#forms)
 - To handle: path parameters as `{ params: { shopId } }` in every hook ([web.md](web.md#open-questions))
 
-### 7.5 Front end in the loop
+### 7.6 Front end in the loop
 Run TypeScript and lint in `balise check`, forward browser errors to the dev logs, forbid raw `fetch` to `/api`, add pages to the project map.
 - More: [web.md](web.md#the-front-end-in-the-agent-loop)
 
-### 7.6 Dependency security
+### 7.7 Dependency security
 Pin pnpm, set the 7-day release age, block install scripts, flag trust changes, and implement `balise add`.
 - More: [web.md](web.md#dependency-security)
 
-### 7.7 Realtime
+### 7.8 Realtime
 Implement typed channels, SSE and WebSocket, bounded buffers, deferred publishing, and `useChannel`.
 - More: [web.md](web.md#realtime)
 - To handle: typed publishing, authorization re-checked when permissions change ([web.md](web.md#open-questions))

@@ -36,6 +36,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise check` | compile and enrich errors; `--ci` checks everything, the release configuration included |
 | `balise test` | start the test database, then run `cargo test` with its arguments: each `#[balise::test]` gets a database of its own |
 | `balise seed <name>` | empty the dev database and load a dataset of `src/seeds/` |
+| `balise remove resource <name>` | remove a resource: its folder, its `mod` line, its marked blocks and its tables |
 | `balise logs` | recent events of the app in dev and of `balise dev`, filtered by level, code, request and period |
 | `balise approve` | review and decide pending sensitive decisions ([Sensitive decisions](#sensitive-decisions)) |
 | `balise approvals` | list past decisions, filtered by author and date |
@@ -224,8 +225,8 @@ These guard rails stop a shortcut, not a deliberate bypass: an agent could still
 ## Generators
 
 - `balise generate resource orders` creates the folder, the handlers, the model, the tests, and the migration.
-- `balise remove resource orders` undoes it: the back-end and front-end folders, the `mod` line, the seeds and pages that use it, and the table, by rewriting draft migrations ([data.md](data.md#draft-migrations)). A module declared without its folder is reported by `balise check` with the exact fix.
-- To remove reliably without parsing TypeScript or Rust, generators wrap what they add outside the resource's folders in markers:
+- `balise remove resource orders` undoes it: the back-end and front-end folders, the `mod` line, the blocks of the seeds and pages marked for it, and its tables, by rewriting the draft migration ([data.md](data.md#draft-migrations)). It reads the tables from the app before removing the code. Code outside the resource and its marks that still uses it refuses the removal, with each use (`CLI0015`). A module declared without its folder is reported by `balise check` with the exact fix, and a folder without its declaration too (`CMP0020`).
+- To remove reliably without parsing TypeScript or Rust, generators wrap what they add outside the resource's folders in markers, `// balise:orders` … `// /balise:orders` in Rust, and in TSX:
 
   ```tsx
   {/* balise:orders */}

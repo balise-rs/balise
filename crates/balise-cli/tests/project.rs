@@ -493,6 +493,93 @@ fn tests_and_datasets_have_databases_of_their_own() {
 }
 
 #[test]
+fn a_resource_is_removed_with_its_table() {
+    let root = new_project("remove", &["--db", "sqlite"]);
+    // Another resource uses the example: removing it first is refused.
+    std::fs::create_dir_all(root.join("src/shops")).unwrap();
+    std::fs::write(
+        root.join("src/shops/mod.rs"),
+        "#[allow(unused_imports)]\nuse crate::orders::model::Order;\n",
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod shops;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["remove", "resource", "orders"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("CLI0015: `orders` is used outside its folder, at src/shops/mod.rs:2\n"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["remove", "resource", "carts"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("CLI0014: The project has no resource `carts`: it has `orders`, `shops`"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["remove", "resource", "shops"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // The example, its table, and its lines in the dataset.
+    let (out, code) = balise(&root, &["remove", "resource", "orders"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out,
+        "Removed the resource `orders`: src/orders/, `mod orders;` in src/main.rs, its 2 blocks in src/seeds/dev.rs\nIts tables leave the draft migration: `orders`\nNext: balise check\nNo resource is left: read balise explain api before writing one"
+    );
+    assert!(!root.join("src/orders").exists());
+    assert!(!root.join("migrations/draft").exists());
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    assert!(!main.contains("orders"), "{main}");
+    let dev = std::fs::read_to_string(root.join("src/seeds/dev.rs")).unwrap();
+    assert!(!dev.contains("Order"), "{dev}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+}
+
+#[test]
+fn the_sql_written_in_the_draft_is_run() {
+    let root = new_project("data_steps", &["--no-example", "--db", "sqlite"]);
+    with_models(&root, "sqlite", "    pub name: String,\n");
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    with_models(
+        &root,
+        "sqlite",
+        "    pub name: String,\n    pub city: String,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = root.join("migrations/draft/up.sql");
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    let write =
+        "-- write: an UPDATE that fills `shops.city` on the existing rows, then delete this line";
+    // The line of the `UPDATE`, below its step's header.
+    let line = sql
+        .lines()
+        .position(|l| l.starts_with("-- data: "))
+        .unwrap()
+        + 2;
+    std::fs::write(&draft, sql.replace(write, "UPDATE shops SET city = nam;")).unwrap();
+
+    // A column that does not exist, at the line of its step.
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("error DB0014  Applying `draft` failed: no such column: nam\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("at migrations/draft/up.sql:{line}")),
+        "{out}"
+    );
+    std::fs::write(&draft, sql.replace(write, "UPDATE shops SET city = name;")).unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+}
+
+#[test]
 fn a_project_that_does_not_build_cannot_answer() {
     let root = project("broken");
     std::fs::write(

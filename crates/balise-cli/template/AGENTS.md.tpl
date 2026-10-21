@@ -2,7 +2,8 @@
 
 A web application built with Balise, a Rust web framework designed for coding agents.
 Its API is not in your training data: never guess it.{{#if example}} `src/orders/` is an example
-resource that uses most of it: read it before writing a resource.{{/if}}
+resource that uses most of it: read it before writing a resource, and once the app no
+longer needs it, remove it with `balise remove resource orders`.{{/if}}
 
 ## Looking up
 
@@ -47,6 +48,10 @@ build.rs          builds the app again when a migration changes
 {{/if}}balise.toml       configuration; secrets come from environment variables, never from here
 budgets.toml      per-handler limits (`body_size`, `timeout`)
 ```
+
+`balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
+lines in the datasets, between `// balise:<name>` and `// /balise:<name>`, and its tables
+from the draft migration{{/if}}. It refuses while other code uses it, and says where.
 
 ## API in brief
 
@@ -120,7 +125,8 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
   of the old name. A field renamed by hand, or removed, is a question asked as an error:
   answer it with `balise migrate --rename shops.name=title`, or `--drop shops.name`.
 - A new required field of a table with rows: write the `UPDATE` that fills it under the
-  `-- write:` line of the draft, then delete that line.
+  `-- write:` line of the draft, then delete that line. `balise check` runs what you write
+  against a database of the migrations, and points at the line that fails.
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
   edited afterwards. A breaking change (`DB0008`) is the user's decision: tell them.
 

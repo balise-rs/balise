@@ -40,7 +40,6 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
     ];
     let flags = [
         ("example", choices.example),
-        ("no_example", !choices.example),
         ("local", choices.checkout.is_some()),
         ("published", choices.checkout.is_none()),
         ("orm", choices.database.is_some()),
@@ -54,8 +53,10 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         .filter(|(path, _)| choices.database.is_some() || !path.starts_with("src/seeds/"))
         // The build script makes cargo notice a new migration.
         .filter(|(path, _)| choices.database.is_some() || *path != "build.rs")
-        // The example's table, created by the first migration, in the SQL of the engine:
-        // `migrations/sqlite/0001_create_orders/up.sql` is `migrations/0001_create_orders/up.sql`.
+        // The example's table, created by the draft migration, in the SQL of the engine:
+        // `migrations/sqlite/draft/up.sql` is `migrations/draft/up.sql`. A draft, not a
+        // frozen migration: a new project has deployed nothing, and removing the example
+        // rewrites it.
         .filter_map(|(path, content)| match path.strip_prefix("migrations/") {
             None => Some((path.to_string(), *content)),
             Some(rest) => {

@@ -23,7 +23,7 @@ use crate::snapshot::Snapshot;
 use crate::sql::{self, Step, ident};
 
 /// The draft's name among the embedded migrations.
-const DRAFT: &str = "draft";
+pub(crate) const DRAFT: &str = "draft";
 
 /// The key of the lock that keeps two instances from migrating at once.
 const LOCK: i64 = 0x6261_6c69_7365;
@@ -597,7 +597,7 @@ fn record(frozen: Option<&Embedded>, schema: &Snapshot, draft: Option<&str>) -> 
 /// Runs `sql` in one transaction; on a failure, rolls it back and says which migration
 /// failed. SQLite checks foreign keys at the end of it, rather than at each statement: a table
 /// is rebuilt by dropping it while others refer to it.
-async fn run(db: &Connection, name: &str, sql: &str) -> Result<(), Event> {
+pub(crate) async fn run(db: &Connection, name: &str, sql: &str) -> Result<(), Event> {
     let sqlite = db.engine() == Engine::Sqlite;
     let result = async {
         if sqlite {

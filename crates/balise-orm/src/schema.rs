@@ -490,7 +490,7 @@ fn owner(ownership: Ownership) -> Value {
 }
 
 /// `schema`, a command of a dev build: the tables for the project's engine.
-pub fn command(config: &Config) -> Result<Value, Event> {
+pub fn command(config: &Config, _: &balise_core::config::load::Files) -> Result<Value, Event> {
     check()?;
     let engine = Engine::of(config)?;
     Ok(to_value(engine, &tables(engine)?))

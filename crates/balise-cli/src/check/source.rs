@@ -82,11 +82,19 @@ pub fn undeclared_modules(root: &Path) -> Vec<Diagnostic> {
         .filter(|module| !declares(&declared, module))
         .map(|module| {
             let file = format!("src/{module}/mod.rs");
+            // The datasets are declared for dev and test builds only.
+            let (what, declaration) = match module.as_str() {
+                "seeds" => (
+                    "its datasets are",
+                    "#[cfg(any(test, feature = \"dev\"))] mod seeds;".to_string(),
+                ),
+                _ => ("its routes are", format!("mod {module};")),
+            };
             let mut diagnostic = Diagnostic::coded(
                 Severity::Error,
                 CMP0020,
-                &[("module", &module)],
-                &[("module", &module)],
+                &[("module", &module), ("what", what)],
+                &[("declaration", &declaration)],
             );
             diagnostic.file = Some(file);
             diagnostic.line = 1;

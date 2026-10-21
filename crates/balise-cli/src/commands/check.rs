@@ -46,7 +46,15 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             let name = project::package_name(&root).unwrap_or_default();
             let _ = writeln!(context.output, "{}", p.dim(&format!("Checking {name}…")));
         }
-        (check::run(&root, ci)?, None)
+        let mut checked = check::run(&root, ci)?;
+        // The SQL written in the draft, once the app builds; errors come first.
+        let mut note = None;
+        if project::has_orm(&root) && checked.errors() == 0 {
+            let (found, not_run) = check::draft::check(&root, context)?;
+            checked.diagnostics.splice(0..0, found);
+            note = not_run;
+        }
+        (checked, note)
     } else if !context.machine.installed("docker") {
         return Err(Failure::problem(CLI0013, &[("command", "check")], &[]));
     } else {

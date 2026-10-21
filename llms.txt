@@ -1408,6 +1408,8 @@ database.pool_wait = "5s"
 - `CLI0011` Cannot get the CLI of this version
 - `CLI0012` Cannot create the project
 - `CLI0013` Nothing to compile with
+- `CLI0014` No resource of this name
+- `CLI0015` A resource used elsewhere
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route
@@ -1556,6 +1558,7 @@ database.pool_wait = "5s"
 - `balise schema`: Show the database schema the models declare: each table, with the SQL type of each column for the project's engine.
 - `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
+- `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets, and its tables from the draft migration.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.

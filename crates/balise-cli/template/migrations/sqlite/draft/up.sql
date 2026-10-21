@@ -1,4 +1,5 @@
--- Migration 0001_create_orders, frozen by `balise migrate freeze`: never edit it, databases have applied it.
+-- Draft migration, rewritten from the models by `balise dev` and `balise migrate`.
+-- Only the data steps and the SQL written by hand are edited; `balise migrate freeze` makes it a migration.
 
 -- generated
 CREATE TABLE orders (

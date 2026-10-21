@@ -9,6 +9,7 @@ pub mod logs;
 pub mod migrate;
 pub mod new;
 pub mod policy;
+pub mod remove;
 pub mod rename;
 pub mod routes;
 pub mod schema;

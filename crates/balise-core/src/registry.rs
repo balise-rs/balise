@@ -222,7 +222,7 @@ fn check_inputs(inputs: &[LinkedInput]) -> Result<(), Event> {
 /// in JSON, or with the event that stops it.
 pub struct AppCommand {
     pub name: &'static str,
-    pub run: fn(&Config) -> Result<Value, Event>,
+    pub run: fn(&Config, &Files) -> Result<Value, Event>,
 }
 
 #[doc(hidden)]

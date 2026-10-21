@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use balise_core::config::Config;
 use balise_core::config::load::Files;
-use balise_core::error_codes::DB0034;
+use balise_core::error_codes::{DB0014, DB0034};
 use balise_core::event::{Event, Level};
 
 use crate::apply::{self, Migrations};
@@ -121,7 +121,13 @@ impl TestDatabase {
     /// Drops the database: its connections first.
     pub async fn close(self) {
         drop(db::remove(self.db));
-        match self.copy {
+        self.copy.drop().await;
+    }
+}
+
+impl Copy {
+    async fn drop(self) {
+        match self {
             Copy::Postgres { server, name } => {
                 let Ok(admin) =
                     Connection::open(&Address::Postgres(server), Engine::Postgres).await
@@ -145,6 +151,139 @@ impl TestDatabase {
             }
         }
     }
+}
+
+/// Runs the draft migration on a database of the frozen ones, without rows, then rolls it
+/// back: what its data steps and its SQL written by hand name is checked as the engine reads
+/// it. A part that fails is `DB0014`, at its line of `migrations/draft/up.sql`.
+pub async fn check_draft(config: &Config, files: &Files) -> Result<(), Event> {
+    let engine = Engine::of(config)?;
+    let migrations = Migrations::read(files.migrations)?;
+    let Some(draft) = &migrations.draft else {
+        return Ok(());
+    };
+    let number = COPIES.fetch_add(1, Ordering::Relaxed);
+    let name = format!("balise_test_draft_{}_{number}", std::process::id());
+    let (address, copy) = match engine {
+        Engine::Postgres => {
+            let Some(server) = config.module(URL).map(str::to_string) else {
+                return Err(Event::coded(Level::Error, DB0034, &[]));
+            };
+            let admin = Connection::open(&Address::Postgres(server.clone()), engine).await?;
+            admin
+                .batch(&format!("CREATE DATABASE {}", quoted(&name)))
+                .await
+                .map_err(|cause| failed("the database of the draft", cause))?;
+            let _ = admin
+                .batch(&format!(
+                    "COMMENT ON DATABASE {} IS {}",
+                    quoted(&name),
+                    literal(&format!("balise test copy {}", now()))
+                ))
+                .await;
+            (
+                Address::Postgres(with_database(&server, &name)),
+                Copy::Postgres { server, name },
+            )
+        }
+        Engine::Sqlite => {
+            let folder = std::env::temp_dir().join("balise-test");
+            std::fs::create_dir_all(&folder)
+                .map_err(|e| failed("the test folder", e.to_string()))?;
+            let path = folder.join(format!("{name}.sqlite3")).display().to_string();
+            (Address::Sqlite(path.clone()), Copy::Sqlite { path })
+        }
+    };
+    let checked = async {
+        let db = Connection::open(&address, engine).await?;
+        for frozen in &migrations.frozen {
+            apply::run(&db, frozen.name, frozen.sql).await?;
+        }
+        check_parts(&db, draft.sql).await
+    }
+    .await;
+    copy.drop().await;
+    checked
+}
+
+/// `check-draft`, a command of a dev build for `balise check`: [`check_draft`], on a runtime
+/// of its own.
+pub fn check_draft_command(
+    config: &Config,
+    files: &Files,
+) -> Result<balise_core::json::Value, Event> {
+    crate::bridge::install();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Event::new(Level::Error, "The runtime cannot start").with_cause(error))?;
+    runtime.block_on(check_draft(config, files))?;
+    Ok(balise_core::json::Value::Object(vec![(
+        "checked".into(),
+        balise_core::json::Value::Bool(true),
+    )]))
+}
+
+/// Runs each part of the draft in one transaction, rolled back.
+async fn check_parts(db: &Connection, sql: &str) -> Result<(), Event> {
+    let sqlite = db.engine() == Engine::Sqlite;
+    let setup = match sqlite {
+        true => "PRAGMA foreign_keys = OFF; BEGIN;",
+        false => "BEGIN;",
+    };
+    db.batch(setup)
+        .await
+        .map_err(|cause| failed("the transaction of the draft", cause))?;
+    let mut result = Ok(());
+    for (line, part) in parts(sql) {
+        if let Err(cause) = db.batch(&part).await {
+            let (cause, line) = located(&cause, &part, line);
+            let mut event = Event::coded(
+                Level::Error,
+                DB0014,
+                &[("name", apply::DRAFT), ("cause", &cause)],
+            );
+            event.location = Some(format!("migrations/{}/up.sql:{line}", apply::DRAFT));
+            result = Err(event);
+            break;
+        }
+    }
+    let _ = db.batch("ROLLBACK;").await;
+    result
+}
+
+/// The cause without the SQL SQLite repeats in it, `… in <sql> at offset 44`, and the line
+/// that offset is on.
+fn located(cause: &str, part: &str, line: usize) -> (String, usize) {
+    let Some((message, rest)) = cause.split_once(&format!(" in {part}")) else {
+        return (cause.to_string(), line);
+    };
+    let offset = rest
+        .trim()
+        .strip_prefix("at offset ")
+        .and_then(|offset| offset.parse::<usize>().ok())
+        .filter(|offset| *offset <= part.len());
+    let below = offset.map_or(0, |offset| part[..offset].matches('\n').count());
+    (message.to_string(), line + below)
+}
+
+/// The parts of a migration's SQL, each with the line of its header: `-- generated`, a data
+/// step, the SQL written by hand. What comes before the first is its header's comments.
+fn parts(sql: &str) -> Vec<(usize, String)> {
+    let mut parts: Vec<(usize, String)> = Vec::new();
+    for (i, line) in sql.lines().enumerate() {
+        let header = ["-- generated", "-- data: ", "-- sql: "]
+            .iter()
+            .any(|start| line.starts_with(start));
+        if header {
+            parts.push((i + 1, String::new()));
+        }
+        if let Some((_, part)) = parts.last_mut() {
+            part.push_str(line);
+            part.push('\n');
+        }
+    }
+    parts
 }
 
 /// Builds the template of the project's migrations, unless a run before this one did; drops
@@ -376,6 +515,35 @@ fn failed(what: &str, cause: String) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_migration_is_read_by_its_parts() {
+        let sql = "-- Draft migration.\n\n-- generated\nALTER TABLE a ADD b text;\n\n-- data: fill `a.b`\nUPDATE a SET b = 'x';\n";
+        assert_eq!(
+            parts(sql),
+            [
+                (3, "-- generated\nALTER TABLE a ADD b text;\n\n".to_string()),
+                (
+                    6,
+                    "-- data: fill `a.b`\nUPDATE a SET b = 'x';\n".to_string()
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cause_of_sqlite_says_its_line() {
+        let part = "-- data: a.b\nUPDATE a SET b = c;\n\n";
+        let cause = format!("no such column: c in {part} at offset 30");
+        assert_eq!(
+            located(&cause, part, 7),
+            ("no such column: c".to_string(), 8)
+        );
+        assert_eq!(
+            located("syntax error", part, 7),
+            ("syntax error".to_string(), 7)
+        );
+    }
 
     #[test]
     fn a_copy_is_on_the_server_of_the_url() {

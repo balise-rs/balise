@@ -20,12 +20,6 @@ pub const DRAFT: &str = "draft";
 const SQL_FILE: &str = "up.sql";
 const SCHEMA_FILE: &str = "schema.json";
 
-/// The draft's header: what it is, and what can be edited.
-const DRAFT_HEADER: &[&str] = &[
-    "Draft migration, rewritten from the models by `balise dev` and `balise migrate`.",
-    "Only the data steps and the SQL written by hand are edited; `balise migrate freeze` makes it a migration.",
-];
-
 /// A frozen migration.
 pub struct Frozen {
     /// The schema after it.
@@ -231,7 +225,7 @@ pub fn rewrite(
         kept.sql = Some(migration::sql_part());
     }
     let text = (!diff.changes.is_empty() || kept.sql.is_some())
-        .then(|| migration::render(DRAFT_HEADER, &used, false, &steps, &kept));
+        .then(|| migration::render(migration::DRAFT_HEADER, &used, false, &steps, &kept));
     Ok(Rewrite {
         lost: migration::dropped_steps(&steps, &kept),
         stale: diff.unused,

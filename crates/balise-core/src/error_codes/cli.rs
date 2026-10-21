@@ -130,4 +130,31 @@ the project's dev container otherwise, where the toolchain of `rust-toolchain.to
 installed. Without either, nothing can compile it.
 "#,
     }
+    CLI0014 {
+        title: "No resource of this name",
+        message: "The project has no resource `{name}`: {known}",
+        fix: "Name one of its resources: a folder of `src/` with a `mod.rs`.",
+        explanation: r#"
+A resource is a folder of `src/` with its `mod.rs`, declared in `main.rs`: `src/orders/`
+is the resource `orders`. `balise remove resource orders` removes it, with its `mod` line,
+its blocks in the datasets and its tables.
+"#,
+    }
+    CLI0015 {
+        title: "A resource used elsewhere",
+        message: "`{name}` is used outside its folder, at {uses}",
+        fix: "Remove these uses first, then run `balise remove resource {name}` again: removed now, the code would no longer compile.",
+        explanation: r#"
+`balise remove resource` removes a resource's folder, its `mod` line, and what generators
+added for it elsewhere, between `// balise:<name>` and `// /balise:<name>` lines. Code
+outside these that uses the resource, `use crate::orders::model::Order;` in another
+resource, would no longer compile: the removal is refused, with each use.
+
+A use written in a dataset by hand can be marked, so that the resource takes it away:
+
+    // balise:orders
+    Order::fake().create_many(db, 20).await?;
+    // /balise:orders
+"#,
+    }
 }

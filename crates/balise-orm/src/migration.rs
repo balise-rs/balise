@@ -31,6 +31,12 @@ const RENAME: &str = "-- rename: ";
 const DROP: &str = "-- drop: ";
 const BREAKING: &str = "-- breaking: ";
 
+/// The draft's header: what it is, and what can be edited.
+pub const DRAFT_HEADER: &[&str] = &[
+    "Draft migration, rewritten from the models by `balise dev` and `balise migrate`.",
+    "Only the data steps and the SQL written by hand are edited; `balise migrate freeze` makes it a migration.",
+];
+
 /// A migration's `up.sql`, read.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Parsed {

@@ -79,6 +79,15 @@ balise_core::__register_app_command!(
     }
 );
 
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+balise_core::__register_app_command!(
+    CHECK_DRAFT_COMMAND,
+    balise_core::registry::AppCommand {
+        name: "check-draft",
+        run: testing::check_draft_command,
+    }
+);
+
 /// At startup: connects to the database and applies the migrations embedded in the binary,
 /// once the models are known to be those of the last one.
 #[allow(clippy::result_large_err)]

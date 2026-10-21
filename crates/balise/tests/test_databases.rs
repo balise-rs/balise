@@ -6,7 +6,7 @@ use balise::__private::orm::Engine;
 use balise::prelude::*;
 use balise_core::config::load::Files;
 use balise_core::config::{Config, Environment, Migration};
-use balise_orm::testing::TestDatabase;
+use balise_orm::testing::{TestDatabase, check_draft};
 
 #[derive(Model, Debug)]
 #[model(public)]
@@ -127,4 +127,41 @@ async fn tests_need_the_url_of_a_server() {
         .err()
         .unwrap();
     assert_eq!(error.code.map(|c| c.code()), Some("DB0034"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_sql_written_in_a_draft_is_run_without_rows() {
+    for (engine, url) in engines() {
+        let config = config(engine, url.as_deref());
+        let mut files = files(engine);
+        let draft = |step: &str| {
+            Migration {
+            name: "draft",
+            sql: Box::leak(
+                format!("-- Draft.\n\n-- generated\nALTER TABLE shops ADD COLUMN city text;\n\n-- data: shops.city\n{step}\n")
+                    .into_boxed_str(),
+            ),
+            schema: files.migrations[0].schema,
+        }
+        };
+        let first = &files.migrations[0];
+        let frozen = || Migration {
+            name: first.name,
+            sql: first.sql,
+            schema: first.schema,
+        };
+        files.migrations = Box::leak(Box::new([frozen(), draft("UPDATE shops SET city = nam;")]));
+        let error = check_draft(&config, &files).await.unwrap_err();
+        assert_eq!(error.code.map(|c| c.code()), Some("DB0014"), "{engine:?}");
+        assert_eq!(
+            error.location.as_deref(),
+            Some(match engine {
+                Engine::Sqlite => "migrations/draft/up.sql:7",
+                Engine::Postgres => "migrations/draft/up.sql:6",
+            })
+        );
+        assert!(error.message.contains("nam"), "{}", error.message);
+        files.migrations = Box::leak(Box::new([frozen(), draft("UPDATE shops SET city = name;")]));
+        check_draft(&config, &files).await.unwrap();
+    }
 }
