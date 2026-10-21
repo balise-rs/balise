@@ -70,8 +70,10 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
   `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
   `.order_by(|s| s.created_at.desc())`, ending with `.page(db, page)` for a list (a
-  `Page<T>`, turned into a page of views with `.map(f)`), `.one(db)`, `.first(db)` (an
-  `Option`), `.count(db)`, or `.limit(n).all(db)`.
+  `Page<T>` with `next_cursor` and `prev_cursor`, turned into a page of views with
+  `.map(f)`; `.with_total()` after it counts the list), `.page_numbered(db, page)` for a
+  screen with page numbers (a `NumberedPage<T>`), `.one(db)`, `.first(db)` (an `Option`),
+  `.count(db)`, or `.limit(n).all(db)`.
 - A model `owned_by` its users says whose rows first, then reads them the same way:
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
   `Order::all_owners("reason").query()` for an admin screen.
@@ -82,6 +84,9 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
   `.unbounded("reason")`; to an owned model, it says whose: `s.orders.owned_by(owner)`.
   Reading a relation not loaded panics (`DB0032`): it never runs a query. A view with
   `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field.
+- What goes with a page and is not a relation: read it in one query with
+  `.filter(|o| o.user.is_in(users.ids()))`, then `.group_by(|o| o.user.id())` (or
+  `.index_by(…)` for one each), and `take(user.id)` in `.map(…)`.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`.
 - Rules and constraints go on the model's fields, once: `#[field(min = 1, max = 100)]`,
   `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`,

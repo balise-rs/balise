@@ -556,9 +556,10 @@ Two modes, cursor by default:
 | `.page_numbered(db, params)` | offset, with total | admin screens with page numbers: its name says it has a cost |
 
 - **Deterministic order.** Balise always adds `id` as the last sort key. UUIDv7 ids are ordered in time, so sorting by creation date is sorting by `id`: the most common case is also the most efficient.
-- **Opaque, checked cursors.** A cursor encodes the sort values of the last row and the sort order. A modified cursor, or one reused with another order, returns a `422` with a clear code. It moves forward: `prev_cursor` comes with numbered pages.
-- **Totals on request.** `.with_total()` adds a total to cursor pagination; on PostgreSQL, `.with_estimated_total()` gives a fast estimate.
-- **Parameters.** A paginated handler reads `page: PageParams`: `per_page`, and `cursor` or `page` from the query string. A `Query<T>` on the same route leaves these keys to it. `per_page` of `0` or not a number, or `cursor` and `page` together, answer `422`.
+- **Opaque, checked cursors.** A cursor encodes the sort values of a row, the sort order and a direction. A modified cursor, or one reused with another order, returns a `422` with a clear code. `next_cursor` reads the page after, `prev_cursor` the page before: read backwards, the order is reversed, then the rows are put back in order. `prev_cursor` is `null` on the first page; to save a query, a page reached forwards always has one, which may lead to an empty page when the rows before were deleted.
+- **Totals on request.** `.page(db, page).with_total()` adds a `total` to cursor pagination, with one more query; without it, `total` is `null`, so that the response has one shape. On PostgreSQL, `.with_estimated_total()` will give a fast estimate, for large tables ([Expected table size](#expected-table-size)).
+- **Numbered pages count.** `.page_numbered(db, page)` counts the rows, then skips those of the pages before (`OFFSET`): its cost grows with the page number. A page beyond the last is empty, with its `total`, not a `404`.
+- **Parameters.** A paginated handler reads `page: PageParams`: `per_page`, and `cursor` or `page` from the query string. A `Query<T>` on the same route leaves these keys to it. `per_page` of `0` or not a number, or `cursor` and `page` together, answer `422`; so do `page` on a list with a cursor, and `cursor` on a list with numbers, with the parameter to send instead.
 - **Limits.** 20 items per page by default, 100 at most, set in `balise.toml` (`pagination.per_page`, `pagination.max_per_page`). A larger `per_page` sent by a client is lowered to the maximum.
 - **Per-route override.** Like file sizes, a route that needs other limits declares them, without changing the others; either bound can be left out:
 
@@ -569,15 +570,15 @@ Two modes, cursor by default:
 
 Responses:
 
-- cursor: `{ items, next_cursor, prev_cursor, has_more }`;
-- numbered: `{ items, page, per_page, total, total_pages }`.
+- cursor, `Page<T>`: `{ items, next_cursor, prev_cursor, has_more, total }`;
+- numbered, `NumberedPage<T>`: `{ items, page, per_page, total, total_pages }`.
 
-The generated client knows each route's mode and limits: infinite scroll for cursor routes, page controls for numbered ones ([web.md](web.md)).
+Two types, so that the handler's return type says the mode, and every field of each is always there. The generated client knows each route's mode and limits from it: infinite scroll for cursor routes, page controls for numbered ones ([web.md](web.md)).
 
 ### Converting a page
 
-- `.into()` converts each row directly (`From<Order> for OrderView`). It is `.map(Into::into)`, shorter for the common case.
-- `.map(f)` is for a conversion that needs more than the row: a value from `State`, an aggregate loaded beforehand. It keeps the cursor and the page's metadata, computed on the rows, so the view does not need to carry the sort key. The closure is `FnMut`, so it can take values out of an index (`stats.take(id)`).
+- `.map(f)` converts each row: `.map(OrderView::from)` for a direct conversion. A page has no `.into()`: `From<Page<Order>> for Page<OrderView>` would conflict with the `From<T> for T` of the standard library.
+- `.map(f)` is also for a conversion that needs more than the row: a value from `State`, an aggregate loaded beforehand. It keeps the cursor and the page's metadata, computed on the rows, so the view does not need to carry the sort key. The closure is `FnMut`, so it can take values out of an index (`stats.take(id)`).
 - **The closure is synchronous, on purpose.** It cannot `.await`, so it cannot run a query per row: the N+1 is impossible to write, rather than detected at runtime. An `.await` in it is a compile error, enriched by `balise check` with a code and the way to do it: load in bulk (`.with()` for relations), then map.
 
 ```rust
@@ -588,22 +589,28 @@ Ok(orders.map(|order| {
 }))
 ```
 
-Data that is not a relation (an aggregate in raw SQL, a value from another service) is loaded in bulk with the page's ids, then indexed:
+Data that is not a relation (an aggregate, rows read through another model, a value from another service) is loaded in bulk with the page's ids, then indexed:
 
-- `page.ids()`: the typed ids of the page's rows, for an `is_in` or a raw query;
-- `.index_by(key)`: at most one value per key, `take(id)` gives an `Option`;
-- `.group_by(key)`: several values per key, `take(id)` gives a `Vec`, empty when absent.
+- `page.ids()`: the typed ids of the page's rows, for an `is_in`;
+- `.index_by(key)` on a `Vec`: at most one value per key, the first in the list's order; `take(id)` gives an `Option`;
+- `.group_by(key)` on a `Vec`: every value of each key, in the list's order; `take(id)` gives a `Vec`, empty when absent.
 
 ```rust
 let users = User::query().page(db, page).await?;
-let mut stats = db.sql::<UserStats>("SELECT user_id, COUNT(*) AS orders FROM orders WHERE user_id = ANY($1) GROUP BY user_id", (users.ids(),))
+let mut orders = Order::all_owners("the orders of a page of users")
+    .query()
+    .filter(|o| o.user.is_in(users.ids()))
+    .unbounded("at most the orders of one page of users")
+    .all(db)
     .await?
-    .index_by(|s| s.user_id);
+    .group_by(|o| o.user.id());
 Ok(users.map(|user| {
-    let user_stats = stats.take(user.id);
-    UserView::new(user, user_stats)
+    let orders = orders.take(user.id);
+    UserView::new(user, orders)
 }))
 ```
+
+Raw SQL takes the ids as one parameter once arrays exist on PostgreSQL ([Types](#types)): `WHERE user_id = ANY($1)`.
 
 For relations, `.with()` stays the way: these helpers are for what has no foreign key.
 

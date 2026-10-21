@@ -9,6 +9,7 @@ pub mod event;
 pub mod extract;
 pub mod file;
 pub mod handler;
+pub mod index;
 pub mod input;
 pub mod journal;
 pub mod json;

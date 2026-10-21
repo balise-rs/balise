@@ -22,7 +22,7 @@ use std::pin::Pin;
 
 use balise_core::error::Error;
 use balise_core::error_codes::{DB0026, DB0042};
-use balise_core::page::{Page, PageParams, invalid_cursor};
+use balise_core::page::{NumberedPage, Page, PageParams, invalid_cursor, other_mode};
 use balise_core::shape::{Shaped, Stored};
 
 use crate::db::{Access, Db, located};
@@ -162,6 +162,7 @@ impl<M, V: Shaped> Column<M, V> {
             index: self.index,
             nullable: self.nullable,
             descending,
+            reversed: false,
         }
     }
 }
@@ -233,13 +234,27 @@ pub struct Sort {
     pub(crate) index: usize,
     nullable: bool,
     descending: bool,
+    /// Read backwards, for the page before a cursor: the other direction, empty values
+    /// first.
+    reversed: bool,
 }
 
 impl Sort {
     /// As `ORDER BY` writes it, empty values last.
     pub(crate) fn sql(&self) -> String {
-        let direction = if self.descending { "DESC" } else { "ASC" };
-        format!("{} {direction} NULLS LAST", ident(self.column))
+        let direction = match self.descending != self.reversed {
+            true => "DESC",
+            false => "ASC",
+        };
+        let nulls = if self.reversed { "FIRST" } else { "LAST" };
+        format!("{} {direction} NULLS {nulls}", ident(self.column))
+    }
+
+    fn reversed(self) -> Sort {
+        Sort {
+            reversed: true,
+            ..self
+        }
     }
 }
 
@@ -517,6 +532,10 @@ pub struct Query<M, B> {
     scope: Option<Expr>,
     /// The relations `.with()` loads with the rows.
     loaders: Vec<Box<dyn Loader<M>>>,
+    /// Rows skipped first: a numbered page.
+    offset: Option<u64>,
+    /// Read in the other order: the page before a cursor.
+    backward: bool,
     state: State<M, B>,
 }
 
@@ -530,6 +549,8 @@ impl<M: Model> Query<M, Unbounded> {
             everything: false,
             scope,
             loaders: Vec::new(),
+            offset: None,
+            backward: false,
             state: PhantomData,
         }
     }
@@ -555,6 +576,8 @@ impl<M: Model, B> Query<M, B> {
             everything: self.everything,
             scope: self.scope,
             loaders: self.loaders,
+            offset: self.offset,
+            backward: self.backward,
             state: PhantomData,
         }
     }
@@ -648,21 +671,16 @@ impl<M: Model, B> Query<M, B> {
     #[track_caller]
     pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
-        async move {
-            let mut sql = Sql::new(db.engine());
-            let filter = self.where_clause(&mut sql, None);
-            sql.text = format!("SELECT count(*) FROM {}{filter}", ident(M::TABLE));
-            let rows = db.fetch(Access::Read, &sql.text, &sql.params, at).await?;
-            let count = rows
-                .rows
-                .into_iter()
-                .next()
-                .and_then(|row| row.into_iter().next());
-            Ok(match count {
-                Some(Stored::Integer(n)) => n.max(0) as u64,
-                _ => 0,
-            })
-        }
+        let sql = self.count_sql(db.engine());
+        count(db, sql, at)
+    }
+
+    /// `SELECT count(*)` of the rows the query matches.
+    fn count_sql(&self, engine: Engine) -> Sql {
+        let mut sql = Sql::new(engine);
+        let filter = self.where_clause(&mut sql, None);
+        sql.text = format!("SELECT count(*) FROM {}{filter}", ident(M::TABLE));
+        sql
     }
 
     /// Whether the query matches a row.
@@ -678,37 +696,51 @@ impl<M: Model, B> Query<M, B> {
         }
     }
 
-    /// A page of the rows, in the query's order, from `page`'s cursor: what a list handler
-    /// returns, converted with `.map(f)`.
-    #[doc(alias("paginate", "list", "pagination"))]
+    /// A page of the rows, in the query's order, from `page`'s cursor, forwards with
+    /// `next_cursor` or backwards with `prev_cursor`: what a list handler returns, converted
+    /// with `.map(f)`. `.with_total()` counts the rows of the whole list too.
+    #[doc(alias("paginate", "list", "pagination", "cursor"))]
     #[track_caller]
-    pub fn page(
+    pub fn page(self, db: Db, page: PageParams) -> GetPage<M> {
+        GetPage {
+            db,
+            query: self.with_state(),
+            page,
+            total: false,
+            at: Location::caller(),
+        }
+    }
+
+    /// A page of the rows with its number, `?page=3`, and the number of pages: for screens
+    /// that show page numbers. It counts the rows, and skips those of the pages before, which
+    /// costs more as the page number grows: a list read as it grows is a `.page()`.
+    #[doc(alias("paginate", "offset", "page_number", "numbered", "paginator"))]
+    #[track_caller]
+    pub fn page_numbered(
         self,
         db: Db,
         page: PageParams,
-    ) -> impl Future<Output = Result<Page<M>, Error>> + Send {
+    ) -> impl Future<Output = Result<NumberedPage<M>, Error>> + Send {
         let at = Location::caller();
+        let total = self.count_sql(db.engine());
+        let mut query = self;
         async move {
-            let sorts = self.keys();
-            let after = match page.cursor() {
-                Some(cursor) => Some(cursor::read(cursor, M::TABLE, &sorts)?),
-                None => None,
-            };
+            if page.cursor().is_some() {
+                return Err(other_mode(true));
+            }
+            let number = page.page().unwrap_or(1);
             let per_page = page.per_page() as u64;
-            let (mut items, mut raws) = self
-                .rows(db, Access::Read, Some(per_page + 1), after, at)
+            let total = count(db, total, at).await?;
+            query.offset = Some(u64::from(number - 1) * per_page);
+            let (items, _) = query
+                .rows(db, Access::Read, Some(per_page), None, at)
                 .await?;
-            let has_more = items.len() as u64 > per_page;
-            items.truncate(per_page as usize);
-            raws.truncate(per_page as usize);
-            let next_cursor = match (has_more, raws.last()) {
-                (true, Some(last)) => Some(cursor::write(M::TABLE, &sorts, last)),
-                _ => None,
-            };
-            Ok(Page {
+            Ok(NumberedPage {
                 items,
-                next_cursor,
-                has_more,
+                page: number,
+                per_page: per_page as u32,
+                total,
+                total_pages: total.div_ceil(per_page),
             })
         }
     }
@@ -768,9 +800,19 @@ impl<M: Model, B> Query<M, B> {
                 index: 0,
                 nullable: false,
                 descending: false,
+                reversed: false,
             });
         }
         keys
+    }
+
+    /// The sort keys in the order the rows are read: reversed for the page before a cursor.
+    fn reading_keys(&self) -> Vec<Sort> {
+        let keys = self.keys();
+        match self.backward {
+            true => keys.into_iter().map(Sort::reversed).collect(),
+            false => keys,
+        }
     }
 
     fn where_clause(&self, sql: &mut Sql, after: Option<Expr>) -> String {
@@ -792,11 +834,14 @@ impl<M: Model, B> Query<M, B> {
         after: Option<Expr>,
         at: &'static Location<'static>,
     ) -> Result<(Vec<M>, Vec<Vec<Stored>>), Error> {
-        let keys = self.keys();
+        let keys = self.reading_keys();
         let mut sql = Sql::new(db.engine());
         let filter = self.where_clause(&mut sql, after);
         let order: Vec<String> = keys.iter().map(Sort::sql).collect();
-        let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
+        let mut limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
+        if let Some(offset) = self.offset {
+            limit.push_str(&format!(" OFFSET {offset}"));
+        }
         // SQLite has no row locks: the transaction holds the database's.
         let lock = match (access, sql.engine) {
             (Access::Lock, Engine::Postgres) => " FOR UPDATE",
@@ -819,6 +864,130 @@ impl<M: Model, B> Query<M, B> {
         let loaders = std::mem::take(&mut self.loaders);
         load_all(loaders, db, &mut models, at).await?;
         Ok((models, sorted))
+    }
+}
+
+/// The number `sql`, a `SELECT count(*)`, reads.
+async fn count(db: Db, sql: Sql, at: &'static Location<'static>) -> Result<u64, Error> {
+    let rows = db.fetch(Access::Read, &sql.text, &sql.params, at).await?;
+    let count = rows
+        .rows
+        .into_iter()
+        .next()
+        .and_then(|row| row.into_iter().next());
+    Ok(match count {
+        Some(Stored::Integer(n)) => n.max(0) as u64,
+        _ => 0,
+    })
+}
+
+/// A page of a query, `.page(db, page)`: from its cursor, forwards or backwards.
+#[must_use = "it reads the page once awaited: `.page(db, page).await?`"]
+pub struct GetPage<M> {
+    db: Db,
+    query: Query<M, Unbounded>,
+    page: PageParams,
+    total: bool,
+    at: &'static Location<'static>,
+}
+
+impl<M: Model> GetPage<M> {
+    /// Counts the rows of the whole list too, in `total`: one more query, which reads every
+    /// row the filters keep.
+    #[doc(alias("count", "total_count", "with_count"))]
+    pub fn with_total(mut self) -> Self {
+        self.total = true;
+        self
+    }
+
+    async fn read(self) -> Result<Page<M>, Error> {
+        let GetPage {
+            db,
+            mut query,
+            page,
+            total,
+            at,
+        } = self;
+        if page.page().is_some() {
+            return Err(other_mode(false));
+        }
+        let sorts = query.keys();
+        let cursor = match page.cursor() {
+            Some(cursor) => Some(cursor::read(cursor, M::TABLE, &sorts)?),
+            None => None,
+        };
+        let total = match total {
+            true => Some(count(db, query.count_sql(db.engine()), at).await?),
+            false => None,
+        };
+        // Backwards: the rows before the cursor, read in the other order, then put back.
+        let backward = cursor.as_ref().is_some_and(|cursor| cursor.backward);
+        query.backward = backward;
+        let after = cursor
+            .as_ref()
+            .map(|cursor| cursor::after(&query.reading_keys(), &cursor.values));
+        let per_page = page.per_page() as u64;
+        let (mut items, mut raws) = query
+            .rows(db, Access::Read, Some(per_page + 1), after, at)
+            .await?;
+        let beyond = items.len() as u64 > per_page;
+        items.truncate(per_page as usize);
+        raws.truncate(per_page as usize);
+        if backward {
+            items.reverse();
+            raws.reverse();
+        }
+        let write = |values: Option<&Vec<Stored>>, backward: bool| {
+            values.map(|values| cursor::write(M::TABLE, &sorts, values, backward))
+        };
+        // Forwards, a page after a cursor has one before; backwards, one after.
+        let (next_cursor, prev_cursor) = match backward {
+            false => (
+                write(raws.last().filter(|_| beyond), false),
+                write(raws.first().filter(|_| cursor.is_some()), true),
+            ),
+            true => (
+                write(raws.last(), false),
+                write(raws.first().filter(|_| beyond), true),
+            ),
+        };
+        Ok(Page {
+            items,
+            has_more: next_cursor.is_some(),
+            next_cursor,
+            prev_cursor,
+            total,
+        })
+    }
+}
+
+impl<M: Model> IntoFuture for GetPage<M> {
+    type Output = Result<Page<M>, Error>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Result<Page<M>, Error>> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.read())
+    }
+}
+
+/// The ids of a page's rows, `users.ids()`: to read what goes with them in one query,
+/// `o.user.is_in(users.ids())`. For pages of every model, written by no one:
+/// `use balise::prelude::*` brings it.
+pub trait PageIds<M> {
+    /// The ids of its rows, in its order.
+    #[doc(alias("keys", "primary_keys", "id_list"))]
+    fn ids(&self) -> Vec<Id<M>>;
+}
+
+impl<M: Model> PageIds<M> for Page<M> {
+    fn ids(&self) -> Vec<Id<M>> {
+        self.items.iter().map(Model::row_id).collect()
+    }
+}
+
+impl<M: Model> PageIds<M> for NumberedPage<M> {
+    fn ids(&self) -> Vec<Id<M>> {
+        self.items.iter().map(Model::row_id).collect()
     }
 }
 
@@ -1028,24 +1197,33 @@ mod cursor {
     use super::*;
     use balise_core::json::{self, Number, Value};
 
-    /// The cursor after `last`, the sort values of the last row of a page.
-    pub fn write(table: &str, sorts: &[Sort], last: &[Stored]) -> String {
-        let values: Vec<Value> = last.iter().map(to_json).collect();
+    /// Where a page starts: after the sort values of a row, or before them, `backward`.
+    #[derive(Debug)]
+    pub struct Cursor {
+        pub values: Vec<Stored>,
+        pub backward: bool,
+    }
+
+    /// The cursor after the row whose sort values are `row`, the last of a page; before it,
+    /// the first of a page, when `backward`.
+    pub fn write(table: &str, sorts: &[Sort], row: &[Stored], backward: bool) -> String {
+        let values: Vec<Value> = row.iter().map(to_json).collect();
+        let direction = if backward { "prev" } else { "next" };
         let mut body = String::new();
         json::write_value(
             &mut body,
             &Value::Array(vec![
                 Value::String(signature(table, sorts)),
                 Value::Array(values),
+                Value::String(direction.into()),
             ]),
         );
         let sum = checksum(&body);
         encode(format!("{body}{sum}").as_bytes())
     }
 
-    /// The condition of the rows after the cursor, or the `422` of a cursor that is not one
-    /// of this list.
-    pub fn read(cursor: &str, table: &str, sorts: &[Sort]) -> Result<Expr, Error> {
+    /// What the cursor says, or the `422` of a cursor that is not one of this list.
+    pub fn read(cursor: &str, table: &str, sorts: &[Sort]) -> Result<Cursor, Error> {
         let text = decode(cursor).ok_or_else(invalid_cursor)?;
         let text = String::from_utf8(text).map_err(|_| invalid_cursor())?;
         let split = text.len().checked_sub(16).ok_or_else(invalid_cursor)?;
@@ -1060,8 +1238,18 @@ mod cursor {
         let Value::Array(parts) = value else {
             return Err(invalid_cursor());
         };
-        let [Value::String(signed), Value::Array(values)] = parts.as_slice() else {
+        let [
+            Value::String(signed),
+            Value::Array(values),
+            Value::String(direction),
+        ] = parts.as_slice()
+        else {
             return Err(invalid_cursor());
+        };
+        let backward = match direction.as_str() {
+            "next" => false,
+            "prev" => true,
+            _ => return Err(invalid_cursor()),
         };
         if *signed != signature(table, sorts) || values.len() != sorts.len() {
             return Err(invalid_cursor());
@@ -1071,12 +1259,12 @@ mod cursor {
             .map(from_json)
             .collect::<Option<_>>()
             .ok_or_else(invalid_cursor)?;
-        Ok(after(sorts, &values))
+        Ok(Cursor { values, backward })
     }
 
-    /// Rows after these sort values, empty values last: the first key past its value, or
-    /// equal to it and the next key past, and so on.
-    fn after(sorts: &[Sort], values: &[Stored]) -> Expr {
+    /// Rows after these sort values in the order of `sorts`: the first key past its value,
+    /// or equal to it and the next key past, and so on.
+    pub fn after(sorts: &[Sort], values: &[Stored]) -> Expr {
         let mut any = Vec::new();
         for (i, (sort, value)) in sorts.iter().zip(values).enumerate() {
             let mut all: Vec<Expr> = sorts[..i]
@@ -1105,6 +1293,21 @@ mod cursor {
     }
 
     fn past(sort: &Sort, value: &Stored) -> Expr {
+        // Read backwards, empty values come first: every value is past one, and nothing
+        // empty is past a value.
+        if sort.reversed {
+            return match value {
+                Stored::Null => Expr::Null {
+                    column: sort.column,
+                    null: false,
+                },
+                value => Expr::Compare {
+                    column: sort.column,
+                    op: if sort.descending { ">" } else { "<" },
+                    value: value.clone(),
+                },
+            };
+        }
         // Empty values come last: nothing is past one but other empty values, sorted by the
         // next key.
         if *value == Stored::Null {
@@ -1253,12 +1456,14 @@ mod cursor {
                     index: 3,
                     nullable: true,
                     descending: true,
+                    reversed: false,
                 },
                 Sort {
                     column: "id",
                     index: 0,
                     nullable: false,
                     descending: false,
+                    reversed: false,
                 },
             ]
         }
@@ -1269,8 +1474,8 @@ mod cursor {
                 assert_eq!(decode(&encode(bytes)).as_deref(), Some(bytes));
             }
             let last = [Stored::Null, Stored::Uuid(7)];
-            let cursor = write("orders", &sorts(), &last);
-            assert!(read(&cursor, "orders", &sorts()).is_ok());
+            let cursor = write("orders", &sorts(), &last, true);
+            assert!(read(&cursor, "orders", &sorts()).unwrap().backward);
             assert!(read(&cursor, "shops", &sorts()).is_err());
             assert!(read(&cursor, "orders", &sorts()[1..]).is_err());
             let mut changed = cursor.clone().into_bytes();

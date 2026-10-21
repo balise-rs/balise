@@ -172,7 +172,8 @@ A field of the model that is a relation becomes the view of what it loaded: `Sho
 | --- | --- |
 | `T` (an `Output`) | `200` with JSON |
 | `Vec<T>` | `200` with a JSON array |
-| `Page<T>` | `200` with a paginated list |
+| `Page<T>` | `200` with a page of a list, by cursor |
+| `NumberedPage<T>` | `200` with a numbered page of a list, and its total |
 | `Created<T>` | `201` with JSON |
 | `NoContent` | `204` |
 | `Result<T>` | the status of `T`, or the error's |
@@ -184,7 +185,7 @@ The response body is the `Output` as plain JSON: fields in declaration order, un
  
 Success or failure is never written by hand in the body. The HTTP status carries it, and the generated TypeScript client turns every call into `{ ok: true, data }` or `{ ok: false, error }` for the front end.
  
-Lists must be paginated: read `page: PageParams` and return `Page<T>` rather than an unbounded `Vec<T>`. Pages hold `pagination.per_page` items by default (20) and `pagination.max_per_page` at most (100); a larger `per_page` sent by a client is lowered to the maximum. A route that needs other limits declares them on its attribute, which is an error on a handler without `PageParams` (`CMP0018`): `#[get("/exports/orders", page(default = 500, max = 5000))]`. Details in [data.md](data.md#pagination).
+Lists must be paginated: read `page: PageParams` and return `Page<T>` rather than an unbounded `Vec<T>`; `NumberedPage<T>`, from `.page_numbered(db, page)`, for screens that show page numbers. A page of rows becomes a page of views with `.map(OrderView::from)`. Pages hold `pagination.per_page` items by default (20) and `pagination.max_per_page` at most (100); a larger `per_page` sent by a client is lowered to the maximum. A route that needs other limits declares them on its attribute, which is an error on a handler without `PageParams` (`CMP0018`): `#[get("/exports/orders", page(default = 500, max = 5000))]`. Details in [data.md](data.md#pagination).
  
 ### Files
  

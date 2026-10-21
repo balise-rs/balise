@@ -5,8 +5,9 @@ pub mod prelude {
     pub use balise_core::error::{Error, Result};
     pub use balise_core::extract::{Body, Path, Query, RequestId};
     pub use balise_core::file::File;
+    pub use balise_core::index::IndexBy as _;
     pub use balise_core::input::Patch;
-    pub use balise_core::page::{Page, PageParams};
+    pub use balise_core::page::{NumberedPage, Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
     pub use balise_core::state::State;
     pub use balise_core::time::{Date, DateTime};
@@ -19,14 +20,15 @@ pub mod prelude {
     // How a model reads and writes its rows: `Shop::get(db, id)`,
     // `Order::owned_by(owner).query()`, `Order::create(db, NewOrder { … })`.
     #[cfg(feature = "orm")]
-    pub use balise_orm::{Read as _, Write as _};
+    pub use balise_orm::{PageIds as _, Read as _, Write as _};
 }
 
 pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Path, Query, RequestId};
 pub use balise_core::file::{File, StoredFile};
+pub use balise_core::index::{Grouped, IndexBy, Indexed};
 pub use balise_core::input::Patch;
-pub use balise_core::page::{Page, PageParams};
+pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime};
@@ -46,8 +48,9 @@ pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
 pub mod query {
     pub use balise_orm::{
         Assignments, Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
-        HasOwners, Independent, IsBounded, Key, Load, Locked, NewRow, Number, One, Params, Public,
-        Query, Read, Row, Rows, Set, Sort, ToMany, ToOne, Unbounded, Writable, Write,
+        GetPage, HasOwners, Independent, IsBounded, Key, Load, Locked, NewRow, Number, One,
+        PageIds, Params, Public, Query, Read, Row, Rows, Set, Sort, ToMany, ToOne, Unbounded,
+        Writable, Write,
     };
 }
 

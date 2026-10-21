@@ -27,6 +27,7 @@
       "Bash(balise migrate --drop:*)",
       "Bash(balise migrate --sql)",
       "Bash(balise migrate freeze)",
+      "Bash(balise rename:*)",
       "Bash(balise why:*)",
       "Bash(balise trace:*)",
       "Bash(balise logs)",

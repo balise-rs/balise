@@ -127,6 +127,51 @@ A file moved into storage by `File::store`.
 
 Its path within `storage.dir`: `shops/logos/3f9c….png`. Save it to find the file again.
 
+### Grouped
+
+`pub struct Grouped<K, T>` · `use balise::Grouped;`
+
+Values by key, several each: what `.group_by(key)` gives.
+
+### Grouped::take
+
+`pub fn take(&mut self, key: K) -> Vec<T>` · method of `Grouped`
+
+The values of `key`, taken out, in the list's order: empty when there are none, or
+once taken.
+
+### IndexBy
+
+`pub trait IndexBy<T>` · `use balise::IndexBy;`
+
+Indexes a list by a key: `.index_by(|s| s.user_id)`, `.group_by(|o| o.user.id())`. For
+every `Vec`, written by no one: `use balise::prelude::*` brings it.
+
+### IndexBy::index_by
+
+`fn index_by<K: Hash + Eq>(self, key: impl FnMut(&T) -> K) -> Indexed<K, T>` · method of `IndexBy`
+
+One value per key, the first in the list's order: `take(key)` gives it once.
+
+### IndexBy::group_by
+
+`fn group_by<K: Hash + Eq>(self, key: impl FnMut(&T) -> K) -> Grouped<K, T>` · method of `IndexBy`
+
+Every value of each key, in the list's order: `take(key)` gives them, an empty list
+for a key without any.
+
+### Indexed
+
+`pub struct Indexed<K, T>` · `use balise::Indexed;`
+
+Values by key, one each: what `.index_by(key)` gives.
+
+### Indexed::take
+
+`pub fn take(&mut self, key: K) -> Option<T>` · method of `Indexed`
+
+The value of `key`, taken out: `None` when there is none, or once taken.
+
 ### Patch
 
 `pub enum Patch<T>` · in the prelude
@@ -134,14 +179,31 @@ Its path within `storage.dir`: `shops/logos/3f9c….png`. Save it to find the fi
 A field of a partial update: absent leaves it unchanged, a value sets it. On a nullable
 field (`Patch<Option<T>>`), `null` sets it to `None`; elsewhere, `null` is an error.
 
+### NumberedPage
+
+`pub struct NumberedPage<T>` · in the prelude
+
+One page of a list with page numbers, for screens that show them: `{ "items": […],
+"page": 3, "per_page": 20, "total": 154, "total_pages": 8 }`. The client asks for a page
+with `?page=`. A query fills it with `.page_numbered(db, page)`, which counts the rows;
+`.map(f)` turns a page of rows into a page of views. A list read as it grows (a feed, an
+infinite scroll) is a `Page`, with a cursor.
+
+### NumberedPage::map
+
+`pub fn map<U>(self, f: impl FnMut(T) -> U) -> NumberedPage<U>` · method of `NumberedPage`
+
+The same page, each item converted: `.map(ShopView::from)`.
+
 ### Page
 
 `pub struct Page<T>` · in the prelude
 
 One page of a list, as a handler returns it: `{ "items": […], "next_cursor": "…",
-"has_more": true }`. The client asks for the next one with `?cursor=` and `next_cursor`.
-A query fills it with `.page(db, page)`; `.map(f)` turns a page of rows into a page of
-views.
+"prev_cursor": "…", "has_more": true, "total": null }`. The client asks for the next one
+with `?cursor=` and `next_cursor`, the one before with `prev_cursor`. A query fills it with
+`.page(db, page)`, and `total` with `.page(db, page).with_total()`; `.map(f)` turns a page
+of rows into a page of views. Pages with numbers are a `NumberedPage`.
 
 ```
 #[get("/shops")]
@@ -686,7 +748,7 @@ Its id.
 
 ### query
 
-module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -832,6 +894,13 @@ The row, locked until the end of the request's transaction: what `update` and
 
 Loads a relation with the rows: `.with(|o| o.shop)`, read with `order.shop.loaded()`.
 
+### query::GetPage::with_total
+
+`pub fn with_total(mut self) -> Self` · method of `query::GetPage`
+
+Counts the rows of the whole list too, in `total`: one more query, which reads every
+row the filters keep.
+
 ### query::Independent::create
 
 `pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send` · method of `query::Independent`
@@ -862,6 +931,12 @@ The row it makes: a new id, the timestamps of now.
 `pub fn for_update(self) -> ForUpdate<One<M>>` · method of `query::One`
 
 The row, locked until the end of the request's transaction.
+
+### query::PageIds::ids
+
+`fn ids(&self) -> Vec<Id<M>>` · method of `query::PageIds`
+
+The ids of its rows, in its order.
 
 ### query::Params::values
 
@@ -932,10 +1007,19 @@ Whether the query matches a row.
 
 ### query::Query::page
 
-`pub fn page(self, db: Db, page: PageParams) -> impl Future<Output = Result<Page<M>, Error>> + Send` · method of `query::Query`
+`pub fn page(self, db: Db, page: PageParams) -> GetPage<M>` · method of `query::Query`
 
-A page of the rows, in the query's order, from `page`'s cursor: what a list handler
-returns, converted with `.map(f)`.
+A page of the rows, in the query's order, from `page`'s cursor, forwards with
+`next_cursor` or backwards with `prev_cursor`: what a list handler returns, converted
+with `.map(f)`. `.with_total()` counts the rows of the whole list too.
+
+### query::Query::page_numbered
+
+`pub fn page_numbered(self, db: Db, page: PageParams) -> impl Future<Output = Result<NumberedPage<M>, Error>> + Send` · method of `query::Query`
+
+A page of the rows with its number, `?page=3`, and the number of pages: for screens
+that show page numbers. It counts the rows, and skips those of the pages before, which
+costs more as the page number grows: a list read as it grows is a `.page()`.
 
 ### query::Query::update
 

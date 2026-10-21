@@ -45,8 +45,8 @@ pub use model::{
 };
 pub use owner::Owner;
 pub use query::{
-    Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany, HasOwners, IsBounded,
-    One, Public, Query, Read, Rows, Sort, Unbounded,
+    Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany, GetPage, HasOwners,
+    IsBounded, One, PageIds, Public, Query, Read, Rows, Sort, Unbounded,
 };
 pub use relation::{
     BelongsTo, Free, HasMany, Load, Loader, Parent, Relation, RelationBounded, RelationField,

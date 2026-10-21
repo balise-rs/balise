@@ -120,9 +120,10 @@ impl FromRequest for PageParams {
 }
 
 /// One page of a list, as a handler returns it: `{ "items": […], "next_cursor": "…",
-/// "has_more": true }`. The client asks for the next one with `?cursor=` and `next_cursor`.
-/// A query fills it with `.page(db, page)`; `.map(f)` turns a page of rows into a page of
-/// views.
+/// "prev_cursor": "…", "has_more": true, "total": null }`. The client asks for the next one
+/// with `?cursor=` and `next_cursor`, the one before with `prev_cursor`. A query fills it with
+/// `.page(db, page)`, and `total` with `.page(db, page).with_total()`; `.map(f)` turns a page
+/// of rows into a page of views. Pages with numbers are a [`NumberedPage`].
 ///
 /// ```ignore
 /// #[get("/shops")]
@@ -137,7 +138,12 @@ pub struct Page<T> {
     pub items: Vec<T>,
     /// What `?cursor=` takes for the next page; `None` on the last one.
     pub next_cursor: Option<String>,
+    /// What `?cursor=` takes for the page before; `None` on the first one.
+    pub prev_cursor: Option<String>,
+    /// Whether a page comes after this one.
     pub has_more: bool,
+    /// How many items the whole list holds, with `.with_total()`; `None` otherwise.
+    pub total: Option<u64>,
 }
 
 impl<T> Page<T> {
@@ -146,7 +152,9 @@ impl<T> Page<T> {
         Page {
             items: self.items.into_iter().map(f).collect(),
             next_cursor: self.next_cursor,
+            prev_cursor: self.prev_cursor,
             has_more: self.has_more,
+            total: self.total,
         }
     }
 }
@@ -157,7 +165,53 @@ impl<T: crate::output::OutputValue> crate::output::Output for Page<T> {
         out.push('{');
         write_field(out, true, "items", &self.items);
         write_field(out, false, "next_cursor", &self.next_cursor);
+        write_field(out, false, "prev_cursor", &self.prev_cursor);
         write_field(out, false, "has_more", &self.has_more);
+        write_field(out, false, "total", &self.total);
+        out.push('}');
+    }
+}
+
+/// One page of a list with page numbers, for screens that show them: `{ "items": […],
+/// "page": 3, "per_page": 20, "total": 154, "total_pages": 8 }`. The client asks for a page
+/// with `?page=`. A query fills it with `.page_numbered(db, page)`, which counts the rows;
+/// `.map(f)` turns a page of rows into a page of views. A list read as it grows (a feed, an
+/// infinite scroll) is a [`Page`], with a cursor.
+#[doc(alias("offset", "page_number", "numbered", "total_pages", "paginator"))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct NumberedPage<T> {
+    pub items: Vec<T>,
+    /// Its number, from 1.
+    pub page: u32,
+    pub per_page: u32,
+    /// How many items the whole list holds.
+    pub total: u64,
+    /// How many pages hold them: `0` for an empty list.
+    pub total_pages: u64,
+}
+
+impl<T> NumberedPage<T> {
+    /// The same page, each item converted: `.map(ShopView::from)`.
+    pub fn map<U>(self, f: impl FnMut(T) -> U) -> NumberedPage<U> {
+        NumberedPage {
+            items: self.items.into_iter().map(f).collect(),
+            page: self.page,
+            per_page: self.per_page,
+            total: self.total,
+            total_pages: self.total_pages,
+        }
+    }
+}
+
+impl<T: crate::output::OutputValue> crate::output::Output for NumberedPage<T> {
+    fn write_json(&self, out: &mut String) {
+        use crate::output::write_field;
+        out.push('{');
+        write_field(out, true, "items", &self.items);
+        write_field(out, false, "page", &self.page);
+        write_field(out, false, "per_page", &self.per_page);
+        write_field(out, false, "total", &self.total);
+        write_field(out, false, "total_pages", &self.total_pages);
         out.push('}');
     }
 }
@@ -176,6 +230,23 @@ impl PageParams {
             },
         )
     }
+}
+
+/// The `422` of a list paged one way asked for a page the other way: `?page=` on a list
+/// with a cursor (`numbered` false), `?cursor=` on one with numbers.
+#[doc(hidden)]
+pub fn other_mode(numbered: bool) -> Error {
+    let error = match numbered {
+        true => FieldError::rule(
+            "cursor",
+            "is not taken by this list, which has page numbers: ask for a page with `page`",
+        ),
+        false => FieldError::rule(
+            "page",
+            "is not taken by this list, which pages with a cursor: ask for the next page with `cursor` and `next_cursor`",
+        ),
+    };
+    validation_failed(vec![error])
 }
 
 /// The `422` of a cursor that is not one of this list: modified, or from another order.

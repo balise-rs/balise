@@ -124,8 +124,7 @@ Done !
 Done !
 
 ### 6.7 Pagination
-Complete pagination: numbered pages, totals, `prev_cursor`, and `Page<T>` in the generated client.
-- More: [data.md](data.md#pagination)
+Done !
 
 ### 6.8 Types
 Complete the type mapping: `Json<T>`, `Time`, the types of one engine, native enums and `sql_type`, and the guardrails on money and on the JavaScript boundary.
@@ -158,6 +157,7 @@ Describe each route from the project's dev build: its parameters, its input and 
 Generate types, route functions, limits and validation rules from the descriptions of 7.1. `balise check` fails when the client is out of date.
 - More: [web.md](web.md#generated-client)
 - To handle: case conversion generated per field, never on whole objects ([web.md](web.md#open-questions))
+- `Page<T>` and `NumberedPage<T>` in the client: infinite scroll for the first, page controls for the second ([data.md](data.md#pagination))
 - Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
 ### 7.3 React template and `@balise-rs/react`
@@ -221,6 +221,7 @@ Report static candidates, promoted to warnings by `expected_rows` or by measurem
 - More: [data.md](data.md#expected-table-size)
 - Raw SQL checked against the snapshot, without a database, and `db.raw_unscoped(reason, …)` required on an owned table ([data.md](data.md#raw-sql))
 - A closure passed to `spawn` that captures the request's `db`, reported by `balise check` before it fails at run time ([data.md](data.md#side-effects-after-commit))
+- `.with_estimated_total()` on PostgreSQL, suggested for `.with_total()` on a large table ([data.md](data.md#expected-table-size))
 
 ### 9.3 Budgets
 Add `queries` and `response_size` to `budgets.toml` (which already holds `body_size` and `timeout`), budgets failing tests, and approval for increases.
