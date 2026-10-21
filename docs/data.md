@@ -789,23 +789,27 @@ Delegated and invisible: tokio-postgres for PostgreSQL, and rusqlite for SQLite 
 
 ### Factories derived from models
 
-`Order::fake()` builds a valid row that respects the model's types, `CHECK` constraints, unique constraints and foreign keys, creating the parent shop if needed. Values are realistic based on field names (`email`, `name`, `price`). Nobody writes factories by hand; tests only state what matters:
+`Order::fake()` builds a valid row that respects the model's types, rules, defaults and unique keys, and creates the rows it refers to when it is written. Values are realistic based on field names (`email`, `name`, `city`, `unit_price_cents`). Nobody writes factories by hand; tests only state what matters:
 
 ```rust
-let order = Order::fake().with(|o| o.quantity = 3).create(db).await?;
+let order = Order::fake().set(|o| o.quantity = 3).create(db).await?;
+let orders = Order::fake().set(|o| o.shop = shop.id.into()).create_many(db, 20).await?;
+let note = Note::fake().owned_by(&user).create(db).await?;
 ```
 
-`Input` types get the same: `CreateOrder::fake()` builds a valid request body for API tests.
-
-Factories and seeds exist only in dev and test builds, never in the production binary.
+- `.set(|o| …)` receives the row, as `update` does, and runs for each row of `create_many`. A reference it sets creates no parent.
+- A field with a default keeps it; an optional field is filled; an optional reference is left empty; a field of a unique key is numbered, so that rows never collide.
+- A `check = "…"` written in SQL is not read: a factory refused by one names the field, which the test sets.
+- `CreateOrder::fake()` builds a valid value of an `Input`, with its rules and those of its model, and `.set(|i| …)` changes it: a request body for API tests.
+- Factories and seeds exist only in dev and test builds, never in the production binary: the derives write them inside a macro of the facade that drops them from other builds, and a project enables Balise's `test` feature in its dev-dependencies, which cargo uses for `cargo test` only.
 
 ### Reproducible
 
-Fake data comes from a seed. The same seed gives the same data, so a failing test replays identically, for the agent as for a human. The seed is printed when a test fails.
+Fake values come from a seed, and each thread draws from its own generator. A test draws from the seed of the run mixed with its name, so it draws the same values alone as in the whole suite. The seed is printed when a test fails: `BALISE_SEED=425538289 cargo test orders::tests::name` replays it. Values are made by Balise from short word lists, without a dependency whose output could change between versions.
 
 ### Seeded dev database
 
-`balise new` generates a `dev` dataset: the front end shows credible data from the first run instead of empty pages, so a screen can be judged at a glance. `balise seed <name>` loads a named dataset, defined in `src/seeds/<name>.rs` with the same factories.
+`balise new` generates a `dev` dataset: the front end shows credible data from the first run instead of empty pages, so a screen can be judged at a glance. A dataset is `#[balise::seed] async fn dev(db: Db) -> Result<()>` in `src/seeds/dev.rs`, written with the factories; its seed is its name, so it gives the same rows each time. `balise seed <name>` empties the dev database and loads one, in one transaction; `balise dev` loads `dev` when it creates the database or rebuilds it. `main.rs` declares the module for dev and test builds only, `#[cfg(any(test, feature = "dev"))]`, which `balise check` checks (`CMP0045`).
 
 ### Data at scale
 
@@ -813,11 +817,11 @@ The audit at scale ([Non-optimal queries](#non-optimal-queries)) fills each tabl
 
 ### Generated validation tests
 
-Rules are declared in models and `Input` types, so Balise generates the tests that check them: an invalid value is rejected with the right code and field, and the boundary value is accepted.
+Rules are declared in models and `Input` types, so Balise generates the tests that check them through the routes: an invalid value is rejected with the right code and field, and the boundary value is accepted.
 
 ### Test isolation
 
-Each test gets a fresh database, copied from a template database on PostgreSQL, in memory on SQLite ([environments.md](environments.md#test)). Rolling back a transaction at the end of each test is often faster; both are compared in the [log of alternatives](alternatives.md).
+Each test gets a fresh database, a copy of a template that the project's migrations build once per run ([environments.md](environments.md#test)). On PostgreSQL, the template and the copies are databases named `balise_test_…` on the server of `DATABASE_URL`, whose own database is never touched; `CREATE DATABASE … TEMPLATE` makes a copy. On SQLite, they are files of the temporary folder, copied: an in-memory database shared between connections locks whole tables, unlike the app's file. A copy is dropped when its test ends; what an interrupted run leaves is dropped by a later one. `Db` carries its database, so tests run in parallel. Rolling back a transaction at the end of each test is faster, and compared in the [log of alternatives](alternatives.md).
 
 ### Later: anonymized copy of production
 
@@ -831,5 +835,4 @@ Production reports ([errors-and-logs.md](errors-and-logs.md#production-findings)
 
 From the review of the mock-up by agents (2026-10-11):
 
-- **`.with()` has two meanings**: loading a relation on a query, and setting fields on a factory (`Order::fake().with(|o| …)`), Factories could take a `NewOrder`-like literal with defaults instead.
 - **`get` has five meanings**: the route attribute, the handler name, `Order::get`, a relation's `.get()`, and the test client's `app.get`. And one row can be read four ways: `get` / `.one()` (error when missing), `find` / `.first()` (`Option`), plus `Model::list` next to `query().page()`. `find` returning an `Option` is the opposite of Rails, which agents know.

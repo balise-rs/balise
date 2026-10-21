@@ -1,7 +1,9 @@
 //! The /orders routes: the example resource. Remove it with `balise remove resource orders`.
 
 mod api;
-mod model;
+pub(crate) mod model;
+#[cfg(test)]
+mod tests;
 
 use balise::prelude::*;
 

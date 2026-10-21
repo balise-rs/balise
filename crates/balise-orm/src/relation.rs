@@ -61,6 +61,23 @@ impl<T: Model> BelongsTo<T> {
     }
 }
 
+impl<T> BelongsTo<T> {
+    /// A reference a factory sets before the row is written: to a new parent, unless the
+    /// test gives one.
+    #[doc(hidden)]
+    pub fn unset() -> BelongsTo<T> {
+        BelongsTo {
+            id: Id::from_bits(0),
+            loaded: None,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn is_unset(&self) -> bool {
+        self.id.bits() == 0
+    }
+}
+
 impl<T> From<Id<T>> for BelongsTo<T> {
     fn from(id: Id<T>) -> BelongsTo<T> {
         BelongsTo { id, loaded: None }

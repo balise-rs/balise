@@ -13,5 +13,7 @@ pub mod rename;
 pub mod routes;
 pub mod schema;
 pub mod search;
+pub mod seed;
+pub mod test;
 pub mod trace;
 pub mod why;

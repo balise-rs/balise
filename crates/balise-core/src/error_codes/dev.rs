@@ -137,4 +137,32 @@ port it cannot open, a panic at startup. Its last error says why. `balise dev` r
 app that ran for a while; one that stops at once waits for the next change.
 "#,
     }
+    DEV0013 {
+        title: "No dataset of this name",
+        message: "The app has no dataset `{name}`: {known}",
+        fix: "Load one of them, or write `#[balise::seed] async fn {name}(db: Db) -> Result<()>` in `src/seeds/`.",
+        explanation: r#"
+A dataset is a function of `src/seeds/` marked `#[balise::seed]`, named after it, which
+creates rows with the factories:
+
+    #[balise::seed]
+    async fn dev(db: Db) -> Result<()> {
+        Order::fake().create_many(db, 20).await?;
+        Ok(())
+    }
+
+`balise seed <name>` empties the dev database, then loads it. `balise dev` loads `dev` in a
+new database, and after it rebuilds one. Datasets are in dev and test builds only.
+"#,
+    }
+    DEV0014 {
+        title: "A dataset failed",
+        message: "The dataset `{name}` failed: {cause}",
+        fix: "Fix it at {location}, then load it again with `balise seed {name}`; nothing it wrote was kept.",
+        explanation: r#"
+A dataset runs in one transaction, after the rows of the database are deleted: when it
+fails, what it wrote is rolled back. A factory refused by a constraint names the field:
+set it with `.set(|r| …)`.
+"#,
+    }
 }

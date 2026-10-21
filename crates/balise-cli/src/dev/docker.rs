@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use balise_core::config::SETTINGS;
@@ -25,6 +25,8 @@ const STOP_MARGIN: Duration = Duration::from_secs(5);
 
 /// The service of `compose.yaml` that runs the app.
 const SERVICE: &str = "app";
+/// The service of the dev database, on PostgreSQL.
+const DATABASE: &str = "db";
 
 /// The project's dev environment in Docker.
 pub struct Compose {
@@ -194,7 +196,36 @@ impl Compose {
         script: &str,
         args: &[&str],
     ) -> Result<(&'static str, Output), Failure> {
-        let (command, how): (&str, &[&str]) = match running {
+        let (name, mut command) = self.command_in(running, script, args)?;
+        let output = command
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|error| failed(name, &error.to_string()))?;
+        Ok((name, output))
+    }
+
+    /// Runs `script` with `args` in the app's container, its output shown as it comes.
+    pub fn run_shown(
+        &self,
+        running: bool,
+        script: &str,
+        args: &[&str],
+    ) -> Result<ExitStatus, Failure> {
+        let (name, mut command) = self.command_in(running, script, args)?;
+        command
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|error| failed(name, &error.to_string()))
+    }
+
+    fn command_in(
+        &self,
+        running: bool,
+        script: &str,
+        args: &[&str],
+    ) -> Result<(&'static str, Command), Failure> {
+        let (name, how): (&str, &[&str]) = match running {
             true => ("exec", &["exec", "-T", SERVICE]),
             false => ("run", &["run", "--rm", "--no-deps", "-T", SERVICE]),
         };
@@ -213,18 +244,20 @@ impl Compose {
                 return Err(failed("build", &super::app::describe(built)));
             }
         }
-        let output = Command::new("docker")
+        let mut command = Command::new("docker");
+        command
             .arg("compose")
             .args(how)
             .args(["sh", "-c", script, "sh"])
             .args(args)
             .current_dir(&self.root)
-            .envs(self.variables.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|error| failed(command, &error.to_string()))?;
-        Ok((command, output))
+            .envs(self.variables.iter().map(|(name, value)| (name, value)));
+        Ok((name, command))
+    }
+
+    /// Starts the dev database, and waits until it accepts connections.
+    pub fn database_up(&self) -> Result<(), Failure> {
+        self.run(&["up", "--detach", "--wait", DATABASE], true)
     }
 
     /// Stops and removes the container. The volumes stay: the next start does not compile

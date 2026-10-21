@@ -149,10 +149,20 @@ pub fn reference(items: &[Item], level: usize) -> String {
 pub fn names_in(text: &str) -> (usize, Vec<String>) {
     let items = items(INDEX);
     // Rust's own names, the `T` of the examples, and the models of the examples with what
-    // `#[derive(Model)]` writes for them, and their views.
+    // `#[derive(Model)]` writes for them, their views and inputs.
     let known = [
-        "Vec", "Option", "Ok", "T", "Order", "OrderId", "NewOrder", "Shop", "ShopId", "NewShop",
+        "Vec",
+        "Option",
+        "Ok",
+        "T",
+        "Order",
+        "OrderId",
+        "NewOrder",
+        "Shop",
+        "ShopId",
+        "NewShop",
         "ShopView",
+        "CreateOrder",
     ];
     let mut checked = 0;
     let mut unknown = Vec::new();
@@ -171,7 +181,8 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
             if word.is_empty() || !is_name || known.contains(&word) {
                 continue;
             }
-            // What every model of the examples has: `Order::get`, `Order::create`.
+            // What every model of the examples has: `Order::get`, `Order::create`, and its
+            // factory, `Order::fake`, which inputs have too.
             if let Some((model, function)) = word.split_once("::")
                 && known.contains(&model)
                 && [
@@ -183,6 +194,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
                     "create",
                     "create_many",
                     "upsert",
+                    "fake",
                 ]
                 .contains(&function)
             {

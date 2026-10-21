@@ -5,13 +5,19 @@
 
 #[cfg(feature = "dev")]
 mod introspect;
+#[cfg(feature = "dev")]
+mod seeds;
 mod shutdown;
 mod start;
 mod tasks;
+#[cfg(feature = "test")]
+mod testing;
 
 pub use shutdown::signal;
 pub use start::start;
 pub use tasks::{Shared, SharedRead, SharedWrite, blocking, spawn};
+#[cfg(feature = "test")]
+pub use testing::run_test;
 
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
@@ -101,6 +107,8 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
         if let Err(event) = state::create(&state::STATES, registry::routes()).await {
             fail(event);
         }
+        #[cfg(feature = "dev")]
+        seeds::new_database().await;
         match bind(&config.address()).await {
             Ok(listener) => serve(listener, server, shutdown::signal()).await,
             Err(event) => fail(event),

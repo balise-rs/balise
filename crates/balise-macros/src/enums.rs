@@ -119,6 +119,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
 
+        #private::fakes! {
+            impl #private::fake::Fake for #name {
+                fn fake(faker: &mut #private::fake::Faker, _: &#private::fake::Hint) -> #name {
+                    #private::fake::variant(faker)
+                }
+            }
+        }
+
         impl #private::LogValue for #name {
             fn to_log_value(&self) -> #private::Value {
                 #private::Value::String(#private::enums::text(self).into())

@@ -35,10 +35,10 @@ pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
-pub use balise_macros::state;
 pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
 #[cfg(feature = "orm")]
 pub use balise_macros::{Model, Row};
+pub use balise_macros::{seed, state, test};
 #[cfg(feature = "orm")]
 pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
 
@@ -53,6 +53,56 @@ pub mod query {
         GetPage, HasOwners, Independent, IsBounded, Key, Load, Locked, NewRow, Number, One,
         PageIds, Params, Public, Query, Read, Row, Rows, Set, Sort, ToMany, ToOne, Unbounded,
         Writable, Write,
+    };
+}
+
+/// Dev and test tooling: the factories of the models, `Order::fake()`. Dev and test builds
+/// only; the tests themselves are `#[balise::test]`.
+#[cfg(all(feature = "orm", any(feature = "dev", feature = "test")))]
+pub mod test {
+    pub use balise_orm::Fake;
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test")]
+pub mod testing;
+
+/// What derives write for dev and test builds only: factories. Dropped from other builds.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(any(feature = "dev", feature = "test"))]
+macro_rules! __fakes {
+    ($($item:item)*) => { $($item)* };
+}
+
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(any(feature = "dev", feature = "test")))]
+macro_rules! __fakes {
+    // Tokens, not items: dropped without being parsed.
+    ($($tokens:tt)*) => {};
+}
+
+/// What `#[balise::test]` runs; without Balise's test tooling, the error it gives
+/// (`CMP0043`).
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "test")]
+macro_rules! __run_test {
+    ($error:literal; $name:expr, $body:expr) => {
+        $crate::__private::test::run($name, $body)
+    };
+    ($error:literal; $files:expr, $name:expr, $body:expr) => {
+        $crate::__private::test::run_with_db($files, $name, $body)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "test"))]
+macro_rules! __run_test {
+    ($error:literal; $($args:tt)*) => {
+        ::core::compile_error!($error)
     };
 }
 
@@ -145,6 +195,9 @@ macro_rules! __log_error {
 /// Used by the code that Balise's macros generate. Not part of the API: never use it directly.
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "test")]
+    pub use crate::testing as test;
+    pub use crate::{__fakes as fakes, __run_test as run_test};
     pub use balise_core::__register_state;
     pub use balise_core::config::Files;
     pub use balise_core::config::Migration;
@@ -153,6 +206,8 @@ pub mod __private {
     pub use balise_core::error_codes::ErrorCode;
     pub use balise_core::event::Level;
     pub use balise_core::extract::{FieldError, FieldErrors, FromParam};
+    #[cfg(any(feature = "dev", feature = "test"))]
+    pub use balise_core::fake;
     pub use balise_core::file::FileSpec;
     pub use balise_core::handler::{
         FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, respond,
@@ -169,11 +224,15 @@ pub mod __private {
         AModelIsNeverAnOutput, Output, OutputField, OutputValue, PlainField, write_field,
     };
     pub use balise_core::page::PageDeclared;
+    pub use balise_core::registry::Seed;
     pub use balise_core::registry::{LinkedInput, Route, routes};
     pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
+    pub use balise_core::task::task_future;
     pub use balise_core::time::DateTime;
-    pub use balise_core::{__register_app_code, __register_linked_input, __register_route};
+    pub use balise_core::{
+        __register_app_code, __register_linked_input, __register_route, __register_seed,
+    };
     pub use balise_macros::__run;
     #[cfg(feature = "orm")]
     pub use balise_orm::RelationField;
@@ -190,6 +249,8 @@ pub mod __private {
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};
+        #[cfg(any(feature = "dev", feature = "test"))]
+        pub use balise_orm::{Fake, FakeModel, Owner};
     }
 
     /// Starts the app, in the environment this build is for unless `BALISE_ENV` says otherwise.

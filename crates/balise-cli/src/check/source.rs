@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use balise_core::error_codes::{CMP0020, CMP0024};
+use balise_core::error_codes::{CMP0020, CMP0024, CMP0045};
 
 use super::diagnostic::{Diagnostic, Line, Severity};
 
@@ -144,6 +144,54 @@ pub fn static_muts(root: &Path) -> Vec<Diagnostic> {
                 text: line.to_string(),
                 start: column + 1,
                 end: column + 11 + name.len(),
+            }];
+            found.push(diagnostic);
+        }
+    }
+    found
+}
+
+/// `CMP0045`: `mod seeds;` declared for every build, where the datasets' factories do not
+/// exist in production.
+pub fn seeds_in_production(root: &Path) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for file in ["src/main.rs", "src/lib.rs"] {
+        let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap_or_default().trim();
+            let declared = code.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !matches!(
+                declared.as_str(),
+                "mod seeds;" | "pub mod seeds;" | "pub(crate) mod seeds;"
+            ) {
+                continue;
+            }
+            // The attributes just above it.
+            let attributes: String = lines[..index]
+                .iter()
+                .rev()
+                .map(|line| line.trim())
+                .take_while(|line| line.starts_with("#[") || line.starts_with("//"))
+                .collect::<Vec<_>>()
+                .concat()
+                .replace(' ', "");
+            let gated = attributes.contains("#[cfg(any(test,feature=\"dev\"))]")
+                || attributes.contains("#[cfg(any(feature=\"dev\",test))]");
+            if gated {
+                continue;
+            }
+            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0045, &[], &[]);
+            diagnostic.file = Some(file.to_string());
+            diagnostic.line = index + 1;
+            diagnostic.column = line.len() - line.trim_start().len() + 1;
+            diagnostic.snippet = vec![Line {
+                number: index + 1,
+                text: line.to_string(),
+                start: diagnostic.column,
+                end: line.trim_end().len() + 1,
             }];
             found.push(diagnostic);
         }

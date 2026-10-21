@@ -339,9 +339,11 @@ fn source(path: Option<&str>) -> Source {
 
 fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure> {
     let dependency = with_features(&source.dependency, plan.database.as_deref());
+    let test_dependency = with_features(&source.dependency, Some("test"));
     let choices = Choices {
         name: &plan.name,
         dependency: &dependency,
+        test_dependency: &test_dependency,
         checkout: source.checkout.as_deref(),
         example: plan.example,
         database: plan.database.as_deref(),
@@ -358,15 +360,15 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
     Ok(())
 }
 
-/// The dependency on Balise with the driver of the database, which enables the `orm` module:
-/// `{ version = "=0.1.0", features = ["postgres"] }`.
-fn with_features(dependency: &str, database: Option<&str>) -> String {
-    let Some(database) = database else {
+/// The dependency on Balise with a feature: the driver of the database, which enables the
+/// `orm` module, `{ version = "=0.1.0", features = ["postgres"] }`, or its test tooling.
+fn with_features(dependency: &str, feature: Option<&str>) -> String {
+    let Some(feature) = feature else {
         return dependency.to_string();
     };
     match dependency.strip_prefix('{') {
-        Some(rest) => format!("{{ features = [\"{database}\"],{rest}"),
-        None => format!("{{ version = {dependency}, features = [\"{database}\"] }}"),
+        Some(rest) => format!("{{ features = [\"{feature}\"],{rest}"),
+        None => format!("{{ version = {dependency}, features = [\"{feature}\"] }}"),
     }
 }
 

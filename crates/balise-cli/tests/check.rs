@@ -94,14 +94,13 @@ fn project_with(test: &str, options: &[&str]) -> PathBuf {
     cwd.join(name)
 }
 
-/// Adds `src/bad.rs` to the project.
+/// Adds `src/bad.rs` to the project, declared first in `main.rs`.
 fn add(root: &Path, code: &str) {
     std::fs::write(root.join("src/bad.rs"), code).unwrap();
-    std::fs::write(
-        root.join("src/main.rs"),
-        "mod bad;\n\nfn main() {\n    balise::run!();\n}\n",
-    )
-    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    if !main.starts_with("mod bad;") {
+        std::fs::write(root.join("src/main.rs"), format!("mod bad;\n{main}")).unwrap();
+    }
 }
 
 /// The codes and lines `balise check --json` reports.

@@ -43,6 +43,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut files = Vec::new();
     let mut patches = Vec::new();
     let mut own_rules = Vec::new();
+    let mut fakes = Vec::new();
+    let input_name = name.to_string();
     for field in fields {
         let ident = field.ident.as_ref().expect("named fields");
         let ty = &field.ty;
@@ -78,6 +80,31 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         if rules.any() {
             let data = rules.data(&private);
             own_rules.push(quote!(#private::FieldRules { field: #json_name, rules: #data }));
+        }
+        {
+            let data = rules.data(&private);
+            let inherited = match model.as_ref().filter(|_| !is_file) {
+                Some(path) => quote! {
+                    #private::fake::inherited(<#path as #private::ModelRules>::RULES, #json_name)
+                },
+                None => quote!(&[]),
+            };
+            let one_of = rules
+                .one_of
+                .as_ref()
+                .map(|(_, values)| values.clone())
+                .unwrap_or_default();
+            fakes.push(quote_spanned! {ty.span()=>
+                #ident: (&#private::fake::Field::<#ty>::new()).make(faker, &#private::fake::Hint {
+                    owner: #input_name,
+                    field: #json_name,
+                    rules: #data,
+                    inherited: #inherited,
+                    one_of: &[#(#one_of),*],
+                    unique: false,
+                    sql_type: ::core::option::Option::None,
+                })
+            });
         }
         // The model's rules first, then the input's own, which add to them.
         if let Some(path) = model.as_ref().filter(|_| !is_file) {
@@ -195,7 +222,44 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // A valid value of fake data: what an API test sends. An input with files has none.
+    let fake = files.is_empty().then(|| {
+        let doc = format!(
+            "A valid `{name}` of fake values, realistic for each field's name, for tests and seeds: `{name}::fake().set(|i| …)`. Dev and test builds only."
+        );
+        quote! {
+            #private::fakes! {
+                impl #private::fake::Fake for #name {
+                    fn fake(faker: &mut #private::fake::Faker, _: &#private::fake::Hint) -> #name {
+                        #[allow(unused_imports)]
+                        use #private::fake::{FakeField as _, NoFake as _};
+                        #name { #(#fakes),* }
+                    }
+                }
+
+                impl #name {
+                    #[doc = #doc]
+                    pub fn fake() -> #name {
+                        #private::fake::with(|faker| {
+                            <#name as #private::fake::Fake>::fake(
+                                faker,
+                                &#private::fake::Hint::plain(#input_name, ""),
+                            )
+                        })
+                    }
+
+                    /// Sets fields over its values: `.set(|i| i.quantity = 3)`. Dev and test
+                    /// builds only.
+                    pub fn set(self, set: impl ::core::ops::FnOnce(&mut #name)) -> #name {
+                        #private::fake::set(self, set)
+                    }
+                }
+            }
+        }
+    });
+
     Ok(quote! {
+        #fake
         impl #private::Input for #name {
             const FILES: &'static [#private::FileSpec] = &[#(#files),*];
 

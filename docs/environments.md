@@ -88,8 +88,9 @@ Practical points:
 
 ## Test
 
-- `balise test` runs the test suite in the `test` environment.
-- Each test gets a fresh database: a copy of a template database on PostgreSQL, an in-memory database on SQLite.
+- `balise test` runs the test suite in the `test` environment: `cargo test` with its arguments. On PostgreSQL, it starts the dev database and runs in the dev container, next to it; on SQLite, it runs on this machine when it has Rust. `cargo test` works as is on SQLite; on PostgreSQL, it needs `DATABASE_URL` (`DB0034`).
+- The project enables Balise's `test` feature in its dev-dependencies: cargo uses them for `cargo test` only, so `#[balise::test]` and the factories never reach a release build.
+- Each test gets a fresh database: a copy of a template that the migrations build once per run, a database `balise_test_…` of the server on PostgreSQL, a file of the temporary folder on SQLite ([data.md](data.md#test-isolation)).
 - Query counters are on, so budgets can fail tests ([agent-experience.md](agent-experience.md#budgets)).
 
 ## Production build

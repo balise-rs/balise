@@ -18,6 +18,8 @@ pub struct Choices<'a> {
     pub name: &'a str,
     /// What `[dependencies]` says for `balise`: `"=0.1.0"` or `{ path = "…" }`.
     pub dependency: &'a str,
+    /// What `[dev-dependencies]` says for `balise`: the same, with its test tooling.
+    pub test_dependency: &'a str,
     /// The local checkout of Balise (`--balise-path`): the dev container mounts it and
     /// builds its CLI from it, instead of installing a published one.
     pub checkout: Option<&'a str>,
@@ -32,11 +34,13 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
     let values = [
         ("name", choices.name),
         ("balise_dependency", choices.dependency),
+        ("balise_test_dependency", choices.test_dependency),
         ("balise_path", choices.checkout.unwrap_or_default()),
         ("rust", rust),
     ];
     let flags = [
         ("example", choices.example),
+        ("no_example", !choices.example),
         ("local", choices.checkout.is_some()),
         ("published", choices.checkout.is_none()),
         ("orm", choices.database.is_some()),
@@ -46,6 +50,8 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
     files::FILES
         .iter()
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
+        // Datasets are written with the factories of the models.
+        .filter(|(path, _)| choices.database.is_some() || !path.starts_with("src/seeds/"))
         // The build script makes cargo notice a new migration.
         .filter(|(path, _)| choices.database.is_some() || *path != "build.rs")
         // The example's table, created by the first migration, in the SQL of the engine:
@@ -139,6 +145,7 @@ mod tests {
             let choices = Choices {
                 name: "shop",
                 dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
                 checkout: None,
                 example: false,
                 database,
@@ -183,6 +190,7 @@ mod tests {
         let choices = |example| Choices {
             name: "shop",
             dependency: "\"=0.1.0\"",
+            test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
             checkout: None,
             example,
             database: Some("postgres"),
@@ -204,6 +212,7 @@ mod tests {
             let choices = Choices {
                 name: "shop",
                 dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
                 checkout,
                 example: false,
                 database: Some("postgres"),
@@ -232,6 +241,7 @@ mod tests {
         let choices = Choices {
             name: "shop",
             dependency: "\"=0.1.0\"",
+            test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
             checkout: None,
             example,
             database: Some("postgres"),
@@ -314,6 +324,7 @@ mod tests {
         let choices = Choices {
             name: "shop",
             dependency: "\"=0.1.0\"",
+            test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
             checkout: None,
             example: false,
             database: Some("postgres"),
@@ -345,6 +356,7 @@ mod tests {
         let choices = Choices {
             name: "shop",
             dependency: "\"=0.1.0\"",
+            test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
             checkout: None,
             example: false,
             database: Some("postgres"),
@@ -377,6 +389,7 @@ mod tests {
             let choices = Choices {
                 name: "shop",
                 dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
                 checkout,
                 example: false,
                 database: Some("postgres"),

@@ -48,7 +48,36 @@ pub fn ask(
     if !context.machine.installed("docker") {
         return Err(Failure::problem(CLI0013, &[("command", command)], &[]));
     }
+    ask_in_container(context, root, command, args, false)
+}
+
+/// [`ask`] for a command that uses the dev database: on PostgreSQL, the app runs in the dev
+/// container, next to the database, started if needed.
+pub fn ask_with_database(
+    context: &mut Context,
+    root: &Path,
+    command: &str,
+    args: &[&str],
+) -> Result<Answer, Failure> {
+    match project::uses_postgres(root) {
+        true => ask_in_container(context, root, command, args, true),
+        false => ask(context, root, command, args),
+    }
+}
+
+/// Builds the app with `dev` in the dev container, then runs it with `args`; with
+/// `database`, the dev database is started first.
+fn ask_in_container(
+    context: &mut Context,
+    root: &Path,
+    command: &str,
+    args: &[&str],
+    database: bool,
+) -> Result<Answer, Failure> {
     let compose = Compose::new(root, context.machine, false)?;
+    if database {
+        compose.database_up()?;
+    }
     let running = compose.running(context.machine)?;
     let note = docker::note(running);
     if context.interactive {

@@ -379,7 +379,7 @@ pub(crate) fn columns<M: Model>(engine: Engine) -> String {
 const VALUES_PER_STATEMENT: usize = 32_000;
 
 /// Inserts rows, a statement per few thousand values, and reads them back.
-async fn insert<M: Model>(
+pub(crate) async fn insert<M: Model>(
     db: Db,
     rows: Vec<Vec<Stored>>,
     at: &'static Location<'static>,
@@ -442,12 +442,12 @@ fn gone<M: Model>(id: &Stored, at: &'static Location<'static>) -> Error {
 /// A `db` whose inserts are kept even if the request fails: `db.independent()`.
 #[derive(Debug, Clone, Copy)]
 pub struct Independent {
-    scope: u64,
+    db: Db,
 }
 
 impl Independent {
-    pub(crate) fn new(scope: u64) -> Independent {
-        Independent { scope }
+    pub(crate) fn new(db: Db) -> Independent {
+        Independent { db }
     }
 
     /// Inserts a row outside the request's transaction, and returns it as written.
@@ -456,18 +456,18 @@ impl Independent {
         let at = Location::caller();
         let model = new.into_model();
         async move {
-            let db = Db::free();
+            let db = self.db.unscoped();
             #[cfg(any(feature = "postgres", feature = "sqlite"))]
-            if let Some(scope) = Db::must_queue(self.scope).await {
+            if let Some(scope) = self.db.must_queue().await {
                 let sql = insert_sql::<N::Model>(db.engine(), &[model.to_row()], false);
                 scope.queue(crate::scope::Queued {
                     sql: sql.text,
                     params: sql.params,
                     at,
+                    database: db.database(),
                 });
                 return Ok(model);
             }
-            let _ = self.scope;
             let mut rows = insert::<N::Model>(db, vec![model.to_row()], at).await?;
             Ok(rows.pop().expect("one row inserted, one returned"))
         }

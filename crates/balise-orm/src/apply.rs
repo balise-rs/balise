@@ -168,6 +168,9 @@ async fn migrate_locked(db: &Connection, migrations: &Migrations, dev: bool) -> 
     )
     .await?;
     let mut recorded = recorded(db, engine).await?;
+    if recorded.applied.is_empty() && recorded.schema.tables.is_empty() {
+        balise_core::registry::mark_new_database();
+    }
 
     // The history the database applied is the start of the project's.
     let mut diverged = None;
@@ -276,6 +279,16 @@ async fn migrate_locked(db: &Connection, migrations: &Migrations, dev: bool) -> 
         Some(reason) => rebuild(db, migrations, &recorded.schema, &reason).await,
         None => Ok(()),
     }
+}
+
+/// Applies every migration as written, the draft last, without recording them: the template
+/// of the tests' databases, created empty.
+#[cfg(feature = "fake")]
+pub async fn apply_all(db: &Connection, migrations: &Migrations) -> Result<(), Event> {
+    for migration in migrations.frozen.iter().chain(&migrations.draft) {
+        run(db, migration.name, migration.sql).await?;
+    }
+    Ok(())
 }
 
 /// Runs a migration's `up.sql` as written, with its record, in one transaction.
@@ -401,6 +414,7 @@ async fn rebuild(
         format!("The dev database is rebuilt, and its rows are lost: {reason}"),
     )
     .emit();
+    balise_core::registry::mark_new_database();
     let cascade = if engine == Engine::Postgres {
         " CASCADE"
     } else {

@@ -331,11 +331,14 @@ fn is_secret(settings: &[&Setting], key: &str) -> bool {
 }
 
 /// Variables of Balise's tools, not settings: the launcher's (`BALISE_CLI`, `BALISE_HOME`),
-/// and those `balise dev` gives compose (`BALISE_VERSION`, `BALISE_DEV_…`), which a tool
-/// loading `.env` may put in the app's environment.
+/// those `balise dev` gives compose (`BALISE_VERSION`, `BALISE_DEV_…`), which a tool
+/// loading `.env` may put in the app's environment, and the seed of fake values
+/// (`BALISE_SEED`).
 pub fn is_tooling(name: &str) -> bool {
-    matches!(name, "BALISE_CLI" | "BALISE_HOME" | "BALISE_VERSION")
-        || name.starts_with("BALISE_DEV_")
+    matches!(
+        name,
+        "BALISE_CLI" | "BALISE_HOME" | "BALISE_VERSION" | "BALISE_SEED"
+    ) || name.starts_with("BALISE_DEV_")
 }
 
 /// The variable of a setting: `log.level` gives `BALISE_LOG_LEVEL`.

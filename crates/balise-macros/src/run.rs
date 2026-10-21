@@ -41,6 +41,33 @@ pub(crate) fn expand() -> syn::Result<TokenStream> {
 }
 
 fn expand_in(root: &Path) -> syn::Result<TokenStream> {
+    let (files, draft) = files_in(root)?;
+    let draft = draft.then(|| {
+        let refused = error(Span::call_site(), CMP0031, &[], &[]).to_string();
+        quote! {
+            #[cfg(not(debug_assertions))]
+            ::core::compile_error!(#refused);
+        }
+    });
+    let abort = error(Span::call_site(), CMP0019, &[], &[]).to_string();
+    Ok(quote! {
+        // A panic is caught in its request or task; aborting would stop the whole server.
+        #[cfg(panic = "abort")]
+        ::core::compile_error!(#abort);
+        #draft
+        ::balise::__private::start(#files)
+    })
+}
+
+/// The project's files, embedded: what `balise::run!()` starts the app with, and what a
+/// test with a database builds its schema from.
+pub(crate) fn files() -> syn::Result<TokenStream> {
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    files_in(&root).map(|(files, _)| files)
+}
+
+/// The `Files` of the project at `root`, and whether its migrations have a draft.
+fn files_in(root: &Path) -> syn::Result<(TokenStream, bool)> {
     let config = root.join("balise.toml");
     if !config.is_file() {
         return Err(missing(root, "balise.toml", NEAR_NAMES));
@@ -52,31 +79,18 @@ fn expand_in(root: &Path) -> syn::Result<TokenStream> {
     }
     check_syntax(&budgets, "budgets.toml")?;
     let budgets = budgets.display().to_string();
-
     let (migrations, draft) = migrations(root)?;
-    let draft = draft.then(|| {
-        let refused = error(Span::call_site(), CMP0031, &[], &[]).to_string();
-        quote! {
-            #[cfg(not(debug_assertions))]
-            ::core::compile_error!(#refused);
-        }
-    });
-
     let path = config.display().to_string();
-    let abort = error(Span::call_site(), CMP0019, &[], &[]).to_string();
-    Ok(quote! {
-        // A panic is caught in its request or task; aborting would stop the whole server.
-        #[cfg(panic = "abort")]
-        ::core::compile_error!(#abort);
-        #draft
-        ::balise::__private::start(::balise::__private::Files {
+    let files = quote! {
+        ::balise::__private::Files {
             config: ::core::include_str!(#path),
             budgets: ::core::include_str!(#budgets),
             crate_name: ::core::env!("CARGO_CRATE_NAME"),
             root: ::core::env!("CARGO_MANIFEST_DIR"),
             migrations: &[#(#migrations),*],
-        })
-    })
+        }
+    };
+    Ok((files, draft))
 }
 
 /// The migrations of `migrations/`, frozen ones in order then the draft, and whether there

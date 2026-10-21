@@ -14,6 +14,8 @@ runtime = ["dep:tokio"]
 # The dev journal's writer (`journal`), for `balise logs` and `balise trace`. Never in a
 # production build.
 dev = []
+# Fake values for factories and seeds: dev and test builds only.
+fake = []
 
 [dependencies]
 jiff.workspace = true

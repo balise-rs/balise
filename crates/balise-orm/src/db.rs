@@ -49,9 +49,13 @@ use crate::scope::{self, Held, Transaction};
     "commit"
 ))]
 #[derive(Debug, Clone, Copy)]
+// Without a driver, nothing runs: its scope and its database are never read.
+#[cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
 pub struct Db {
     /// Its request, task or transaction; `0` for none, where each write commits at once.
     scope: u64,
+    /// Its database: `0` for the app's, another for a test's.
+    database: u32,
 }
 
 #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
@@ -73,27 +77,64 @@ pub(crate) enum Database {
     },
 }
 
+/// The databases, by number: the app's first, then those of the tests running.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-static DATABASE: RwLock<Option<Arc<Database>>> = RwLock::new(None);
+static DATABASES: RwLock<Vec<Option<Arc<Database>>>> = RwLock::new(Vec::new());
 
 /// Sets the app's database: at startup, and by tests.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) fn set(database: Database) {
-    *DATABASE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(database));
+    let mut databases = DATABASES.write().unwrap_or_else(|e| e.into_inner());
+    if databases.is_empty() {
+        databases.push(None);
+    }
+    databases[0] = Some(Arc::new(database));
+}
+
+/// Adds the database of a test: the `db` that uses it.
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+pub(crate) fn add(database: Database) -> Db {
+    let mut databases = DATABASES.write().unwrap_or_else(|e| e.into_inner());
+    if databases.is_empty() {
+        databases.push(None);
+    }
+    let free = databases.iter().skip(1).position(Option::is_none);
+    let number = match free {
+        Some(index) => index + 1,
+        None => {
+            databases.push(None);
+            databases.len() - 1
+        }
+    };
+    databases[number] = Some(Arc::new(database));
+    Db {
+        scope: 0,
+        database: number as u32,
+    }
+}
+
+/// Removes the database of a test; its connections close once nothing holds them.
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+pub(crate) fn remove(db: Db) -> Option<Arc<Database>> {
+    let mut databases = DATABASES.write().unwrap_or_else(|e| e.into_inner());
+    databases.get_mut(db.database as usize)?.take()
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn current() -> Option<Arc<Database>> {
-    DATABASE.read().unwrap_or_else(|e| e.into_inner()).clone()
+fn current(database: u32) -> Option<Arc<Database>> {
+    let databases = DATABASES.read().unwrap_or_else(|e| e.into_inner());
+    databases.get(database as usize)?.clone()
 }
 
 /// The `db` of the request or task running.
 fn scoped() -> Result<Db, Error> {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    if current().is_some() {
-        return Ok(Db {
-            scope: scope::current(),
-        });
+    {
+        let scope = scope::current();
+        let database = scope::database_of(scope);
+        if current(database).is_some() {
+            return Ok(Db { scope, database });
+        }
     }
     Err(Error::coded(500, DB0021, &[]))
 }
@@ -168,14 +209,29 @@ impl Statement<'_> {
 
 impl Db {
     /// A `db` outside any request or task: each write commits at once.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub(crate) fn free() -> Db {
-        Db { scope: 0 }
+        Db {
+            scope: 0,
+            database: 0,
+        }
+    }
+
+    /// The same database, outside of its request, task or transaction.
+    pub(crate) fn unscoped(self) -> Db {
+        Db { scope: 0, ..self }
+    }
+
+    /// Its database: `0` for the app's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) fn database(self) -> u32 {
+        self.database
     }
 
     /// The engine of the app's database, which SQL is written for.
     pub(crate) fn engine(self) -> Engine {
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        if let Some(database) = current() {
+        if let Some(database) = current(self.database) {
             return match database.as_ref() {
                 #[cfg(feature = "postgres")]
                 Database::Postgres(_) => Engine::Postgres,
@@ -244,7 +300,7 @@ impl Db {
         statement: Statement<'_>,
         at: &'static Location<'static>,
     ) -> Result<Outcome, Error> {
-        let database = current().ok_or_else(|| no_database(at))?;
+        let database = current(self.database).ok_or_else(|| no_database(at))?;
         if self.scope == 0 {
             if access == Access::Lock {
                 return Err(located(Error::coded(500, DB0023, &[]), at));
@@ -296,9 +352,9 @@ impl Db {
             #[cfg(any(feature = "postgres", feature = "sqlite"))]
             {
                 if self.scope == 0 {
-                    let id = scope::open("this transaction");
+                    let id = scope::open("this transaction", self.database);
                     let _guard = scope::Guard(id);
-                    let result = work(Db { scope: id }).await;
+                    let result = work(Db { scope: id, ..self }).await;
                     let ended = scope::finish(id, result.is_ok()).await;
                     return result.and_then(|value| ended.map(|()| value));
                 }
@@ -318,7 +374,7 @@ impl Db {
     /// Opens a savepoint in the transaction of the scope, opened if needed: its name.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn savepoint(self, at: &'static Location<'static>) -> Result<String, Error> {
-        let database = current().ok_or_else(|| no_database(at))?;
+        let database = current(self.database).ok_or_else(|| no_database(at))?;
         let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
         let mut state = scope.state.lock().await;
         if state.transaction.is_none() {
@@ -403,14 +459,14 @@ impl Db {
     /// ```
     #[doc(alias("autonomous", "outside_transaction", "audit"))]
     pub fn independent(self) -> crate::write::Independent {
-        crate::write::Independent::new(self.scope)
+        crate::write::Independent::new(self)
     }
 
     /// Where the inserts of `db.independent()` go: at once, or after the transaction of the
     /// scope on SQLite, when it holds the writer.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub(crate) async fn must_queue(scope: u64) -> Option<Arc<scope::Scope>> {
-        let sqlite = match current()?.as_ref() {
+    pub(crate) async fn must_queue(self) -> Option<Arc<scope::Scope>> {
+        let sqlite = match current(self.database)?.as_ref() {
             #[cfg(feature = "sqlite")]
             Database::Sqlite { .. } => true,
             #[allow(unreachable_patterns)]
@@ -419,7 +475,7 @@ impl Db {
         if !sqlite {
             return None;
         }
-        let scope = scope::get(scope)?;
+        let scope = scope::get(self.scope)?;
         let open = scope.state.lock().await.transaction.is_some();
         open.then_some(scope)
     }
@@ -630,7 +686,11 @@ async fn begin(database: &Database, at: &'static Location<'static>) -> Result<Tr
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn run_queued(queued: Vec<scope::Queued>) {
     for insert in queued {
-        if let Err(error) = Db::free().run(&insert.sql, &insert.params, insert.at).await {
+        let db = Db {
+            scope: 0,
+            database: insert.database,
+        };
+        if let Err(error) = db.run(&insert.sql, &insert.params, insert.at).await {
             error.event().emit();
         }
     }

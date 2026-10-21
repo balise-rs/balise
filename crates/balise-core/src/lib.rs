@@ -8,6 +8,8 @@ pub mod error;
 pub mod error_codes;
 pub mod event;
 pub mod extract;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod file;
 pub mod handler;
 pub mod index;

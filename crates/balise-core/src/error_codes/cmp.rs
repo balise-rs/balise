@@ -643,4 +643,54 @@ integer of minor units, exact on both engines and in JavaScript:
 that holds no money under such a name says what it holds instead: `weight_fee_ratio`.
 "#,
     }
+    CMP0043 {
+        title: "Tests without Balise's test tooling",
+        message: "`#[balise::test]` needs Balise's test tooling, which this build does not have",
+        fix: "Add `balise` to the `[dev-dependencies]` of Cargo.toml with `features = [\"test\"]`, as `balise new` writes it.",
+        explanation: r#"
+The tooling of tests, `#[balise::test]`, the database of each test and the factories, is
+never in a production binary. A project enables it for its tests only, through its
+dev-dependencies, which cargo uses for `cargo test` and never for `cargo build`:
+
+    [dependencies]
+    balise = "…"
+
+    [dev-dependencies]
+    balise = { version = "…", features = ["test"] }
+"#,
+    }
+    CMP0044 {
+        title: "A test or a dataset Balise cannot run",
+        message: "This {what} cannot run: {reason}",
+        fix: "Write it as `#[balise::test] async fn name(db: Db) -> Result<()>`, or `#[balise::seed] async fn name(db: Db) -> Result<()>` in `src/seeds/`.",
+        explanation: r#"
+`#[balise::test]` goes on an `async fn` that takes nothing, or `db: Db` for a database of
+its own, and returns nothing or `Result<()>`:
+
+    #[balise::test]
+    async fn cancels_an_order(db: Db) -> Result<()> {
+        let order = Order::fake().create(db).await?;
+        …
+        Ok(())
+    }
+
+`#[balise::seed]` goes on an `async fn` whose name is the dataset's, in `src/seeds/`; its
+parameters are those of a task, `db: Db` first. `balise seed <name>` loads it.
+"#,
+    }
+    CMP0045 {
+        title: "Datasets in the production build",
+        message: "`mod seeds` is declared for every build, and the datasets exist in dev and test builds only",
+        fix: "Declare it for those builds: `#[cfg(any(test, feature = \"dev\"))]` on the line above `mod seeds;`.",
+        explanation: r#"
+The datasets of `src/seeds/` are written with the factories, `Order::fake()`, which dev
+and test builds have and a production build never has: nothing that fills a database with
+fake rows belongs in production. `main.rs` declares the module for those builds only:
+
+    #[cfg(any(test, feature = "dev"))]
+    mod seeds;
+
+Declared without it, the project compiles in dev, and the release build fails.
+"#,
+    }
 }

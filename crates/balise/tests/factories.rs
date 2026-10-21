@@ -1,0 +1,185 @@
+//! Factories on real databases: SQLite in a temporary file, and PostgreSQL when
+//! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty (`just
+//! test-postgres`). In a test binary of its own: the models of a binary are its tables.
+
+use balise::__private::orm::{Engine, test_database};
+use balise::__private::{Input, fake};
+use balise::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum Plan {
+    Free,
+    Pro,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    #[field(email, unique)]
+    pub email: String,
+    pub name: String,
+    pub plan: Plan,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+#[unique(name)]
+pub struct Shop {
+    pub id: ShopId,
+    #[field(length(max = 12))]
+    pub name: String,
+    pub city: Option<String>,
+    pub opens: Time,
+}
+
+#[derive(Input, Output, Debug, Clone, PartialEq)]
+pub struct Address {
+    pub city: String,
+    pub zip: String,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Order {
+    pub id: OrderId,
+    pub shop: BelongsTo<Shop>,
+    pub coupon: Option<BelongsTo<Shop>>,
+    #[field(min = 1, max = 5)]
+    pub quantity: u32,
+    #[field(min = 1)]
+    pub unit_price_cents: i64,
+    #[field(default = false)]
+    pub paid: bool,
+    pub address: Json<Address>,
+    pub created_at: DateTime,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+pub struct Note {
+    pub id: NoteId,
+    pub user: BelongsTo<User>,
+    #[field(length(min = 3, max = 40))]
+    pub title: String,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_through = note)]
+pub struct Comment {
+    pub id: CommentId,
+    pub note: BelongsTo<Note>,
+    pub body: String,
+}
+
+#[derive(Input, Debug)]
+#[input(model = Order)]
+pub struct CreateOrder {
+    pub shop: ShopId,
+    #[input(max = 3)]
+    pub quantity: u32,
+    #[input(one_of("express", "standard"))]
+    pub delivery: String,
+    pub contacts: Vec<Address>,
+}
+
+/// The databases to run on: a fresh SQLite file, and PostgreSQL when given. `Db` is the one
+/// last opened, so each is opened when its turn comes.
+fn databases(test: &str) -> Vec<(Engine, String)> {
+    let path = std::env::temp_dir().join(format!("balise-factories-{test}.sqlite3"));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
+    match std::env::var("BALISE_TEST_POSTGRES") {
+        Ok(url) => targets.push((Engine::Postgres, url)),
+        Err(_) => {
+            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+        }
+    }
+    targets
+}
+
+/// One test at a time: they share the database of `Db`.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_factory_writes_a_valid_row_and_its_parents() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("rows") {
+        let db = test_database(engine, &url).await.unwrap();
+        let order = Order::fake().create(db).await.unwrap();
+        assert!((1..=5).contains(&order.quantity), "{engine:?}");
+        assert!(order.unit_price_cents >= 100);
+        assert!(!order.paid, "a default is kept");
+        assert!(order.coupon.is_none(), "an optional parent is not created");
+        assert!(!order.address.city.is_empty());
+        let shop = Shop::get(db, order.shop.id()).await.unwrap();
+        assert!(shop.name.chars().count() <= 12, "{}", shop.name);
+
+        // A parent given is used; the closure runs for each row, unique values stay so.
+        let orders = Order::fake()
+            .set(|o| {
+                o.shop = shop.id.into();
+                o.quantity = 2;
+            })
+            .create_many(db, 30)
+            .await
+            .unwrap();
+        assert!(
+            orders
+                .iter()
+                .all(|o| o.shop.id() == shop.id && o.quantity == 2)
+        );
+        assert_eq!(Shop::query().count(db).await.unwrap(), 1, "{engine:?}");
+        Shop::fake().create_many(db, 40).await.unwrap();
+        User::fake().create_many(db, 40).await.unwrap();
+
+        // An owner given, or created; through a parent, the parent is the owner's.
+        let user = User::fake().create(db).await.unwrap();
+        let note = Note::fake().owned_by(&user).create(db).await.unwrap();
+        assert_eq!(note.user.id(), user.id);
+        let other = Note::fake().create(db).await.unwrap();
+        assert_ne!(other.user.id(), user.id);
+        let comment = Comment::fake().owned_by(&user).create(db).await.unwrap();
+        let parent = Note::all_owners("a test")
+            .get(db, comment.note.id())
+            .await
+            .unwrap();
+        assert_eq!(parent.user.id(), user.id, "{engine:?}");
+    }
+}
+
+#[test]
+fn the_same_seed_gives_the_same_values() {
+    let draw = || {
+        fake::reseed(42);
+        (0..3)
+            .map(|_| {
+                let input = CreateOrder::fake();
+                (input.quantity, input.delivery, input.contacts)
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = draw();
+    assert_eq!(first, draw());
+    for (quantity, delivery, contacts) in first {
+        // The model's rules and the input's own.
+        assert!((1..=3).contains(&quantity));
+        assert!(["express", "standard"].contains(&delivery.as_str()));
+        assert!(!contacts.is_empty() && contacts.len() <= 3);
+    }
+}
+
+#[test]
+fn a_fake_input_is_read_back_as_valid() {
+    let input = CreateOrder::fake().set(|i| i.quantity = 2);
+    assert_eq!(input.quantity, 2);
+    let json = format!(
+        r#"{{"shop": "{}", "quantity": {}, "delivery": "{}", "contacts": []}}"#,
+        input.shop, input.quantity, input.delivery
+    );
+    let value = balise_core::json::parse(json.as_bytes()).unwrap();
+    let read = CreateOrder::from_fields(balise::__private::Fields::from_json(value).unwrap());
+    assert!(read.is_ok(), "{:?}", read.err());
+}

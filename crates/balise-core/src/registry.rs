@@ -234,6 +234,69 @@ pub fn app_commands() -> &'static [AppCommand] {
     &APP_COMMANDS
 }
 
+/// A dataset of the dev database: `#[balise::seed] async fn dev(db: Db) -> Result<()>`, in
+/// `src/seeds/`. Dev and test builds only, by the declaration of the module.
+pub struct Seed {
+    pub name: &'static str,
+    pub run: fn() -> TaskFuture,
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static SEEDS: [Seed];
+
+/// The datasets of the app.
+pub fn seeds() -> &'static [Seed] {
+    &SEEDS
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_seed {
+    ($name:ident, $seed:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::SEEDS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Seed = $seed;
+    };
+}
+
+/// What empties the app's data before a dataset is loaded: the ORM deletes every row.
+pub type DataReset = fn() -> TaskFuture;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static DATA_RESETS: [DataReset];
+
+/// The resets of the optional modules built in.
+pub fn data_resets() -> &'static [DataReset] {
+    &DATA_RESETS
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_data_reset {
+    ($name:ident, $reset:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::DATA_RESETS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::DataReset = $reset;
+    };
+}
+
+static NEW_DATABASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The startup created the database, or rebuilt it: it has no rows, and a dev build loads
+/// its `dev` dataset.
+pub fn mark_new_database() {
+    NEW_DATABASE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the startup created or rebuilt the database.
+pub fn new_database() -> bool {
+    NEW_DATABASE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Registers a startup check or an app command of an optional module. Used by the modules,
 /// never written by hand.
 #[doc(hidden)]

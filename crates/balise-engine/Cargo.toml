@@ -8,8 +8,10 @@ repository.workspace = true
 publish = true
 
 [features]
-# Dev tooling: the watch on tasks that hold the event loop.
-dev = ["balise-core/dev"]
+# Dev tooling: the watch on tasks that hold the event loop, and the datasets of `balise seed`.
+dev = ["balise-core/dev", "balise-core/fake"]
+# Test builds: the runtime of each `#[balise::test]`.
+test = ["balise-core/fake"]
 
 [dependencies]
 balise-core = { workspace = true, features = ["runtime"] }

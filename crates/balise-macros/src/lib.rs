@@ -16,6 +16,7 @@ mod route;
 mod row;
 mod run;
 mod state;
+mod test;
 
 use route::route;
 
@@ -252,10 +253,57 @@ pub fn derive_app_error(item: TokenStream) -> TokenStream {
 #[doc(alias("singleton", "global", "startup"))]
 #[proc_macro_attribute]
 pub fn state(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, state::expand)
+}
+
+/// `#[balise::test]`: an `async` test. With `db: Db`, it has a database of its own, with the
+/// schema of the project's migrations and no rows, dropped when it ends. Its fake values are
+/// drawn from a seed, printed when it fails.
+///
+/// ```ignore
+/// #[balise::test]
+/// async fn cancels_an_order(db: Db) -> Result<()> {
+///     let order = Order::fake().create(db).await?;
+///     …
+///     Ok(())
+/// }
+/// ```
+#[doc(alias("tokio::test", "async_test", "integration_test", "fixture"))]
+#[proc_macro_attribute]
+pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, test::expand)
+}
+
+/// `#[balise::seed]`: a dataset of the dev database, in `src/seeds/`, written with the
+/// factories; `balise seed <name>` empties the database and loads it, and `balise dev` loads
+/// `dev` in a new database.
+///
+/// ```ignore
+/// #[balise::seed]
+/// async fn dev(db: Db) -> Result<()> {
+///     Order::fake().create_many(db, 20).await?;
+///     Ok(())
+/// }
+/// ```
+#[doc(alias("seeds", "fixtures", "dataset", "sample_data"))]
+#[proc_macro_attribute]
+pub fn seed(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, test::seed)
+}
+
+/// An attribute's expansion; on an error, the item is kept, so that the only error shown is
+/// ours.
+fn attribute(
+    attr: TokenStream,
+    item: TokenStream,
+    expand: fn(
+        proc_macro2::TokenStream,
+        proc_macro2::TokenStream,
+    ) -> syn::Result<proc_macro2::TokenStream>,
+) -> TokenStream {
     let item = proc_macro2::TokenStream::from(item);
-    match state::expand(attr.into(), item.clone()) {
+    match expand(attr.into(), item.clone()) {
         Ok(tokens) => tokens.into(),
-        // Keep the function, so the only error shown is ours.
         Err(error) => {
             let error = error.to_compile_error();
             quote::quote!(#error #item).into()

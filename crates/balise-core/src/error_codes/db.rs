@@ -537,6 +537,20 @@ The code that uses the old name is left as it is: `balise check` reports each us
 new name (`CMP0041`).
 "#,
     }
+    DB0034 {
+        title: "No database for the tests",
+        message: "The tests use PostgreSQL and `DATABASE_URL` is not set",
+        fix: "Run `balise test`, which starts the database and runs `cargo test` with it; or set `DATABASE_URL` to a PostgreSQL server where the tests may create databases.",
+        explanation: r#"
+Each test gets a database of its own: a copy of a template that the project's migrations
+build once per run. On PostgreSQL, the template and the copies are databases named
+`balise_test_…`, created on the server of `DATABASE_URL`: the database the URL names is
+never touched, and each copy is dropped when its test ends.
+
+`balise test` starts the database of `balise dev` and runs `cargo test` with its URL. On
+SQLite, nothing is needed: the databases are files of the temporary folder.
+"#,
+    }
     DB0042 {
         title: "Row not found",
         message: "No {model} {which}",

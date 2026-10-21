@@ -34,12 +34,15 @@ pub(crate) struct Queued {
     pub sql: String,
     pub params: Vec<Stored>,
     pub at: &'static Location<'static>,
+    pub database: u32,
 }
 
 /// A request's, a task's, or one of `db.transaction`.
 pub(crate) struct Scope {
     /// As errors name it: `this request`.
     pub what: &'static str,
+    /// The database of its `db`: `0` for the app's.
+    pub database: u32,
     pub state: tokio::sync::Mutex<State>,
     after_commit: Mutex<Vec<AfterCommit>>,
     queued: Mutex<Vec<Queued>>,
@@ -177,10 +180,11 @@ tokio::task_local! {
 }
 
 /// Opens a scope: its id, which a `Db` carries.
-pub(crate) fn open(what: &'static str) -> u64 {
+pub(crate) fn open(what: &'static str, database: u32) -> u64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let scope = Arc::new(Scope {
         what,
+        database,
         state: tokio::sync::Mutex::new(State {
             transaction: None,
             savepoints: 0,
@@ -207,6 +211,12 @@ fn close(id: u64) -> Option<Arc<Scope>> {
 /// The scope of the request or task running, `0` outside of one.
 pub(crate) fn current() -> u64 {
     CURRENT.try_with(|id| *id).unwrap_or(0)
+}
+
+/// The database of the scope `id`: that of the request or task that opened it, `0` for the
+/// app's.
+pub(crate) fn database_of(id: u64) -> u32 {
+    get(id).map_or(0, |scope| scope.database)
 }
 
 /// Closes the scope when dropped: a request cancelled by its timeout rolls back.
@@ -262,8 +272,9 @@ pub(crate) fn report(error: Error, field: &str, at: &'static Location<'static>) 
 }
 
 fn request(handler: ResponseFuture, answering: Answering) -> ResponseFuture {
+    let database = database_of(current());
     Box::pin(async move {
-        let id = open("this request");
+        let id = open("this request", database);
         let _guard = Guard(id);
         let response = CURRENT.scope(id, handler).await;
         match finish(id, response.error.is_none()).await {
@@ -274,8 +285,10 @@ fn request(handler: ResponseFuture, answering: Answering) -> ResponseFuture {
 }
 
 fn task(task: TaskFuture) -> TaskFuture {
+    // A task spawned by a request or a task writes in the same database.
+    let database = database_of(current());
     Box::pin(async move {
-        let id = open("this task");
+        let id = open("this task", database);
         let _guard = Guard(id);
         let result = CURRENT.scope(id, task).await;
         let ended = finish(id, result.is_ok()).await;

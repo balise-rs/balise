@@ -21,7 +21,9 @@ src/
     api.rs
     model.rs
     tests.rs
-  seeds/            datasets for dev and tests, never in production
+  seeds/            datasets of the dev database, never in production
+    mod.rs
+    dev.rs          the `dev` dataset, loaded in a new dev database
 ```
  
 - Add a new resource with `balise generate resource <name>`: it creates the folder and declares its module in `main.rs`.
@@ -32,6 +34,9 @@ src/
 ```rust
 mod orders;
 mod users;
+// The datasets of the dev database: in dev and test builds only.
+#[cfg(any(test, feature = "dev"))]
+mod seeds;
 
 fn main() {
     balise::run!();
@@ -347,6 +352,29 @@ balise::log::warn!("Stock is low for {sku}");
 ## Tests
  
 ```rust
+use balise::prelude::*;
+
+use super::model::{Order, OrderStatus};
+
+#[balise::test]
+async fn a_new_order_is_pending(db: Db) -> Result<()> {
+    let order = Order::fake().set(|o| o.quantity = 3).create(db).await?;
+    assert_eq!(order.status, OrderStatus::Pending);
+    Ok(())
+}
+```
+ 
+- A test is an `async fn` with `#[balise::test]`, in the resource's `tests.rs`, declared with `#[cfg(test)] mod tests;`. It returns nothing or `Result<()>`.
+- With `db: Db`, a test has a database of its own: the schema of the project's migrations, no rows, dropped when the test ends. Tests run in parallel without seeing each other's rows.
+- Factories build valid rows of fake values, realistic for each field's name (`email`, `name`, `city`, `unit_price_cents`), within the field's rules: a test only sets what it checks. `Order::fake().create(db)` creates the rows the order refers to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a parent, `.owned_by(&user)` an owner, `.create_many(db, 20)` several rows. An optional field is filled; an optional reference is left empty.
+- An input has one too: `CreateOrder::fake()` is a valid value, `.set(|i| …)` changes it.
+- Fake values come from a seed. A failing test prints it: `BALISE_SEED=… cargo test orders::tests::name` draws the same values again.
+- `balise test` starts the test database, then runs `cargo test` with its arguments; `cargo test` works as is on SQLite.
+- Factories exist in dev and test builds only, never in production.
+ 
+### Calling routes
+ 
+```rust
 use balise::test::*;
 
 #[balise::test]
@@ -357,14 +385,29 @@ async fn create_order_returns_201(app: TestApp) {
 }
 ```
  
-- Each test gets a fresh database.
+- With `app: TestApp`, a test calls the app's routes, on a database of its own.
 - Paths are written without the API prefix, as in route attributes: the test client adds it.
 - Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation.
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others.
 - `sign_in_as_new_user` exists when the `auth` module is enabled.
 - Mails are captured: `app.mails()` checks that a mail was sent and gives its links, as `/_balise/mails` does in dev.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
-- `cargo test` works as is; `balise test` also starts the test database.
+ 
+### Datasets
+ 
+```rust
+#[balise::seed]
+async fn dev(db: Db) -> Result<()> {
+    let shop = Shop::fake().create(db).await?;
+    Order::fake().set(|o| o.shop = shop.id.into()).create_many(db, 20).await?;
+    Ok(())
+}
+```
+ 
+- A dataset is an `async fn` with `#[balise::seed]` in `src/seeds/`, named after it, written with the factories; it gives the same rows each time.
+- `balise dev` loads `dev` in a new database, and after it rebuilds one, so that each screen shows credible data from the first run. `balise seed <name>` empties the dev database and loads a dataset.
+- A dataset runs in one transaction: when it fails (`DEV0014`), nothing it wrote is kept.
+ 
 ## Working loop
  
 1. Before writing code, look up the project and the API with the MCP tools `introspect` and `search`, or the commands of the same name.

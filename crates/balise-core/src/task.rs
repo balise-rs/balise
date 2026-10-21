@@ -30,6 +30,12 @@ pub trait Task<Params> {
     fn into_future(self) -> TaskFuture;
 }
 
+/// The future of a task, for what runs it as one: a dataset of `#[balise::seed]`.
+#[doc(hidden)]
+pub fn task_future<Params>(task: impl Task<Params>) -> TaskFuture {
+    task.into_future()
+}
+
 macro_rules! task {
     ($($param:ident),*) => {
         impl<F, Fut, $($param),*> Task<($($param,)*)> for F

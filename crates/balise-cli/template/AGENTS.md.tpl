@@ -28,6 +28,8 @@ under the same names: use the tools when you have them.
    a wrong value. `balise dev --detach` returns once the app answers, or with why it does not
    (it does not build, it stopped); then call the routes you changed. After a change,
    `balise dev status` waits for the rebuild the same way. `balise dev stop` stops it.
+4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
+   the test database first.
 
 ## Layout
 
@@ -38,7 +40,9 @@ src/
     mod.rs        handlers
     api.rs        inputs, outputs and errors: the contract with clients
     model.rs      data and state
-{{#if orm}}migrations/       written by Balise from the models: never by hand, except data steps
+    tests.rs      its tests, declared with `#[cfg(test)] mod tests;`
+{{#if orm}}  seeds/          the datasets of the dev database: `dev.rs` is loaded in a new one
+migrations/       written by Balise from the models: never by hand, except data steps
 build.rs          builds the app again when a migration changes
 {{/if}}balise.toml       configuration; secrets come from environment variables, never from here
 budgets.toml      per-handler limits (`body_size`, `timeout`)
@@ -120,7 +124,23 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
   edited afterwards. A breaking change (`DB0008`) is the user's decision: tell them.
 
-{{/if}}## Rules
+{{/if}}## Tests
+
+- A test is `#[balise::test] async fn name() -> Result<()>`, in the resource's `tests.rs`.
+{{#if orm}}- With `db: Db` as its parameter, a test has a database of its own, with the schema of the
+  migrations and no rows, dropped when it ends.
+- Factories build valid rows of fake values, realistic for each field's name: a test only
+  sets what it checks. `Order::fake().create(db).await?` creates the rows an order refers
+  to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a
+  parent, `.owned_by(&user)` an owner; `.create_many(db, 20)` creates several.
+- An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.
+- Fake values come from a seed: a failing test prints it, and `BALISE_SEED=… cargo test name`
+  draws the same values again.
+- `balise seed dev` empties the dev database and loads the `dev` dataset again:
+  `#[balise::seed] async fn dev(db: Db) -> Result<()>` in `src/seeds/dev.rs`, written with
+  the factories. Keep it up to date when you add a model, so that each screen shows data.
+{{/if}}
+## Rules
 
 - No mutable state outside Balise: no `static mut`, `std::sync::Mutex` or `RefCell`.
 - No `println!`, `print!`, `eprintln!`, `eprint!` or `dbg!`: use `balise::log`.

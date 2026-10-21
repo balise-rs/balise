@@ -49,6 +49,11 @@ pub fn has_orm(root: &Path) -> bool {
         .any(|feature| has_feature(root, feature))
 }
 
+/// Whether the project's database is PostgreSQL, which runs in the dev environment.
+pub fn uses_postgres(root: &Path) -> bool {
+    has_feature(root, "postgres")
+}
+
 /// Whether the project enables a feature of `balise`: `orm` in
 /// `balise = { version = "…", features = ["orm"] }`.
 fn has_feature(root: &Path, feature: &str) -> bool {

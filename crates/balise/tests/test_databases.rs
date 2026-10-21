@@ -1,0 +1,130 @@
+//! The database of each test: a copy of a template built once from the migrations, on SQLite
+//! in the temporary folder, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds a URL (`just
+//! test-postgres`). In a test binary of its own: the models of a binary are its tables.
+
+use balise::__private::orm::Engine;
+use balise::prelude::*;
+use balise_core::config::load::Files;
+use balise_core::config::{Config, Environment, Migration};
+use balise_orm::testing::TestDatabase;
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Shop {
+    pub id: ShopId,
+    #[field(length(max = 40))]
+    pub name: String,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Order {
+    pub id: OrderId,
+    pub shop: BelongsTo<Shop>,
+    #[field(min = 1)]
+    pub quantity: u32,
+}
+
+/// The project's files, with one migration made from the models, as `balise migrate` makes
+/// it.
+fn files(engine: Engine) -> Files {
+    use balise_orm::{diff, migration, snapshot::Snapshot, sql, tables};
+    let empty = Snapshot::empty(engine);
+    let models = Snapshot::of(engine, &tables(engine).unwrap());
+    let changes = diff::diff(&empty, &models, &[]).unwrap().changes;
+    let steps = sql::steps(&changes, &empty, &models);
+    let sql = migration::render(
+        &["The models of the test."],
+        &[],
+        false,
+        &steps,
+        &migration::Parsed::default(),
+    );
+    let migration = Migration {
+        name: "0001_create",
+        sql: Box::leak(sql.into_boxed_str()),
+        schema: Box::leak(models.to_json().into_boxed_str()),
+    };
+    Files {
+        config: "",
+        budgets: "",
+        crate_name: "test_databases",
+        root: env!("CARGO_MANIFEST_DIR"),
+        migrations: Box::leak(Box::new([migration])),
+    }
+}
+
+fn config(engine: Engine, url: Option<&str>) -> Config {
+    let mut config = Config::defaults(Environment::Test);
+    let name = match engine {
+        Engine::Postgres => "postgres",
+        Engine::Sqlite => "sqlite",
+    };
+    config.set_module(balise_orm::ENGINE, name.to_string());
+    if let Some(url) = url {
+        config.set_module(balise_orm::URL, url.to_string());
+    }
+    config
+}
+
+fn engines() -> Vec<(Engine, Option<String>)> {
+    let mut engines = vec![(Engine::Sqlite, None)];
+    match std::env::var("BALISE_TEST_POSTGRES") {
+        Ok(url) => engines.push((Engine::Postgres, Some(url))),
+        Err(_) => {
+            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+        }
+    }
+    engines
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_test_has_a_database_of_its_own() {
+    for (engine, url) in engines() {
+        let (config, files) = (config(engine, url.as_deref()), files(engine));
+        let started = std::time::Instant::now();
+        let first = TestDatabase::open(&config, &files).await.unwrap();
+        let built = started.elapsed();
+        let started = std::time::Instant::now();
+        let (second, third) = tokio::join!(
+            TestDatabase::open(&config, &files),
+            TestDatabase::open(&config, &files)
+        );
+        let (second, third) = (second.unwrap(), third.unwrap());
+        eprintln!(
+            "{engine:?}: the template and a copy in {} ms, two copies more in {} ms",
+            built.as_millis(),
+            started.elapsed().as_millis()
+        );
+
+        // What one writes, the others do not see.
+        Order::fake().create_many(first.db(), 3).await.unwrap();
+        Shop::fake().create(second.db()).await.unwrap();
+        let count = async |db| {
+            (
+                Shop::query().count(db).await.unwrap(),
+                Order::query().count(db).await.unwrap(),
+            )
+        };
+        assert_eq!(count(first.db()).await, (3, 3), "{engine:?}");
+        assert_eq!(count(second.db()).await, (1, 0));
+        assert_eq!(count(third.db()).await, (0, 0));
+
+        // A closed database is gone.
+        first.close().await;
+        second.close().await;
+        third.close().await;
+        let fourth = TestDatabase::open(&config, &files).await.unwrap();
+        assert_eq!(count(fourth.db()).await, (0, 0));
+        fourth.close().await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tests_need_the_url_of_a_server() {
+    let error = TestDatabase::open(&config(Engine::Postgres, None), &files(Engine::Postgres))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code.map(|c| c.code()), Some("DB0034"));
+}

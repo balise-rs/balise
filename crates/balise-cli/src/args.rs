@@ -134,7 +134,12 @@ pub fn parse(
     while i < args.len() {
         let arg = &args[i];
         i += 1;
-        if !arg.starts_with("--") || arg == "--" {
+        // What follows `--` is passed on as it is: `balise test -- --nocapture`.
+        if arg == "--" {
+            parsed.positionals.extend(args[i - 1..].iter().cloned());
+            break;
+        }
+        if !arg.starts_with("--") {
             parsed.positionals.push(arg.clone());
             continue;
         }

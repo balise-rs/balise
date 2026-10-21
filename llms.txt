@@ -416,13 +416,6 @@ that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs
 even after the request that started it has answered, and a shutdown waits for it. Its logs
 carry that request's ID. An error or a panic is logged with the line of this call.
 
-### #[state]
-
-attribute, `use balise::state;`
-
-`#[balise::state]`: a function that creates one value of shared state at startup, read
-with `State<T>` by handlers and tasks.
-
 ### #[derive(AppError)]
 
 derive, in the prelude
@@ -622,6 +615,46 @@ struct ShopStats {
 let stats: Vec<ShopStats> = db
     .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders GROUP BY shop_id", ())
     .await?;
+```
+
+### #[seed]
+
+attribute, `use balise::seed;`
+
+`#[balise::seed]`: a dataset of the dev database, in `src/seeds/`, written with the
+factories; `balise seed <name>` empties the database and loads it, and `balise dev` loads
+`dev` in a new database.
+
+```
+#[balise::seed]
+async fn dev(db: Db) -> Result<()> {
+    Order::fake().create_many(db, 20).await?;
+    Ok(())
+}
+```
+
+### #[state]
+
+attribute, `use balise::state;`
+
+`#[balise::state]`: a function that creates one value of shared state at startup, read
+with `State<T>` by handlers and tasks.
+
+### #[test]
+
+attribute, `use balise::test;`
+
+`#[balise::test]`: an `async` test. With `db: Db`, it has a database of its own, with the
+schema of the project's migrations and no rows, dropped when it ends. Its fake values are
+drawn from a seed, printed when it fails.
+
+```
+#[balise::test]
+async fn cancels_an_order(db: Db) -> Result<()> {
+    let order = Order::fake().create(db).await?;
+    …
+    Ok(())
+}
 ```
 
 ### BelongsTo
@@ -1212,6 +1245,38 @@ Writes a locked row only: see `Locked::update`.
 
 Deletes a locked row only: see `Locked::delete`.
 
+### test
+
+module, `balise::test::Fake`
+
+Dev and test tooling: the factories of the models, `Order::fake()`. Dev and test builds
+only; the tests themselves are `#[balise::test]`.
+
+### test::Fake::set
+
+`pub fn set(mut self, set: impl FnMut(&mut M) + Send + 'a) -> Fake<'a, M>` · method of `test::Fake`
+
+Sets fields over the fake values: `.set(|o| o.quantity = 3)`. A reference set here
+creates no parent: `.set(|o| o.shop = shop.id.into())`.
+
+### test::Fake::owned_by
+
+`pub fn owned_by(mut self, owner: impl Into<Owner<<M as Owned>::Owner>>) -> Fake<'a, M> where M: Owned` · method of `test::Fake`
+
+The row belongs to `owner`: `.owned_by(&user)`. Without it, a new owner is created.
+
+### test::Fake::create
+
+`pub fn create(self, db: Db) -> impl Future<Output = Result<M, Error>> + Send + 'a` · method of `test::Fake`
+
+Writes the row, and returns it as written.
+
+### test::Fake::create_many
+
+`pub fn create_many(self, db: Db, count: usize) -> impl Future<Output = Result<Vec<M>, Error>> + Send + 'a` · method of `test::Fake`
+
+Writes `count` rows, each with its own fake values, in one insert.
+
 ### run!
 
 macro, `balise::run!`
@@ -1385,6 +1450,9 @@ database.pool_wait = "5s"
 - `CMP0040` A HasMany without its BelongsTo
 - `CMP0041` A field renamed
 - `CMP0042` An amount stored as a floating-point number
+- `CMP0043` Tests without Balise's test tooling
+- `CMP0044` A test or a dataset Balise cannot run
+- `CMP0045` Datasets in the production build
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -1418,6 +1486,7 @@ database.pool_wait = "5s"
 - `DB0031` An upsert on columns that are not a key
 - `DB0032` A relation read before it was loaded
 - `DB0033` Nothing to rename
+- `DB0034` No database for the tests
 - `DB0042` Row not found
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
@@ -1431,6 +1500,8 @@ database.pool_wait = "5s"
 - `DEV0010` The app did not answer
 - `DEV0011` The app does not build in the dev container
 - `DEV0012` The app stopped before it answered
+- `DEV0013` No dataset of this name
+- `DEV0014` A dataset failed
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -1485,6 +1556,8 @@ database.pool_wait = "5s"
 - `balise schema`: Show the database schema the models declare: each table, with the SQL type of each column for the project's engine.
 - `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
+- `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
+- `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.

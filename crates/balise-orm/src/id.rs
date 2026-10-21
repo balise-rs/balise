@@ -51,7 +51,8 @@ impl<T> Id<T> {
         self.bits
     }
 
-    fn from_bits(bits: u128) -> Id<T> {
+    #[doc(hidden)]
+    pub fn from_bits(bits: u128) -> Id<T> {
         Id {
             bits,
             model: PhantomData,

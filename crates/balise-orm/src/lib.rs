@@ -12,6 +12,8 @@ mod codec;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod database;
 mod db;
+#[cfg(feature = "fake")]
+mod factory;
 mod id;
 mod model;
 mod owner;
@@ -23,6 +25,8 @@ mod schema;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod scope;
 mod settings;
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+pub mod testing;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod violation;
 mod write;
@@ -39,6 +43,8 @@ pub mod snapshot;
 pub mod sql;
 
 pub use db::{Db, Params, Row, row_column};
+#[cfg(feature = "fake")]
+pub use factory::{Fake, FakeModel};
 pub use id::Id;
 pub use model::{
     FieldInfo, IndexInfo, MODELS, Model, ModelInfo, Owned, Ownership, field, models, owned,

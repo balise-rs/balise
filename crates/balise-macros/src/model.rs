@@ -126,6 +126,18 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut belongs: Vec<(Ident, Type, bool)> = Vec::new();
     // `orders: HasMany<Order>`, with the field of `Order` it goes through, when named.
     let mut has_many: Vec<(Ident, Type, Option<Ident>)> = Vec::new();
+    // The value of each field in a row of fake values.
+    let mut fake_values = Vec::new();
+    let model_name = name.to_string();
+    // The fields of a unique key: their fake values are numbered.
+    let mut unique_fields: Vec<String> = Vec::new();
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("unique")) {
+        if let Ok(names) = attr
+            .parse_args_with(syn::punctuated::Punctuated::<Ident, syn::Token![,]>::parse_terminated)
+        {
+            unique_fields.extend(names.iter().map(|n| n.unraw().to_string()));
+        }
+    }
     for field in fields.iter() {
         let ident = field.ident.as_ref().expect("named fields");
         let field_name = ident.unraw().to_string();
@@ -155,6 +167,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
             reads.push(quote! { #ident: #private::orm::HasMany::unloaded() });
             new_values.push(quote! { #ident: #private::orm::HasMany::unloaded() });
+            fake_values.push(quote! { #ident: #private::orm::HasMany::unloaded() });
             has_many.push((ident.clone(), child.clone(), by));
             continue;
         }
@@ -317,6 +330,34 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             #ident: #private::orm::field(&mut values, #field_name, <#ty as #private::Shaped>::load)?
         });
         writes.push(quote_spanned! {ty.span()=> <#ty as #private::Shaped>::store(&self.#ident) });
+        let fake = match (field_name.as_str(), target_type, &declared.default) {
+            ("id", ..) => quote!(#private::orm::Id::new()),
+            ("created_at" | "updated_at", ..) => quote!(#private::DateTime::now()),
+            // A parent is created when the row is written, unless the test gives one.
+            (_, Some(_), _) if generic_of(ty, "Option").is_some() => {
+                quote!(::core::option::Option::None)
+            }
+            (_, Some(_), _) => quote!(#private::orm::BelongsTo::unset()),
+            (_, None, Some(expr)) => quote_spanned! {expr.span()=> {
+                let __balise_value: #ty = #expr;
+                __balise_value
+            }},
+            (_, None, None) => {
+                let unique = declared.unique.is_some() || unique_fields.contains(&field_name);
+                quote_spanned! {ty.span()=>
+                    (&#private::fake::Field::<#ty>::new()).make(faker, &#private::fake::Hint {
+                        owner: #model_name,
+                        field: #field_name,
+                        rules: #rules_data,
+                        inherited: &[],
+                        one_of: &[],
+                        unique: #unique,
+                        sql_type: #sql_type,
+                    })
+                }
+            }
+        };
+        fake_values.push(quote! { #ident: #fake });
         // The id and the timestamps are Balise's: a new row has the others.
         match field_name.as_str() {
             "id" => new_values.push(quote! { #ident: #private::orm::Id::new() }),
@@ -576,10 +617,89 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let relations_doc =
         format!("The relations of `{name}`, as the closure of `.with()` receives them.");
 
+    // The factory: a row of fake values, its parents created when it is written.
+    let parent_creations =
+        belongs
+            .iter()
+            .filter(|(_, _, optional)| !optional)
+            .map(|(ident, target, _)| {
+                let owner = match through.as_deref() == Some(ident.unraw().to_string().as_str()) {
+                    true => quote!(owner),
+                    false => quote!(::core::option::Option::None),
+                };
+                quote! {
+                    if __balise_row.#ident.is_unset() {
+                        let parent = #private::orm::Fake::<#target>::new()
+                            .owner_bits(#owner)
+                            .create(db)
+                            .await?;
+                        __balise_row.#ident = parent.id.into();
+                    }
+                }
+            });
+    let own = match &owner {
+        Owner::By(user) => {
+            let field = fields
+                .iter()
+                .find(|f| generic_of(&f.ty, "BelongsTo").and_then(last_ident) == Some(user))
+                .and_then(|f| f.ident.clone())
+                .expect("checked above");
+            quote!(row.#field = #private::orm::Id::<#user>::from_bits(owner).into();)
+        }
+        _ => quote!(let _ = (row, owner);),
+    };
+    let fake_doc = format!(
+        "A factory of `{name}`: a valid row of fake values, realistic for each field's name, written by `.create(db)`, which creates the rows it refers to unless they are given. `{name}::fake().set(|r| …).create(db)`. Dev and test builds only."
+    );
+    let factory = quote! {
+        #private::fakes! {
+            impl #private::orm::FakeModel for #name {
+                fn fake_row(faker: &mut #private::fake::Faker) -> #name {
+                    #[allow(unused_imports)]
+                    use #private::fake::{FakeField as _, NoFake as _};
+                    #name { #(#fake_values),* }
+                }
+
+                #[allow(unused_variables)]
+                fn own(row: &mut #name, owner: u128) {
+                    #own
+                }
+
+                #[allow(unused_variables)]
+                fn parents(
+                    __balise_row: &mut #name,
+                    db: #private::orm::Db,
+                    owner: ::core::option::Option<u128>,
+                ) -> ::core::pin::Pin<::std::boxed::Box<
+                    dyn ::core::future::Future<
+                        Output = ::core::result::Result<(), #private::Error>,
+                    > + ::core::marker::Send + '_,
+                >> {
+                    ::std::boxed::Box::pin(async move {
+                        #(#parent_creations)*
+                        ::core::result::Result::Ok(())
+                    })
+                }
+            }
+
+            impl #name {
+                #[doc = #fake_doc]
+                pub fn fake<'a>() -> #private::orm::Fake<'a, #name> {
+                    #private::orm::Fake::new()
+                }
+            }
+
+            impl ::core::convert::From<&#name> for #private::orm::Owner<#name> {
+                fn from(row: &#name) -> #private::orm::Owner<#name> {
+                    #private::orm::Owner::trusted(row.id, "a row of a test or a dataset")
+                }
+            }
+        }
+    };
+
     let vis = &input.vis;
     let words = snake.replace('_', " ");
     let id_expected = format!("{words} id (`{prefix}_…`)");
-    let model_name = name.to_string();
     let registration = format_ident!("__BALISE_MODEL_{}", snake.to_uppercase());
     let fields_fn = format_ident!("__balise_fields_{}", snake);
     let id_doc = format!("The id of a `{name}`: `{prefix}_01jb8xk3m2f7q9t0v5n6c4d2ha`.");
@@ -712,6 +832,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         #insert
+        #factory
         #rules_impl
         #rule_checks
 

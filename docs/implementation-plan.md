@@ -130,14 +130,20 @@ Done !
 Done !
 
 ### 6.9 Factories and seeds
-Derive factories from models and inputs, with reproducible seeds, the `dev` dataset and generated validation tests.
-- More: [data.md](data.md#test-data)
-- To decide: fresh database or rollback per test ([alternatives.md](alternatives.md))
-- To decide: the verb to set factory fields, the same as `create` ([data.md](data.md#open-questions))
-- `balise check` runs the data steps of migrations against a test database ([data.md](data.md#migrations-can-be-edited))
+Done !
+
+### 6.10 Removing a resource and checking data steps
 - `balise remove resource`, which removes a resource with its model, its migration in the draft and its seeds; where `balise generate` goes is still to plan
-- Also: `balise test`, which starts the test database, then runs `cargo test` ([agent-experience.md](agent-experience.md#the-cli))
+- `balise check` runs the data steps of migrations against a test database ([data.md](data.md#migrations-can-be-edited)), with the databases of 6.9
 - Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+
+### 6.11 Test client
+Give `#[balise::test]` an `app: TestApp` that calls the app's routes in process, on the test's database ([application.md](application.md#calling-routes)): typed bodies, typed responses, `assert_json_includes`, and the generated validation tests.
+- Decided: test paths without the API prefix, typed bodies, `json!` only for invalid bodies ([decisions.md](decisions.md))
+- A request's `db`, and a task spawned by a test, use the test's database: `Db` already carries it
+- Generated validation tests: for each rule of an input and of the model it inherits from, the boundary value accepted, the value just past it refused with the right code and field ([data.md](data.md#generated-validation-tests))
+- Later steps build on it: `sign_in_as_new_user` (8.4), captured mails (8.2), budgets checked on each test request (9.3)
+- Also: its part of the generated `AGENTS.md`
 
 ## 7. Web
 

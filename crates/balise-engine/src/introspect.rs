@@ -197,7 +197,7 @@ fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
 
 /// What stops the command, as the CLI writes its errors.
 /// The configuration the app would start with, or the first problem that stops it.
-fn load_config(
+pub(crate) fn load_config(
     files: &Files,
     build: Environment,
     variables: &[(String, String)],
@@ -211,7 +211,7 @@ fn load_config(
         })
 }
 
-fn failed(event: &Event) -> i32 {
+pub(crate) fn failed(event: &Event) -> i32 {
     let code = event.code.map_or("EXT0001", |code| code.code());
     print(&Value::Object(vec![(
         "error".into(),
@@ -228,7 +228,7 @@ fn text(text: &str) -> Value {
     Value::String(text.to_string())
 }
 
-fn print(value: &Value) {
+pub(crate) fn print(value: &Value) {
     let mut out = String::new();
     write_value(&mut out, value);
     println!("{out}");

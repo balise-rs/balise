@@ -7,6 +7,10 @@ publish = false
 [dependencies]
 balise = {{balise_dependency}}
 
+# For `cargo test` only: `#[balise::test]`, the database of each test, the factories.
+[dev-dependencies]
+balise = {{balise_test_dependency}}
+
 # Enabled by `balise dev`. A release build never has it.
 [features]
 dev = ["balise/dev"]

@@ -1,0 +1,391 @@
+//! The database of each test: a copy of a template, which the project's migrations build once
+//! per run, so that a test starts from the schema production has, with no rows, whatever the
+//! tests running beside it write.
+//!
+//! On PostgreSQL, the template and the copies are databases of the server of `DATABASE_URL`,
+//! named `balise_test_…`: the tests never touch the database the URL names. On SQLite, they
+//! are files of the temporary folder. A copy is dropped when its test ends; what a run that
+//! was stopped left is dropped by a later one.
+
+// At the start of a test only: the size of an `Event` costs nothing there.
+#![allow(clippy::result_large_err)]
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use balise_core::config::Config;
+use balise_core::config::load::Files;
+use balise_core::error_codes::DB0034;
+use balise_core::event::{Event, Level};
+
+use crate::apply::{self, Migrations};
+use crate::database::{Address, Connection};
+use crate::db::{self, Db};
+use crate::schema::{Engine, tables};
+use crate::settings::URL;
+use crate::snapshot::Snapshot;
+
+/// What a run leaves behind is dropped by a later run after this long: a test that runs
+/// longer keeps its database.
+const LEFT_COPY: Duration = Duration::from_secs(3600);
+/// A template of other migrations, after this long.
+const LEFT_TEMPLATE: Duration = Duration::from_secs(86_400);
+/// The connections of one test's database.
+const POOL_SIZE: u32 = 4;
+const POOL_WAIT: Duration = Duration::from_secs(5);
+
+/// The database of a test, dropped by [`TestDatabase::close`].
+pub struct TestDatabase {
+    db: Db,
+    copy: Copy,
+}
+
+enum Copy {
+    Postgres { server: String, name: String },
+    Sqlite { path: String },
+}
+
+/// The template of a run.
+#[derive(Clone)]
+enum Template {
+    Postgres { server: String, name: String },
+    Sqlite { path: String },
+}
+
+/// The template of each engine, built once per run.
+static TEMPLATES: [tokio::sync::OnceCell<Template>; 2] = [
+    tokio::sync::OnceCell::const_new(),
+    tokio::sync::OnceCell::const_new(),
+];
+static COPIES: AtomicU64 = AtomicU64::new(0);
+
+impl TestDatabase {
+    /// A database of its own for a test, with the schema of the project's migrations.
+    pub async fn open(config: &Config, files: &Files) -> Result<TestDatabase, Event> {
+        let engine = Engine::of(config)?;
+        crate::bridge::install();
+        let template = TEMPLATES[engine as usize]
+            .get_or_try_init(|| template(config, files, engine))
+            .await?
+            .clone();
+        let number = COPIES.fetch_add(1, Ordering::Relaxed);
+        let (address, copy) = match template {
+            Template::Postgres { server, name } => {
+                let copy = format!("{name}_{}_{number}", std::process::id());
+                let admin = Connection::open(&Address::Postgres(server.clone()), engine).await?;
+                let create = format!(
+                    "CREATE DATABASE {} TEMPLATE {}",
+                    quoted(&copy),
+                    quoted(&name)
+                );
+                // The template is busy for a moment while another copy is made.
+                let mut tries = 0;
+                loop {
+                    match admin.batch(&create).await {
+                        Ok(()) => break,
+                        Err(_) if tries < 50 => {
+                            tries += 1;
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        Err(cause) => return Err(failed("the copy of the template", cause)),
+                    }
+                }
+                let _ = admin
+                    .batch(&format!(
+                        "COMMENT ON DATABASE {} IS {}",
+                        quoted(&copy),
+                        literal(&format!("balise test copy {}", now()))
+                    ))
+                    .await;
+                (
+                    Address::Postgres(with_database(&server, &copy)),
+                    Copy::Postgres { server, name: copy },
+                )
+            }
+            Template::Sqlite { path } => {
+                let copy = format!("{}/{}-{number}.sqlite3", parent(&path), std::process::id());
+                std::fs::copy(&path, &copy)
+                    .map_err(|e| failed("the copy of the template", e.to_string()))?;
+                (Address::Sqlite(copy.clone()), Copy::Sqlite { path: copy })
+            }
+        };
+        let first = Connection::open(&address, engine).await?;
+        let db = db::add(crate::connections(address, first, POOL_SIZE, POOL_WAIT));
+        Ok(TestDatabase { db, copy })
+    }
+
+    pub fn db(&self) -> Db {
+        self.db
+    }
+
+    /// Drops the database: its connections first.
+    pub async fn close(self) {
+        drop(db::remove(self.db));
+        match self.copy {
+            Copy::Postgres { server, name } => {
+                let Ok(admin) =
+                    Connection::open(&Address::Postgres(server), Engine::Postgres).await
+                else {
+                    return;
+                };
+                // Its connections close as their tasks end: a few tries before closing them.
+                let drop = format!("DROP DATABASE IF EXISTS {}", quoted(&name));
+                for _ in 0..25 {
+                    if admin.batch(&drop).await.is_ok() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let _ = admin.batch(&format!("{drop} WITH (FORCE)")).await;
+            }
+            Copy::Sqlite { path } => {
+                for suffix in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{path}{suffix}"));
+                }
+            }
+        }
+    }
+}
+
+/// Builds the template of the project's migrations, unless a run before this one did; drops
+/// what stopped runs left.
+async fn template(config: &Config, files: &Files, engine: Engine) -> Result<Template, Event> {
+    let migrations = Migrations::read(files.migrations)?;
+    let models = Snapshot::of(engine, &tables(engine)?);
+    apply::check_drift(&migrations, &models)?;
+    let name = format!("balise_test_{}", fingerprint(&migrations, engine));
+    match engine {
+        Engine::Postgres => {
+            let server = match config.module(URL) {
+                Some(url) => url.to_string(),
+                None => return Err(Event::coded(Level::Error, DB0034, &[])),
+            };
+            Address::of(config, engine)?;
+            let admin = Connection::open(&Address::Postgres(server.clone()), engine).await?;
+            // One process builds it; the others wait, then use it.
+            admin
+                .batch(&format!("SELECT pg_advisory_lock({TEMPLATE_LOCK})"))
+                .await
+                .map_err(|cause| failed("the lock of the template", cause))?;
+            let built = postgres_template(&admin, &server, &name, &migrations).await;
+            let _ = admin
+                .batch(&format!("SELECT pg_advisory_unlock({TEMPLATE_LOCK})"))
+                .await;
+            built?;
+            Ok(Template::Postgres { server, name })
+        }
+        Engine::Sqlite => {
+            let folder = std::env::temp_dir().join("balise-test");
+            let dir = folder.join(&name);
+            std::fs::create_dir_all(&dir).map_err(|e| failed("the test folder", e.to_string()))?;
+            clean_folder(&folder, &name);
+            let path = dir.join("template.sqlite3").display().to_string();
+            if !std::path::Path::new(&path).is_file() {
+                // Built aside, then renamed: another run never sees it half done.
+                let building = format!("{}/building-{}.sqlite3", dir.display(), std::process::id());
+                let address = Address::Sqlite(building.clone());
+                let db = Connection::open(&address, engine).await?;
+                let result = apply::apply_all(&db, &migrations).await;
+                // Closed, so that its journal is written into the file.
+                drop(db);
+                result?;
+                std::fs::rename(&building, &path)
+                    .map_err(|e| failed("the template", e.to_string()))?;
+                for suffix in ["-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{building}{suffix}"));
+                }
+            }
+            Ok(Template::Sqlite { path })
+        }
+    }
+}
+
+/// The key of the lock that one process holds while it builds a template.
+const TEMPLATE_LOCK: i64 = 0x6261_6c69_7365_7401;
+
+async fn postgres_template(
+    admin: &Connection,
+    server: &str,
+    name: &str,
+    migrations: &Migrations,
+) -> Result<(), Event> {
+    let rows = admin
+        .rows(
+            "SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database WHERE datname LIKE 'balise\\_test\\_%'",
+        )
+        .await
+        .map_err(|cause| failed("the test databases", cause))?;
+    let mut ready = false;
+    for row in rows {
+        let (Some(Some(database)), comment) = (row.first().cloned(), row.get(1).cloned().flatten())
+        else {
+            continue;
+        };
+        let comment = comment.unwrap_or_default();
+        let age = |kind: &str| {
+            comment
+                .strip_prefix(&format!("balise test {kind} "))
+                .and_then(|time| time.parse::<u64>().ok())
+                .map(|time| Duration::from_secs(now().saturating_sub(time)))
+        };
+        if database == name {
+            // A template another run did not finish is built again.
+            ready = age("template").is_some();
+            if !ready {
+                let _ = admin
+                    .batch(&format!("DROP DATABASE IF EXISTS {}", quoted(name)))
+                    .await;
+            }
+            continue;
+        }
+        let left = match age("copy") {
+            Some(age) => age > LEFT_COPY,
+            None => age("template").is_some_and(|age| age > LEFT_TEMPLATE),
+        };
+        if left {
+            let _ = admin
+                .batch(&format!("DROP DATABASE IF EXISTS {}", quoted(&database)))
+                .await;
+        }
+    }
+    if ready {
+        return Ok(());
+    }
+    admin
+        .batch(&format!("CREATE DATABASE {}", quoted(name)))
+        .await
+        .map_err(|cause| failed("the template", cause))?;
+    let address = Address::Postgres(with_database(server, name));
+    let migrated = async {
+        let db = Connection::open(&address, Engine::Postgres).await?;
+        apply::apply_all(&db, migrations).await
+    }
+    .await;
+    if let Err(event) = migrated {
+        let _ = admin
+            .batch(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                quoted(name)
+            ))
+            .await;
+        return Err(event);
+    }
+    // Its connection is gone once no session uses it: then it can be copied.
+    admin
+        .batch(&format!(
+            "COMMENT ON DATABASE {} IS {}",
+            quoted(name),
+            literal(&format!("balise test template {}", now()))
+        ))
+        .await
+        .map_err(|cause| failed("the template", cause))
+}
+
+/// Drops the copies of stopped runs, and the templates of other migrations, from the folder
+/// of SQLite's test databases.
+fn clean_folder(folder: &std::path::Path, current: &str) {
+    let old = |path: &std::path::Path, after: Duration| {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > after)
+    };
+    let Ok(templates) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for template in templates.filter_map(Result::ok) {
+        let path = template.path();
+        if template.file_name() != current {
+            if old(&path, LEFT_TEMPLATE) {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for file in files.filter_map(Result::ok) {
+            if file.file_name() != "template.sqlite3" && old(&file.path(), LEFT_COPY) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+}
+
+/// What the template depends on: the engine and the migrations, in 12 hexadecimal digits.
+fn fingerprint(migrations: &Migrations, engine: Engine) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let parts = migrations
+        .frozen
+        .iter()
+        .chain(migrations.draft.as_ref())
+        .flat_map(|m| [m.name, m.checksum.as_str()]);
+    for part in std::iter::once(engine.name()).chain(parts) {
+        for byte in part.bytes().chain([0]) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{:012x}", hash >> 16)
+}
+
+/// `url` with another database: `postgres://u:p@db:5432/app?x=1` to `…/name?x=1`.
+fn with_database(url: &str, name: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("postgres", url));
+    let (rest, query) = match rest.split_once('?') {
+        Some((rest, query)) => (rest, Some(query)),
+        None => (rest, None),
+    };
+    let host = rest.split_once('/').map_or(rest, |(host, _)| host);
+    match query {
+        Some(query) => format!("{scheme}://{host}/{name}?{query}"),
+        None => format!("{scheme}://{host}/{name}"),
+    }
+}
+
+fn parent(path: &str) -> String {
+    std::path::Path::new(path)
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default()
+}
+
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+fn failed(what: &str, cause: String) -> Event {
+    Event::new(
+        Level::Error,
+        format!("The test database could not be prepared: {what}"),
+    )
+    .with_cause(cause)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_is_on_the_server_of_the_url() {
+        assert_eq!(
+            with_database("postgres://u:p@db:5432/app?sslmode=disable", "copy"),
+            "postgres://u:p@db:5432/copy?sslmode=disable"
+        );
+        assert_eq!(
+            with_database("postgresql://db", "copy"),
+            "postgresql://db/copy"
+        );
+    }
+}

@@ -195,9 +195,14 @@ fn the_schema_is_the_models_with_the_engine_types() {
         1,
     );
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    // The datasets of the template stay declared, for dev and test builds.
+    let seeds = match root.join("src/seeds").is_dir() {
+        true => "#[cfg(any(test, feature = \"dev\"))]\nmod seeds;\n",
+        false => "",
+    };
     std::fs::write(
         root.join("src/main.rs"),
-        "mod shops;\n\nfn main() {\n    balise::run!();\n}\n",
+        format!("mod shops;\n{seeds}\nfn main() {{\n    balise::run!();\n}}\n"),
     )
     .unwrap();
     std::fs::create_dir_all(root.join("src/shops")).unwrap();
@@ -246,9 +251,14 @@ fn with_models(root: &Path, engine: &str, models: &str) {
         format!("[database]\nengine = \"{engine}\"\n"),
     )
     .unwrap();
+    // The datasets of the template stay declared, for dev and test builds.
+    let seeds = match root.join("src/seeds").is_dir() {
+        true => "#[cfg(any(test, feature = \"dev\"))]\nmod seeds;\n",
+        false => "",
+    };
     std::fs::write(
         root.join("src/main.rs"),
-        "mod shops;\n\nfn main() {\n    balise::run!();\n}\n",
+        format!("mod shops;\n{seeds}\nfn main() {{\n    balise::run!();\n}}\n"),
     )
     .unwrap();
     std::fs::create_dir_all(root.join("src/shops")).unwrap();
@@ -436,6 +446,50 @@ fn a_renamed_field_is_recorded_then_reported() {
         "{out}"
     );
     assert!(out.contains("fix: Use `title`, its name now."), "{out}");
+}
+
+#[test]
+fn tests_and_datasets_have_databases_of_their_own() {
+    let root = new_project("tests", &["--db", "sqlite"]);
+    // The example's test, on a database of its own.
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!((out.as_str(), code), ("✓ The tests pass", 0));
+
+    // A failing test says how to draw its fake values again.
+    let tests = root.join("src/orders/tests.rs");
+    let failing = std::fs::read_to_string(&tests).unwrap()
+        + "\n#[balise::test]\nasync fn fails(db: Db) -> Result<()> {\n    let order = Order::fake().create(db).await?;\n    assert_eq!(order.quantity, 1000);\n    Ok(())\n}\n";
+    std::fs::write(&tests, failing).unwrap();
+    let output = std::process::Command::new("cargo")
+        .args(["test", "fails"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    // Printed with the test's output.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success());
+    assert!(
+        stdout.contains("cargo test orders::tests::fails` draws them again"),
+        "{stdout}"
+    );
+    let (out, code) = balise(&root, &["test", "a_new_order"], false);
+    assert_eq!((out.as_str(), code), ("✓ The tests pass", 0));
+
+    // The dev database holds a dataset, and nothing else.
+    let (out, code) = balise(&root, &["seed", "dev"], false);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "The dev database holds the dataset `dev`, and nothing else",
+            0
+        )
+    );
+    let (out, code) = balise(&root, &["seed", "demo"], false);
+    assert_eq!(code, 1);
+    assert!(
+        out.starts_with("DEV0013: The app has no dataset `demo`: it has `dev`"),
+        "{out}"
+    );
 }
 
 #[test]

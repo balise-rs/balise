@@ -13,9 +13,11 @@ orm = ["dep:balise-orm"]
 # The ORM with the driver of its database: what a project with a database enables.
 postgres = ["orm", "balise-orm/postgres"]
 sqlite = ["orm", "balise-orm/sqlite"]
-dev = ["balise-engine/dev", "balise-orm?/dev"]
-# Test builds: counters for budgets.
-test = []
+# Dev builds: the tooling of `balise dev`, factories and seeds.
+dev = ["balise-engine/dev", "balise-orm?/dev", "balise-core/fake", "balise-orm?/fake"]
+# Test builds, through the project's dev-dependencies: `#[balise::test]`, factories, and
+# counters for budgets.
+test = ["balise-engine/test", "balise-core/fake", "balise-orm?/fake"]
 
 [dependencies]
 balise-core.workspace = true
@@ -25,7 +27,7 @@ balise-orm = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests cover the optional modules too.
-balise = { path = ".", features = ["postgres", "sqlite"] }
+balise = { path = ".", features = ["postgres", "sqlite", "test"] }
 balise-core.workspace = true
 balise-engine.workspace = true
 balise-orm.workspace = true
