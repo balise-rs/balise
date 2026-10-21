@@ -548,8 +548,8 @@ mod tests {
         // The text only: an agent would give the model the data instead.
         assert!(get(&result, "structuredContent").is_none());
 
-        let result = call("search", r#"{"name":"Json"}"#);
-        assert!(content(&result).starts_with("Balise has no `Json`: it comes from Axum"));
+        let result = call("search", r#"{"name":"Router"}"#);
+        assert!(content(&result).starts_with("Balise has no `Router`: it comes from Axum"));
     }
 
     #[test]

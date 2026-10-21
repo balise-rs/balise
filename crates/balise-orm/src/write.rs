@@ -87,11 +87,11 @@ impl<M: Model> Locked<M> {
                 after[i] = DateTime::now().store();
                 changed.push(i);
             }
-            let mut sql = Sql::new(db.engine());
+            let mut sql = Sql::of::<M>(db.engine());
             let sets: Vec<String> = changed
                 .iter()
                 .map(|&i| {
-                    let value = sql.param(after[i].clone());
+                    let value = sql.param_for(M::COLUMNS[i], after[i].clone());
                     format!("{} = {value}", ident(M::COLUMNS[i]))
                 })
                 .collect();
@@ -101,7 +101,7 @@ impl<M: Model> Locked<M> {
                 ident(M::TABLE),
                 sets.join(", "),
                 ident(M::COLUMNS[0]),
-                columns::<M>()
+                columns::<M>(db.engine())
             );
             let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
             match rows.rows.into_iter().next() {
@@ -123,7 +123,7 @@ impl<M: Model> Locked<M> {
         let at = Location::caller();
         let id = self.row.to_row().swap_remove(0);
         async move {
-            let mut sql = Sql::new(db.engine());
+            let mut sql = Sql::of::<M>(db.engine());
             let param = sql.param(id);
             sql.text = format!(
                 "DELETE FROM {} WHERE {} = {param}",
@@ -210,7 +210,7 @@ pub trait Write: Model {
             sql.text.push_str(&format!(
                 " ON CONFLICT ({}) DO UPDATE SET {updated} RETURNING {}",
                 key.join(", "),
-                columns::<Self>()
+                columns::<Self>(db.engine())
             ));
             let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
             let values = rows
@@ -359,9 +359,19 @@ fn unique_key<M: Model>(
     }
 }
 
-/// The columns of `M`, for a `SELECT` or a `RETURNING`.
-pub(crate) fn columns<M: Model>() -> String {
-    let columns: Vec<String> = M::COLUMNS.iter().map(|c| ident(c)).collect();
+/// The columns of `M`, for a `SELECT` or a `RETURNING`: on PostgreSQL, those with
+/// `sql_type` as text, which their `String` reads.
+pub(crate) fn columns<M: Model>(engine: Engine) -> String {
+    let columns: Vec<String> = M::COLUMNS
+        .iter()
+        .map(|c| {
+            let cast = M::CASTS.iter().any(|(column, _)| column == c);
+            match (engine, cast) {
+                (Engine::Postgres, true) => format!("{0}::text AS {0}", ident(c)),
+                _ => ident(c),
+            }
+        })
+        .collect();
     columns.join(", ")
 }
 
@@ -388,22 +398,30 @@ async fn insert<M: Model>(
 
 /// `INSERT INTO … VALUES (…), (…)`, with `RETURNING` the columns when `returning`.
 fn insert_sql<M: Model>(engine: Engine, rows: &[Vec<Stored>], returning: bool) -> Sql {
-    let mut sql = Sql::new(engine);
+    let mut sql = Sql::of::<M>(engine);
     let values: Vec<String> = rows
         .iter()
         .map(|row| {
-            let params: Vec<String> = row.iter().map(|v| sql.param(v.clone())).collect();
+            let params: Vec<String> = row
+                .iter()
+                .zip(M::COLUMNS)
+                .map(|(v, column)| sql.param_for(column, v.clone()))
+                .collect();
             format!("({})", params.join(", "))
         })
         .collect();
     let returning = match returning {
-        true => format!(" RETURNING {}", columns::<M>()),
+        true => format!(" RETURNING {}", columns::<M>(engine)),
         false => String::new(),
     };
     sql.text = format!(
         "INSERT INTO {} ({}) VALUES {}{returning}",
         ident(M::TABLE),
-        columns::<M>(),
+        M::COLUMNS
+            .iter()
+            .map(|c| ident(c))
+            .collect::<Vec<_>>()
+            .join(", "),
         values.join(", ")
     );
     sql
@@ -553,7 +571,9 @@ pub(crate) fn assignments<M: Model>(sql: &mut Sql, changes: Vec<Set<M>>) -> Stri
         .map(|set| {
             let column = ident(set.column);
             match &set.change {
-                Change::To(value) => format!("{column} = {}", sql.param(value.clone())),
+                Change::To(value) => {
+                    format!("{column} = {}", sql.param_for(set.column, value.clone()))
+                }
                 Change::Add(value) => format!("{column} = {column} + {}", sql.param(value.clone())),
                 Change::Subtract(value) => {
                     format!("{column} = {column} - {}", sql.param(value.clone()))

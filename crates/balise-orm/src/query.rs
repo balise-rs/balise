@@ -296,6 +296,8 @@ pub(crate) struct Sql {
     engine: Engine,
     pub text: String,
     pub params: Vec<Stored>,
+    /// The columns of the model with `sql_type`, written as text on PostgreSQL.
+    casts: &'static [(&'static str, &'static str)],
 }
 
 impl Sql {
@@ -304,6 +306,15 @@ impl Sql {
             engine,
             text: String::new(),
             params: Vec::new(),
+            casts: &[],
+        }
+    }
+
+    /// For a statement on the table of `M`: its columns with `sql_type` are converted.
+    pub fn of<M: Model>(engine: Engine) -> Sql {
+        Sql {
+            casts: M::CASTS,
+            ..Sql::new(engine)
         }
     }
 
@@ -315,15 +326,39 @@ impl Sql {
         }
     }
 
+    /// The type of `column` on PostgreSQL, when the model names it with `sql_type`.
+    fn cast(&self, column: &str) -> Option<&'static str> {
+        match self.engine {
+            Engine::Postgres => self
+                .casts
+                .iter()
+                .find(|(name, _)| *name == column)
+                .map(|(_, sql_type)| *sql_type),
+            Engine::Sqlite => None,
+        }
+    }
+
+    /// A parameter for `column`: converted from text to its type when the model names one.
+    pub fn param_for(&mut self, column: &str, value: Stored) -> String {
+        let param = self.param(value);
+        match self.cast(column) {
+            Some(sql_type) => format!("{param}::text::{sql_type}"),
+            None => param,
+        }
+    }
+
     pub(crate) fn expr(&mut self, expr: &Expr) -> String {
         match expr {
             Expr::Compare { column, op, value } => {
-                let value = self.param(value.clone());
+                let value = self.param_for(column, value.clone());
                 format!("{} {op} {value}", ident(column))
             }
             Expr::In { values, .. } if values.is_empty() => self.expr(&Expr::Nothing),
             Expr::In { column, values } => {
-                let values: Vec<String> = values.iter().map(|v| self.param(v.clone())).collect();
+                let values: Vec<String> = values
+                    .iter()
+                    .map(|v| self.param_for(column, v.clone()))
+                    .collect();
                 format!("{} IN ({})", ident(column), values.join(", "))
             }
             Expr::Null { column, null } => {
@@ -336,7 +371,10 @@ impl Sql {
                 start,
             } => {
                 let value = self.param(Stored::Text(text.clone()));
-                let column = ident(column);
+                let column = match self.cast(column) {
+                    Some(_) => format!("{}::text", ident(column)),
+                    None => ident(column),
+                };
                 match (self.engine, start) {
                     (Engine::Postgres, false) => format!("strpos({column}, {value}) > 0"),
                     (Engine::Postgres, true) => format!("starts_with({column}, {value})"),
@@ -352,7 +390,10 @@ impl Sql {
                 id,
                 filter,
             } => {
+                // Another table's: none of this model's conversions.
+                let casts = std::mem::take(&mut self.casts);
                 let filter = self.expr(filter);
+                self.casts = casts;
                 format!(
                     "{} IN (SELECT {} FROM {} WHERE {filter})",
                     ident(column),
@@ -677,7 +718,7 @@ impl<M: Model, B> Query<M, B> {
 
     /// `SELECT count(*)` of the rows the query matches.
     fn count_sql(&self, engine: Engine) -> Sql {
-        let mut sql = Sql::new(engine);
+        let mut sql = Sql::of::<M>(engine);
         let filter = self.where_clause(&mut sql, None);
         sql.text = format!("SELECT count(*) FROM {}{filter}", ident(M::TABLE));
         sql
@@ -758,7 +799,7 @@ impl<M: Model, B> Query<M, B> {
         let changes = change(&M::columns()).changes();
         async move {
             self.everything_said("update", at)?;
-            let mut sql = Sql::new(db.engine());
+            let mut sql = Sql::of::<M>(db.engine());
             let sets = assignments::<M>(&mut sql, changes);
             let filter = self.where_clause(&mut sql, None);
             sql.text = format!("UPDATE {} SET {sets}{filter}", ident(M::TABLE));
@@ -773,7 +814,7 @@ impl<M: Model, B> Query<M, B> {
         let at = Location::caller();
         async move {
             self.everything_said("delete", at)?;
-            let mut sql = Sql::new(db.engine());
+            let mut sql = Sql::of::<M>(db.engine());
             let filter = self.where_clause(&mut sql, None);
             sql.text = format!("DELETE FROM {}{filter}", ident(M::TABLE));
             db.run(&sql.text, &sql.params, at).await
@@ -835,7 +876,7 @@ impl<M: Model, B> Query<M, B> {
         at: &'static Location<'static>,
     ) -> Result<(Vec<M>, Vec<Vec<Stored>>), Error> {
         let keys = self.reading_keys();
-        let mut sql = Sql::new(db.engine());
+        let mut sql = Sql::of::<M>(db.engine());
         let filter = self.where_clause(&mut sql, after);
         let order: Vec<String> = keys.iter().map(Sort::sql).collect();
         let mut limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
@@ -849,7 +890,7 @@ impl<M: Model, B> Query<M, B> {
         };
         sql.text = format!(
             "SELECT {} FROM {}{filter} ORDER BY {}{limit}{lock}",
-            columns::<M>(),
+            columns::<M>(sql.engine),
             ident(M::TABLE),
             order.join(", ")
         );
@@ -1355,6 +1396,11 @@ mod cursor {
                 "c",
                 Value::Number(Number::Integer(date.days_since_epoch().into())),
             ),
+            Stored::Time(time) => tagged(
+                "h",
+                Value::Number(Number::Integer(time.micros_since_midnight())),
+            ),
+            Stored::List(items) => tagged("l", Value::Array(items.iter().map(to_json).collect())),
         }
     }
 
@@ -1384,6 +1430,12 @@ mod cursor {
             ("c", value) => Stored::Date(balise_core::time::Date::from_days_since_epoch(
                 i32::try_from(integer(value)?).ok()?,
             )?),
+            ("h", value) => Stored::Time(balise_core::time::Time::from_micros_since_midnight(
+                integer(value)?,
+            )?),
+            ("l", Value::Array(items)) => {
+                Stored::List(items.iter().map(from_json).collect::<Option<_>>()?)
+            }
             _ => return None,
         })
     }

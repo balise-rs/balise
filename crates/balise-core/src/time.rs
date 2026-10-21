@@ -1,4 +1,5 @@
-//! Dates: `DateTime`, an instant in UTC, and `Date`, a day of the calendar. Fields of an
+//! Dates: `DateTime`, an instant in UTC, `Date`, a day of the calendar, and `Time`, a time
+//! of day. Fields of an
 //! `Input`, an `Output` and a model, written in ISO 8601 everywhere: JSON, logs, URLs.
 //!
 //! The calendar is delegated to `jiff`, which no public signature names.
@@ -150,6 +151,75 @@ impl FromStr for Date {
     }
 }
 
+/// A time of day, without a date or a time zone: `14:30:00` in JSON. Kept to the
+/// microsecond, as databases store it.
+#[doc(alias("time_of_day", "hour", "clock", "naivetime", "opening_hours"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Time(jiff::civil::Time);
+
+impl Time {
+    /// The time `hour:minute:second`, or `None` out of range.
+    pub fn new(hour: u8, minute: u8, second: u8) -> Option<Time> {
+        let (hour, minute, second) = (
+            i8::try_from(hour).ok()?,
+            i8::try_from(minute).ok()?,
+            i8::try_from(second).ok()?,
+        );
+        jiff::civil::Time::new(hour, minute, second, 0)
+            .ok()
+            .map(Time)
+    }
+
+    /// Microseconds since midnight, as drivers store it.
+    #[doc(hidden)]
+    pub fn micros_since_midnight(&self) -> i64 {
+        let nanos = self
+            .0
+            .duration_since(jiff::civil::Time::midnight())
+            .as_nanos();
+        (nanos / 1_000) as i64
+    }
+
+    /// The time this many microseconds after midnight.
+    #[doc(hidden)]
+    pub fn from_micros_since_midnight(micros: i64) -> Option<Time> {
+        if !(0..86_400_000_000).contains(&micros) {
+            return None;
+        }
+        jiff::civil::Time::midnight()
+            .checked_add(SignedDuration::from_micros(micros))
+            .ok()
+            .map(Time)
+    }
+
+    /// The text SQLite stores: fixed width, so that it sorts as times do.
+    #[doc(hidden)]
+    pub fn sortable_text(&self) -> String {
+        self.0.strftime("%H:%M:%S%.6f").to_string()
+    }
+}
+
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// `14:30`, `14:30:00`, `14:30:00.5`.
+impl FromStr for Time {
+    type Err = InvalidDate;
+
+    fn from_str(text: &str) -> Result<Time, InvalidDate> {
+        let time = text.parse::<jiff::civil::Time>().map_err(|_| InvalidDate)?;
+        // Below the microsecond, a value would not survive a round trip through a database.
+        let micros = time
+            .duration_since(jiff::civil::Time::midnight())
+            .as_nanos()
+            / 1_000;
+        Time::from_micros_since_midnight(micros as i64).ok_or(InvalidDate)
+    }
+}
+
 /// A text that is not a date of the expected form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidDate;
@@ -163,6 +233,7 @@ impl fmt::Display for InvalidDate {
 /// What messages say a date must look like.
 const DATE_TIME_EXPECTED: &str = "a date and time in ISO 8601, such as `2026-10-19T12:34:56Z`";
 const DATE_EXPECTED: &str = "a date in ISO 8601, such as `2026-10-19`";
+const TIME_EXPECTED: &str = "a time in ISO 8601, such as `14:30:00`";
 
 /// Fields, path parameters and log values read and write dates as text.
 macro_rules! as_text {
@@ -211,7 +282,8 @@ macro_rules! as_text {
 
 as_text!(
     DateTime => DATE_TIME_EXPECTED, "date and time in ISO 8601 (`2026-10-19T12:34:56Z`)";
-    Date => DATE_EXPECTED, "date in ISO 8601 (`2026-10-19`)"
+    Date => DATE_EXPECTED, "date in ISO 8601 (`2026-10-19`)";
+    Time => TIME_EXPECTED, "time in ISO 8601 (`14:30:00`)"
 );
 
 #[cfg(test)]
@@ -227,6 +299,22 @@ mod tests {
         assert_eq!(later.to_string(), "2026-10-19T12:34:57.5Z");
         assert!(later > at && later - Duration::from_millis(1500) == at);
         assert_eq!("2026-10-19".parse::<DateTime>(), Err(InvalidDate));
+    }
+
+    #[test]
+    fn times_are_written_in_iso_8601_and_stored_to_the_microsecond() {
+        let time: Time = "14:30".parse().unwrap();
+        assert_eq!(time.to_string(), "14:30:00");
+        assert_eq!(Time::new(14, 30, 0), Some(time));
+        assert_eq!(Time::new(24, 0, 0), None);
+        let precise: Time = "08:05:01.250".parse().unwrap();
+        assert_eq!(precise.sortable_text(), "08:05:01.250000");
+        assert_eq!(
+            Time::from_micros_since_midnight(precise.micros_since_midnight()),
+            Some(precise)
+        );
+        assert!(precise < time);
+        assert_eq!("25:00".parse::<Time>(), Err(InvalidDate));
     }
 
     #[test]

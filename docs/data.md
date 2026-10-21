@@ -265,11 +265,13 @@ Every Rust type maps to one precise SQL type, visible, and specific to the proje
 | `String` | `text` | `TEXT` |
 | `String` with `length(max = 120)` | `varchar(120)` | `TEXT` + `CHECK (length(x) <= 120)` |
 | `Vec<u8>` | `bytea` | `BLOB` |
-| `Decimal` | `numeric(p, s)` | not available |
+| `Vec<T>`, other lists | `text[]`, `bigint[]`… (an array) | refused: `Json<Vec<T>>` or a child table |
+| `Decimal` | waits: amounts in minor units ([alternatives.md](alternatives.md)) | |
 | a model's id (`OrderId`), `BelongsTo<T>` | `uuid` | `BLOB` (16 bytes) |
 | `DateTime` (UTC instant) | `timestamptz` | `TEXT`, ISO 8601 |
 | `Date`, `Time` | `date`, `time` | `TEXT`, ISO 8601 |
-| `Json<T>` | `jsonb` | `TEXT` + `CHECK (json_valid(x))` |
+| `Json<T>`, `T` deriving `Input` and `Output` | `jsonb` | `TEXT` + `CHECK (json_valid(x))` |
+| `String` with `sql_type = "inet"` | `inet` | refused |
 | enum deriving `Enum` | `text` + `CHECK (x IN (…))` | `TEXT` + `CHECK (x IN (…))` |
 | `Option<T>` | nullable column | nullable column |
 | anything else | `NOT NULL` | `NOT NULL` |
@@ -278,24 +280,26 @@ Choices that are not obvious are shown, not hidden: PostgreSQL has no unsigned i
 
 ### Decisions
 
-- **Enums** derive `Enum`, one derive valid everywhere: models, inputs, outputs and TypeScript. The value is the same in the database and in JSON (`"pending"`). They are stored as text with a `CHECK` constraint: easy to evolve (adding or removing a value is a constraint change), and identical on both engines. Native PostgreSQL enums are available on request (`#[enum(native)]`).
+- **Enums** derive `Enum`, one derive valid everywhere: models, inputs, outputs and TypeScript. The value is the same in the database and in JSON (`"pending"`). They are stored as text with a `CHECK` constraint: easy to evolve (adding or removing a value is a constraint change), and identical on both engines. Native PostgreSQL enums wait in the [log of alternatives](alternatives.md): they make migrations harder (`ALTER TYPE`, no value removed) for nothing a `CHECK` does not do.
+- **Times** (`Time`, a time of day) are stored to the microsecond: `time` on PostgreSQL, fixed-width text on SQLite (`08:05:01.250000`), which sorts as times do.
+- **Documents** (`Json<T>`) are read and written as a whole: `T` derives `Input` and `Output`, and reads as itself (`order.address.city`). Read back from the database, their fields' types are checked, not their rules, so that a rule made stricter keeps the rows written before readable; a field missing from a stored document is a `DB0018`, which names it (`$.city`). A field that queries filter on is a column of its own.
 - **Dates on SQLite** are stored as ISO 8601 text: readable when the database is opened, and sortable.
 - **`Decimal` is refused on SQLite**, with a compile error suggesting an integer amount in minor units (`total_cents: i64`). A decimal stored as text cannot be sorted or computed correctly in SQL.
 
 ### Engine-specific types
 
-No lowest common denominator: types that exist in one engine are available under their real name, and only in projects that use that engine.
+No lowest common denominator: types that exist in one engine are available under their real name, and refused by the other. The engine is set in `balise.toml`, not at compile time: a model the engine cannot store stops the startup and fails `balise check` (`RUN0010`), with the fix.
 
-- PostgreSQL: `balise::pg::{Citext, Inet, Interval, TsVector, Range<T>}`, and `Vec<T>` for arrays.
-- In a SQLite project, an array is a compile error suggesting `Json<Vec<T>>` or a child table.
-- Last resort: `#[field(sql_type = "…")]` for an unusual type, with a Rust type that can read it.
+- **Arrays**, on PostgreSQL: `Vec<T>` of a type a column holds, `text[]` for `Vec<String>`. Its rules hold every item (`0 <= ALL(scores)` for unsigned integers, `cardinality(tags) <= 3` for `length(max = 3)`). SQLite has none: `Json<Vec<T>>` or a child table. A list is also one parameter of raw SQL: `WHERE id = ANY($1)` with `(page.ids(),)`.
+- **`#[field(sql_type = "inet")]`**, on PostgreSQL, for a type Balise does not map (`inet`, `macaddr`, `citext`, `interval`, `tsvector`, a range): the field is a `String`, written as text and converted by PostgreSQL (`$1::text::inet`), read as text as PostgreSQL writes it (`10.0.0.1/32`), compared as the column's type. An extension such as `citext` is created in the SQL part of the draft.
+- Typed wrappers (`balise::pg::{Citext, Inet, Interval, TsVector, Range<T>}`) wait in the [log of alternatives](alternatives.md): they are worth their cost with operators of their own (full-text search, overlapping ranges), on a real case.
 
 ### Guardrails
 
-- **Money**: an `f64` on a field named `price`, `amount`, `total` or similar is flagged, with the fix: `Decimal` on PostgreSQL, integer minor units on SQLite.
+- **Money**: `balise check` warns (`CMP0042`) on an `f64` field of a model named `price`, `amount`, `cost`, `fee`, `balance`, `subtotal` or `salary`, or ending with `_price`, `_amount`, `_cost` or `_fee`, with the fix: integer minor units (`price_cents: i64`). `total` is not in the list: a total is often not money. A field that holds no money under such a name says what it holds instead.
 - **Dates**: no "date and time without time zone" type by default. `DateTime` is always a UTC instant.
 - **JSON**: `Json<T>` is typed with a struct. A frequent filter on a JSON field triggers a suggestion to make it a real column.
-- **The JavaScript boundary**: integers above 2⁵³ lose precision in JavaScript. `Decimal` is sent as a string in JSON and typed as such in TypeScript; an `i64` above that limit raises an error instead of being silently corrupted.
+- **The JavaScript boundary**: integers above 2⁵³ lose precision in JavaScript. An `i64`, `u64` or `usize` beyond that limit is never written in a response: the response is a `500` with `RUN0012`, which names the value, instead of a number the client rounds. A value that needs the whole range is sent as text.
 
 ### Transparency
 

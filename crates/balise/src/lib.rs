@@ -2,6 +2,7 @@
 
 /// Everything a resource needs: `use balise::prelude::*;`.
 pub mod prelude {
+    pub use balise_core::document::Json;
     pub use balise_core::error::{Error, Result};
     pub use balise_core::extract::{Body, Path, Query, RequestId};
     pub use balise_core::file::File;
@@ -10,7 +11,7 @@ pub mod prelude {
     pub use balise_core::page::{NumberedPage, Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
     pub use balise_core::state::State;
-    pub use balise_core::time::{Date, DateTime};
+    pub use balise_core::time::{Date, DateTime, Time};
     pub use balise_engine::Shared;
     pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
     #[cfg(feature = "orm")]
@@ -23,6 +24,7 @@ pub mod prelude {
     pub use balise_orm::{PageIds as _, Read as _, Write as _};
 }
 
+pub use balise_core::document::Json;
 pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Path, Query, RequestId};
 pub use balise_core::file::{File, StoredFile};
@@ -31,7 +33,7 @@ pub use balise_core::input::Patch;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_core::state::State;
-pub use balise_core::time::{Date, DateTime};
+pub use balise_core::time::{Date, DateTime, Time};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
 pub use balise_macros::state;
 pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
@@ -156,7 +158,7 @@ pub mod __private {
         FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, respond,
     };
     pub use balise_core::input::{
-        FieldRules, Fields, FileField, Input, InputField, InputValue, ModelRules, Rule,
+        FieldRules, Fields, FileField, Input, InputField, InputValue, ModelRules, Problem, Rule,
         apply_patch, read_text, rules,
     };
     pub use balise_core::json::{Number, Value, write_string};

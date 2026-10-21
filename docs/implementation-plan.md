@@ -127,11 +127,7 @@ Done !
 Done !
 
 ### 6.8 Types
-Complete the type mapping: `Json<T>`, `Time`, the types of one engine, native enums and `sql_type`, and the guardrails on money and on the JavaScript boundary.
-- More: [data.md](data.md#types)
-- `balise::pg::{Citext, Inet, Interval, TsVector, Range<T>}` and arrays on PostgreSQL; an array on SQLite is a compile error suggesting `Json<Vec<T>>` or a child table
-- An `f64` on a field named like an amount is flagged, with integer minor units as the fix; an `i64` beyond 2⁵³ in JSON is an error
-- `Decimal` waits: amounts in minor units (`total_cents: i64`) work on both engines ([alternatives.md](alternatives.md))
+Done !
 
 ### 6.9 Factories and seeds
 Derive factories from models and inputs, with reproducible seeds, the `dev` dataset and generated validation tests.

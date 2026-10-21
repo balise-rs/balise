@@ -117,7 +117,9 @@ refers to. The app does not start until each model has its own:
         explanation: r#"
 Each field of a model is a column, of one SQL type for the project's engine (`balise schema`
 shows them). Some Rust types have none: `u64` and `usize` go beyond the largest database
-integer, `i64`, and a list is a table of its own, whose rows refer to the model.
+integer, `i64`. Others have one on PostgreSQL only: a list (`Vec<String>`) is an array there;
+on SQLite, it is a document, `Json<Vec<T>>`, or a table of its own whose rows refer to the
+model. `sql_type` names a type of PostgreSQL, and SQLite has none of its own.
 
 Most of these are reported when the code compiles; this one comes from a type the derive
 could not recognize, such as an alias, so the app does not start.
@@ -142,6 +144,23 @@ declares on each field of the same name: `#[field(min = 1, max = 100)] quantity:
 A looser rule, `min = 0` on the input against `min = 1` on the model, would never apply:
 the model's rule still refuses `0`. The app does not start, so that the code says what is
 checked.
+"#,
+    }
+    RUN0012 {
+        title: "A number too large for JavaScript",
+        message: "`{value}` cannot be written in JSON: beyond 2^53, JavaScript rounds it",
+        fix: "Send it as text in the view, a `String` field filled with `n.to_string()`, or count in a unit that keeps it below 2^53.",
+        explanation: r#"
+JavaScript holds every integer exactly up to 2^53 (9,007,199,254,740,992). Beyond, a number
+read from JSON is rounded without a word: an id, a counter or an amount would change on its
+way to the client. An `i64`, `u64` or `usize` beyond that limit is never written: the
+response is a `500` with this code, and the event names the handler and the value.
+
+Amounts in minor units stay far below the limit (90 trillion dollars in cents). A value that
+needs the whole range of an `i64`, such as a hash, is sent as text:
+
+    #[derive(Output)]
+    struct ChecksumView { checksum: String }      // checksum.to_string()
 "#,
     }
 }

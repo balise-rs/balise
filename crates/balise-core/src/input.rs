@@ -26,12 +26,17 @@ pub struct Fields {
     errors: FieldErrors,
     /// Fields marked `#[input(secret)]`: their values are never repeated in messages.
     secrets: Vec<&'static str>,
+    /// Read from a database (`Json<T>`): the types only, not the rules nor unknown fields,
+    /// so that a rule made stricter keeps the rows written before readable.
+    stored: bool,
 }
 
 /// One value received: JSON, text from a query string or a form, or files.
 #[doc(hidden)]
 pub enum Raw {
     Json(Value),
+    /// JSON read from a database: rules do not apply to it.
+    Stored(Value),
     Text(String),
     /// The files of one form field; empty when they went to a field that is not a file.
     Files(Vec<File>),
@@ -48,9 +53,27 @@ impl Fields {
                     .collect(),
                 errors: Vec::new(),
                 secrets: Vec::new(),
+                stored: false,
             }),
             other => Err(other.kind()),
         }
+    }
+
+    /// The fields of a JSON object read from a database: their types are checked, not their
+    /// rules.
+    #[doc(hidden)]
+    pub fn from_stored(value: Value) -> Result<Fields, &'static str> {
+        let mut fields = Fields::from_json(value)?;
+        fields.stored = true;
+        fields.entries = fields
+            .entries
+            .into_iter()
+            .map(|(name, raw)| match raw {
+                Raw::Json(value) => (name, Raw::Stored(value)),
+                raw => (name, raw),
+            })
+            .collect();
+        Ok(fields)
     }
 
     /// The fields of a query string. A repeated name keeps its first value.
@@ -65,6 +88,7 @@ impl Fields {
             entries,
             errors: Vec::new(),
             secrets: Vec::new(),
+            stored: false,
         }
     }
 
@@ -75,6 +99,7 @@ impl Fields {
             entries,
             errors: Vec::new(),
             secrets: Vec::new(),
+            stored: false,
         }
     }
 
@@ -84,7 +109,7 @@ impl Fields {
         match T::read(raw) {
             Ok(value) => Some(value),
             Err(error) => {
-                self.errors.push(error.into_field_error(name));
+                self.errors.extend(error.into_field_errors(name));
                 None
             }
         }
@@ -97,7 +122,7 @@ impl Fields {
             Ok(value) => Some(value),
             Err(error) => {
                 let error = self.redact(name, error);
-                self.errors.push(error.into_field_error(name));
+                self.errors.extend(error.into_field_errors(name));
                 None
             }
         }
@@ -106,12 +131,12 @@ impl Fields {
     /// Reads a field with a default: absent or `null` gives `default()`.
     pub fn read_or<T: InputField>(&mut self, name: &str, default: impl FnOnce() -> T) -> Option<T> {
         match self.take(name) {
-            None | Some(Raw::Json(Value::Null)) => Some(default()),
+            raw if is_null(&raw) => Some(default()),
             raw => match T::read(raw) {
                 Ok(value) => Some(value),
                 Err(error) => {
                     let error = self.redact(name, error);
-                    self.errors.push(error.into_field_error(name));
+                    self.errors.extend(error.into_field_errors(name));
                     None
                 }
             },
@@ -141,6 +166,9 @@ impl Fields {
 
     /// Records the result of a rule: `Err` holds what the rule requires.
     pub fn check(&mut self, name: &str, result: Result<(), String>) {
+        if self.stored {
+            return;
+        }
         if let Err(rule) = result
             && !self.errors.iter().any(|error| error.field == name)
         {
@@ -151,7 +179,7 @@ impl Fields {
     /// Ends reading: what remains was not declared, and is an error unless the `Input`
     /// accepts unknown fields. `known` lists the declared names, for suggestions.
     pub fn finish(mut self, known: &[&str], allow_unknown: bool) -> FieldErrors {
-        if !allow_unknown {
+        if !allow_unknown && !self.stored {
             for (name, _) in std::mem::take(&mut self.entries) {
                 self.errors.push(FieldError::unknown(
                     &name,
@@ -176,17 +204,45 @@ pub enum Problem {
         expected: String,
         found: String,
     },
+    /// The errors of the fields of an object it holds, named from it: `city` of the
+    /// `address` field is `address.city`.
+    Nested(FieldErrors),
 }
 
 impl Problem {
-    fn into_field_error(self, name: &str) -> FieldError {
+    fn into_field_errors(self, name: &str) -> FieldErrors {
         match self {
-            Problem::Missing => FieldError::missing(name),
+            Problem::Missing => vec![FieldError::missing(name)],
             Problem::WrongType { expected, found } => {
-                FieldError::wrong_type(name, &expected, &found)
+                vec![FieldError::wrong_type(name, &expected, &found)]
             }
+            Problem::Nested(errors) => errors
+                .into_iter()
+                .map(|mut error| {
+                    error.field = format!("{name}.{}", error.field);
+                    error
+                })
+                .collect(),
         }
     }
+
+    /// As one line, for a value read from a database: `` `address.city` is missing ``.
+    pub fn describe(self, name: &str) -> String {
+        let errors: Vec<String> = self
+            .into_field_errors(name)
+            .into_iter()
+            .map(|error| format!("`{}`: {}", error.field, error.message))
+            .collect();
+        errors.join("; ")
+    }
+}
+
+/// Absent, or `null`.
+fn is_null(raw: &Option<Raw>) -> bool {
+    matches!(
+        raw,
+        None | Some(Raw::Json(Value::Null)) | Some(Raw::Stored(Value::Null))
+    )
 }
 
 /// A field that holds files: `File`, `Option<File>` or `Vec<File>`, declared with
@@ -209,7 +265,7 @@ pub trait FileField: Sized {
 /// What a field holding files received, when it is not files.
 fn not_files(raw: Raw) -> Problem {
     let found = match raw {
-        Raw::Json(value) => describe(&value),
+        Raw::Json(value) | Raw::Stored(value) => describe(&value),
         Raw::Text(_) => "text".to_string(),
         Raw::Files(_) => "a file".to_string(),
     };
@@ -283,6 +339,17 @@ pub trait InputValue: Sized {
         Self::from_json(value).ok_or(found)
     }
 
+    /// Like `read_json`, with the errors of each field of an object it holds; `stored`, read
+    /// from a database, where rules do not apply.
+    #[doc(hidden)]
+    fn read_nested(value: Value, stored: bool) -> Result<Self, Problem> {
+        let _ = stored;
+        Self::read_json(value).map_err(|found| Problem::WrongType {
+            expected: Self::expected(),
+            found,
+        })
+    }
+
     /// The number `min` and `max` compare, for the rules a model declares.
     #[doc(hidden)]
     fn number(&self) -> Option<f64> {
@@ -341,7 +408,8 @@ impl<T: InputValue> InputField for T {
 
     fn read(raw: Option<Raw>) -> Result<T, Problem> {
         match raw {
-            None | Some(Raw::Json(Value::Null)) => Err(Problem::Missing),
+            raw if is_null(&raw) => Err(Problem::Missing),
+            None => Err(Problem::Missing),
             Some(raw) => read_value(raw),
         }
     }
@@ -356,7 +424,8 @@ impl<T: InputValue> InputField for Option<T> {
 
     fn read(raw: Option<Raw>) -> Result<Option<T>, Problem> {
         match raw {
-            None | Some(Raw::Json(Value::Null)) => Ok(None),
+            raw if is_null(&raw) => Ok(None),
+            None => Ok(None),
             Some(raw) => read_value(raw).map(Some),
         }
     }
@@ -381,7 +450,7 @@ impl<T: InputField> InputField for Patch<T> {
     fn read(raw: Option<Raw>) -> Result<Patch<T>, Problem> {
         match raw {
             None => Ok(Patch::Unchanged),
-            Some(Raw::Json(Value::Null)) => match T::read(Some(Raw::Json(Value::Null))) {
+            raw if is_null(&raw) => match T::read(raw) {
                 Ok(value) => Ok(Patch::Set(value)),
                 Err(_) => Err(Problem::WrongType {
                     expected: "a value (this field cannot be cleared)".to_string(),
@@ -411,10 +480,8 @@ pub fn apply_patch<T: Clone + Into<F>, F>(patch: &Patch<T>, field: &mut F) {
 
 fn read_value<T: InputValue>(raw: Raw) -> Result<T, Problem> {
     match raw {
-        Raw::Json(value) => T::read_json(value).map_err(|found| Problem::WrongType {
-            expected: T::expected(),
-            found,
-        }),
+        Raw::Json(value) => T::read_nested(value, false),
+        Raw::Stored(value) => T::read_nested(value, true),
         Raw::Text(text) => T::from_text(&text).ok_or_else(|| Problem::WrongType {
             expected: T::expected(),
             found: format!("`{text}`"),
@@ -560,6 +627,42 @@ impl<T: InputValue> InputValue for Vec<T> {
                     .map_err(|found| format!("a list where item {} is {found}", i + 1))
             })
             .collect()
+    }
+
+    /// Each item read as an object, its errors named by its index from 0: `lines.0.sku`.
+    fn read_nested(value: Value, stored: bool) -> Result<Vec<T>, Problem> {
+        let Value::Array(items) = value else {
+            return Err(Problem::WrongType {
+                expected: Self::expected(),
+                found: describe(&value),
+            });
+        };
+        let mut read = Vec::with_capacity(items.len());
+        let mut errors = Vec::new();
+        for (i, item) in items.into_iter().enumerate() {
+            match T::read_nested(item, stored) {
+                Ok(item) => read.push(item),
+                Err(Problem::Nested(nested)) => {
+                    errors.extend(Problem::Nested(nested).into_field_errors(&i.to_string()))
+                }
+                Err(Problem::WrongType { found, .. }) => {
+                    return Err(Problem::WrongType {
+                        expected: Self::expected(),
+                        found: format!("a list where item {} is {found}", i + 1),
+                    });
+                }
+                Err(Problem::Missing) => {
+                    return Err(Problem::WrongType {
+                        expected: Self::expected(),
+                        found: format!("a list where item {} is null", i + 1),
+                    });
+                }
+            }
+        }
+        match errors.is_empty() {
+            true => Ok(read),
+            false => Err(Problem::Nested(errors)),
+        }
     }
 
     /// `?tag=a,b`: comma-separated items.

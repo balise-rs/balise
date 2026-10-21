@@ -13,7 +13,7 @@ mod source;
 use std::path::Path;
 use std::process::Command;
 
-use balise_core::error_codes::{CMP0027, DB0004, DB0011};
+use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011};
 use balise_core::json::{self, Number, Value};
 
 use crate::{Failure, project};
@@ -122,7 +122,9 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
 fn migrations(root: &Path, ci: bool) -> Vec<Diagnostic> {
     let checked = (|| {
         let answer = crate::app::ask_here(root, "check", &["schema"])?;
-        let models = crate::migrations::models(&answer.json("check")?)?;
+        let schema = answer.json("check")?;
+        let mut found_here = money(root, &schema);
+        let models = crate::migrations::models(&schema)?;
         let found = crate::migrations::read(root)?;
         let rewrite = crate::migrations::rewrite(&found, models, &[], false)?;
         let current = found.draft.as_ref().map(|draft| draft.text.as_str());
@@ -131,7 +133,6 @@ fn migrations(root: &Path, ci: bool) -> Vec<Diagnostic> {
             crate::migrations::DIR,
             crate::migrations::DRAFT
         );
-        let mut found_here = Vec::new();
         if rewrite.text.as_deref() != current {
             let changes: Vec<String> = rewrite.changes.iter().map(|c| c.summary()).collect();
             let changes = match changes.is_empty() {
@@ -169,6 +170,71 @@ fn migrations(root: &Path, ci: bool) -> Vec<Diagnostic> {
         Ok::<_, Failure>(found_here)
     })();
     checked.unwrap_or_else(|failure| vec![from_failure(failure)])
+}
+
+/// Names of fields that hold an amount of money: exactly, or as the end of the name.
+const MONEY: &[&str] = &[
+    "price", "amount", "cost", "fee", "balance", "subtotal", "salary",
+];
+const MONEY_ENDS: &[&str] = &["_price", "_amount", "_cost", "_fee"];
+
+/// `CMP0042`: a field of a model named like an amount, stored as a floating-point number,
+/// where cents are lost to rounding.
+fn money(root: &Path, schema: &json::Value) -> Vec<Diagnostic> {
+    let text = |value: &json::Value, key| {
+        crate::value::get(value, key)
+            .and_then(crate::commands::routes::as_text)
+            .map(str::to_string)
+    };
+    let mut found = Vec::new();
+    for table in crate::value::array(schema, "tables") {
+        let model = text(table, "model").unwrap_or_default();
+        let location = text(table, "location").unwrap_or_default();
+        for column in crate::value::array(table, "columns") {
+            let floating = matches!(
+                text(column, "type").as_deref(),
+                Some("double precision" | "REAL")
+            );
+            let Some(field) = text(column, "field").or_else(|| text(column, "name")) else {
+                continue;
+            };
+            let named = MONEY.contains(&field.as_str())
+                || MONEY_ENDS.iter().any(|end| field.ends_with(end));
+            if !floating || !named {
+                continue;
+            }
+            let mut diagnostic = Diagnostic::coded(
+                Severity::Warning,
+                CMP0042,
+                &[("model", &model), ("field", &field)],
+                &[("field", &field)],
+            );
+            if let Some((file, line)) = location.rsplit_once(':') {
+                let line = line.parse::<usize>().unwrap_or(1);
+                diagnostic.line = field_line(&root.join(file), line, &field).unwrap_or(line);
+                diagnostic.file = Some(file.to_string());
+                diagnostic.column = 1;
+            }
+            found.push(diagnostic);
+        }
+    }
+    found
+}
+
+/// The line that declares `field`, from the model's line on.
+fn field_line(path: &Path, from: usize, field: &str) -> Option<usize> {
+    let source = std::fs::read_to_string(path).ok()?;
+    source
+        .lines()
+        .enumerate()
+        .skip(from.saturating_sub(1))
+        .find(|(_, line)| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("pub ").unwrap_or(line).trim_start();
+            line.strip_prefix(field)
+                .is_some_and(|rest| rest.trim_start().starts_with(':'))
+        })
+        .map(|(i, _)| i + 1)
 }
 
 /// A failure met while checking, shown as an error of the check.

@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod config;
+pub mod document;
 pub mod enums;
 pub mod error;
 pub mod error_codes;

@@ -558,7 +558,7 @@ fn children_sql<T: Model>(
     sorts: &[Sort],
     limit: Option<u64>,
 ) -> Sql {
-    let mut sql = Sql::new(db.engine());
+    let mut sql = Sql::of::<T>(db.engine());
     let mut filters = vec![Expr::In {
         column: key,
         values: ids.to_vec(),
@@ -571,7 +571,7 @@ fn children_sql<T: Model>(
     }
     let order = order.join(", ");
     let table = ident(T::TABLE);
-    let columns = columns::<T>();
+    let columns = columns::<T>(db.engine());
     sql.text = match limit {
         None => format!("SELECT {columns} FROM {table} WHERE {filter} ORDER BY {order}"),
         Some(n) => format!(

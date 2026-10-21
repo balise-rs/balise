@@ -67,6 +67,9 @@ budgets.toml      per-handler limits (`body_size`, `timeout`)
 - A model is a struct with `#[derive(Model)]`, stored in a table: its first field is its id,
   `pub id: ShopId,` (an alias the derive writes), and `shop: BelongsTo<Shop>` refers to
   another model. `balise schema` shows each table with the SQL type of each column.
+- Field types: text, integers up to `i64`, `bool`, `f64`, `DateTime`, `Date`, `Time`, enums
+  that derive `Enum`, `Option` of them; `Json<T>` for a document, `T` deriving `Input` and
+  `Output`. Amounts are integers of minor units: `price_cents: i64`, never `f64`.
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
   `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
   `.order_by(|s| s.created_at.desc())`, ending with `.page(db, page)` for a list (a

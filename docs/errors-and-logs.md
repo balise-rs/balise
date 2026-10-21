@@ -240,7 +240,7 @@ A panic in a handler becomes a `500`, and in a task stops the task, with one `RU
          more: balise explain RUN0006
 ```
 
-A panic Balise raises for a bug of the code has its own code instead: reading a relation that was not loaded is `DB0032`, at the line that reads it, with its fix. Its message starts with the code, which the event takes, so a test shows it too.
+A panic Balise raises for a bug of the code has its own code instead: reading a relation that was not loaded is `DB0032`, at the line that reads it, with its fix; an integer beyond 2⁵³ in a response is `RUN0012`. Its message starts with the code, which the event takes, so a test shows it too.
 
 A panic that cannot be caught leaves a crash report, published by the next start (`RUN0007`). Details: [engine.md](engine.md#panics-and-supervision).
 

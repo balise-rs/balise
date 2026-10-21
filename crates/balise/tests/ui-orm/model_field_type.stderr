@@ -5,15 +5,15 @@ error[E0277]: CMP0010: `HashMap<String, u32>` cannot be a field of a model
   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Balise cannot store this type
   |
   = help: the trait `balise::__private::Shaped` is not implemented for `HashMap<String, u32>`
-  = note: fix: Use text, numbers, booleans, `DateTime`, `Date`, an enum that derives `Enum`, an id, `BelongsTo<T>`, and `Option` of them.
+  = note: fix: Use text, numbers, booleans, `DateTime`, `Date`, `Time`, an enum that derives `Enum`, an id, `BelongsTo<T>`, `Json<T>`, and `Option` of them.
   = note: more: balise explain CMP0010
   = help: the following other types implement trait `balise::__private::Shaped`:
             BelongsTo<T>
             Date
             DateTime
             Id<T>
+            Json<T>
             Option<T>
             String
-            Vec<T>
-            bool
+            Time
           and $N others

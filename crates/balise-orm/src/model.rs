@@ -23,6 +23,9 @@ pub trait Model: Sized + Send + Sync + 'static {
     const COLUMNS: &'static [&'static str];
     /// Where `updated_at` is among its columns, which a write sets.
     const UPDATED_AT: Option<usize>;
+    /// Its columns with `sql_type`, and their type on PostgreSQL.
+    #[doc(hidden)]
+    const CASTS: &'static [(&'static str, &'static str)] = &[];
     /// The columns the closures of a query receive: `|o| o.quantity.gt(3)`.
     type Columns;
     fn columns() -> Self::Columns;
@@ -124,6 +127,9 @@ pub struct FieldInfo {
     pub check: Option<&'static str>,
     /// The name of the column's `CHECK`, for an existing database.
     pub constraint: Option<&'static str>,
+    /// `sql_type = "inet"`: the column's type on PostgreSQL, for a `String` read and written
+    /// as text.
+    pub sql_type: Option<&'static str>,
 }
 
 /// A key of a model: columns that are unique together, or an index to find rows by them.

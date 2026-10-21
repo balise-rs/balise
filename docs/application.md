@@ -127,7 +127,7 @@ If validation fails, Balise answers `422` (`VAL0001`) with a code and a message 
 
 A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`.
  
-Fields hold text (`String`), numbers, `bool`, dates, enums and lists of them (`Vec<T>`), and with the `orm` module a model's id (`OrderId`). On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
+Fields hold text (`String`), numbers, `bool`, dates, times, enums and lists of them (`Vec<T>`), another `Input` for an object (`address: Address`, `lines: Vec<OrderLine>`), and with the `orm` module a model's id (`OrderId`). The errors of an object's fields are named from the field that holds it: `address.city`, `lines.0.sku`. On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
 
 Each field gets at most one error: its type first, then its rules in the order written. All fields are read before answering, so one `422` lists everything to fix.
 
@@ -135,7 +135,7 @@ The same `Input` struct works for `Body` and `Query`. In a query string every va
  
 ### Dates and enums
 
-`DateTime` is an instant in UTC, `Date` a day of the calendar: both are written in ISO 8601 in JSON, query strings, paths and logs (`2026-10-19T12:34:56Z`, `2026-10-19`). A received instant with an offset is converted to UTC. `DateTime::now()` and `Date::today()` give the current ones, and a `Duration` is added to or subtracted from a `DateTime`. Instants keep the microsecond, as databases store them.
+`DateTime` is an instant in UTC, `Date` a day of the calendar, `Time` a time of day: all are written in ISO 8601 in JSON, query strings, paths and logs (`2026-10-19T12:34:56Z`, `2026-10-19`, `14:30:00`). A received instant with an offset is converted to UTC. `DateTime::now()` and `Date::today()` give the current ones, and a `Duration` is added to or subtracted from a `DateTime`. Instants keep the microsecond, as databases store them.
 
 An enum without data derives `Enum`: each variant is written as its name in snake_case (`InProgress` is `"in_progress"`), and `to_string()` gives the same text. In an `Input`, any other value is a `VAL0005` that lists the accepted ones; in a path, a `404` (`HTTP0010`).
 
@@ -181,7 +181,7 @@ A field of the model that is a relation becomes the view of what it loaded: `Sho
  
 Name outputs after the resource: `OrderView`, `OrderSummary`. TypeScript types are generated from every `Input` and `Output` ([web.md](web.md)).
  
-The response body is the `Output` as plain JSON: fields in declaration order, under their Rust names, `None` written `null`. Fields hold text, numbers, `bool`, `Option<T>`, `Vec<T>` and other `Output` structs. You never set a status code by number: the return type decides it. Errors always use the same JSON body, described in [engine.md](engine.md#response-format).
+The response body is the `Output` as plain JSON: fields in declaration order, under their Rust names, `None` written `null`. An integer beyond 2⁵³, which JavaScript would round, is never written: the response is a `500` with `RUN0012`, and such a value is sent as text. Fields hold text, numbers, `bool`, `Option<T>`, `Vec<T>` and other `Output` structs. You never set a status code by number: the return type decides it. Errors always use the same JSON body, described in [engine.md](engine.md#response-format).
  
 Success or failure is never written by hand in the body. The HTTP status carries it, and the generated TypeScript client turns every call into `{ ok: true, data }` or `{ ok: false, error }` for the front end.
  

@@ -72,6 +72,11 @@ pub fn rustc(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
 /// The trap the diagnostic falls in, with the name as the code wrote it.
 fn trap(diagnostic: &Diagnostic, name: &str) -> Option<(String, &'static Trap)> {
     if let Some(kind) = Kind::of(&diagnostic.message) {
+        // A name Balise has too, `Json`, is not found because it is not imported: the
+        // compiler's own suggestion stands.
+        if kind == Kind::Type && crate::api::exists(last_segment(name)) {
+            return None;
+        }
         let trap = traps::find(name, kind)?;
         return Some((kind.written(trap.name), trap));
     }
@@ -377,6 +382,18 @@ mod tests {
             to: to.into(),
             migration: migration.into(),
         }
+    }
+
+    #[test]
+    fn a_name_balise_has_is_never_a_trap_when_it_is_not_imported() {
+        let not_found = |name: &str| {
+            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0021, &[], &[]);
+            diagnostic.code = "E0412".into();
+            diagnostic.message = format!("cannot find type `{name}` in this scope");
+            trap(&diagnostic, name).map(|(written, _)| written)
+        };
+        assert_eq!(not_found("Json"), None);
+        assert_eq!(not_found("Router").as_deref(), Some("Router"));
     }
 
     #[test]

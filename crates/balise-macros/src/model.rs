@@ -108,6 +108,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut rule_checks = Vec::new();
     let mut defaults = Vec::new();
     let mut checks: Vec<(LitStr, String)> = Vec::new();
+    let mut casts = Vec::new();
     let mut indexes = Vec::new();
     let mut columns_fields = Vec::new();
     let mut columns_values = Vec::new();
@@ -280,6 +281,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             None => quote!(::core::option::Option::None),
         };
         let (check, constraint) = (some_text(&declared.check), some_text(&declared.constraint));
+        let sql_type = some_text(&declared.sql_type);
+        if let Some(sql_type) = &declared.sql_type {
+            casts.push(quote!((#column, #sql_type)));
+        }
         infos.push(quote_spanned! {ty.span()=>
             #private::orm::FieldInfo {
                 name: #field_name,
@@ -290,6 +295,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 on_delete: #on_delete,
                 check: #check,
                 constraint: #constraint,
+                sql_type: #sql_type,
             }
         });
         // What a query compares the column with: the id for a `BelongsTo`, the value inside
@@ -654,6 +660,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             const ID_EXPECTED: &'static str = #id_expected;
             const COLUMNS: &'static [&'static str] = &[#(#column_names),*];
             const UPDATED_AT: ::core::option::Option<usize> = #updated_at;
+            const CASTS: &'static [(&'static str, &'static str)] = &[#(#casts),*];
             type Columns = #columns_struct;
             fn columns() -> #columns_struct {
                 #columns_struct { #(#columns_values),* }
@@ -757,9 +764,10 @@ struct FieldDeclaration {
     on_delete: Option<Ident>,
     check: Option<LitStr>,
     constraint: Option<LitStr>,
+    sql_type: Option<LitStr>,
 }
 
-const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `unique`, `default = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`";
+const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `unique`, `default = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
 
 impl FieldDeclaration {
     fn parse(field: &syn::Field) -> syn::Result<FieldDeclaration> {
@@ -828,6 +836,24 @@ impl FieldDeclaration {
                             .replace(meta.value()?.parse()?)
                             .is_some()
                         {
+                            return Err(twice());
+                        }
+                    }
+                    "sql_type" => {
+                        let lit: LitStr = meta.value()?.parse()?;
+                        let text = matches!(
+                            last_ident(generic_of(&field.ty, "Option").unwrap_or(&field.ty))
+                                .map(|i| i.to_string())
+                                .as_deref(),
+                            Some("String")
+                        );
+                        if !text {
+                            return Err(invalid(
+                                lit.span(),
+                                "a field with `sql_type` is a `String` (or `Option<String>`), read and written as text, which PostgreSQL converts",
+                            ));
+                        }
+                        if declared.sql_type.replace(lit).is_some() {
                             return Err(twice());
                         }
                     }

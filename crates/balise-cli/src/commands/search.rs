@@ -76,18 +76,35 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             })
             .collect::<Vec<_>>()
             .join("\n\n");
+        // Another framework's name that Balise has too: what each means.
+        let text = match traps::find_any_case(&name) {
+            Some(trap) => format!(
+                "{text}\n\nNot the `{}` of {}: {}",
+                trap.written(),
+                trap.origin,
+                trap.instead
+            ),
+            None => text,
+        };
         return Ok(answer(query, "found", text, &exact, None));
     }
 
     let related = related(&items, &name);
     // A name from another framework: what to write instead.
     if let Some(trap) = traps::find_any_case(&name.replace('.', "::")) {
-        let mut text = format!(
-            "Balise has no `{}`: it comes from {}.\n\n{}",
-            trap.written(),
-            trap.origin,
-            trap.instead
-        );
+        // `axum::Json`: Balise has a `Json`, which is not this one.
+        let mut text = match crate::api::exists(trap.name) {
+            true => format!(
+                "`{query}` comes from {}, not Balise.\n\n{}",
+                trap.origin, trap.instead
+            ),
+            false => format!(
+                "Balise has no `{}`: it comes from {}.\n\n{}",
+                trap.written(),
+                trap.origin,
+                trap.instead
+            ),
+        };
         if !related.is_empty() {
             text.push_str(&format!("\n\nRelated:\n{}", list(&related, p)));
         }
@@ -363,9 +380,20 @@ mod tests {
             text.starts_with("Balise has no `Router`: it comes from Axum."),
             "{text}"
         );
-        let (_, text) = search("json");
+        // A name Balise has too: Balise's first, then the other framework's.
+        let (result, text) = search("json");
+        assert_eq!(result, "found");
+        assert!(text.starts_with("Json · struct · in the prelude"), "{text}");
         assert!(
-            text.contains("\n\nRelated:\n1. Body · in the prelude"),
+            text.contains(
+                "\n\nNot the `Json` of Axum and Actix Web: Take a request's body as `Body<T>`"
+            ),
+            "{text}"
+        );
+        let (result, text) = search("axum::Json");
+        assert_eq!(result, "trap");
+        assert!(
+            text.starts_with("`axum::Json` comes from Axum and Actix Web, not Balise."),
             "{text}"
         );
     }

@@ -110,6 +110,11 @@ fn strings(entry: &Value, key: &str) -> Vec<String> {
 }
 
 /// The whole API in Markdown, headings at `level`: each name with how it is reached, its
+/// Whether `name` is a type or a function of Balise's API: `Json`, `Body`.
+pub fn exists(name: &str) -> bool {
+    items(INDEX).iter().any(|item| item.name == name)
+}
+
 /// signature and its doc, then the names agents bring from other frameworks.
 pub fn reference(items: &[Item], level: usize) -> String {
     let heading = "#".repeat(level);

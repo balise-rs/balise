@@ -159,6 +159,42 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // An input without files is a value too: a field of another input, or a `Json<T>`
+    // column, whose fields' errors are named from the field that holds it.
+    let nested = files.is_empty().then(|| {
+        let expected = format!("an object with the fields of `{name}`");
+        quote! {
+            impl #private::InputValue for #name {
+                fn expected() -> ::std::string::String {
+                    ::std::string::String::from(#expected)
+                }
+
+                fn from_json(value: #private::Value) -> ::core::option::Option<Self> {
+                    <Self as #private::InputValue>::read_nested(value, false).ok()
+                }
+
+                fn from_text(_: &str) -> ::core::option::Option<Self> {
+                    ::core::option::Option::None
+                }
+
+                fn read_nested(
+                    value: #private::Value,
+                    stored: bool,
+                ) -> ::core::result::Result<Self, #private::Problem> {
+                    let fields = match stored {
+                        true => #private::Fields::from_stored(value),
+                        false => #private::Fields::from_json(value),
+                    };
+                    let fields = fields.map_err(|found| #private::Problem::WrongType {
+                        expected: ::std::string::String::from(#expected),
+                        found: ::std::string::String::from(found),
+                    })?;
+                    <Self as #private::Input>::from_fields(fields).map_err(#private::Problem::Nested)
+                }
+            }
+        }
+    });
+
     Ok(quote! {
         impl #private::Input for #name {
             const FILES: &'static [#private::FileSpec] = &[#(#files),*];
@@ -176,6 +212,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
         }
+        #nested
         #model
     })
 }

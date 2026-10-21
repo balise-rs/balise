@@ -158,7 +158,7 @@ mod private {
     std::fs::write(root.join("src/lost/mod.rs"), "").unwrap();
     let found = found(&root);
     for expected in [
-        ("CMP0021", 9),
+        ("CMP0006", 9),
         ("CMP0006", 14),
         ("CMP0023", 15),
         ("CMP0020", 1),
@@ -166,14 +166,18 @@ mod private {
         let expected = (expected.0.to_string(), expected.1);
         assert!(found.contains(&expected), "{expected:?} in {found:?}");
     }
+    // Balise's `Json` is a document of a model: as a parameter, Axum's habit, with its fix.
     let (out, _) = balise(&root, &["check"], &RUST);
     assert!(
-        out.contains(
-            "error CMP0021  Balise has no `Json`: it comes from Axum and Actix Web\n      at src/bad.rs:9 in bad::json\n"
-        ),
+        out.contains("error CMP0006  `balise::Json<u32>` cannot be a handler parameter\n"),
         "{out}"
     );
-    assert!(out.ends_with("✗ 4 errors · 0 warnings"), "{out}");
+    assert!(
+        out.contains("fix: Take a request's body as `Body<T>`, where `T` derives `Input`"),
+        "{out}"
+    );
+    // The type resolves now: the parameter it names is unused, rustc says.
+    assert!(out.ends_with("✗ 4 errors · 1 warning"), "{out}");
 }
 
 /// Names from other frameworks, by kind: each one says what to write instead, and nothing
@@ -275,6 +279,11 @@ pub enum Status {
     Paid,
 }
 
+#[derive(Input, Output, Debug, Clone)]
+pub struct Place {
+    pub city: String,
+}
+
 #[derive(Model)]
 #[model(public)]
 pub struct Ticket {
@@ -282,16 +291,22 @@ pub struct Ticket {
     pub title: String,
     #[field(default = Status::Pending)]
     pub status: Status,
+    pub price: f64,
+    pub place: Json<Place>,
     pub created_at: DateTime,
 }
 
 pub fn new_ticket() -> (NewTicket, NewTicket) {
     let paid = NewTicket {
         title: String::new(),
+        price: 0.0,
+        place: Json(Place { city: String::new() }),
         status: Status::Paid,
     };
     let dated = NewTicket {
         title: String::new(),
+        price: 0.0,
+        place: Json(Place { city: String::new() }),
         created_at: DateTime::now(),
     };
     (paid, dated)
@@ -299,7 +314,12 @@ pub fn new_ticket() -> (NewTicket, NewTicket) {
 "#,
     );
     let found = found(&root);
-    for expected in [("CMP0037", 22), ("CMP0037", 26)] {
+    // A document of the framework is never taken for Axum's `Json`.
+    assert!(
+        !found.iter().any(|(code, _)| code == "CMP0021"),
+        "{found:?}"
+    );
+    for expected in [("CMP0037", 31), ("CMP0037", 37)] {
         let expected = (expected.0.to_string(), expected.1);
         assert!(found.contains(&expected), "{expected:?} in {found:?}");
     }
@@ -320,6 +340,24 @@ pub fn new_ticket() -> (NewTicket, NewTicket) {
             "error CMP0037  `NewTicket` has no field `created_at`: Balise fills it in
 "
         ),
+        "{out}"
+    );
+
+    // Once it builds, an amount stored as a floating-point number is a warning, at its field.
+    let fixed = std::fs::read_to_string(root.join("src/bad.rs"))
+        .unwrap()
+        .replace("        status: Status::Paid,\n", "")
+        .replace("        created_at: DateTime::now(),\n", "");
+    std::fs::write(root.join("src/bad.rs"), fixed).unwrap();
+    // The project has no migration for it yet (`DB0004`), which this test leaves.
+    let (out, _) = balise(&root, &["check"], &RUST);
+    assert!(
+        out.contains("warning CMP0042  `Ticket.price` holds an amount as a floating-point number"),
+        "{out}"
+    );
+    assert!(out.contains("at src/bad.rs:21"), "{out}");
+    assert!(
+        out.contains("fix: Store it as an integer in minor units: `price_cents: i64`"),
         "{out}"
     );
 }

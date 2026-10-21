@@ -68,6 +68,8 @@ Option A is the one implemented first.
 | 2026-10-11 | Thresholds for agent decisions | A policy per type: `human` or `agent` | Thresholds within a type (`agent_up_to = "2x"` for budgets, a minimum age for dependencies) | Agents (decisions taken), human review load | to test |
 | 2026-10-10 | Test isolation | Fresh database per test, copied from a template | Transaction rolled back after each test | Runtime (test suite duration) | to test |
 | 2026-10-20 | Amounts | Integer minor units (`total_cents: i64`), on both engines | `Decimal`, `numeric(p, s)` on PostgreSQL only, sent as a string in JSON | Agents (amounts written, rounding mistakes), a real case that needs fractions of a minor unit | to test |
+| 2026-10-21 | Types of PostgreSQL only | `#[field(sql_type = "inet")]` on a `String`, converted as text | Typed wrappers, `balise::pg::{Citext, Inet, Interval, TsVector, Range<T>}`, with their operators (full-text search, overlapping ranges) | Agents (types asked for, operators needed), a real case | to test when a real case appears |
+| 2026-10-21 | Enums in the database | Text with a `CHECK (x IN (…))`, on both engines | Native PostgreSQL enums, `#[enum(native)]`: smaller values, but `ALTER TYPE` to add one and none removed | Runtime (size, speed), migrations of real projects | to test when a real case appears |
 | 2026-10-20 | Rules inherited from a model | Data the model's derive registers, read by field name when an input is checked; contradictions stop the startup | A hidden function per field, called by the input's derive: checked at compile time, but each field of the input that is not the model's must say so | Agents (fields marked or forgotten), runtime (cost of reading the rules) | to test |
 
 ### Agent experience

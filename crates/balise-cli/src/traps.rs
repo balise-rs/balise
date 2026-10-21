@@ -102,7 +102,7 @@ const ROUTES: &str = "Use `balise::prelude::*`: a route is an `async fn` with `#
 const ROUTE_ATTRIBUTE: &str = "One attribute per method, on an `async fn`: `#[get(\"/orders/{id}\")]`, `#[post(…)]`, `#[put(…)]`, `#[patch(…)]` or `#[delete(…)]`.";
 const MAIN: &str = "`main.rs` declares one module per resource, then calls `balise::run!()`, which starts the runtime and the server.";
 const RESPONSES: &str = "Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these: the status comes from the type, an error's from its `#[derive(AppError)]` declaration.";
-const BODY: &str = "Take a request's body as `Body<T>`, where `T` derives `Input`; return a struct that derives `Output`. Balise reads and writes the JSON.";
+const JSON: &str = "Take a request's body as `Body<T>`, where `T` derives `Input`; return a struct that derives `Output`. Balise reads and writes the JSON. `Json<T>` is a field of a model stored as a JSON document.";
 const REQUEST: &str = "A handler reads a request through its typed parameters: `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `page: PageParams`.";
 const FORM: &str = "A form or an upload is a `Body<T>` whose `T` derives `Input`; a file is a `File` field, read from `multipart/form-data`.";
 const UNWRAPPED: &str = "Balise gives `Path<T>`, `Query<T>` and `Body<T>` unwrapped: write `id: Path<u32>` and use `id` itself, without `.0`, `.into_inner()` or a `Path(id)` pattern.";
@@ -160,7 +160,7 @@ pub const TRAPS: &[Trap] = &[
         "Actix Web",
         "`web::Json`, `web::Path`, `web::Data`: take `Body<T>`, `Path<T>` or `State<T>`, from `balise::prelude::*`.",
     ),
-    trap("Json", &[Type], "Axum and Actix Web", BODY),
+    trap("Json", &[Type], "Axum and Actix Web", JSON),
     trap("Form", &[Type], "Axum and Actix Web", FORM),
     trap("Multipart", &[Type], "Axum and Actix Web", FORM),
     trap("HttpRequest", &[Type], "Actix Web", REQUEST),

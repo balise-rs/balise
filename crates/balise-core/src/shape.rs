@@ -2,7 +2,7 @@
 //! Each field type says its shape, and how it is stored: the modules that write values
 //! somewhere else read them.
 
-use crate::time::{Date, DateTime};
+use crate::time::{Date, DateTime, Time};
 
 /// The shape of a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +16,9 @@ pub enum Shape {
     Float,
     DateTime,
     Date,
+    Time,
+    /// A JSON document: `Json<T>`.
+    Json,
     /// One of these texts: an enum that derives `Enum`.
     OneOf(&'static [&'static str]),
     /// The id of a model, with its prefix: `order`.
@@ -42,6 +45,8 @@ impl Shape {
             Shape::Float => "f64".into(),
             Shape::DateTime => "DateTime".into(),
             Shape::Date => "Date".into(),
+            Shape::Time => "Time".into(),
+            Shape::Json => "Json<T>".into(),
             Shape::OneOf(_) => "an enum".into(),
             Shape::Id { .. } | Shape::Reference { .. } => "an id".into(),
             Shape::Optional(inner) => format!("Option<{}>", inner.rust()),
@@ -62,6 +67,9 @@ pub enum Stored {
     Uuid(u128),
     DateTime(DateTime),
     Date(Date),
+    Time(Time),
+    /// A list, an array on PostgreSQL: `Vec<String>`, the ids of a page.
+    List(Vec<Stored>),
 }
 
 impl Stored {
@@ -77,6 +85,8 @@ impl Stored {
             Stored::Uuid(_) => "a UUID",
             Stored::DateTime(_) => "a date and time",
             Stored::Date(_) => "a date",
+            Stored::Time(_) => "a time",
+            Stored::List(_) => "a list",
         }
     }
 }
@@ -90,7 +100,7 @@ pub fn unexpected(value: &Stored, expected: &str) -> String {
 #[diagnostic::on_unimplemented(
     message = "CMP0010: `{Self}` cannot be a field of a model",
     label = "Balise cannot store this type",
-    note = "fix: Use text, numbers, booleans, `DateTime`, `Date`, an enum that derives `Enum`, an id, `BelongsTo<T>`, and `Option` of them.",
+    note = "fix: Use text, numbers, booleans, `DateTime`, `Date`, `Time`, an enum that derives `Enum`, an id, `BelongsTo<T>`, `Json<T>`, and `Option` of them.",
     note = "more: balise explain CMP0010"
 )]
 pub trait Shaped: Sized {
@@ -188,6 +198,24 @@ impl Shaped for Date {
     }
 }
 
+impl Shaped for Time {
+    fn shape() -> Shape {
+        Shape::Time
+    }
+    fn store(&self) -> Stored {
+        Stored::Time(*self)
+    }
+    fn load(value: Stored) -> Result<Time, String> {
+        match value {
+            Stored::Time(time) => Ok(time),
+            Stored::Text(text) => text
+                .parse()
+                .map_err(|_| format!("`{text}`, where a time is expected")),
+            other => Err(unexpected(&other, "a time")),
+        }
+    }
+}
+
 macro_rules! integers {
     ($($t:ty: $signed:expr),*) => {$(
         impl Shaped for $t {
@@ -230,12 +258,25 @@ impl<T: Shaped> Shaped for Option<T> {
     }
 }
 
+/// Whether a list of `T` is bytes, `Vec<u8>`, rather than a list of values.
+fn is_bytes<T: Shaped>() -> bool {
+    T::shape()
+        == Shape::Integer {
+            bits: 8,
+            signed: false,
+        }
+}
+
+/// `Vec<u8>` is bytes; any other list is an array on PostgreSQL, refused on SQLite at
+/// startup (`RUN0010`).
 impl<T: Shaped> Shaped for Vec<T> {
     fn shape() -> Shape {
         Shape::List(Box::new(T::shape()))
     }
-    /// Bytes, the only list a column holds: other lists are refused at startup (`RUN0010`).
     fn store(&self) -> Stored {
+        if !is_bytes::<T>() {
+            return Stored::List(self.iter().map(Shaped::store).collect());
+        }
         let bytes = self
             .iter()
             .map(|item| match item.store() {
@@ -247,11 +288,18 @@ impl<T: Shaped> Shaped for Vec<T> {
     }
     fn load(value: Stored) -> Result<Vec<T>, String> {
         match value {
-            Stored::Bytes(bytes) => bytes
+            Stored::Bytes(bytes) if is_bytes::<T>() => bytes
                 .into_iter()
                 .map(|byte| T::load(Stored::Integer(i64::from(byte))))
                 .collect(),
-            other => Err(unexpected(&other, "bytes")),
+            Stored::List(items) => items
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    T::load(item).map_err(|reason| format!("item {} is {reason}", i + 1))
+                })
+                .collect(),
+            other => Err(unexpected(&other, "a list")),
         }
     }
 }

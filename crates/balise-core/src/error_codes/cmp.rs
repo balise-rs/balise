@@ -623,4 +623,24 @@ A rename is always recorded: a field that disappears while another appears is ne
 for a rename, so that no data is renamed by guess.
 "#,
     }
+    CMP0042 {
+        title: "An amount stored as a floating-point number",
+        message: "`{model}.{field}` holds an amount as a floating-point number, which rounds it",
+        fix: "Store it as an integer in minor units: `{field}_cents: i64`, and convert it where it is shown.",
+        explanation: r#"
+A floating-point number holds most decimal amounts approximately: `0.1 + 0.2` is
+`0.30000000000000004`. Added up, compared or rounded, the cents drift. An amount is an
+integer of minor units, exact on both engines and in JavaScript:
+
+    #[derive(Model)]
+    pub struct Product {
+        pub id: ProductId,
+        pub price_cents: i64,      // 1999 for 19.99
+    }
+
+`balise check` flags a field of type `f64` named `price`, `amount`, `cost`, `fee`, `balance`,
+`subtotal` or `salary`, or ending with `_price`, `_amount`, `_cost` or `_fee`. A field
+that holds no money under such a name says what it holds instead: `weight_fee_ratio`.
+"#,
+    }
 }

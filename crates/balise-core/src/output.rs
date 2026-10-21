@@ -109,7 +109,37 @@ macro_rules! integer_output {
     )*};
 }
 
-integer_output!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+integer_output!(i8, i16, i32, u8, u16, u32);
+
+/// The largest integer JavaScript holds exactly: 2⁵³.
+const JAVASCRIPT_EXACT: u64 = 1 << 53;
+
+/// Integers that can go beyond what JavaScript holds exactly: written as they are below
+/// 2⁵³, a panic with `RUN0012` beyond, rather than a number the client rounds.
+macro_rules! wide_integer_output {
+    ($($t:ty),*) => {$(
+        impl OutputValue for $t {
+            fn write_json(&self, out: &mut String) {
+                if (*self as i128).unsigned_abs() > u128::from(JAVASCRIPT_EXACT) {
+                    too_large_for_javascript(&self.to_string());
+                }
+                let _ = write!(out, "{self}");
+            }
+        }
+    )*};
+}
+
+wide_integer_output!(i64, isize, u64, usize);
+
+fn too_large_for_javascript(value: &str) -> ! {
+    use crate::error_codes::RUN0012;
+    // The code first: the panic hook reports it with its own code, and a test shows it.
+    panic!(
+        "{}: {}",
+        RUN0012.code(),
+        RUN0012.format_message(&[("value", value)])
+    )
+}
 
 impl OutputValue for f64 {
     /// JSON has no infinity or NaN: they are written `null`. `-0.0`, which `sum()` of no

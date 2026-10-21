@@ -164,61 +164,70 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
         .rules
         .iter()
         .any(|rule| matches!(rule, Rule::Min { value, .. } if *value >= 0.0));
-    let non_negative = (!at_least_zero).then(|| format!("{name} >= 0"));
     let mut references = None;
-    let (sql, check) = match shape {
-        Shape::Text => (pick("text", "TEXT"), None),
-        Shape::Bool => (pick("boolean", "INTEGER"), None),
-        Shape::Integer { bits, signed: true } => match bits {
-            8 | 16 => (pick("smallint", "INTEGER"), None),
-            32 => (pick("integer", "INTEGER"), None),
-            64 => (pick("bigint", "INTEGER"), None),
-            _ => return Err(too_large(shape)),
-        },
-        // PostgreSQL has no unsigned integers: the next size up, with a constraint.
-        Shape::Integer {
-            bits,
-            signed: false,
-        } => match bits {
-            8 => (pick("smallint", "INTEGER"), non_negative),
-            16 => (pick("integer", "INTEGER"), non_negative),
-            32 => (pick("bigint", "INTEGER"), non_negative),
-            _ => return Err(too_large(shape)),
-        },
-        Shape::Float => (pick("double precision", "REAL"), None),
-        Shape::DateTime => (pick("timestamptz", "TEXT"), None),
-        Shape::Date => (pick("date", "TEXT"), None),
-        Shape::OneOf(values) => {
-            let listed: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
-            let check = format!("{name} IN ({})", listed.join(", "));
-            (pick("text", "TEXT"), Some(check))
+    let (sql, check) = match (field.sql_type, shape) {
+        // A type the model names: PostgreSQL's, held in a `String` read and written as text.
+        (Some(sql_type), Shape::Text) if postgres => (sql_type.to_string(), None),
+        (Some(_), Shape::Text) => {
+            return Err(
+                "`sql_type` names a type of PostgreSQL, and SQLite has none of its own: remove it, the field is text"
+                    .into(),
+            );
         }
-        Shape::Id { .. } => (pick("uuid", "BLOB"), None),
-        Shape::Reference { table, .. } => {
+        (Some(_), _) => {
+            return Err(
+                "a field with `sql_type` is a `String`, read and written as text, which the database converts"
+                    .into(),
+            );
+        }
+        (None, Shape::Reference { table, .. }) => {
             references = Some(*table);
-            (pick("uuid", "BLOB"), None)
+            (pick("uuid", "BLOB").to_string(), None)
         }
-        Shape::List(item)
+        (None, Shape::List(item))
             if **item
                 == (Shape::Integer {
                     bits: 8,
                     signed: false,
                 }) =>
         {
-            (pick("bytea", "BLOB"), None)
+            (pick("bytea", "BLOB").to_string(), None)
         }
-        Shape::List(_) => {
-            return Err(
-                "a list is stored in a table of its own, with a field that refers to this model"
-                    .into(),
-            );
+        (None, Shape::List(item)) => {
+            if !postgres {
+                return Err(
+                    "SQLite has no arrays: store the list as a document, `Json<Vec<T>>`, or in a table of its own, with a field that refers to this model"
+                        .into(),
+                );
+            }
+            // An array of one of the types a column holds, its check on every item.
+            let (item_sql, item_check) = scalar(item, "x", engine, false)
+                .map_err(|reason| format!("an array where {reason}"))?;
+            let check = match (item.as_ref(), item_check) {
+                (Shape::OneOf(values), Some(_)) => {
+                    let listed: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
+                    Some(format!("{name} <@ ARRAY[{}]::text[]", listed.join(", ")))
+                }
+                (_, Some(_)) => Some(format!("0 <= ALL({name})")),
+                (_, None) => None,
+            };
+            (format!("{item_sql}[]"), check)
         }
-        Shape::Optional(_) => {
+        (None, Shape::Optional(_)) => {
             return Err("`Option<Option<T>>` cannot be told from `Option<T>` in a column".into());
         }
+        (None, shape) => {
+            let (sql, check) = scalar(shape, &name, engine, at_least_zero)?;
+            (sql.to_string(), check)
+        }
     };
-    // The rules a column holds, besides its type's: `length(max)` sizes PostgreSQL's text.
-    let mut sql = sql.to_string();
+    // The rules a column holds, besides its type's: `length(max)` sizes PostgreSQL's text,
+    // and counts the items of an array.
+    let mut sql = sql;
+    let length = match shape {
+        Shape::List(_) if postgres => "cardinality",
+        _ => "length",
+    };
     let mut checks: Vec<String> = check.into_iter().collect();
     for rule in field.rules {
         match rule {
@@ -226,13 +235,13 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
             Rule::Max { shown, .. } => checks.push(format!("{name} <= {shown}")),
             Rule::Length { min, max } => {
                 if let Some(min) = min {
-                    checks.push(format!("length({name}) >= {min}"));
+                    checks.push(format!("{length}({name}) >= {min}"));
                 }
                 match max {
-                    Some(max) if postgres && *shape == Shape::Text => {
+                    Some(max) if postgres && *shape == Shape::Text && field.sql_type.is_none() => {
                         sql = format!("varchar({max})")
                     }
-                    Some(max) => checks.push(format!("length({name}) <= {max}")),
+                    Some(max) => checks.push(format!("{length}({name}) <= {max}")),
                     None => {}
                 }
             }
@@ -255,6 +264,58 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
         default,
         references,
         on_delete: field.on_delete,
+    })
+}
+
+/// The type of a column that holds one value of `shape`, and its check on `name`; a
+/// non-negative integer needs none when `at_least_zero` says a rule already holds it.
+fn scalar(
+    shape: &Shape,
+    name: &str,
+    engine: Engine,
+    at_least_zero: bool,
+) -> Result<(&'static str, Option<String>), String> {
+    let postgres = engine == Engine::Postgres;
+    let pick = |pg: &'static str, lite: &'static str| if postgres { pg } else { lite };
+    let non_negative = (!at_least_zero).then(|| format!("{name} >= 0"));
+    Ok(match shape {
+        Shape::Text => (pick("text", "TEXT"), None),
+        Shape::Bool => (pick("boolean", "INTEGER"), None),
+        Shape::Integer { bits, signed: true } => match bits {
+            8 | 16 => (pick("smallint", "INTEGER"), None),
+            32 => (pick("integer", "INTEGER"), None),
+            64 => (pick("bigint", "INTEGER"), None),
+            _ => return Err(too_large(shape)),
+        },
+        // PostgreSQL has no unsigned integers: the next size up, with a constraint.
+        Shape::Integer {
+            bits,
+            signed: false,
+        } => match bits {
+            8 => (pick("smallint", "INTEGER"), non_negative),
+            16 => (pick("integer", "INTEGER"), non_negative),
+            32 => (pick("bigint", "INTEGER"), non_negative),
+            _ => return Err(too_large(shape)),
+        },
+        Shape::Float => (pick("double precision", "REAL"), None),
+        Shape::DateTime => (pick("timestamptz", "TEXT"), None),
+        Shape::Date => (pick("date", "TEXT"), None),
+        Shape::Time => (pick("time", "TEXT"), None),
+        Shape::Json => match postgres {
+            true => ("jsonb", None),
+            false => ("TEXT", Some(format!("json_valid({name})"))),
+        },
+        Shape::OneOf(values) => {
+            let listed: Vec<String> = values.iter().map(|v| format!("'{v}'")).collect();
+            (
+                pick("text", "TEXT"),
+                Some(format!("{name} IN ({})", listed.join(", "))),
+            )
+        }
+        Shape::Id { .. } | Shape::Reference { .. } => (pick("uuid", "BLOB"), None),
+        Shape::List(_) | Shape::Optional(_) => {
+            return Err(format!("`{}` is not one value", shape.rust()));
+        }
     })
 }
 
@@ -286,6 +347,12 @@ fn literal(value: &Stored, engine: Engine) -> String {
         Stored::DateTime(at) if postgres => text(&at.to_string()),
         Stored::DateTime(at) => text(&at.sortable_text()),
         Stored::Date(date) => text(&date.to_string()),
+        Stored::Time(time) if postgres => text(&time.to_string()),
+        Stored::Time(time) => text(&time.sortable_text()),
+        Stored::List(items) => {
+            let items: Vec<String> = items.iter().map(|item| literal(item, engine)).collect();
+            format!("ARRAY[{}]", items.join(", "))
+        }
     }
 }
 
@@ -443,6 +510,7 @@ mod tests {
             on_delete: None,
             check: None,
             constraint: None,
+            sql_type: None,
         }
     }
 
