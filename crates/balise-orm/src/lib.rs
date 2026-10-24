@@ -12,6 +12,8 @@ mod codec;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod database;
 mod db;
+#[cfg(feature = "dev")]
+mod describe;
 #[cfg(feature = "fake")]
 mod factory;
 mod id;
@@ -76,6 +78,15 @@ balise_core::__register_app_command!(
     balise_core::registry::AppCommand {
         name: "schema",
         run: schema::command,
+    }
+);
+
+#[cfg(feature = "dev")]
+balise_core::__register_module_description!(
+    ORM_DESCRIPTION,
+    balise_core::describe::Module {
+        name: "orm",
+        describe: describe::describe,
     }
 );
 

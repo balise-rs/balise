@@ -12,8 +12,8 @@ use balise_core::registry;
 ///
 /// Without arguments, it loads the configuration and serves. `config check [--env NAME]`
 /// checks the configuration with the strictest rules and exits. A dev build also answers
-/// `routes`, `why <METHOD> <path>`, `seed <name>` and the commands of its optional modules
-/// (`schema`), for the CLI.
+/// `routes`, `why <METHOD> <path>`, `describe`, `seed <name>` and the commands of its
+/// optional modules (`schema`), for the CLI.
 pub fn start(files: Files, build: Environment) -> ! {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let variables: Vec<(String, String)> = std::env::vars().collect();
@@ -27,6 +27,10 @@ pub fn start(files: Files, build: Environment) -> ! {
         ["config", "check", rest @ ..] => std::process::exit(check(files, build, &variables, rest)),
         #[cfg(feature = "dev")]
         ["routes"] => std::process::exit(crate::introspect::routes(files, build, &variables)),
+        #[cfg(feature = "dev")]
+        ["describe"] => {
+            std::process::exit(crate::introspect::description(files, build, &variables))
+        }
         #[cfg(feature = "dev")]
         ["why", method, path] => std::process::exit(crate::introspect::why(
             files, build, &variables, method, path,

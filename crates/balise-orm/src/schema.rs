@@ -479,7 +479,7 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
     ])
 }
 
-fn owner(ownership: Ownership) -> Value {
+pub(crate) fn owner(ownership: Ownership) -> Value {
     match ownership {
         Ownership::Public => Value::String("public".into()),
         Ownership::OwnedBy { owner, field } => {

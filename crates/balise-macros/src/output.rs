@@ -34,6 +34,15 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // The model it is made from, as its description names it.
+    let from_name = match &from {
+        Some(path) => {
+            let name = path.segments.last().map(|s| s.ident.to_string());
+            quote!(::core::option::Option::Some(#name))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+
     // `#[output(from = Order)]`: `order.into()` copies the fields of the same name, a loaded
     // relation as its view: `shop: ShopView` from `shop: BelongsTo<Shop>`.
     let from = from.map(|source| {
@@ -82,8 +91,40 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     };
 
+    // Its description, for `balise introspect` and the generated client: dev builds only.
+    let described = fields.iter().map(|field| {
+        let ident = field.ident.as_ref().expect("named fields");
+        let ty = &field.ty;
+        let json_name = ident.unraw().to_string();
+        quote! {
+            #private::describe::OutputField {
+                name: #json_name,
+                ty: (&#private::describe::Probe::<#ty>::new()).output(types),
+            }
+        }
+    });
+    let describe = quote! {
+        #private::dev! {
+            impl #private::describe::DescribeOutput for #name {
+                fn describe(types: &mut #private::describe::Types) -> #private::describe::Type {
+                    let declared = #private::describe::Declared {
+                        path: ::core::concat!(::core::module_path!(), "::", #name_text),
+                        file: ::core::file!(),
+                        line: ::core::line!(),
+                    };
+                    types.output(declared, #from_name, |types| {
+                        #[allow(unused_imports)]
+                        use #private::describe::{NoOutput as _, OutputProbe as _};
+                        ::std::vec![#(#described),*]
+                    })
+                }
+            }
+        }
+    };
+
     Ok(quote! {
         #read
+        #describe
         impl #private::AModelIsNeverAnOutput for #name {}
 
         impl #private::Output for #name {

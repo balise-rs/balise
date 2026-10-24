@@ -1,5 +1,5 @@
 //! The commands that read a project, answered by its dev build: `routes`, `why`,
-//! `config check`; and `explain config`, `policy set`, which need no build.
+//! `introspect`, `config check`; and `explain config`, `policy set`, which need no build.
 
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -624,11 +624,16 @@ fn mcp_tools_answer_from_the_project() {
     let result = mcp_call(&root, "introspect", "{}");
     let text = mcp_text(&result);
     assert!(
-        text.starts_with("app_mcp · Balise ") && text.contains(" · 5 routes under /api\n"),
+        text.starts_with("app_mcp · Balise ")
+            && text.contains(" · 5 routes under /api · orm (postgres)\n"),
         "{text}"
     );
     assert!(
-        text.contains("\n  orders  GET     /api/orders       list    src/orders/mod.rs:"),
+        text.contains("\n  orders  GET     /api/orders       ?OrderFilters  → 200 Page<OrderView>  list    src/orders/mod.rs:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n          model Order (orders): id, quantity, unit_price_cents, note, contact, status, created_at, updated_at  src/orders/model.rs:"),
         "{text}"
     );
 
@@ -653,6 +658,88 @@ fn mcp_tools_answer_from_the_project() {
     let result = mcp_call(&root, "routes", "{}");
     assert_eq!(field(&result, "isError"), Some(&Value::Bool(true)));
     assert!(mcp_text(&result).starts_with("DEV0009"), "{result:?}");
+}
+
+/// One resource in detail, from the types the compiler resolved: its routes' parameters,
+/// responses and errors, its types with their rules, its model, its tests.
+#[test]
+fn introspect_details_a_resource() {
+    let root = project("introspect");
+    let (out, code) = balise(&root, &["introspect", "--resource", "orders"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("orders · 5 routes · model Order\n"),
+        "{out}"
+    );
+    for expected in [
+        "\nPATCH /api/orders/{id}  orders::update  src/orders/mod.rs:",
+        "\n  path     id: Id<Order>\n  body     UpdateOrder\n  uses     Db\n  answers  200 OrderView\n",
+        "\n           409 ORD0001 This order is cancelled: src/orders/mod.rs:",
+        "\n  page     20 per page, at most 100 (config)\n",
+        "\nWith `Db`, each route can also answer: 404 DB0042 Row not found, ",
+        "\n    quantity          u32             default 1 · min = 1, max = 100 (Order)\n",
+        "\n    quantity  u32             optional: unchanged when left out · min = 1, max = 100 (Order)\n",
+        "\n  OrderStatus · enum: pending, cancelled · src/orders/model.rs:",
+        "\n  status            pending | cancelled  default pending\n",
+        "\nTests\n  a_new_order_is_pending ",
+    ] {
+        assert!(out.contains(expected), "{expected}\n---\n{out}");
+    }
+    // Errors of `Db` are said once, not on each route.
+    assert!(!out.contains("DB0042 Row not found: Db"), "{out}");
+
+    let (out, _) = balise(
+        &root,
+        &["introspect", "--resource", "orders", "--json"],
+        false,
+    );
+    let value = json_of(&out);
+    let Some(Value::Array(tests)) = field(&value, "tests") else {
+        panic!("{out}")
+    };
+    assert_eq!(tests.len(), 3, "{out}");
+
+    let (out, code) = balise(&root, &["introspect", "--resource", "shops"], false);
+    assert_eq!(code, 1);
+    assert!(
+        out.starts_with("CLI0014: The project has no resource `shops`: it has `orders`"),
+        "{out}"
+    );
+}
+
+/// The descriptions are in the dev build only: a release build does not even compile them.
+#[test]
+fn a_release_build_has_no_descriptions() {
+    let root = project("release");
+    let (out, code) = balise(&root, &["introspect"], false);
+    assert_eq!(code, 0, "{out}");
+    let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+    // The names of what describes the routes, which the line tables of a build keep: the
+    // functions the route attributes write, and Balise's module.
+    let markers: [&[u8]; 2] = [b"__balise_describe_", b"balise_core::describe"];
+    let holds = |binary: PathBuf| {
+        let bytes = std::fs::read(&binary).unwrap();
+        markers
+            .iter()
+            .all(|marker| bytes.windows(marker.len()).any(|window| window == *marker))
+    };
+    let holds_none = |binary: PathBuf| {
+        let bytes = std::fs::read(&binary).unwrap();
+        markers
+            .iter()
+            .all(|marker| !bytes.windows(marker.len()).any(|window| window == *marker))
+    };
+    assert!(holds(target.join("debug/app_release")));
+    // A release build embeds frozen migrations only.
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    let built = std::process::Command::new("cargo")
+        .args(["build", "--release", "--quiet"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    assert!(holds_none(target.join("release/app_release")));
 }
 
 #[test]

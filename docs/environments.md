@@ -11,7 +11,7 @@ The environments differ from compile time, not only through a variable: dev tool
 | | Dev | Test | Prod |
 | --- | --- | --- | --- |
 | Build | debug, feature `dev` | debug, feature `test` | release, without `dev` |
-| Introspection for the CLI and MCP (`routes`, `why`) | yes | no | absent from the binary |
+| Introspection for the CLI and MCP (`routes`, `why`, `describe`) | yes | no | absent from the binary |
 | Instrumentation | full (N+1, query plans, blocked event loop) | counters for budgets | lightweight metrics |
 | Logs | readable, colored | JSON | JSON on stdout |
 | HTTP errors | detailed page, cause and fix | detailed | generic message and request ID |

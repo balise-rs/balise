@@ -84,6 +84,7 @@ Option A is the one implemented first.
 | 2026-10-13 | Engine of `balise check` | `cargo clippy`, with the project's lints | `cargo check` (`--no-clippy`), lints only with `--ci` | Compile (check time per edit), errors caught | to test |
 | 2026-10-10 | Hook timing | `balise check` after each edit, or a light check (syntax of the edited file) | Once at the end of a task, `AGENTS.md` asking for a check after each coherent change | Agents (iterations, total time) | to test; B in place since 2026-10-13 |
 | 2026-10-10 | Hook integration | `--hook` mode in the CLI, speaking each agent's hook protocol | Script in the project (`.claude/hooks/`) calling plain `balise check` | Agents (errors reaching the agent, false runs), on a real generated project | to test; A in place since 2026-10-13 |
+| 2026-10-24 | Errors of `Db` in a route's description | Every error the ORM can answer to a request, on each route that takes `Db`; `introspect` says them once per resource | The ORM calls the handler's body names (`get` → `DB0042`, `create` → `DB0027`…) | Agents (errors handled, noise in `introspect`), generated client | to test; A in place since 2026-10-24 |
 | 2026-10-11 | Example resource in a new project | `orders` owned by the signed-in user, one model | (B) `orders` referencing a `Product` model, with a relation; (C) the relation shown in the docs only, not in the project | Agents: blind task "add a `Shop` that owns orders" on each variant, compare errors, invented names and conventions followed | to test |
 
 ### Environments and build
@@ -94,4 +95,5 @@ Option A is the one implemented first.
 | 2026-10-10 | Codegen backend in dev | LLVM | Cranelift (nightly) | Compile | to test |
 | 2026-10-10 | Production binary | musl with mimalloc | glibc in a distroless image | Runtime, image size | to test |
 | 2026-10-10 | Production findings | In-memory summary by fingerprint, written periodically | No summary: report built from collected logs only | Runtime (overhead on requests), completeness of reports | to test |
+| 2026-10-24 | Descriptions out of builds without `dev` | What the macros write for them goes inside a macro of the facade that drops it unparsed | Always compiled, called through a function that is a stub without `dev`, and dropped by the linker | Compile (release build time) | settled 2026-10-24 by review: A, as factories ([decisions.md](decisions.md)) |
 | 2026-10-12 | `config check` | A command of the app's binary: needs a build, one validation path | Validation in the `balise` CLI from `balise.toml` and the enabled features: no build | CI time, risk of the two paths diverging | to test |

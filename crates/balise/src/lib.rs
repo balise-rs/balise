@@ -149,6 +149,23 @@ macro_rules! __fakes {
     ($($tokens:tt)*) => {};
 }
 
+/// What macros write for dev builds only: the descriptions of the routes and types that
+/// `balise introspect` reads. Dropped from other builds.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "dev")]
+macro_rules! __dev {
+    ($($item:item)*) => { $($item)* };
+}
+
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "dev"))]
+macro_rules! __dev {
+    // Tokens, not items: dropped without being parsed.
+    ($($tokens:tt)*) => {};
+}
+
 /// What `#[balise::test]` runs; without Balise's test tooling, the error it gives
 /// (`CMP0043`).
 #[doc(hidden)]
@@ -263,10 +280,12 @@ macro_rules! __log_error {
 pub mod __private {
     #[cfg(feature = "test")]
     pub use crate::testing as test;
-    pub use crate::{__fakes as fakes, __run_test as run_test};
+    pub use crate::{__dev as dev, __fakes as fakes, __run_test as run_test};
     pub use balise_core::__register_state;
     pub use balise_core::config::Files;
     pub use balise_core::config::Migration;
+    #[cfg(feature = "dev")]
+    pub use balise_core::describe;
     pub use balise_core::enums::{self, Enum};
     pub use balise_core::error::Error;
     pub use balise_core::error_codes::ErrorCode;
@@ -278,7 +297,7 @@ pub mod __private {
     };
     pub use balise_core::input::{
         FieldRules, Fields, FileField, Input, InputField, InputValue, ModelRules, Problem, Rule,
-        apply_patch, read_text, rules,
+        apply_patch, inherited, read_text, rules,
     };
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};
@@ -297,6 +316,8 @@ pub mod __private {
     pub use balise_core::{
         __register_app_code, __register_linked_input, __register_route, __register_seed,
     };
+    #[cfg(feature = "dev")]
+    pub use balise_core::{__register_app_errors, __register_route_description};
     #[cfg(any(feature = "dev", feature = "test"))]
     pub use balise_core::{fake, wire};
     pub use balise_macros::__run;

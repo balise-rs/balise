@@ -27,7 +27,7 @@ balise-orm = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests cover the optional modules too.
-balise = { path = ".", features = ["postgres", "sqlite", "test"] }
+balise = { path = ".", features = ["postgres", "sqlite", "test", "dev"] }
 balise-core.workspace = true
 balise-engine.workspace = true
 balise-orm.workspace = true

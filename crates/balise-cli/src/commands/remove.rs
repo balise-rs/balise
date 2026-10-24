@@ -205,7 +205,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 }
 
 /// The resources of the project: the folders of `src/` with a `mod.rs`, but the datasets.
-fn resources(root: &Path) -> Vec<String> {
+pub(crate) fn resources(root: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(root.join("src")) else {
         return Vec::new();
     };
@@ -220,7 +220,7 @@ fn resources(root: &Path) -> Vec<String> {
 }
 
 /// Every Rust file of `src/`, in order.
-fn sources(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn sources(root: &Path) -> Vec<PathBuf> {
     fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -240,7 +240,7 @@ fn sources(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn relative(root: &Path, path: &Path) -> String {
+pub(crate) fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()

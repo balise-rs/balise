@@ -747,13 +747,7 @@ impl<T> NoFake<T> for &Field<T> {
     }
 }
 
-/// The rules `model` declares on the field `name`: those an input linked to it inherits.
-pub fn inherited(model: &'static [crate::input::FieldRules], name: &str) -> &'static [Rule] {
-    model
-        .iter()
-        .find(|field| field.field == name)
-        .map_or(&[], |field| field.rules)
-}
+pub use crate::input::inherited;
 
 /// A variant of an enum that derives `Enum`.
 pub fn variant<T: crate::enums::Enum>(faker: &mut Faker) -> T {

@@ -35,6 +35,15 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         })?;
     }
 
+    // The model it is linked to, as its description names it.
+    let model_name = match &model {
+        Some(path) => {
+            let name = path.segments.last().map(|s| s.ident.to_string());
+            quote!(::core::option::Option::Some(#name))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+
     let private = quote!(::balise::__private);
     let mut reads = Vec::new();
     let mut locals = Vec::new();
@@ -44,6 +53,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut patches = Vec::new();
     let mut own_rules = Vec::new();
     let mut fakes = Vec::new();
+    let mut described = Vec::new();
     let input_name = name.to_string();
     for field in fields {
         let ident = field.ident.as_ref().expect("named fields");
@@ -73,6 +83,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             Some(_) => quote!(#private::FileField::inner),
             None => quote!(#private::InputField::inner),
         };
+        described.push(rules.described(&private, ty, &json_name, model.as_ref(), &file));
         if let Some(spec) = file {
             files.push(spec);
         }
@@ -222,6 +233,26 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // Its description, for `balise introspect` and the generated client: dev builds only.
+    let describe = quote! {
+        #private::dev! {
+            impl #private::describe::DescribeInput for #name {
+                fn describe(types: &mut #private::describe::Types) -> #private::describe::Type {
+                    let declared = #private::describe::Declared {
+                        path: ::core::concat!(::core::module_path!(), "::", #input_name),
+                        file: ::core::file!(),
+                        line: ::core::line!(),
+                    };
+                    types.input(declared, #model_name, |types| {
+                        #[allow(unused_imports)]
+                        use #private::describe::{InputProbe as _, NoInput as _};
+                        ::std::vec![#(#described),*]
+                    })
+                }
+            }
+        }
+    };
+
     // A valid value of fake data: what an API test sends. An input with files has none.
     let fake = files.is_empty().then(|| {
         let doc = format!(
@@ -272,6 +303,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     Ok(quote! {
         #fake
+        #describe
         impl #private::Input for #name {
             const FILES: &'static [#private::FileSpec] = &[#(#files),*];
 
@@ -773,6 +805,66 @@ impl FieldRules {
             data.push(quote!(#rule::Url));
         }
         quote!(&[#(#data),*])
+    }
+
+    /// The field as its description gives it: its type, what it is when absent, its rules.
+    fn described(
+        &self,
+        private: &TokenStream,
+        ty: &syn::Type,
+        name: &str,
+        model: Option<&syn::Path>,
+        file: &Option<TokenStream>,
+    ) -> TokenStream {
+        let describe = quote!(#private::describe);
+        let rules = self.data(private);
+        let inherited = match model.filter(|_| file.is_none()) {
+            Some(path) => {
+                quote!(#private::inherited(<#path as #private::ModelRules>::RULES, #name))
+            }
+            None => quote!(&[]),
+        };
+        let one_of = self
+            .one_of
+            .as_ref()
+            .map(|(_, values)| values.clone())
+            .unwrap_or_default();
+        let secret = self.secret;
+        let (absent, default) = match &self.default {
+            Some(default) => {
+                let text = match default {
+                    Expr::Lit(syn::ExprLit {
+                        lit: Lit::Str(text),
+                        ..
+                    }) => text.value(),
+                    other => quote!(#other).to_string().replace(" :: ", "::"),
+                };
+                (
+                    quote!(#describe::Absent::Default),
+                    quote!(::core::option::Option::Some(#text)),
+                )
+            }
+            None => (quote!(absent), quote!(::core::option::Option::None)),
+        };
+        let file = match file {
+            Some(spec) => quote!(::core::option::Option::Some(#spec)),
+            None => quote!(::core::option::Option::None),
+        };
+        quote! {{
+            #[allow(unused_variables)]
+            let (ty, absent) = (&#describe::Probe::<#ty>::new()).input(types);
+            #describe::InputField {
+                name: #name,
+                ty,
+                absent: #absent,
+                default: #default,
+                rules: #rules,
+                inherited: #inherited,
+                one_of: &[#(#one_of),*],
+                secret: #secret,
+                file: #file,
+            }
+        }}
     }
 
     /// Whether a rule shared with models is declared.

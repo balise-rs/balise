@@ -135,6 +135,23 @@ impl<T: Model> OutputValue for Id<T> {
     }
 }
 
+#[cfg(feature = "dev")]
+impl<T: Model> balise_core::describe::DescribeInput for Id<T> {
+    fn describe(_: &mut balise_core::describe::Types) -> balise_core::describe::Type {
+        balise_core::describe::Type::Id {
+            model: T::RUST_NAME,
+            prefix: T::PREFIX,
+        }
+    }
+}
+
+#[cfg(feature = "dev")]
+impl<T: Model> balise_core::describe::DescribeOutput for Id<T> {
+    fn describe(types: &mut balise_core::describe::Types) -> balise_core::describe::Type {
+        <Id<T> as balise_core::describe::DescribeInput>::describe(types)
+    }
+}
+
 impl<T: Model> FromParam for Id<T> {
     const EXPECTED: &'static str = T::ID_EXPECTED;
     fn from_param(text: &str) -> Option<Id<T>> {

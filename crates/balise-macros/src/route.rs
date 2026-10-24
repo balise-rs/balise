@@ -2,8 +2,8 @@
 
 use balise_core::error_codes::{CMP0001, CMP0002, CMP0003, CMP0004, CMP0005, CMP0018};
 use proc_macro::TokenStream;
-use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::{format_ident, quote, quote_spanned};
+use proc_macro2::{Spacing, Span, TokenStream as TokenStream2, TokenTree};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::parse::{ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::{FnArg, GenericArgument, ItemFn, LitInt, LitStr, PathArguments, ReturnType, Type};
@@ -226,6 +226,11 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
         ));
     }
 
+    // The paths its body names that may be variants of an `AppError`, read before the body
+    // moves: the description of the route resolves them against the registered ones.
+    let mut raised = Vec::new();
+    mentions(function.block.to_token_stream(), &mut raised);
+
     // The handler as compiled takes the values themselves: `id: Path<OrderId>` becomes
     // `id: OrderId`, so its body never writes `*id` or `.into_inner()`.
     for input in function.sig.inputs.iter_mut() {
@@ -237,12 +242,19 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
     }
 
     let invoke = format_ident!("__balise_invoke_{}", name);
+    let describe = format_ident!("__balise_describe_{}", name);
+    let description = format_ident!("__BALISE_DESCRIBE_{}", name_text.to_uppercase());
+
     let route = format_ident!("__BALISE_ROUTE_{}", name_text.to_uppercase());
     let method = format_ident!("{}", method);
     let values: Vec<_> = (0..types.len())
         .map(|i| format_ident!("__value_{}", i))
         .collect();
     let private = quote!(::balise::__private);
+    let raised = raised.iter().map(|(path, span)| {
+        let line = quote_spanned!(*span=> ::core::line!());
+        quote!(#private::describe::Raised { path: #path, line: #line })
+    });
     // `Body` comes last, whatever its place: a request that another parameter rejects is
     // answered before its body is read.
     let mut order: Vec<usize> = (0..types.len()).collect();
@@ -312,6 +324,23 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
             })
         }
 
+        #private::dev! {
+            #[doc(hidden)]
+            fn #describe(route: &mut #private::describe::RouteBuilder) {
+                #[allow(unused_imports)]
+                use #private::describe::{NoParam as _, NoResponse as _, ParamProbe as _, ResponseProbe as _};
+                #((&#private::describe::Probe::<#types>::new()).param(route);)*
+                (&#private::describe::Probe::<#output>::new()).response(route);
+            }
+
+            #private::__register_route_description!(#description, #private::describe::RouteDescription {
+                module: ::core::module_path!(),
+                function: #name_text,
+                describe: #describe,
+                raised: &[#(#raised),*],
+            });
+        }
+
         #private::__register_route!(#route, #private::Route {
             method: #private::Method::#method,
             path: #path,
@@ -325,6 +354,54 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
             page: #page,
         });
     })
+}
+
+/// The paths of `tokens` whose last two segments are written like a type and a variant,
+/// `OrderError::Cancelled`, each once, with where it first appears; macro arguments included.
+fn mentions(tokens: TokenStream2, found: &mut Vec<(String, Span)>) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let colons = |at: usize| {
+        matches!(
+            (tokens.get(at), tokens.get(at + 1)),
+            (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)))
+                if a.as_char() == ':' && a.spacing() == Spacing::Joint && b.as_char() == ':'
+        )
+    };
+    let mut at = 0;
+    while at < tokens.len() {
+        match &tokens[at] {
+            TokenTree::Group(group) => {
+                mentions(group.stream(), found);
+                at += 1;
+            }
+            TokenTree::Ident(first) => {
+                let mut segments = vec![first.to_string()];
+                let mut next = at + 1;
+                while colons(next) {
+                    let Some(TokenTree::Ident(segment)) = tokens.get(next + 2) else {
+                        break;
+                    };
+                    segments.push(segment.to_string());
+                    next += 3;
+                }
+                let camel = |word: &String| {
+                    word.starts_with(|c: char| c.is_ascii_uppercase())
+                        && word.chars().any(|c| c.is_ascii_lowercase())
+                };
+                if let [.., ty, variant] = segments.as_slice()
+                    && camel(ty)
+                    && camel(variant)
+                {
+                    let path = segments.join("::");
+                    if !found.iter().any(|(p, _)| *p == path) {
+                        found.push((path, first.span()));
+                    }
+                }
+                at = next;
+            }
+            _ => at += 1,
+        }
+    }
 }
 
 /// The parameter names of a route path, or why the path is invalid.

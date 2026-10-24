@@ -223,7 +223,7 @@ pub async fn build(inits: &'static [StateInit], routes: &'static [Route]) -> Res
 
 /// `prices::PriceCache` as `PriceCache`, `balise::Shared<app::Counter>` as `Shared<Counter>`.
 /// Called at startup, and on errors only: the text is kept for the process's life.
-fn short_name(full: &'static str) -> &'static str {
+pub(crate) fn short_name(full: &'static str) -> &'static str {
     let mut out = String::new();
     let mut word = String::new();
     for c in full.chars() {

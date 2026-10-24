@@ -136,8 +136,9 @@ installed. Without either, nothing can compile it.
         fix: "Name one of its resources: a folder of `src/` with a `mod.rs`.",
         explanation: r#"
 A resource is a folder of `src/` with its `mod.rs`, declared in `main.rs`: `src/orders/`
-is the resource `orders`. `balise remove resource orders` removes it, with its `mod` line,
-its blocks in the datasets and its tables.
+is the resource `orders`. `balise introspect --resource orders` shows it in detail, and
+`balise remove resource orders` removes it, with its `mod` line, its blocks in the datasets
+and its tables.
 "#,
     }
     CLI0015 {

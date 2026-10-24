@@ -12,7 +12,7 @@ publish = true
 postgres = ["dep:tokio-postgres", "dep:tokio", "dep:log", "dep:bytes"]
 sqlite = ["dep:rusqlite", "dep:tokio", "dep:log"]
 # Dev builds bring the dev database forward to the draft migration, or rebuild it.
-dev = []
+dev = ["balise-core/dev"]
 # Dev and test builds: factories, and the database of each test.
 fake = ["balise-core/fake"]
 

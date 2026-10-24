@@ -13,7 +13,9 @@ Look up what you are about to use; never guess a name:
   once before writing code that uses Balise.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
-- `balise introspect`: the routes of the project by resource, with where each handler is.
+- `balise introspect`: the map of the project: each route with its input, status and output,
+  and each model. `balise introspect --resource orders`: one resource in detail, with its
+  types' fields and rules, the errors of each route, its limits and its tests.
 
 These, and the commands below, are also the tools of the `balise` MCP server (`.mcp.json`),
 under the same names: use the tools when you have them.

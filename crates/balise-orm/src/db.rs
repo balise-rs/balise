@@ -151,6 +151,27 @@ impl FromRequest for Db {
     }
 }
 
+/// What a handler that reads and writes may answer: a row it reads that does not exist, a
+/// write the database refuses, a pool with no connection free. Whether the handler reads or
+/// writes is not in its type: every route with a `Db` lists them all.
+#[cfg(feature = "dev")]
+impl balise_core::describe::DescribeParam for Db {
+    fn describe(route: &mut balise_core::describe::RouteBuilder) {
+        use balise_core::error_codes::{DB0019, DB0027, DB0028, DB0029, DB0030, DB0042};
+        route.param(balise_core::describe::Place::Service, "Db", None);
+        for (status, code) in [
+            (404, DB0042),
+            (409, DB0027),
+            (422, DB0028),
+            (409, DB0029),
+            (422, DB0030),
+            (503, DB0019),
+        ] {
+            route.raises(status, code, "Db");
+        }
+    }
+}
+
 impl FromTask for Db {
     async fn from_task() -> Result<Db, Error> {
         scoped()

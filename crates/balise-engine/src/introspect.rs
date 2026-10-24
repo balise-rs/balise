@@ -1,9 +1,10 @@
-//! The commands of a dev build that read the app itself, for the CLI: `routes` and
-//! `why <METHOD> <path>`. They answer in JSON on stdout, which the CLI renders; a problem
+//! The commands of a dev build that read the app itself, for the CLI: `routes`,
+//! `why <METHOD> <path>` and `describe`. They answer in JSON on stdout, which the CLI renders; a problem
 //! that stops them is `{"error":{"code":…,"message":…,"fix":…}}`, as the CLI writes its own.
 
 use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment};
+use balise_core::describe;
 use balise_core::event::{Event, Level};
 use balise_core::handler::Method;
 use balise_core::json::{Number, Value, write_value};
@@ -26,6 +27,64 @@ pub fn routes(files: Files, build: Environment, variables: &[(String, String)]) 
     print(&Value::Object(vec![
         ("base".into(), text(router.base())),
         ("routes".into(), Value::Array(routes)),
+    ]));
+    0
+}
+
+/// `describe`: what the app is made of, for `balise introspect` and the generated client:
+/// each route with its parameters, responses, errors and limits, the types they reach, and
+/// what the optional modules add.
+pub fn description(files: Files, build: Environment, variables: &[(String, String)]) -> i32 {
+    let config = match load_config(&files, build, variables) {
+        Ok(config) => config,
+        Err(event) => return failed(&event),
+    };
+    let (router, limits) = match load_router(files, build, variables) {
+        Ok(loaded) => loaded,
+        Err(event) => return failed(&event),
+    };
+    let mut routes: Vec<&Route> = registry::routes().iter().collect();
+    routes.sort_by_key(|route| (route.path, route.method));
+    let mut types = describe::Types::default();
+    let routes = routes
+        .into_iter()
+        .map(|route| {
+            let Value::Object(mut fields) = describe(route, router.base(), &limits.get(route))
+            else {
+                unreachable!("a route is an object")
+            };
+            let origins = limits.origins(route);
+            fields.push((
+                "origins".into(),
+                Value::Object(vec![
+                    ("body_size".into(), text(&origins.body_size.shown())),
+                    ("timeout".into(), text(&origins.timeout.shown())),
+                    ("page".into(), text(&origins.page.shown())),
+                ]),
+            ));
+            if let Some(described) = describe::route(route, &mut types) {
+                fields.extend(described.to_fields());
+            }
+            Value::Object(fields)
+        })
+        .collect();
+    let mut modules = Vec::new();
+    for module in describe::modules() {
+        match (module.describe)(&config, &files) {
+            Ok(Value::Object(fields)) => {
+                let mut described = vec![("name".to_string(), text(module.name))];
+                described.extend(fields);
+                modules.push(Value::Object(described));
+            }
+            Ok(_) => modules.push(Value::Object(vec![("name".into(), text(module.name))])),
+            Err(event) => return failed(&event),
+        }
+    }
+    print(&Value::Object(vec![
+        ("base".into(), text(router.base())),
+        ("routes".into(), Value::Array(routes)),
+        ("types".into(), types.to_value()),
+        ("modules".into(), Value::Array(modules)),
     ]));
     0
 }
@@ -157,6 +216,7 @@ pub fn why(
 }
 
 /// The router and limits the app would serve with, from the same configuration.
+#[allow(clippy::result_large_err)] // once per command: the size costs nothing
 fn load_router(
     files: Files,
     build: Environment,
@@ -197,6 +257,7 @@ fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
 
 /// What stops the command, as the CLI writes its errors.
 /// The configuration the app would start with, or the first problem that stops it.
+#[allow(clippy::result_large_err)] // once per command: the size costs nothing
 pub(crate) fn load_config(
     files: &Files,
     build: Environment,

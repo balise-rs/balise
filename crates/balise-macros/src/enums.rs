@@ -57,6 +57,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let from_indexes = 0..idents.len();
     let listed: Vec<String> = values.iter().map(|v| format!("`{v}`")).collect();
     let param = format!("`{name}` ({})", listed.join(", "));
+    let name_text = name.to_string();
     Ok(quote! {
         impl #private::Enum for #name {
             const VALUES: &'static [&'static str] = &[#(#values),*];
@@ -116,6 +117,25 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
             fn load(value: #private::Stored) -> ::core::result::Result<Self, ::std::string::String> {
                 #private::enums::load(value)
+            }
+        }
+
+        #private::dev! {
+            impl #private::describe::DescribeInput for #name {
+                fn describe(types: &mut #private::describe::Types) -> #private::describe::Type {
+                    <#name as #private::describe::DescribeOutput>::describe(types)
+                }
+            }
+
+            impl #private::describe::DescribeOutput for #name {
+                fn describe(types: &mut #private::describe::Types) -> #private::describe::Type {
+                    let declared = #private::describe::Declared {
+                        path: ::core::concat!(::core::module_path!(), "::", #name_text),
+                        file: ::core::file!(),
+                        line: ::core::line!(),
+                    };
+                    types.values(declared, <#name as #private::Enum>::VALUES)
+                }
             }
         }
 

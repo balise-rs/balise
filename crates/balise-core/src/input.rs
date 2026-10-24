@@ -759,6 +759,14 @@ pub struct FieldRules {
     pub rules: &'static [Rule],
 }
 
+/// The rules `model` declares on the field `name`: those an input linked to it inherits.
+pub fn inherited(model: &'static [FieldRules], name: &str) -> &'static [Rule] {
+    model
+        .iter()
+        .find(|field| field.field == name)
+        .map_or(&[], |field| field.rules)
+}
+
 /// A model's rules, which `#[derive(Model)]` declares and inputs linked to it read.
 #[diagnostic::on_unimplemented(
     message = "CMP0036: `{Self}` is not a model, and an input links to a model",

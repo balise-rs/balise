@@ -54,11 +54,44 @@ impl Default for Limits {
     }
 }
 
+/// Where a limit of a route comes from, as `balise introspect` shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The configuration: `limits.*`, `pagination.*`.
+    Config,
+    /// The route's `File` fields.
+    Files,
+    /// The route's attribute: `page(…)`.
+    Route,
+    /// Its section of `budgets.toml`, at this line.
+    Budgets(usize),
+}
+
+impl Origin {
+    /// `config`, `files`, `route`, `budgets.toml:12`.
+    pub fn shown(self) -> String {
+        match self {
+            Origin::Config => "config".into(),
+            Origin::Files => "files".into(),
+            Origin::Route => "route".into(),
+            Origin::Budgets(line) => format!("budgets.toml:{line}"),
+        }
+    }
+}
+
+/// Where each limit of a route comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origins {
+    pub body_size: Origin,
+    pub timeout: Origin,
+    pub page: Origin,
+}
+
 /// The limits of every route.
 #[derive(Debug, Clone)]
 pub struct RouteLimits {
     /// By the route's address: routes are statics.
-    routes: HashMap<usize, Limits>,
+    routes: HashMap<usize, (Limits, Origins)>,
     defaults: Limits,
 }
 
@@ -76,7 +109,7 @@ impl RouteLimits {
             let budget = budgets.get(&route.handler_name());
             match limits_of(route, config, budget) {
                 Ok(limits) => {
-                    resolved.insert(address(route), limits);
+                    resolved.insert(address(route), (limits, origins_of(route, budget)));
                 }
                 Err(event) => problems.push(event),
             }
@@ -94,8 +127,36 @@ impl RouteLimits {
     pub fn get(&self, route: &Route) -> Limits {
         self.routes
             .get(&address(route))
-            .copied()
-            .unwrap_or(self.defaults)
+            .map_or(self.defaults, |(limits, _)| *limits)
+    }
+
+    /// Where the limits of a route come from.
+    pub fn origins(&self, route: &Route) -> Origins {
+        self.routes
+            .get(&address(route))
+            .map_or_else(|| origins_of(route, None), |(_, origins)| *origins)
+    }
+}
+
+fn origins_of(route: &Route, budget: Option<&Budget>) -> Origins {
+    let files = match route.files.is_empty() {
+        true => Origin::Config,
+        false => Origin::Files,
+    };
+    let budgeted = |set: bool, otherwise: Origin| match (budget, set) {
+        (Some(budget), true) => Origin::Budgets(budget.line),
+        _ => otherwise,
+    };
+    let declared = route
+        .page
+        .is_some_and(|page| page.default.is_some() || page.max.is_some());
+    Origins {
+        body_size: budgeted(budget.is_some_and(|b| b.body_size.is_some()), files),
+        timeout: budgeted(budget.is_some_and(|b| b.timeout.is_some()), files),
+        page: match declared {
+            true => Origin::Route,
+            false => Origin::Config,
+        },
     }
 }
 

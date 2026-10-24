@@ -1,6 +1,9 @@
 //! Datasets of a dev build: `seed <name>` empties the database and loads one, for `balise
 //! seed`; a new database gets `dev` when the app starts.
 
+// In dev commands only: the size of an `Event` costs nothing there.
+#![allow(clippy::result_large_err)]
+
 use balise_core::config::Environment;
 use balise_core::config::load::Files;
 use balise_core::error::Error;

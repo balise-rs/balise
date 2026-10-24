@@ -33,6 +33,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut seen = HashSet::new();
     let mut registrations = Vec::new();
     let mut arms = Vec::new();
+    let mut described = Vec::new();
     for variant in &data.variants {
         let ident = &variant.ident;
         let declared = Declared::parse(variant)?;
@@ -70,6 +71,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         });
 
         let status = &declared.status;
+        let variant_name = ident.to_string();
+        described.push(quote! {
+            #private::describe::AppErrorVariant {
+                name: #variant_name,
+                status: #status,
+                code: &#code_static,
+            }
+        });
         let pattern = match &variant.fields {
             Fields::Unit => quote!(#name::#ident),
             _ => quote!(#name::#ident { #(#bindings),* }),
@@ -84,9 +93,20 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         });
     }
 
+    // Its variants, for the errors each route describes: dev builds only.
+    let name_text = name.to_string();
+    let registration = format_ident!("__BALISE_APP_ERRORS_{}", name_text.to_uppercase());
     Ok(quote! {
         const _: () = {
             #(#registrations)*
+
+            #private::dev! {
+                #private::__register_app_errors!(#registration, #private::describe::AppErrors {
+                    name: #name_text,
+                    module: ::core::module_path!(),
+                    variants: &[#(#described),*],
+                });
+            }
 
             impl ::core::convert::From<#name> for #private::Error {
                 #[track_caller]
