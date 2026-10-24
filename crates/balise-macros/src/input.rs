@@ -3,7 +3,7 @@
 //! The generated code reads each field through `Fields`, checks its rules, and gathers every
 //! error before answering, so that a client can fix all of them at once.
 
-use balise_core::error_codes::{CMP0008, CMP0017};
+use balise_core::error_codes::{CMP0008, CMP0017, CMP0046};
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
@@ -237,6 +237,18 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     }
                 }
 
+                impl #private::wire::SendJson for #name {
+                    fn write_sent(&self, out: &mut ::std::string::String) {
+                        #[allow(unused_imports)]
+                        use #private::wire::{NoSend as _, SendField as _};
+                        out.push('{');
+                        let written = false;
+                        #(let written = (&#private::wire::Sent(&self.#idents)).write(out, written, #names);)*
+                        let _ = written;
+                        out.push('}');
+                    }
+                }
+
                 impl #name {
                     #[doc = #doc]
                     pub fn fake() -> #name {
@@ -465,7 +477,88 @@ impl FieldRules {
                 Ok(())
             })?;
         }
+        rules.met(rules.default.as_ref(), field)?;
         Ok(rules)
+    }
+
+    /// `CMP0046` when no value meets the rules, or when the default does not: what the
+    /// declaration says alone, checked before any value is read.
+    pub(crate) fn met(&self, default: Option<&Expr>, field: &syn::Field) -> syn::Result<()> {
+        let name = field
+            .ident
+            .as_ref()
+            .map(|i| i.unraw().to_string())
+            .unwrap_or_default();
+        let refuse = |span: Span, reason: String| {
+            Err(error(
+                span,
+                CMP0046,
+                &[("field", &name), ("reason", &reason)],
+                &[],
+            ))
+        };
+        let number = |lit: &Lit| match lit {
+            Lit::Int(int) => int.base10_parse::<f64>().ok(),
+            Lit::Float(float) => float.base10_parse::<f64>().ok(),
+            _ => None,
+        };
+        let min = self.min.as_ref().and_then(|(i, l)| Some((i, number(l)?)));
+        let max = self.max.as_ref().and_then(|(i, l)| Some((i, number(l)?)));
+        if let (Some((_, min)), Some((ident, max))) = (min, max)
+            && min > max
+        {
+            return refuse(
+                ident.span(),
+                format!("`min = {min}` is above `max = {max}`"),
+            );
+        }
+        let bound = |b: &Option<LitInt>| b.as_ref().and_then(|b| b.base10_parse::<usize>().ok());
+        if let Some((ident, low, high)) = &self.length
+            && let (Some(low), Some(high)) = (bound(low), bound(high))
+            && low > high
+        {
+            return refuse(
+                ident.span(),
+                format!("`length(min = {low}, max = {high})` has its minimum above its maximum"),
+            );
+        }
+        let Some(Expr::Lit(default)) = default else {
+            return Ok(());
+        };
+        match &default.lit {
+            lit @ (Lit::Int(_) | Lit::Float(_)) => {
+                let Some(value) = number(lit) else {
+                    return Ok(());
+                };
+                if let Some((_, min)) = min.filter(|(_, min)| value < *min) {
+                    return refuse(
+                        default.span(),
+                        format!("its default, {value}, is below `min = {min}`"),
+                    );
+                }
+                if let Some((_, max)) = max.filter(|(_, max)| value > *max) {
+                    return refuse(
+                        default.span(),
+                        format!("its default, {value}, is above `max = {max}`"),
+                    );
+                }
+            }
+            Lit::Str(text) => {
+                let length = text.value().chars().count();
+                if let Some((_, low, high)) = &self.length {
+                    let fits = bound(low).is_none_or(|low| length >= low)
+                        && bound(high).is_none_or(|high| length <= high);
+                    if !fits {
+                        return refuse(
+                            default.span(),
+                            format!("its default has {length} characters, outside its `length`"),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// A rule shared by models and inputs, parsed into `self`: whether `ident` is one.

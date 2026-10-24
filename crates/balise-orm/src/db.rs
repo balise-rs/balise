@@ -113,6 +113,12 @@ pub(crate) fn add(database: Database) -> Db {
     }
 }
 
+/// Runs `work`, a request of a test, on the database of `db`.
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+pub fn on_database<F: Future>(db: Db, work: F) -> impl Future<Output = F::Output> {
+    scope::bound(db.database, work)
+}
+
 /// Removes the database of a test; its connections close once nothing holds them.
 #[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
 pub(crate) fn remove(db: Db) -> Option<Arc<Database>> {

@@ -24,6 +24,8 @@ pub enum Sink {
     Stdout,
     /// Kept in memory, for tests that read what was logged.
     Memory(Arc<Mutex<Vec<String>>>),
+    /// The output of the test running, which the test harness shows when it fails.
+    Captured,
 }
 
 /// The process's logger.
@@ -64,6 +66,8 @@ impl Logger {
                 let _ = writeln!(std::io::stdout().lock(), "{line}");
             }
             Sink::Memory(lines) => lines.lock().unwrap_or_else(|e| e.into_inner()).push(line),
+            // `println!` is what the test harness captures; a write to stdout is not.
+            Sink::Captured => println!("{line}"),
         }
     }
 }

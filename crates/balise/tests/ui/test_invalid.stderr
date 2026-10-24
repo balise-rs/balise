@@ -1,0 +1,15 @@
+error: CMP0044: This test cannot run: a test is an `async fn`: `async fn creates_an_order(db: Db) -> Result<()>`
+         fix: Write it as `#[balise::test] async fn name(app: TestApp, db: Db) -> Result<()>`, with the parameters it needs, or `#[balise::seed] async fn name(db: Db) -> Result<()>` in `src/seeds/`.
+         more: balise explain CMP0044
+ --> tests/ui/test_invalid.rs:2:1
+  |
+2 | fn not_async() {}
+  | ^^
+
+error: CMP0044: This test cannot run: it takes `db: Db` for a database of its own, and `app: TestApp` to call the routes
+         fix: Write it as `#[balise::test] async fn name(app: TestApp, db: Db) -> Result<()>`, with the parameters it needs, or `#[balise::seed] async fn name(db: Db) -> Result<()>` in `src/seeds/`.
+         more: balise explain CMP0044
+ --> tests/ui/test_invalid.rs:5:34
+  |
+5 | async fn unknown_parameter(port: u16) {
+  |                                  ^^^

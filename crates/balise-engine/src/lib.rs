@@ -17,7 +17,7 @@ pub use shutdown::signal;
 pub use start::start;
 pub use tasks::{Shared, SharedRead, SharedWrite, blocking, spawn};
 #[cfg(feature = "test")]
-pub use testing::run_test;
+pub use testing::{run_test, test_server};
 
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
@@ -320,18 +320,59 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Fu
     shutdown::drain(server.shutdown_timeout, connections).await;
 }
 
-/// Answers one request, and logs it.
+/// A request, whatever brought it: a connection, or a test.
+pub struct Call {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub headers: Vec<(String, String)>,
+    pub body: CallBody,
+}
+
+pub enum CallBody {
+    /// Read from the connection as it arrives.
+    Incoming(Incoming),
+    /// Held in memory: a test's.
+    Bytes(Vec<u8>),
+}
+
+/// Answers one request from a connection.
 async fn respond(
     server: Arc<Server>,
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    let (parts, body) = request.into_parts();
+    let headers = parts
+        .headers
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+        })
+        .collect();
+    let call = Call {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_string(),
+        query: parts.uri.query().unwrap_or_default().to_string(),
+        headers,
+        body: CallBody::Incoming(body),
+    };
+    Ok(to_hyper(answer(server, call, true).await))
+}
+
+/// Answers a request, and logs it. `spawned`: in a task of its own, so that a client that
+/// disconnects does not cancel the handler; a test awaits it where it calls.
+pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::Response {
     let started = Instant::now();
     let request_id = request_id();
-    let method = request.method().to_string();
-    let path = request.uri().path().to_string();
+    let method = call.method.clone();
+    let path = call.path.clone();
     let details = server.error_details;
-    let task = tokio::spawn(Catch(Box::pin(handle(server, request, request_id.clone()))));
-    let (mut response, route) = match task.await {
+    let handled = Catch(Box::pin(handle(server, call, request_id.clone())));
+    let handled = match spawned {
+        true => tokio::spawn(handled).await,
+        false => Ok(handled.await),
+    };
+    let (mut response, route) = match handled {
         Ok(Ok(handled)) => handled,
         // The handler's own panic was answered inside; this one is Balise's.
         Ok(Err(report)) => {
@@ -353,7 +394,7 @@ async fn respond(
         queries: None,
     };
     log_request(line, &request_id, route, &mut response, health_check);
-    Ok(to_hyper(response))
+    response
 }
 
 /// `/health` and `/ready`, for orchestrators.
@@ -423,15 +464,14 @@ pub(crate) fn current_request() -> Option<RequestContext> {
 /// Routes and runs a request; the route is returned for the logs.
 async fn handle(
     server: Arc<Server>,
-    request: Request<Incoming>,
+    call: Call,
     request_id: String,
 ) -> (handler::Response, Option<&'static Route>) {
     let _handling = tasks::REQUESTS.enter();
     let details = server.error_details;
     let fail = |error: Error| (error.into_response(&request_id, details), None);
-    let (parts, body) = request.into_parts();
-    let method = Method::parse(parts.method.as_str());
-    let path = parts.uri.path();
+    let method = Method::parse(&call.method);
+    let path = call.path.as_str();
     if method == Some(Method::Get)
         && let Some(response) = health(&server, path)
     {
@@ -450,28 +490,24 @@ async fn handle(
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64),
                 &request_id,
-                parts.method.as_str(),
-                parts.uri.path(),
-                parts.uri.query().unwrap_or_default(),
+                &call.method,
+                &call.path,
+                &call.query,
                 route,
                 &params,
                 &limits,
             );
-            let body = RequestBody::new(HyperBody(body), limits.body_size);
+            let body = match call.body {
+                CallBody::Incoming(body) => RequestBody::new(HyperBody(body), limits.body_size),
+                CallBody::Bytes(bytes) => RequestBody::from_bytes(bytes, limits.body_size),
+            };
             let progress = body.progress();
-            let headers = parts
-                .headers
-                .iter()
-                .filter_map(|(name, value)| {
-                    Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
-                })
-                .collect();
             let request = handler::Request {
                 method: route.method,
                 path,
                 params,
-                query: parts.uri.query().unwrap_or_default().to_string(),
-                headers,
+                query: call.query,
+                headers: call.headers,
                 body,
                 limits,
                 request_id: request_id.clone(),
@@ -511,7 +547,7 @@ async fn handle(
                 405,
                 HTTP0008,
                 &[
-                    ("method", parts.method.as_str()),
+                    ("method", call.method.as_str()),
                     ("path", path),
                     ("allowed", &allowed),
                 ],
@@ -522,7 +558,7 @@ async fn handle(
         Match::NotFound => fail(Error::coded(
             404,
             HTTP0003,
-            &[("method", parts.method.as_str()), ("path", path)],
+            &[("method", call.method.as_str()), ("path", path)],
         )),
     }
 }

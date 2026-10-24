@@ -31,3 +31,5 @@ pub mod state;
 pub mod task;
 pub mod text;
 pub mod time;
+#[cfg(feature = "fake")]
+pub mod wire;

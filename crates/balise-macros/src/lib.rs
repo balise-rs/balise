@@ -257,8 +257,9 @@ pub fn state(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// `#[balise::test]`: an `async` test. With `db: Db`, it has a database of its own, with the
-/// schema of the project's migrations and no rows, dropped when it ends. Its fake values are
-/// drawn from a seed, printed when it fails.
+/// schema of the project's migrations and no rows, dropped when it ends; with `app: TestApp`,
+/// it calls the app's routes, on that database. Its fake values are drawn from a seed,
+/// printed when it fails.
 ///
 /// ```ignore
 /// #[balise::test]

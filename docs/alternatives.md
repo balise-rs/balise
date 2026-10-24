@@ -72,6 +72,7 @@ Option A is the one implemented first.
 | 2026-10-21 | Enums in the database | Text with a `CHECK (x IN (…))`, on both engines | Native PostgreSQL enums, `#[enum(native)]`: smaller values, but `ALTER TYPE` to add one and none removed | Runtime (size, speed), migrations of real projects | to test when a real case appears |
 | 2026-10-20 | Rules inherited from a model | Data the model's derive registers, read by field name when an input is checked; contradictions stop the startup | A hidden function per field, called by the input's derive: checked at compile time, but each field of the input that is not the model's must say so | Agents (fields marked or forgotten), runtime (cost of reading the rules) | to test |
 | 2026-10-21 | Setting a factory's fields | `.set(\|o\| …)` on the row | A `NewOrder`-like literal with the factory's values as defaults | Agents (fields set, parents given) | to test |
+| 2026-10-21 | Rules and tests | Rules checked from the declaration (`CMP0046`, `RUN0011`) | A test generated per rule of each input: the boundary value accepted, the value past it refused with its code and field | Agents (rules broken in practice), mistakes the generated tests would catch | to test |
 | 2026-10-21 | Fake values | Balise's own word lists and generator | The `fake` crate: more kinds of values and locales, at the cost of seeds that change with its versions | Agents (realism asked for), stability of seeds | to test |
 
 ### Agent experience

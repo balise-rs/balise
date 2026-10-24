@@ -816,9 +816,9 @@ Fake values come from a seed, and each thread draws from its own generator. A te
 
 The audit at scale ([Non-optimal queries](#non-optimal-queries)) fills each table to its declared size, with uneven distributions: a few shops with a huge number of orders, many with very few. Uniform data hides real problems. Rows are inserted in bulk (`COPY` on PostgreSQL) to stay fast.
 
-### Generated validation tests
+### Rules that hold together
 
-Rules are declared in models and `Input` types, so Balise generates the tests that check them through the routes: an invalid value is rejected with the right code and field, and the boundary value is accepted.
+Rules are data that Balise's own code applies to every value: a test of each rule would test Balise. What a project can get wrong is checked from the declaration instead: a rule no value meets (`min` above `max`, a `length` whose minimum is above its maximum) and a default its rules refuse are `CMP0046` when the code compiles; an input rule looser than its model's is `RUN0011` when the app starts. Tests generated per rule are in the [log of alternatives](alternatives.md).
 
 ### Test isolation
 

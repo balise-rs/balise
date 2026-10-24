@@ -56,7 +56,34 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // Read back from a response, by a test: dev and test builds only.
+    let name_text = name.to_string();
+    let reads = fields.iter().map(|field| {
+        let ident = field.ident.as_ref().expect("named fields");
+        let ty = &field.ty;
+        let json_name = ident.unraw().to_string();
+        quote_spanned! {ty.span()=>
+            #ident: (&#private::wire::Field::<#ty>::new()).read(&mut __balise_fields, #json_name)?
+        }
+    });
+    let read = quote! {
+        #private::fakes! {
+            impl #private::wire::ReadJson for #name {
+                fn read_json(
+                    value: #private::Value,
+                ) -> ::core::result::Result<#name, ::std::string::String> {
+                    #[allow(unused_imports)]
+                    use #private::wire::{NoRead as _, ReadField as _};
+                    #[allow(unused_mut)]
+                    let mut __balise_fields = #private::wire::Fields::of(value, #name_text)?;
+                    ::core::result::Result::Ok(#name { #(#reads),* })
+                }
+            }
+        }
+    };
+
     Ok(quote! {
+        #read
         impl #private::AModelIsNeverAnOutput for #name {}
 
         impl #private::Output for #name {

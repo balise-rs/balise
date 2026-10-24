@@ -163,6 +163,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "NewShop",
         "ShopView",
         "CreateOrder",
+        "OrderView",
     ];
     let mut checked = 0;
     let mut unknown = Vec::new();
@@ -201,8 +202,13 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
                 continue;
             }
             checked += 1;
+            // An item, or a member of a module: `TestApp` of `balise::test`.
             let exists = items.iter().any(|item| {
-                item.name == word || item.members.iter().any(|m| m.trim_end_matches('!') == word)
+                item.name == word
+                    || item.members.iter().any(|m| {
+                        let m = m.trim_end_matches('!');
+                        m == word || m.rsplit("::").next() == Some(word)
+                    })
             });
             if !exists {
                 unknown.push(format!("{word} (in `{code}`)"));

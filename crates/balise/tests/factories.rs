@@ -183,3 +183,45 @@ fn a_fake_input_is_read_back_as_valid() {
     let read = CreateOrder::from_fields(balise::__private::Fields::from_json(value).unwrap());
     assert!(read.is_ok(), "{:?}", read.err());
 }
+
+#[derive(Output, Debug, PartialEq)]
+pub struct OrderView {
+    pub id: OrderId,
+    pub quantity: u32,
+    pub plan: Option<Plan>,
+    pub address: Json<Address>,
+    pub lines: Vec<Address>,
+}
+
+#[test]
+fn what_the_app_writes_is_read_back() {
+    use balise::__private::Output as _;
+    use balise::__private::wire::{ReadJson, SendJson};
+    let view = OrderView {
+        id: Id::from_bits(7),
+        quantity: 2,
+        plan: Some(Plan::Pro),
+        address: Json(Address {
+            city: "Lyon".into(),
+            zip: "69001".into(),
+        }),
+        lines: Vec::new(),
+    };
+    let mut json = String::new();
+    view.write_json(&mut json);
+    let value = balise_core::json::parse(json.as_bytes()).unwrap();
+    assert_eq!(OrderView::read_json(value).unwrap(), view);
+
+    // A type the body does not hold says where.
+    let wrong = balise_core::json::parse(br#"{"id":"x","quantity":"2"}"#).unwrap();
+    let error = OrderView::read_json(wrong).err().unwrap();
+    assert!(error.starts_with("id: expected order id"), "{error}");
+
+    // An input is written as a client sends it.
+    let mut sent = String::new();
+    CreateOrder::fake()
+        .set(|i| i.contacts = Vec::new())
+        .write_sent(&mut sent);
+    assert!(sent.starts_with(r#"{"shop":"shop_"#), "{sent}");
+    assert!(sent.ends_with(r#""contacts":[]}"#), "{sent}");
+}

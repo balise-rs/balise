@@ -125,6 +125,25 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #private::fake::variant(faker)
                 }
             }
+
+            impl #private::wire::SendJson for #name {
+                fn write_sent(&self, out: &mut ::std::string::String) {
+                    #private::write_string(out, #private::enums::text(self));
+                }
+            }
+
+            impl #private::wire::ReadJson for #name {
+                fn read_json(
+                    value: #private::Value,
+                ) -> ::core::result::Result<#name, ::std::string::String> {
+                    #private::read_text(value, #private::enums::parse).map_err(|found| {
+                        ::std::format!(
+                            "expected {}, found {found}",
+                            #private::enums::expected::<#name>()
+                        )
+                    })
+                }
+            }
         }
 
         impl #private::LogValue for #name {

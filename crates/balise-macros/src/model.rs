@@ -989,6 +989,7 @@ impl FieldDeclaration {
                 Ok(())
             })?;
         }
+        declared.rules.met(declared.default.as_ref(), field)?;
         Ok(declared)
     }
 }

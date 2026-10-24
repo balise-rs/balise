@@ -1,5 +1,5 @@
-//! `#[balise::test]`: an `async` test, with a database of its own when it takes `db: Db`, and
-//! `#[balise::seed]`: a dataset of the dev database.
+//! `#[balise::test]`: an `async` test, with a database of its own when it takes `db: Db`, the
+//! app when it takes `app: TestApp`; and `#[balise::seed]`: a dataset of the dev database.
 
 use balise_core::error_codes::{CMP0043, CMP0044};
 use proc_macro2::{Span, TokenStream};
@@ -25,16 +25,34 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     if !sig.generics.params.is_empty() {
         return Err(invalid(sig.generics.span(), "it cannot have generics"));
     }
-    let with_db = match sig.inputs.len() {
-        0 => false,
-        1 if matches!(&sig.inputs[0], FnArg::Typed(_)) => true,
-        _ => {
+    // Each parameter by its type, as for a handler: `db: Db`, `app: TestApp`.
+    let mut arguments = Vec::new();
+    let mut app = false;
+    for input in &sig.inputs {
+        let FnArg::Typed(typed) = input else {
             return Err(invalid(
-                sig.inputs.span(),
-                "it takes nothing, or `db: Db` for a database of its own",
+                input.span(),
+                "it takes `db: Db` and `app: TestApp`",
             ));
+        };
+        let kind = match &*typed.ty {
+            syn::Type::Path(path) => path.path.segments.last().map(|s| s.ident.to_string()),
+            _ => None,
+        };
+        match kind.as_deref() {
+            Some("Db") => arguments.push(quote!(__balise_context.db())),
+            Some("TestApp") => {
+                app = true;
+                arguments.push(quote!(__balise_context.app()));
+            }
+            _ => {
+                return Err(invalid(
+                    typed.ty.span(),
+                    "it takes `db: Db` for a database of its own, and `app: TestApp` to call the routes",
+                ));
+            }
         }
-    };
+    }
     let name = &sig.ident;
     let attrs = &function.attrs;
     let body = format_ident!("__balise_test");
@@ -48,12 +66,20 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         "::",
         ::core::stringify!(#name)
     ));
-    let run = match with_db {
-        true => {
+    let run = match arguments.is_empty() {
+        true => quote!(::balise::__private::run_test!(#missing; #test_name, #body)),
+        false => {
             let files = crate::run::files()?;
-            quote!(::balise::__private::run_test!(#missing; #files, #test_name, #body))
+            quote! {
+                ::balise::__private::run_test!(
+                    #missing;
+                    #files,
+                    #test_name,
+                    #app,
+                    |mut __balise_context| #body(#(#arguments),*)
+                )
+            }
         }
-        false => quote!(::balise::__private::run_test!(#missing; #test_name, #body)),
     };
     Ok(quote! {
         #[::core::prelude::v1::test]

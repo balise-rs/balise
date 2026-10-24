@@ -136,12 +136,7 @@ Done !
 Done !
 
 ### 6.11 Test client
-Give `#[balise::test]` an `app: TestApp` that calls the app's routes in process, on the test's database ([application.md](application.md#calling-routes)): typed bodies, typed responses, `assert_json_includes`, and the generated validation tests.
-- Decided: test paths without the API prefix, typed bodies, `json!` only for invalid bodies ([decisions.md](decisions.md))
-- A request's `db`, and a task spawned by a test, use the test's database: `Db` already carries it
-- Generated validation tests: for each rule of an input and of the model it inherits from, the boundary value accepted, the value just past it refused with the right code and field ([data.md](data.md#generated-validation-tests))
-- Later steps build on it: `sign_in_as_new_user` (8.4), captured mails (8.2), budgets checked on each test request (9.3)
-- Also: its part of the generated `AGENTS.md`
+Done !
 
 ## 7. Web
 
@@ -174,6 +169,7 @@ Generate a resource, `balise generate resource <name>`: its folder (handlers, in
 Implement `useForm` with client-side validation from the generated rules and server errors placed under their fields.
 - More: [web.md](web.md#forms)
 - To handle: path parameters as `{ params: { shopId } }` in every hook ([web.md](web.md#open-questions))
+- Also: `TestApp` sends files (multipart), for the routes that take a `File`
 
 ### 7.6 Front end in the loop
 Run TypeScript and lint in `balise check`, forward browser errors to the dev logs, forbid raw `fetch` to `/api`, add pages to the project map.

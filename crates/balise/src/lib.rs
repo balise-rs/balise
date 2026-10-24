@@ -56,11 +56,77 @@ pub mod query {
     };
 }
 
-/// Dev and test tooling: the factories of the models, `Order::fake()`. Dev and test builds
-/// only; the tests themselves are `#[balise::test]`.
-#[cfg(all(feature = "orm", any(feature = "dev", feature = "test")))]
+/// Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
+/// answers, and `json!` for a body the app must refuse; the factories of the models,
+/// `Order::fake()`. Dev and test builds only; the tests themselves are `#[balise::test]`.
+#[cfg(any(feature = "dev", feature = "test"))]
 pub mod test {
+    #[cfg(feature = "orm")]
     pub use balise_orm::Fake;
+
+    #[cfg(feature = "test")]
+    pub use crate::__json as json;
+    #[cfg(feature = "test")]
+    pub use crate::testing::{TestApp, TestError, TestRequest, TestResponse};
+}
+
+/// A JSON value written as JSON: `json!({ "quantity": 0, "tags": ["a", "b"], "note": null })`.
+/// Keys are strings; a value is `null`, an object, a list, or an expression. For a body the
+/// app must refuse; a valid body is an `Input`, `CreateOrder::fake()`.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "test")]
+macro_rules! __json {
+    (null) => {
+        $crate::__private::Value::Null
+    };
+    ([ $($items:tt)* ]) => {
+        $crate::__private::Value::Array($crate::__json_items!([] $($items)*))
+    };
+    ({ $($fields:tt)* }) => {
+        $crate::__private::Value::Object($crate::__json_fields!([] $($fields)*))
+    };
+    ($value:expr) => {
+        $crate::__private::wire::to_value($value)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "test")]
+macro_rules! __json_items {
+    ([$($done:expr,)*]) => { ::std::vec![$($done,)*] };
+    ([$($done:expr,)*] null $(, $($rest:tt)*)?) => {
+        $crate::__json_items!([$($done,)* $crate::__json!(null),] $($($rest)*)?)
+    };
+    ([$($done:expr,)*] [$($inner:tt)*] $(, $($rest:tt)*)?) => {
+        $crate::__json_items!([$($done,)* $crate::__json!([$($inner)*]),] $($($rest)*)?)
+    };
+    ([$($done:expr,)*] {$($inner:tt)*} $(, $($rest:tt)*)?) => {
+        $crate::__json_items!([$($done,)* $crate::__json!({$($inner)*}),] $($($rest)*)?)
+    };
+    ([$($done:expr,)*] $value:expr $(, $($rest:tt)*)?) => {
+        $crate::__json_items!([$($done,)* $crate::__json!($value),] $($($rest)*)?)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "test")]
+macro_rules! __json_fields {
+    ([$($done:expr,)*]) => { ::std::vec![$($done,)*] };
+    ([$($done:expr,)*] $key:literal : null $(, $($rest:tt)*)?) => {
+        $crate::__json_fields!([$($done,)* (::std::string::String::from($key), $crate::__json!(null)),] $($($rest)*)?)
+    };
+    ([$($done:expr,)*] $key:literal : [$($inner:tt)*] $(, $($rest:tt)*)?) => {
+        $crate::__json_fields!([$($done,)* (::std::string::String::from($key), $crate::__json!([$($inner)*])),] $($($rest)*)?)
+    };
+    ([$($done:expr,)*] $key:literal : {$($inner:tt)*} $(, $($rest:tt)*)?) => {
+        $crate::__json_fields!([$($done,)* (::std::string::String::from($key), $crate::__json!({$($inner)*})),] $($($rest)*)?)
+    };
+    ([$($done:expr,)*] $key:literal : $value:expr $(, $($rest:tt)*)?) => {
+        $crate::__json_fields!([$($done,)* (::std::string::String::from($key), $crate::__json!($value)),] $($($rest)*)?)
+    };
 }
 
 #[doc(hidden)]
@@ -92,8 +158,8 @@ macro_rules! __run_test {
     ($error:literal; $name:expr, $body:expr) => {
         $crate::__private::test::run($name, $body)
     };
-    ($error:literal; $files:expr, $name:expr, $body:expr) => {
-        $crate::__private::test::run_with_db($files, $name, $body)
+    ($error:literal; $files:expr, $name:expr, $app:expr, $body:expr) => {
+        $crate::__private::test::run_with($files, $name, $app, $body)
     };
 }
 
@@ -206,8 +272,6 @@ pub mod __private {
     pub use balise_core::error_codes::ErrorCode;
     pub use balise_core::event::Level;
     pub use balise_core::extract::{FieldError, FieldErrors, FromParam};
-    #[cfg(any(feature = "dev", feature = "test"))]
-    pub use balise_core::fake;
     pub use balise_core::file::FileSpec;
     pub use balise_core::handler::{
         FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, respond,
@@ -233,6 +297,8 @@ pub mod __private {
     pub use balise_core::{
         __register_app_code, __register_linked_input, __register_route, __register_seed,
     };
+    #[cfg(any(feature = "dev", feature = "test"))]
+    pub use balise_core::{fake, wire};
     pub use balise_macros::__run;
     #[cfg(feature = "orm")]
     pub use balise_orm::RelationField;

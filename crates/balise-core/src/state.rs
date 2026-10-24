@@ -42,8 +42,9 @@ impl<T: Send + Sync + 'static> State<T> {
     fn get() -> Result<State<T>, Error> {
         let name = short_name(std::any::type_name::<T>());
         let missing = || Error::coded(500, RUN0003, &[("type", name), ("reader", "a task")]);
-        let value = STORE.get().and_then(|store| store.get(&TypeId::of::<T>()));
-        let value = value.ok_or_else(missing)?.clone();
+        let store = scoped().or_else(|| STORE.get().cloned());
+        let value = store.and_then(|store| store.get(&TypeId::of::<T>()).cloned());
+        let value = value.ok_or_else(missing)?;
         value.downcast::<T>().map(State).map_err(|_| missing())
     }
 }
@@ -116,12 +117,47 @@ pub fn erase<T: Send + Sync + 'static>(value: T) -> StateValue {
     Arc::new(value)
 }
 
-static STORE: OnceLock<HashMap<TypeId, StateValue>> = OnceLock::new();
+/// Every state, by type.
+pub type Store = Arc<HashMap<TypeId, StateValue>>;
+
+static STORE: OnceLock<Store> = OnceLock::new();
+
+#[cfg(feature = "runtime")]
+tokio::task_local! {
+    /// The states of a test, which has its own.
+    static SCOPED: Store;
+}
+
+/// The states of the test running, if any.
+pub fn scoped() -> Option<Store> {
+    #[cfg(feature = "runtime")]
+    {
+        SCOPED.try_with(Clone::clone).ok()
+    }
+    #[cfg(not(feature = "runtime"))]
+    {
+        None
+    }
+}
+
+/// Runs `work` with the states of a test.
+#[cfg(feature = "runtime")]
+pub fn with_store<F: Future>(store: Store, work: F) -> impl Future<Output = F::Output> {
+    SCOPED.scope(store, work)
+}
 
 /// Creates every declared state, then checks that each route finds the states it reads.
 /// Called once at startup.
 #[allow(clippy::result_large_err)] // startup only: the size costs nothing
 pub async fn create(inits: &'static [StateInit], routes: &'static [Route]) -> Result<(), Event> {
+    let store = build(inits, routes).await?;
+    let _ = STORE.set(store);
+    Ok(())
+}
+
+/// Every declared state, created and checked: the app's, or a test's.
+#[allow(clippy::result_large_err)] // startup only: the size costs nothing
+pub async fn build(inits: &'static [StateInit], routes: &'static [Route]) -> Result<Store, Event> {
     let mut store: HashMap<TypeId, StateValue> = HashMap::new();
     let mut declared: Vec<(StateKey, &StateInit)> = Vec::new();
     for init in inits {
@@ -182,8 +218,7 @@ pub async fn create(inits: &'static [StateInit], routes: &'static [Route]) -> Re
             }
         }
     }
-    let _ = STORE.set(store);
-    Ok(())
+    Ok(Arc::new(store))
 }
 
 /// `prices::PriceCache` as `PriceCache`, `balise::Shared<app::Counter>` as `Shared<Counter>`.

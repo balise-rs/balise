@@ -662,10 +662,11 @@ dev-dependencies, which cargo uses for `cargo test` and never for `cargo build`:
     CMP0044 {
         title: "A test or a dataset Balise cannot run",
         message: "This {what} cannot run: {reason}",
-        fix: "Write it as `#[balise::test] async fn name(db: Db) -> Result<()>`, or `#[balise::seed] async fn name(db: Db) -> Result<()>` in `src/seeds/`.",
+        fix: "Write it as `#[balise::test] async fn name(app: TestApp, db: Db) -> Result<()>`, with the parameters it needs, or `#[balise::seed] async fn name(db: Db) -> Result<()>` in `src/seeds/`.",
         explanation: r#"
-`#[balise::test]` goes on an `async fn` that takes nothing, or `db: Db` for a database of
-its own, and returns nothing or `Result<()>`:
+`#[balise::test]` goes on an `async fn` that returns nothing or `Result<()>`, and takes
+nothing, `db: Db` for a database of its own, `app: TestApp` to call the routes on it, or
+both:
 
     #[balise::test]
     async fn cancels_an_order(db: Db) -> Result<()> {
@@ -691,6 +692,23 @@ fake rows belongs in production. `main.rs` declares the module for those builds 
     mod seeds;
 
 Declared without it, the project compiles in dev, and the release build fails.
+"#,
+    }
+    CMP0046 {
+        title: "Rules no value meets",
+        message: "`{field}` can hold no value: {reason}",
+        fix: "Change the rule or the default, so that a value meets all of them.",
+        explanation: r#"
+The rules of a field are checked on each value it receives; a declaration they contradict
+is refused when it compiles, before a request finds it out:
+
+    #[field(min = 10, max = 5)]          // no number is both
+    pub quantity: u32,
+
+    #[input(default = 0, min = 1)]       // the default itself is refused
+    pub page: u32,
+
+A rule and a default are compared when they are written as literals.
 "#,
     }
 }

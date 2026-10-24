@@ -132,9 +132,15 @@ from the draft migration{{/if}}. It refuses while other code uses it, and says w
 
 {{/if}}## Tests
 
-- A test is `#[balise::test] async fn name() -> Result<()>`, in the resource's `tests.rs`.
-{{#if orm}}- With `db: Db` as its parameter, a test has a database of its own, with the schema of the
-  migrations and no rows, dropped when it ends.
+- A test is `#[balise::test] async fn name() -> Result<()>`, in the resource's `tests.rs`,
+  with `use balise::test::*;`.
+- With `app: TestApp`, a test calls the routes, in the process: `app.post("/orders")`, the
+  path as in the route's attribute, then `.body(input)`, `.query("status=paid")`,
+  `.send().await`. Check the response by its type: `res.assert_status(201)`, then
+  `let order: OrderView = res.json();`; an error with `res.error().code()` and
+  `res.error().fields()`. A body the app must refuse is written with `json!({ … })`.
+{{#if orm}}- With `db: Db`, a test has a database of its own, with the schema of the migrations and
+  no rows, dropped when it ends; `app: TestApp` and `db: Db` together share it.
 - Factories build valid rows of fake values, realistic for each field's name: a test only
   sets what it checks. `Order::fake().create(db).await?` creates the rows an order refers
   to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a

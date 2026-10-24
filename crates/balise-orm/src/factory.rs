@@ -130,6 +130,26 @@ impl<T: Model> fake::Fake for Id<T> {
     }
 }
 
+/// An id in a test's body, as a client sends it.
+impl<T: Model> balise_core::wire::SendJson for Id<T> {
+    fn write_sent(&self, out: &mut String) {
+        balise_core::output::OutputValue::write_json(self, out);
+    }
+}
+
+/// An id in a response, read back.
+impl<T: Model> balise_core::wire::ReadJson for Id<T> {
+    fn read_json(value: balise_core::json::Value) -> Result<Id<T>, String> {
+        let found = value.kind();
+        <Id<T> as balise_core::input::InputValue>::from_json(value).ok_or_else(|| {
+            format!(
+                "expected {}, found {found}",
+                <Id<T> as balise_core::input::InputValue>::expected()
+            )
+        })
+    }
+}
+
 balise_core::__register_data_reset!(DATA_RESET, || Box::pin(reset()));
 
 /// Deletes every row of the models' tables, children first: before a dataset is loaded.

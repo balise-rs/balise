@@ -375,20 +375,31 @@ async fn a_new_order_is_pending(db: Db) -> Result<()> {
 ### Calling routes
  
 ```rust
+use balise::prelude::*;
 use balise::test::*;
 
 #[balise::test]
-async fn create_order_returns_201(app: TestApp) {
-    app.sign_in_as_new_user().await;
+async fn an_order_is_created(app: TestApp, db: Db) -> Result<()> {
     let res = app.post("/orders").body(CreateOrder::fake()).send().await;
     res.assert_status(201);
+    let order: OrderView = res.json();
+    assert_eq!(Order::get(db, order.id).await?.status, OrderStatus::Pending);
+    Ok(())
+}
+
+#[balise::test]
+async fn a_quantity_of_zero_is_refused(app: TestApp) {
+    let res = app.post("/orders").body(json!({ "quantity": 0 })).send().await;
+    res.assert_status(422);
+    assert_eq!(res.error().fields(), [("contact", "VAL0004"), ("quantity", "VAL0006"), ("unit_price_cents", "VAL0004")]);
 }
 ```
  
-- With `app: TestApp`, a test calls the app's routes, on a database of its own.
-- Paths are written without the API prefix, as in route attributes: the test client adds it.
+- With `app: TestApp`, a test calls the app's routes in the process, as the server runs them: limits, transactions and errors included. Its requests use the test's database, which `db: Db` reads too, and states of its own.
+- Paths are written without the API prefix, as in route attributes: the test client adds it. `.query("status=paid")` adds to the query string, `.header(name, value)` a header.
 - Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation.
-- Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others.
+- Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()` and `fields()`.
+- What the app logs goes with the test's output, shown when it fails.
 - `sign_in_as_new_user` exists when the `auth` module is enabled.
 - Mails are captured: `app.mails()` checks that a mail was sent and gives its links, as `/_balise/mails` does in dev.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.

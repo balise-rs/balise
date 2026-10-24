@@ -645,8 +645,9 @@ with `State<T>` by handlers and tasks.
 attribute, `use balise::test;`
 
 `#[balise::test]`: an `async` test. With `db: Db`, it has a database of its own, with the
-schema of the project's migrations and no rows, dropped when it ends. Its fake values are
-drawn from a seed, printed when it fails.
+schema of the project's migrations and no rows, dropped when it ends; with `app: TestApp`,
+it calls the app's routes, on that database. Its fake values are drawn from a seed,
+printed when it fails.
 
 ```
 #[balise::test]
@@ -1247,10 +1248,11 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestRequest`, `balise::test::TestResponse`
 
-Dev and test tooling: the factories of the models, `Order::fake()`. Dev and test builds
-only; the tests themselves are `#[balise::test]`.
+Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
+answers, and `json!` for a body the app must refuse; the factories of the models,
+`Order::fake()`. Dev and test builds only; the tests themselves are `#[balise::test]`.
 
 ### test::Fake::set
 
@@ -1276,6 +1278,114 @@ Writes the row, and returns it as written.
 `pub fn create_many(self, db: Db, count: usize) -> impl Future<Output = Result<Vec<M>, Error>> + Send + 'a` · method of `test::Fake`
 
 Writes `count` rows, each with its own fake values, in one insert.
+
+### test::TestApp::get
+
+`pub fn get(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
+
+A `GET` of `path`, written as in the route's attribute: `/orders/{id}` filled in,
+without the API's prefix.
+
+### test::TestApp::post
+
+`pub fn post(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
+
+### test::TestApp::put
+
+`pub fn put(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
+
+### test::TestApp::patch
+
+`pub fn patch(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
+
+### test::TestApp::delete
+
+`pub fn delete(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
+
+### test::TestError::status
+
+`pub fn status(&self) -> u16` · method of `test::TestError`
+
+### test::TestError::code
+
+`pub fn code(&self) -> &str` · method of `test::TestError`
+
+Its code: `VAL0001`, `DB0042`, or one of the app's.
+
+### test::TestError::message
+
+`pub fn message(&self) -> &str` · method of `test::TestError`
+
+### test::TestError::fields
+
+`pub fn fields(&self) -> Vec<(&str, &str)>` · method of `test::TestError`
+
+Each field in error with its code, in alphabetical order:
+`[("quantity", "VAL0006")]`.
+
+### test::TestRequest::query
+
+`pub fn query(mut self, query: &str) -> Self` · method of `test::TestRequest`
+
+Adds to the query string: `.query("status=paid&per_page=5")`.
+
+### test::TestRequest::header
+
+`pub fn header(mut self, name: &str, value: &str) -> Self` · method of `test::TestRequest`
+
+### test::TestRequest::body
+
+`pub fn body(mut self, body: impl SendJson) -> Self` · method of `test::TestRequest`
+
+The JSON body: an `Input`, `CreateOrder::fake()`, or `json!({ … })` for one the app
+must refuse.
+
+### test::TestRequest::send
+
+`pub async fn send(self) -> TestResponse` · method of `test::TestRequest`
+
+Sends it, through the app's routes, limits and handlers.
+
+### test::TestResponse::status
+
+`pub fn status(&self) -> u16` · method of `test::TestResponse`
+
+### test::TestResponse::header
+
+`pub fn header(&self, name: &str) -> Option<&str>` · method of `test::TestResponse`
+
+A header of the response, by its name in lowercase.
+
+### test::TestResponse::text
+
+`pub fn text(&self) -> &str` · method of `test::TestResponse`
+
+The body as text.
+
+### test::TestResponse::assert_status
+
+`pub fn assert_status(&self, status: u16)` · method of `test::TestResponse`
+
+Fails the test unless the status is `status`, with the body.
+
+### test::TestResponse::json
+
+`pub fn json<T: ReadJson>(&self) -> T` · method of `test::TestResponse`
+
+The body read as `T`, an `Output` of the API: `let order: OrderView = res.json();`.
+
+### test::TestResponse::assert_json_includes
+
+`pub fn assert_json_includes(&self, expected: Value)` · method of `test::TestResponse`
+
+Fails the test unless the body has these values: keys `expected` does not name are
+not compared, and a list is compared item by item.
+
+### test::TestResponse::error
+
+`pub fn error(&self) -> TestError` · method of `test::TestResponse`
+
+The error the app answered: `res.error().code()`, `res.error().fields()`.
 
 ### run!
 
@@ -1455,6 +1565,7 @@ database.pool_wait = "5s"
 - `CMP0043` Tests without Balise's test tooling
 - `CMP0044` A test or a dataset Balise cannot run
 - `CMP0045` Datasets in the production build
+- `CMP0046` Rules no value meets
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

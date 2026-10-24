@@ -20,6 +20,7 @@ use balise_core::event::{Event, Level};
 
 use crate::apply::{self, Migrations};
 use crate::database::{Address, Connection};
+pub use crate::db::on_database;
 use crate::db::{self, Db};
 use crate::schema::{Engine, tables};
 use crate::settings::URL;

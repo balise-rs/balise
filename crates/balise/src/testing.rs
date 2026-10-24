@@ -1,9 +1,19 @@
 //! What `#[balise::test]` runs: a runtime of its own, the seed of the test's fake values, and
-//! with `db: Db`, a database of its own, dropped when the test ends, passed or not.
+//! as its parameters ask, a database of its own and the app, called in the process. The
+//! database is dropped when the test ends, passed or not.
 
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 
+use balise_core::config::load::{self, Files, Mode};
+use balise_core::config::{Config, Environment};
 use balise_core::error::Error;
+use balise_core::json::{Number, Value};
+use balise_core::wire::{ReadJson, SendJson};
+use balise_engine::{Call, CallBody, Server};
 
 /// What a test returns: nothing, or a `Result`, whose error fails it.
 pub trait Outcome {
@@ -23,7 +33,7 @@ impl Outcome for Result<(), Error> {
     }
 }
 
-/// Runs a test without a database.
+/// Runs a test that takes nothing.
 pub fn run<Fut>(name: &'static str, body: impl FnOnce() -> Fut)
 where
     Fut: Future<Output: Outcome>,
@@ -31,89 +41,477 @@ where
     balise_engine::run_test(name, async move { body().await.check() });
 }
 
-/// Runs a test with a database of its own.
-#[cfg(feature = "orm")]
-pub fn run_with_db<Fut>(
-    files: balise_core::config::load::Files,
-    name: &'static str,
-    body: impl FnOnce(balise_orm::Db) -> Fut,
-) where
-    Fut: Future<Output: Outcome>,
-{
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    balise_engine::run_test(name, database::within(files, body));
-    #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
-    {
-        let _ = (files, name, body);
-        let event = balise_core::event::Event::coded(
-            balise_core::event::Level::Error,
-            balise_core::error_codes::DB0015,
-            &[("engine", "the database")],
-        );
-        panic!("{}", event.render_text(false));
+/// What a test receives, as its parameters ask: its database, its app.
+pub struct TestContext {
+    #[cfg(feature = "orm")]
+    db: Option<balise_orm::Db>,
+    app: Option<TestApp>,
+}
+
+impl TestContext {
+    #[cfg(feature = "orm")]
+    pub fn db(&mut self) -> balise_orm::Db {
+        self.db.unwrap_or_else(|| {
+            let event = balise_core::event::Event::coded(
+                balise_core::event::Level::Error,
+                balise_core::error_codes::DB0015,
+                &[("engine", "the database")],
+            );
+            panic!("{}", event.render_text(false))
+        })
+    }
+
+    pub fn app(&mut self) -> TestApp {
+        self.app.take().expect("one `TestApp` per test")
     }
 }
 
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-mod database {
-    use std::future::Future;
-    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
-
-    use balise_core::config::load::{self, Files, Mode};
-    use balise_core::config::{Config, Environment};
-    use balise_orm::testing::TestDatabase;
-
-    use super::Outcome;
-
-    /// The test, on a database of its own, dropped after it, passed or not.
-    pub async fn within<Fut>(files: Files, body: impl FnOnce(balise_orm::Db) -> Fut)
-    where
-        Fut: Future<Output: Outcome>,
-    {
+/// Runs a test with a database of its own, and with the app when `app`.
+pub fn run_with<Fut>(
+    files: Files,
+    name: &'static str,
+    app: bool,
+    body: impl FnOnce(TestContext) -> Fut,
+) where
+    Fut: Future<Output: Outcome>,
+{
+    balise_engine::run_test(name, async move {
         let config = config(&files);
-        let database = match TestDatabase::open(&config, &files).await {
-            Ok(database) => database,
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        let database = match balise_orm::testing::TestDatabase::open(&config, &files).await {
+            Ok(database) => Some(database),
             Err(event) => panic!("{}", event.render_text(false)),
         };
-        let result = Catch(Box::pin(async { body(database.db()).await.check() })).await;
-        database.close().await;
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        let db = database.as_ref().map(|database| database.db());
+        #[cfg(all(feature = "orm", not(any(feature = "postgres", feature = "sqlite"))))]
+        let db = None;
+        let app = match app {
+            true => Some(
+                TestApp::new(
+                    &config,
+                    &files,
+                    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+                    db,
+                )
+                .await,
+            ),
+            false => None,
+        };
+        let context = TestContext {
+            #[cfg(feature = "orm")]
+            db,
+            app,
+        };
+        let result = Catch(Box::pin(async { body(context).await.check() })).await;
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if let Some(database) = database {
+            database.close().await;
+        }
         if let Err(panic) = result {
             resume_unwind(panic);
         }
-    }
+    });
+}
 
-    /// The configuration of the `test` environment: `balise.toml`, and the variables.
-    fn config(files: &Files) -> Config {
-        let variables: Vec<(String, String)> = std::env::vars().collect();
-        match load::load(
-            files,
-            Environment::Test,
-            Environment::Test,
-            &variables,
-            Mode::Start,
-        ) {
-            Ok(loaded) => loaded.config,
-            Err(events) => {
-                let text: Vec<String> = events.iter().map(|e| e.render_text(false)).collect();
-                panic!("{}", text.join("\n"));
-            }
+/// The configuration of the `test` environment: `balise.toml`, and the variables.
+fn config(files: &Files) -> Config {
+    let variables: Vec<(String, String)> = std::env::vars().collect();
+    match load::load(
+        files,
+        Environment::Test,
+        Environment::Test,
+        &variables,
+        Mode::Start,
+    ) {
+        Ok(loaded) => loaded.config,
+        Err(events) => {
+            let text: Vec<String> = events.iter().map(|e| e.render_text(false)).collect();
+            panic!("{}", text.join("\n"));
+        }
+    }
+}
+
+/// A future whose panic is caught, so that the database is dropped after a failed test.
+struct Catch<'a>(Pin<Box<dyn Future<Output = ()> + 'a>>);
+
+impl Future for Catch<'_> {
+    type Output = Result<(), Box<dyn std::any::Any + Send>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match catch_unwind(AssertUnwindSafe(|| self.0.as_mut().poll(cx))) {
+            Ok(Poll::Ready(())) => Poll::Ready(Ok(())),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
+}
+
+/// The app, for a test that calls its routes: `app: TestApp` as a parameter of
+/// `#[balise::test]`. Requests run in the process, as the server runs them, on the test's
+/// database and with its own states.
+///
+/// ```ignore
+/// #[balise::test]
+/// async fn creates_an_order(app: TestApp) -> Result<()> {
+///     let res = app.post("/orders").body(CreateOrder::fake()).send().await;
+///     res.assert_status(201);
+///     let order: OrderView = res.json();
+///     Ok(())
+/// }
+/// ```
+#[doc(alias("client", "test_client", "request", "http", "supertest", "TestServer"))]
+pub struct TestApp {
+    server: Arc<Server>,
+    /// The API's prefix, which paths go under: `/api`.
+    base: String,
+    states: balise_core::state::Store,
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    db: Option<balise_orm::Db>,
+}
+
+impl TestApp {
+    async fn new(
+        config: &Config,
+        files: &Files,
+        #[cfg(any(feature = "postgres", feature = "sqlite"))] db: Option<balise_orm::Db>,
+    ) -> TestApp {
+        let fail =
+            |event: balise_core::event::Event| -> ! { panic!("{}", event.render_text(false)) };
+        let server = balise_engine::test_server(config, files).unwrap_or_else(|e| fail(e));
+        let routes = balise_core::registry::routes();
+        let states = balise_core::state::build(&balise_core::state::STATES, routes);
+        let states = states.await.unwrap_or_else(|e| fail(e));
+        TestApp {
+            server,
+            base: config.api_base().trim_end_matches('/').to_string(),
+            states,
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            db,
         }
     }
 
-    /// A future whose panic is caught, so that the database is dropped after a failed test.
-    struct Catch<'a>(Pin<Box<dyn Future<Output = ()> + 'a>>);
+    /// A `GET` of `path`, written as in the route's attribute: `/orders/{id}` filled in,
+    /// without the API's prefix.
+    pub fn get(&self, path: &str) -> TestRequest<'_> {
+        self.request("GET", path)
+    }
 
-    impl Future for Catch<'_> {
-        type Output = Result<(), Box<dyn std::any::Any + Send>>;
+    pub fn post(&self, path: &str) -> TestRequest<'_> {
+        self.request("POST", path)
+    }
 
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            match catch_unwind(AssertUnwindSafe(|| self.0.as_mut().poll(cx))) {
-                Ok(Poll::Ready(())) => Poll::Ready(Ok(())),
-                Ok(Poll::Pending) => Poll::Pending,
-                Err(panic) => Poll::Ready(Err(panic)),
-            }
+    pub fn put(&self, path: &str) -> TestRequest<'_> {
+        self.request("PUT", path)
+    }
+
+    pub fn patch(&self, path: &str) -> TestRequest<'_> {
+        self.request("PATCH", path)
+    }
+
+    pub fn delete(&self, path: &str) -> TestRequest<'_> {
+        self.request("DELETE", path)
+    }
+
+    fn request(&self, method: &'static str, path: &str) -> TestRequest<'_> {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        TestRequest {
+            app: self,
+            method,
+            path: format!("{}{path}", self.base),
+            query: query.to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
         }
+    }
+}
+
+/// A request a test builds, then sends with `.send().await`.
+pub struct TestRequest<'a> {
+    app: &'a TestApp,
+    method: &'static str,
+    path: String,
+    query: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl TestRequest<'_> {
+    /// Adds to the query string: `.query("status=paid&per_page=5")`.
+    pub fn query(mut self, query: &str) -> Self {
+        if !self.query.is_empty() {
+            self.query.push('&');
+        }
+        self.query.push_str(query);
+        self
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers
+            .push((name.to_ascii_lowercase(), value.to_string()));
+        self
+    }
+
+    /// The JSON body: an `Input`, `CreateOrder::fake()`, or `json!({ … })` for one the app
+    /// must refuse.
+    pub fn body(mut self, body: impl SendJson) -> Self {
+        let mut text = String::new();
+        body.write_sent(&mut text);
+        self.body = text.into_bytes();
+        self.headers.retain(|(name, _)| name != "content-type");
+        self.headers
+            .push(("content-type".into(), "application/json".into()));
+        self
+    }
+
+    /// Sends it, through the app's routes, limits and handlers.
+    pub async fn send(self) -> TestResponse {
+        let app = self.app;
+        let call = Call {
+            method: self.method.to_string(),
+            path: self.path,
+            query: self.query,
+            headers: self.headers,
+            body: CallBody::Bytes(self.body),
+        };
+        let answer = balise_engine::answer(app.server.clone(), call, false);
+        let answer = balise_core::state::with_store(app.states.clone(), answer);
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        let response = match app.db {
+            Some(db) => balise_orm::testing::on_database(db, answer).await,
+            None => answer.await,
+        };
+        #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+        let response = answer.await;
+        TestResponse {
+            status: response.status,
+            headers: response.headers,
+            body: response.body,
+        }
+    }
+}
+
+/// What the app answered a test.
+pub struct TestResponse {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+}
+
+impl TestResponse {
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// A header of the response, by its name in lowercase.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The body as text.
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap_or("<not text>")
+    }
+
+    /// Fails the test unless the status is `status`, with the body.
+    #[track_caller]
+    pub fn assert_status(&self, status: u16) {
+        assert!(
+            self.status == status,
+            "expected the status {status}, the app answered {}: {}",
+            self.status,
+            self.text()
+        );
+    }
+
+    /// The body read as `T`, an `Output` of the API: `let order: OrderView = res.json();`.
+    #[track_caller]
+    pub fn json<T: ReadJson>(&self) -> T {
+        let value = self.value();
+        T::read_json(value).unwrap_or_else(|error| {
+            panic!(
+                "the body is not a `{}`: {error}\nbody: {}",
+                short_name(std::any::type_name::<T>()),
+                self.text()
+            )
+        })
+    }
+
+    /// Fails the test unless the body has these values: keys `expected` does not name are
+    /// not compared, and a list is compared item by item.
+    #[track_caller]
+    pub fn assert_json_includes(&self, expected: Value) {
+        let found = self.value();
+        if let Err(path) = includes(&found, &expected, "") {
+            panic!("the body differs at `{path}`\nbody: {}", self.text());
+        }
+    }
+
+    /// The error the app answered: `res.error().code()`, `res.error().fields()`.
+    #[track_caller]
+    pub fn error(&self) -> TestError {
+        let value = self.value();
+        let error = match &value {
+            Value::Object(fields) => fields.iter().find(|(k, _)| k == "error").map(|(_, v)| v),
+            _ => None,
+        };
+        let Some(Value::Object(error)) = error else {
+            panic!(
+                "the app answered {} without an error: {}",
+                self.status,
+                self.text()
+            );
+        };
+        let text = |key: &str| match error.iter().find(|(k, _)| k == key) {
+            Some((_, Value::String(text))) => text.clone(),
+            _ => String::new(),
+        };
+        let fields = match error.iter().find(|(k, _)| k == "fields") {
+            Some((_, Value::Object(fields))) => fields
+                .iter()
+                .map(|(field, value)| {
+                    let code = match value {
+                        Value::Object(inner) => inner
+                            .iter()
+                            .find(|(k, _)| k == "code")
+                            .and_then(|(_, v)| match v {
+                                Value::String(code) => Some(code.clone()),
+                                _ => None,
+                            })
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    (field.clone(), code)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        TestError {
+            status: self.status,
+            code: text("code"),
+            message: text("message"),
+            fields,
+        }
+    }
+
+    #[track_caller]
+    fn value(&self) -> Value {
+        balise_core::json::parse(&self.body)
+            .unwrap_or_else(|_| panic!("the body is not JSON: {}", self.text()))
+    }
+}
+
+/// An error the app answered a test, as its body says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestError {
+    status: u16,
+    code: String,
+    message: String,
+    fields: Vec<(String, String)>,
+}
+
+impl TestError {
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Its code: `VAL0001`, `DB0042`, or one of the app's.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Each field in error with its code, in alphabetical order:
+    /// `[("quantity", "VAL0006")]`.
+    pub fn fields(&self) -> Vec<(&str, &str)> {
+        self.fields
+            .iter()
+            .map(|(field, code)| (field.as_str(), code.as_str()))
+            .collect()
+    }
+}
+
+/// Whether `found` has what `expected` says; otherwise the path where it differs.
+fn includes(found: &Value, expected: &Value, path: &str) -> Result<(), String> {
+    let at = |key: &str| match path.is_empty() {
+        true => key.to_string(),
+        false => format!("{path}.{key}"),
+    };
+    match (found, expected) {
+        (Value::Object(found), Value::Object(expected)) => {
+            for (key, value) in expected {
+                match found.iter().find(|(k, _)| k == key) {
+                    Some((_, inner)) => includes(inner, value, &at(key))?,
+                    None => return Err(at(key)),
+                }
+            }
+            Ok(())
+        }
+        (Value::Array(found), Value::Array(expected)) if found.len() == expected.len() => {
+            for (i, (found, expected)) in found.iter().zip(expected).enumerate() {
+                includes(found, expected, &at(&i.to_string()))?;
+            }
+            Ok(())
+        }
+        (Value::Number(a), Value::Number(b)) if number(a) == number(b) => Ok(()),
+        (found, expected) if found == expected => Ok(()),
+        _ => Err(match path.is_empty() {
+            true => "the body".to_string(),
+            false => path.to_string(),
+        }),
+    }
+}
+
+fn number(number: &Number) -> f64 {
+    match number {
+        Number::Integer(n) => *n as f64,
+        Number::Unsigned(n) => *n as f64,
+        Number::Float(n) => *n,
+    }
+}
+
+/// `orders::api::OrderView` as `OrderView`.
+fn short_name(name: &str) -> &str {
+    let generic = name.find('<').unwrap_or(name.len());
+    let start = name[..generic].rfind("::").map_or(0, |i| i + 2);
+    &name[start..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_writes_what_it_is_given() {
+        let note: Option<&str> = None;
+        let value = crate::__json!({ "quantity": 0, "tags": ["a", { "b": null }], "note": note, "price": -1.5 });
+        let mut text = String::new();
+        balise_core::json::write_value(&mut text, &value);
+        assert_eq!(
+            text,
+            r#"{"quantity":0,"tags":["a",{"b":null}],"note":null,"price":-1.5}"#
+        );
+    }
+
+    #[test]
+    fn a_partial_check_ignores_what_it_does_not_name() {
+        let found =
+            balise_core::json::parse(br#"{"id":"x","quantity":2,"lines":[{"n":1,"a":true}]}"#)
+                .unwrap();
+        let expected = crate::__json!({ "quantity": 2.0, "lines": [{ "n": 1 }] });
+        assert_eq!(includes(&found, &expected, ""), Ok(()));
+        let other = crate::__json!({ "lines": [{ "n": 2 }] });
+        assert_eq!(includes(&found, &other, ""), Err("lines.0.n".to_string()));
+        assert_eq!(short_name("app::orders::api::OrderView"), "OrderView");
+        assert_eq!(
+            short_name("balise_core::page::Page<app::OrderView>"),
+            "Page<app::OrderView>"
+        );
     }
 }

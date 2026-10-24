@@ -47,14 +47,18 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 .flat_map(|full| [full, full.rsplit("::").next().unwrap_or_default()])
                 .any(|candidate| eq(candidate, &name))
         };
-        let found: Vec<&Item> = items.iter().filter(|item| same(item, str::eq)).collect();
-        match found.is_empty() {
-            true => items
-                .iter()
-                .filter(|item| same(item, str::eq_ignore_ascii_case))
-                .collect(),
-            false => found,
-        }
+        // Whatever its case: a type first, `Body` before `.body()`, then as written.
+        let mut found: Vec<&Item> = items
+            .iter()
+            .filter(|item| same(item, str::eq_ignore_ascii_case))
+            .collect();
+        found.sort_by_key(|item| {
+            (
+                matches!(item.kind.as_str(), "method" | "module"),
+                !same(item, str::eq),
+            )
+        });
+        found
     };
     if !exact.is_empty() {
         let text = exact

@@ -177,6 +177,23 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 tokio::task_local! {
     /// The scope of the request or task running.
     static CURRENT: u64;
+    /// The database of a test's requests, outside any scope.
+    static BOUND: u32;
+}
+
+/// Runs `work`, a test's request, on the database of `db`.
+#[cfg(feature = "fake")]
+pub(crate) fn bound<F: Future>(database: u32, work: F) -> impl Future<Output = F::Output> {
+    BOUND.scope(database, work)
+}
+
+/// The database a new request or task uses: that of the scope it starts from, or of the test
+/// that calls it; the app's otherwise.
+fn inherited() -> u32 {
+    match current() {
+        0 => BOUND.try_with(|database| *database).unwrap_or(0),
+        scope => database_of(scope),
+    }
 }
 
 /// Opens a scope: its id, which a `Db` carries.
@@ -272,7 +289,7 @@ pub(crate) fn report(error: Error, field: &str, at: &'static Location<'static>) 
 }
 
 fn request(handler: ResponseFuture, answering: Answering) -> ResponseFuture {
-    let database = database_of(current());
+    let database = inherited();
     Box::pin(async move {
         let id = open("this request", database);
         let _guard = Guard(id);
@@ -286,7 +303,7 @@ fn request(handler: ResponseFuture, answering: Answering) -> ResponseFuture {
 
 fn task(task: TaskFuture) -> TaskFuture {
     // A task spawned by a request or a task writes in the same database.
-    let database = database_of(current());
+    let database = inherited();
     Box::pin(async move {
         let id = open("this task", database);
         let _guard = Guard(id);

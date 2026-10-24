@@ -223,6 +223,11 @@ fn used_names(item: &Item) -> Vec<String> {
 /// crate.
 fn resolve(target: &[String], name: &str) -> Found {
     let (krate, rest) = target.split_first().unwrap();
+    // `crate::testing::TestApp`: the facade's own.
+    let krate = match krate.as_str() {
+        "crate" => "balise",
+        other => other,
+    };
     let src = crates().join(krate.replace('_', "-")).join("src");
     let (item, modules) = rest.split_last().unwrap();
     find(&src, modules, item).unwrap_or_else(|| {

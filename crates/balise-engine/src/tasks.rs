@@ -139,6 +139,11 @@ pub fn spawn<Params>(task: impl Task<Params>) {
             event.emit();
         }
     };
+    // A task spawned by a test reads the test's states.
+    let run: Pin<Box<dyn Future<Output = ()> + Send>> = match balise_core::state::scoped() {
+        Some(store) => Box::pin(balise_core::state::with_store(store, run)),
+        None => Box::pin(run),
+    };
     match context {
         Some(context) => tokio::spawn(REQUEST.scope(context, run)),
         None => tokio::spawn(run),
