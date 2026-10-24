@@ -1566,6 +1566,7 @@ database.pool_wait = "5s"
 - `CMP0044` A test or a dataset Balise cannot run
 - `CMP0045` Datasets in the production build
 - `CMP0046` Rules no value meets
+- `CMP0047` Two names that are one in the generated client
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -1615,6 +1616,7 @@ database.pool_wait = "5s"
 - `DEV0012` The app stopped before it answered
 - `DEV0013` No dataset of this name
 - `DEV0014` A dataset failed
+- `DEV0015` The generated client is out of date
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -1636,6 +1638,7 @@ database.pool_wait = "5s"
 - `HTTP0012` Request body too slow
 - `HTTP0013` Handler timed out
 - `HTTP0014` Reserved path
+- `HTTP0015` No answer from the API
 - `HTTP0500` Internal error
 - `PERF0002` Event loop blocked
 - `RUN0001` Cannot start the server

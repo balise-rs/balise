@@ -184,6 +184,19 @@ the need is recorded in the open questions of the engine: modules such as the da
 pool will add their own checks.
 "#,
     }
+    HTTP0015 {
+        title: "No answer from the API",
+        message: "The request to {path} got no answer from the API: {cause}",
+        fix: "Check that the app runs, `balise dev status`, and that the page is served from the app's origin; the logs of the request, if it arrived, are in `balise logs`.",
+        explanation: r#"
+Given by the generated client of the front end, never by the app: the request did not
+reach the API (the app is stopped, the network failed, the page runs on another origin),
+or something else answered it, such as a proxy's error page, without an error of Balise.
+
+`status` is `0` when nothing answered. The call returns this error as any other, in
+`{ ok: false, error }`: the client never throws for HTTP.
+"#,
+    }
     HTTP0500 {
         title: "Internal error",
         message: "Internal error",

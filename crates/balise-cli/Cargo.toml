@@ -16,6 +16,8 @@ path = "src/main.rs"
 balise-core = { workspace = true, features = ["dev"] }
 # The settings the `orm` module adds to `balise.toml`.
 balise-orm.workspace = true
+# The generated client of the front end.
+balise-ts.workspace = true
 
 # Sending SIGTERM to the app and catching Ctrl-C in `balise dev`.
 [target.'cfg(unix)'.dependencies]

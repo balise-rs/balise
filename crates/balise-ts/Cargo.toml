@@ -1,8 +1,11 @@
 [package]
 name = "balise-ts"
-description = "TypeScript type generation for Balise"
+description = "TypeScript client generation for Balise: the types, routes and rules of an app's API"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = true
+
+[dependencies]
+balise-core.workspace = true

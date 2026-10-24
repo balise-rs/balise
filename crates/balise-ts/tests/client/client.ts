@@ -1,0 +1,423 @@
+// The runtime of the generated client: calls, results, errors, names, pages, files and
+// rules. Written by Balise with the rest of this folder: never edited by hand.
+
+/** The id of a model, as the API writes it: `order_01jb8xk3m2f7q9t0v5n6c4d2ha`. */
+export type Id<M extends string> = string & { readonly __model: M };
+
+/** The page a list route is asked for, with a cursor: `nextCursor` of the page before. */
+export interface CursorQuery {
+  cursor?: string;
+  perPage?: number;
+}
+
+/** The page a list route is asked for, by its number from 1. */
+export interface NumberedQuery {
+  page?: number;
+  perPage?: number;
+}
+
+/** One page of a list read with a cursor: for infinite scroll. */
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+  prevCursor: string | null;
+  hasMore: boolean;
+  total: number | null;
+}
+
+/** One page of a list read by number: for page controls. */
+export interface NumberedPage<T> {
+  items: T[];
+  page: number;
+  perPage: number;
+  total: number;
+  totalPages: number;
+}
+
+/** What one field did not pass. */
+export interface FieldError {
+  code: string;
+  message: string;
+}
+
+/** An error, as the API answers it, or as the client refuses a request before sending it. */
+export interface ApiError<C extends string = string> {
+  status: number;
+  code: C;
+  message: string;
+  /** In dev only. */
+  fix?: string | undefined;
+  /** By field, under the names of this client: `unitPriceCents`, `lines.0.sku`. */
+  fields: Record<string, FieldError>;
+  requestId?: string | undefined;
+}
+
+/** What a call gives: never an exception for an HTTP error. */
+export type Result<T, C extends string = string> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; error: ApiError<C> };
+
+/** The fields of a type: its name in the API, its name here, and the type it holds. */
+export type Shape = Record<string, readonly [string, string?]>;
+
+/** The rules of one field, its own and its model's together. */
+export interface FieldRules {
+  required?: boolean;
+  min?: number;
+  max?: number;
+  length?: { min?: number; max?: number };
+  email?: boolean;
+  url?: boolean;
+  oneOf?: readonly string[];
+  /** The rules of the input this field holds. */
+  of?: string;
+}
+
+/** What a file field accepts. */
+export interface FileLimits {
+  maxSize: number;
+  types: readonly string[];
+  maxCount: number;
+}
+
+/** A route, as the generated client declares it. */
+export interface RouteSpec {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+  /** Its path parameters: their names in the API and here. */
+  params: readonly (readonly [string, string])[];
+  query: string | null;
+  body: {
+    shape: string;
+    multipart: boolean;
+    rules: Record<string, FieldRules>;
+    files: Record<string, FileLimits>;
+  } | null;
+  response: {
+    status: number;
+    shape: string | null;
+    page: "cursor" | "numbered" | null;
+  };
+  page: { mode: "cursor" | "numbered"; default: number; max: number } | null;
+  limits: { bodySize: number; timeoutMs: number };
+}
+
+/** A route of the API: called with its parameters, query and body. */
+export type Route<A, T, C extends string> = RouteSpec &
+  ({} extends A
+    ? (args?: A) => Promise<Result<T, C>>
+    : (args: A) => Promise<Result<T, C>>);
+
+const options: { fetch?: typeof fetch; origin: string } = { origin: "" };
+
+/**
+ * Where the API is, for code that does not run on the page's origin, and the `fetch` to call
+ * it with: by default, the page's origin and the global `fetch`.
+ */
+export function configure(set: { fetch?: typeof fetch; origin?: string }): void {
+  if (set.fetch !== undefined) options.fetch = set.fetch;
+  if (set.origin !== undefined) options.origin = set.origin;
+}
+
+/** The routes' builder, for the types of this client. */
+export function client(shapes: Record<string, Shape>, rules: Record<string, Record<string, FieldRules>>) {
+  return {
+    route<A, T, C extends string>(spec: RouteSpec): Route<A, T, C> {
+      const call = (args?: unknown) => send(spec, (args ?? {}) as Args, shapes) as Promise<Result<T, C>>;
+      return Object.assign(call, spec) as Route<A, T, C>;
+    },
+    /** The fields of `value` that break the rules of the input `name`, by field. */
+    validate(name: string, value: unknown): Record<string, FieldError> {
+      const errors: Record<string, FieldError> = {};
+      check(rules, name, value, "", errors);
+      return errors;
+    },
+  };
+}
+
+interface Args {
+  params?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  body?: unknown;
+}
+
+/** What the page keys are called in a query string. */
+const PAGE_KEYS: Record<string, string> = { cursor: "cursor", perPage: "per_page", page: "page" };
+
+async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>): Promise<Result<unknown>> {
+  let path = spec.path;
+  for (const [wire, name] of spec.params) {
+    const value = args.params?.[name];
+    path = path.replace(`{${wire}}`, encodeURIComponent(String(value)));
+  }
+  const query = new URLSearchParams();
+  const fields = spec.query === null ? {} : shapes[spec.query];
+  for (const [name, value] of Object.entries(args.query ?? {})) {
+    if (value === undefined || value === null) continue;
+    const wire = PAGE_KEYS[name] ?? wireName(fields, name);
+    query.append(wire, String(value));
+  }
+  const search = query.toString();
+  const url = `${options.origin}${path}${search === "" ? "" : `?${search}`}`;
+
+  const headers: Record<string, string> = { accept: "application/json" };
+  const init: RequestInit = { method: spec.method, headers };
+  if (spec.body !== null) {
+    if (spec.body.multipart) {
+      const refused = refuse(spec.body.files, args.body as Record<string, unknown>);
+      if (refused !== null) return { ok: false, error: refused };
+      init.body = form(args.body as Record<string, unknown>, shapes[spec.body.shape]);
+    } else {
+      init.body = JSON.stringify(convert(args.body, spec.body.shape, shapes, true));
+      headers["content-type"] = "application/json";
+    }
+  }
+  if (spec.response.status === 303) init.redirect = "manual";
+
+  let response: Response;
+  try {
+    response = await (options.fetch ?? fetch)(url, init);
+  } catch (cause) {
+    return unreached(path, String(cause));
+  }
+  if (response.ok || response.type === "opaqueredirect" || response.status === 303) {
+    if (spec.response.shape === null) return { ok: true, status: response.status, data: undefined };
+    const raw = await response.json();
+    const data = spec.response.page === null
+      ? convert(raw, spec.response.shape, shapes, false)
+      : page(raw, spec.response.shape, spec.response.page, shapes);
+    return { ok: true, status: response.status, data };
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return unreached(path, `it answered ${response.status} without an error of Balise`);
+  }
+  const error = (body as { error?: Record<string, unknown> })?.error;
+  if (error === undefined) {
+    return unreached(path, `it answered ${response.status} without an error of Balise`);
+  }
+  const shape = spec.body?.shape ?? spec.query;
+  const fieldErrors: Record<string, FieldError> = {};
+  for (const [wire, field] of Object.entries((error.fields ?? {}) as Record<string, FieldError>)) {
+    fieldErrors[fieldPath(wire, shape, shapes)] = field;
+  }
+  return {
+    ok: false,
+    error: {
+      status: response.status,
+      code: String(error.code),
+      message: String(error.message),
+      fix: error.fix === undefined ? undefined : String(error.fix),
+      fields: fieldErrors,
+      requestId: error.request_id === undefined ? undefined : String(error.request_id),
+    },
+  };
+}
+
+/** `HTTP0015`: no answer from the API. */
+function unreached(path: string, cause: string): Result<unknown> {
+  return {
+    ok: false,
+    error: {
+      status: 0,
+      code: "HTTP0015",
+      message: `The request to ${path} got no answer from the API: ${cause}`,
+      fields: {},
+    },
+  };
+}
+
+/** A value of the API's names into this client's, or back with `toWire`, field by field. */
+function convert(value: unknown, shape: string | null | undefined, shapes: Record<string, Shape>, toWire: boolean): unknown {
+  if (value === null || value === undefined || shape === null || shape === undefined) return value;
+  if (Array.isArray(value)) return value.map((item) => convert(item, shape, shapes, toWire));
+  if (typeof value !== "object" || isFile(value)) return value;
+  const fields = shapes[shape];
+  if (fields === undefined) return value;
+  const source = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [wire, [name, nested]] of Object.entries(fields)) {
+    const [from, to] = toWire ? [name, wire] : [wire, name];
+    if (from in source) out[to] = convert(source[from], nested, shapes, toWire);
+  }
+  return out;
+}
+
+function page(raw: unknown, shape: string, mode: "cursor" | "numbered", shapes: Record<string, Shape>): unknown {
+  const wire = raw as Record<string, unknown>;
+  const items = convert(wire.items, shape, shapes, false);
+  if (mode === "cursor") {
+    return {
+      items,
+      nextCursor: wire.next_cursor,
+      prevCursor: wire.prev_cursor,
+      hasMore: wire.has_more,
+      total: wire.total,
+    };
+  }
+  return {
+    items,
+    page: wire.page,
+    perPage: wire.per_page,
+    total: wire.total,
+    totalPages: wire.total_pages,
+  };
+}
+
+/** `lines.0.unit_price` as `lines.0.unitPrice`, through the types the fields hold. */
+function fieldPath(path: string, shape: string | null, shapes: Record<string, Shape>): string {
+  let current: string | null | undefined = shape;
+  return path
+    .split(".")
+    .map((segment) => {
+      if (/^\d+$/.test(segment)) return segment;
+      const field: readonly [string, string?] | undefined =
+        current === null || current === undefined ? undefined : shapes[current]?.[segment];
+      if (field === undefined) {
+        current = undefined;
+        return segment;
+      }
+      current = field[1];
+      return field[0];
+    })
+    .join(".");
+}
+
+function wireName(fields: Shape | undefined, name: string): string {
+  for (const [wire, [here]] of Object.entries(fields ?? {})) {
+    if (here === name) return wire;
+  }
+  return name;
+}
+
+function isFile(value: unknown): boolean {
+  return typeof Blob !== "undefined" && value instanceof Blob;
+}
+
+/** A multipart body: each file as a part, each other value as text. */
+function form(body: Record<string, unknown>, fields: Shape | undefined): FormData {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(body ?? {})) {
+    if (value === undefined || value === null) continue;
+    const wire = wireName(fields, name);
+    for (const item of Array.isArray(value) ? value : [value]) {
+      data.append(wire, isFile(item) ? (item as Blob) : String(item));
+    }
+  }
+  return data;
+}
+
+/** The first file the route would refuse, before it is sent: too many, too large, of a type
+ * it does not take (by the type the browser gives; the API checks the content). */
+function refuse(limits: Record<string, FileLimits>, body: Record<string, unknown>): ApiError | null {
+  for (const [field, limit] of Object.entries(limits)) {
+    const value = body?.[field];
+    const files = (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]) as File[];
+    if (files.length > limit.maxCount) {
+      return refused(413, "FILE0003", `\`${field}\` takes at most ${limit.maxCount} file(s)`);
+    }
+    for (const file of files) {
+      if (file.size > limit.maxSize) {
+        return refused(413, "FILE0001", `\`${field}\` is larger than its limit of ${formatSize(limit.maxSize)}`);
+      }
+      if (!limit.types.includes(file.type)) {
+        const expected = limit.types.map((t) => `\`${t}\``).join(", ");
+        return refused(415, "FILE0002", `\`${field}\` must be ${expected}; its type is \`${file.type || "unknown"}\``);
+      }
+    }
+  }
+  return null;
+}
+
+function refused(status: number, code: string, message: string): ApiError {
+  return { status, code, message, fields: {} };
+}
+
+/** `5 MB`, as the API writes sizes. */
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  const units = ["KB", "MB", "GB"];
+  let size = bytes / 1024;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size.toFixed(1).replace(/\.0$/, "")} ${units[unit]}`;
+}
+
+/** The rules of the input `name` on `value`, with the codes and messages of the API. */
+function check(
+  rules: Record<string, Record<string, FieldRules>>,
+  name: string,
+  value: unknown,
+  prefix: string,
+  errors: Record<string, FieldError>,
+): void {
+  const fields = rules[name] ?? {};
+  const source = (value ?? {}) as Record<string, unknown>;
+  for (const [field, rule] of Object.entries(fields)) {
+    const path = `${prefix}${field}`;
+    const current = source[field];
+    // As the API reads it: `null` is absent.
+    if (current === undefined || current === null) {
+      if (rule.required) errors[path] = { code: "VAL0004", message: "is required" };
+      continue;
+    }
+    const broken = brokenRule(rule, current);
+    if (broken !== null) {
+      errors[path] = { code: "VAL0006", message: broken };
+      continue;
+    }
+    if (rule.of !== undefined) {
+      if (Array.isArray(current)) {
+        current.forEach((item, i) => check(rules, rule.of as string, item, `${path}.${i}.`, errors));
+      } else if (typeof current === "object") {
+        check(rules, rule.of, current, `${path}.`, errors);
+      }
+    }
+  }
+}
+
+function brokenRule(rule: FieldRules, value: unknown): string | null {
+  if (typeof value === "number") {
+    if (rule.min !== undefined && value < rule.min) return `must be at least ${rule.min}`;
+    if (rule.max !== undefined && value > rule.max) return `must be at most ${rule.max}`;
+  }
+  if (rule.length !== undefined && (typeof value === "string" || Array.isArray(value))) {
+    // Characters, as Rust counts them, not UTF-16 units.
+    const length = typeof value === "string" ? [...value].length : value.length;
+    const unit = typeof value === "string" ? "characters" : "items";
+    const { min, max } = rule.length;
+    if ((min !== undefined && length < min) || (max !== undefined && length > max)) {
+      if (min !== undefined && max !== undefined) return `must have from ${min} to ${max} ${unit}`;
+      if (min !== undefined) return `must have at least ${min} ${unit}`;
+      return `must have at most ${max} ${unit}`;
+    }
+  }
+  if (typeof value === "string") {
+    if (rule.email && !isEmail(value)) return "must be an email address";
+    if (rule.url && !isUrl(value)) return "must be an http or https URL";
+    if (rule.oneOf !== undefined && !rule.oneOf.includes(value)) {
+      return `must be one of ${rule.oneOf.map((v) => `\`${v}\``).join(", ")}`;
+    }
+  }
+  return null;
+}
+
+function isEmail(text: string): boolean {
+  const at = text.indexOf("@");
+  if (at <= 0) return false;
+  const domain = text.slice(at + 1);
+  return !domain.includes("@") && domain.includes(".") && !domain.startsWith(".") &&
+    !domain.endsWith(".") && !/\s/.test(text);
+}
+
+function isUrl(text: string): boolean {
+  const rest = text.startsWith("https://") ? text.slice(8) : text.startsWith("http://") ? text.slice(7) : null;
+  if (rest === null) return false;
+  const host = rest.split(/[/?#]/)[0];
+  return host !== "" && !/\s/.test(text);
+}

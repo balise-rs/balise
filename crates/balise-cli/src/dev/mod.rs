@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use balise_core::error_codes::{DEV0001, DEV0002};
 use balise_core::event::{Event, Level};
 
-use crate::{Failure, migrations, project};
+use crate::{Failure, client, migrations, project};
 use app::App;
 use build::Built;
 use watch::Watcher;
@@ -116,6 +116,12 @@ pub fn supervise(
                             // the last version keeps running.
                             Draft::Failed => continue,
                         }
+                    }
+                    // The client of the front end follows the API before the app starts.
+                    if client::wanted(root)
+                        && let Some(event) = generate_client(root, &binary)
+                    {
+                        say(out, event);
                     }
                     if let Some(old) = app.take() {
                         old.stop(grace);
@@ -246,6 +252,38 @@ fn rewrite_draft(root: &Path, binary: &Path) -> (Vec<Event>, Draft) {
     (events, Draft::Rewritten)
 }
 
+/// After a build, the client of the front end written again from the app's description:
+/// what it changed, or why it cannot be.
+fn generate_client(root: &Path, binary: &Path) -> Option<Event> {
+    let generated = (|| {
+        let alone = |failure| (failure, None);
+        let answer = crate::app::run_built(binary, root, "dev", &["describe"]).map_err(alone)?;
+        let description = answer.json("dev").map_err(alone)?;
+        let files = client::generate(&description).map_err(|(failure, at)| (failure, Some(at)))?;
+        client::write(root, &files).map_err(alone)
+    })();
+    let written = match generated {
+        Ok(written) => written,
+        Err((failure, at)) => {
+            return Some(Event {
+                fix: Some(failure.fix),
+                location: at,
+                ..Event::new(Level::Error, failure.message).with_code(failure.code)
+            });
+        }
+    };
+    (!written.is_empty()).then(|| {
+        Event::new(
+            Level::Info,
+            format!(
+                "{CLIENT_GENERATED}{} in `{}/`",
+                written.join(", "),
+                balise_ts::DIR
+            ),
+        )
+    })
+}
+
 /// How the supervisor's messages start, which [`ready`] reads back from the journal.
 pub const BUILDING: &str = "Building ";
 pub const REBUILDING: &str = "Rebuilding: ";
@@ -253,6 +291,7 @@ pub const BUILT: &str = "Built in ";
 pub const READY: &str = "Ready: ";
 pub const RESTARTING: &str = "Starting the app again";
 pub const DRAFT_REWRITTEN: &str = "Draft migration rewritten: ";
+pub const CLIENT_GENERATED: &str = "Client generated again: ";
 
 /// Whether the app accepts connections: a connection alone, which the app does not log.
 fn listens(port: u16) -> bool {

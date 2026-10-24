@@ -41,7 +41,9 @@
       "Bash(balise config check:*)"
     ],
     "deny": [
-      "Edit(.balise/policy.toml)",
+{{#if front}}      "Edit(frontend/src/balise/**)",
+      "Write(frontend/src/balise/**)",
+{{/if}}      "Edit(.balise/policy.toml)",
       "Write(.balise/policy.toml)"
     ]
   }

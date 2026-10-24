@@ -14,16 +14,17 @@ mod source;
 use std::path::Path;
 use std::process::Command;
 
-use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011};
+use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011, DEV0015};
 use balise_core::json::{self, Number, Value};
 
-use crate::{Failure, project};
+use crate::{Failure, client, project};
 
 pub use diagnostic::{Diagnostic, Severity, is_rustc_code};
 
-/// What a check found.
+/// What a check found, and what it did: the client it wrote.
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
+    pub notes: Vec<String>,
 }
 
 impl Checked {
@@ -56,6 +57,10 @@ impl Checked {
             ),
             ("errors".into(), count(self.errors())),
             ("warnings".into(), count(self.warnings())),
+            (
+                "notes".into(),
+                Value::Array(self.notes.iter().cloned().map(Value::String).collect()),
+            ),
         ])
     }
 
@@ -65,7 +70,12 @@ impl Checked {
             .iter()
             .map(Diagnostic::from_value)
             .collect::<Option<_>>()?;
-        Some(Checked { diagnostics })
+        let notes = diagnostic::array(value, "notes")
+            .iter()
+            .filter_map(crate::commands::routes::as_text)
+            .map(str::to_string)
+            .collect();
+        Some(Checked { diagnostics, notes })
     }
 }
 
@@ -81,9 +91,17 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
     diagnostics.extend(source::undeclared_modules(root));
     diagnostics.extend(source::static_muts(root));
     diagnostics.extend(source::seeds_in_production(root));
-    // The models are read from the app, which builds only without errors.
-    if project::has_orm(root) && diagnostics.iter().all(|d| d.severity != Severity::Error) {
+    // The models and the description are read from the app, which builds only without errors.
+    let builds = diagnostics.iter().all(|d| d.severity != Severity::Error);
+    if project::has_orm(root) && builds {
         diagnostics.extend(migrations(root, ci));
+    }
+    // The client of the front end, from the app's description.
+    let mut notes = Vec::new();
+    if client::wanted(root) && builds {
+        let (found, written) = generated_client(root, ci);
+        diagnostics.extend(found);
+        notes.extend(written);
     }
     if ci {
         diagnostics.extend(formatting(root)?);
@@ -117,7 +135,54 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
     });
     Ok(Checked {
         diagnostics: unique,
+        notes,
     })
+}
+
+/// The client generated again: what differs is written, or with `ci`, an error (`DEV0015`).
+fn generated_client(root: &Path, ci: bool) -> (Vec<Diagnostic>, Option<String>) {
+    let generated = (|| {
+        let answer = crate::app::ask_here(root, "check", &["describe"])?;
+        let description = answer.json("check")?;
+        let files = match client::generate(&description) {
+            Ok(files) => files,
+            Err((failure, at)) => {
+                let mut diagnostic = from_failure(failure);
+                if let Some((file, line)) = at.rsplit_once(':') {
+                    diagnostic.file = Some(file.to_string());
+                    diagnostic.line = line.parse().unwrap_or(1);
+                    diagnostic.column = 1;
+                }
+                return Ok((vec![diagnostic], None));
+            }
+        };
+        if ci {
+            let differ = client::differs(root, &files);
+            if differ.is_empty() {
+                return Ok((Vec::new(), None));
+            }
+            let mut diagnostic = Diagnostic::coded(
+                Severity::Error,
+                DEV0015,
+                &[("files", &differ.join(", "))],
+                &[],
+            );
+            diagnostic.file = Some(format!("{}/{}", balise_ts::DIR, differ[0]));
+            diagnostic.line = 1;
+            diagnostic.column = 1;
+            return Ok((vec![diagnostic], None));
+        }
+        let written = client::write(root, &files)?;
+        let note = (!written.is_empty()).then(|| {
+            format!(
+                "the client in `{}/` was generated again: {}",
+                balise_ts::DIR,
+                written.join(", ")
+            )
+        });
+        Ok::<_, Failure>((Vec::new(), note))
+    })();
+    generated.unwrap_or_else(|failure| (vec![from_failure(failure)], None))
 }
 
 /// Whether the migrations follow the models: a draft up to date, and with `ci`, none left.

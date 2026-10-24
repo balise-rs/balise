@@ -1,0 +1,87 @@
+//! The client generated from the description of a project: the example resource, and a
+//! resource with what the example lacks (files, nested inputs, `Json`-like structs that are
+//! both read and written, numbered pages). It is kept in `tests/client/`; after a change of
+//! the generator or the runtime: `BALISE_UPDATE_CLIENT=1 cargo test -p balise-ts`. Node runs
+//! it against a fake `fetch` when it is installed.
+
+use std::path::Path;
+use std::process::Command;
+
+use balise_core::json::{self, Value};
+use balise_ts::{Clash, generate};
+
+fn description() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/description.json");
+    json::parse(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_client_follows_the_description() {
+    let update = std::env::var_os("BALISE_UPDATE_CLIENT").is_some();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/client");
+    for file in generate(&description()).unwrap() {
+        let path = dir.join(file.name);
+        if update {
+            std::fs::write(&path, &file.text).unwrap();
+        }
+        let kept = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            kept == file.text,
+            "{} is out of date: BALISE_UPDATE_CLIENT=1 cargo test -p balise-ts",
+            path.display()
+        );
+    }
+}
+
+/// The client, run: names converted field by field, pages, multipart, files refused before
+/// they are sent, errors under the client's names, the rules.
+#[test]
+fn the_client_runs() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/client.test.ts");
+    let Ok(output) = Command::new("node").arg(&script).output() else {
+        eprintln!("node is not installed: the generated client is not run");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Two types of one name, and two routes of a resource of one name, are one in the client.
+#[test]
+fn names_that_meet_are_refused() {
+    let mut description = description();
+    let Value::Object(fields) = &mut description else {
+        unreachable!()
+    };
+    let (_, Value::Array(types)) = fields.iter_mut().find(|(k, _)| k == "types").unwrap() else {
+        unreachable!()
+    };
+    let mut twin = types
+        .iter()
+        .find(|t| matches!(t, Value::Object(f) if f.iter().any(|(k, v)| k == "name" && *v == Value::String("OrderView".into()))))
+        .unwrap()
+        .clone();
+    if let Value::Object(fields) = &mut twin {
+        for (key, value) in fields.iter_mut() {
+            match key.as_str() {
+                "path" => *value = Value::String("demo::shops::OrderView".into()),
+                "location" => *value = Value::String("src/shops/mod.rs:70".into()),
+                _ => {}
+            }
+        }
+    }
+    types.push(twin);
+    assert_eq!(
+        generate(&description).unwrap_err(),
+        Clash {
+            name: "OrderView".into(),
+            what: "types".into(),
+            first: "src/orders/api.rs:30".into(),
+            second: "src/shops/mod.rs:70".into(),
+        }
+    );
+}

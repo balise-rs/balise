@@ -472,7 +472,7 @@ impl Db {
         }
         #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
         {
-            let _ = work;
+            drop(work);
             no_database(at).event().emit();
         }
     }

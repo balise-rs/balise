@@ -12,7 +12,7 @@ crates/
   balise-macros/    procedural macros (routes, derives)
   balise-engine/    hyper / Tokio wrapper
   balise-realtime/  WebSocket, SSE, pub/sub
-  balise-ts/        TypeScript type generation
+  balise-ts/        TypeScript client generation, used by the CLI
   balise-orm/       ORM (feature `orm`)
   balise-auth/      auth (feature `auth`)
   balise-mail/      mail (feature `mail`)

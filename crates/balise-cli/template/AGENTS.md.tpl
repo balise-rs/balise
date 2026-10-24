@@ -132,6 +132,22 @@ from the draft migration{{/if}}. It refuses while other code uses it, and says w
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
   edited afterwards. A breaking change (`DB0008`) is the user's decision: tell them.
 
+{{/if}}{{#if front}}## Front end
+
+- `frontend/src/balise/` is the client of the API, generated from its Rust types by
+  `balise dev` after each build and by `balise check`: never edit it, and call the API
+  through it only, never with `fetch`.
+- `import { orders } from "@/balise";` then
+  `const res = await orders.update({ params: { id }, body: { quantity: 2 } });`: `res.ok`
+  then `res.data`, typed as the route's `Output`, or `res.error`, with its `code`, its
+  `message` and `fields`, by field. A call never throws for an HTTP error.
+- Names are camelCase in TypeScript (`unitPriceCents` for `unit_price_cents`).
+- A list returns a `Page<T>` (`items`, `nextCursor`, `hasMore`) for infinite scroll, next
+  page with `query: { cursor: page.nextCursor }`, or a `NumberedPage<T>` (`page`,
+  `totalPages`) for page controls, with `query: { page: 2 }`.
+- `validate("CreateOrder", value)` checks a value with the API's rules before sending it,
+  and gives the same codes and messages as the API.
+
 {{/if}}## Tests
 
 - A test is `#[balise::test] async fn name() -> Result<()>`, in the resource's `tests.rs`,

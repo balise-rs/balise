@@ -247,6 +247,8 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
     )
     .unwrap();
     std::fs::write(root.join("src/hello.rs"), hello("v1")).unwrap();
+    // With a front end, the client follows each build.
+    std::fs::create_dir_all(root.join("frontend")).unwrap();
 
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -281,6 +283,16 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         answers("v1"),
     );
     assert!(logs.text().contains("Building app"), "{}", logs.text());
+    assert!(
+        logs.text().contains("Client generated again: client.ts, types.ts, shapes.ts, rules.ts, routes.ts, index.ts in `frontend/src/balise/`"),
+        "{}",
+        logs.text()
+    );
+    let routes = std::fs::read_to_string(root.join("frontend/src/balise/routes.ts")).unwrap();
+    assert!(
+        routes.contains("export const app = {\n  /** GET /api/hello · src/hello.rs:"),
+        "{routes}"
+    );
     let ready = format!("Ready: http://localhost:{port}/api");
     wait(Duration::from_secs(5), "ready", &logs, || {
         logs.text().contains(&ready)
@@ -335,6 +347,8 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         "{}",
         logs.text()
     );
+    // The API did not change: the client neither.
+    assert_eq!(logs.text().matches("Client generated again").count(), 1);
 
     std::fs::write(root.join("src/hello.rs"), "fn broken( {}\n").unwrap();
     wait(Duration::from_secs(120), "failed build", &logs, || {

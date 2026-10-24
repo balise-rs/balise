@@ -26,6 +26,8 @@ pub struct Choices<'a> {
     pub example: bool,
     /// The database, `postgres` or `sqlite`, with the `orm` module; none without it.
     pub database: Option<&'a str>,
+    /// Whether the project has a front end, with the generated client.
+    pub front: bool,
 }
 
 /// Every file of the project, with its path and content.
@@ -45,6 +47,7 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("orm", choices.database.is_some()),
         ("postgres", choices.database == Some("postgres")),
         ("sqlite", choices.database == Some("sqlite")),
+        ("front", choices.front),
     ];
     files::FILES
         .iter()
@@ -150,6 +153,7 @@ mod tests {
                 checkout: None,
                 example: false,
                 database,
+                front: false,
             };
             render(&choices)
         };
@@ -195,6 +199,7 @@ mod tests {
             checkout: None,
             example,
             database: Some("postgres"),
+            front: false,
         };
         let with: Vec<String> = render(&choices(true)).into_iter().map(|(p, _)| p).collect();
         assert!(with.contains(&"src/orders/mod.rs".to_string()));
@@ -217,6 +222,7 @@ mod tests {
                 checkout,
                 example: false,
                 database: Some("postgres"),
+                front: false,
             };
             let (_, content) = render(&choices)
                 .into_iter()
@@ -246,6 +252,8 @@ mod tests {
             checkout: None,
             example,
             database: Some("postgres"),
+            // With the example, every part: the front end's too.
+            front: example,
         };
         let (_, content) = render(&choices)
             .into_iter()
@@ -319,23 +327,31 @@ mod tests {
         }
     }
 
-    /// The Claude Code settings allow only commands that exist, and its hook is `check`'s.
+    /// The Claude Code settings allow only commands that exist, and its hook is `check`'s;
+    /// with a front end, they forbid editing the generated client.
     #[test]
     fn claude_settings_name_real_commands() {
-        let choices = Choices {
-            name: "shop",
-            dependency: "\"=0.1.0\"",
-            test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
-            checkout: None,
-            example: false,
-            database: Some("postgres"),
+        let settings = |front| {
+            let choices = Choices {
+                name: "shop",
+                dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+                checkout: None,
+                example: false,
+                database: Some("postgres"),
+                front,
+            };
+            let (_, content) = render(&choices)
+                .into_iter()
+                .find(|(path, _)| path == ".claude/settings.json")
+                .unwrap();
+            let text = String::from_utf8(content).unwrap();
+            balise_core::json::parse(text.as_bytes()).unwrap();
+            text
         };
-        let (_, content) = render(&choices)
-            .into_iter()
-            .find(|(path, _)| path == ".claude/settings.json")
-            .unwrap();
-        let text = String::from_utf8(content).unwrap();
-        balise_core::json::parse(text.as_bytes()).unwrap();
+        assert!(settings(true).contains("\"Edit(frontend/src/balise/**)\","));
+        assert!(!settings(false).contains("frontend"));
+        let text = settings(false);
         for allowed in text.split("Bash(balise ").skip(1) {
             let name: String = allowed
                 .chars()
@@ -361,6 +377,7 @@ mod tests {
             checkout: None,
             example: false,
             database: Some("postgres"),
+            front: false,
         };
         let files = render(&choices);
         let file = |name: &str| {
@@ -394,6 +411,7 @@ mod tests {
                 checkout,
                 example: false,
                 database: Some("postgres"),
+                front: false,
             };
             let (_, content) = render(&choices)
                 .into_iter()

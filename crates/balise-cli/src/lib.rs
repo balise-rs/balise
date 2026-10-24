@@ -9,6 +9,7 @@ mod app;
 pub mod args;
 mod ask;
 pub mod check;
+mod client;
 mod commands;
 pub mod dev;
 mod journal;

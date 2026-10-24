@@ -742,6 +742,71 @@ fn a_release_build_has_no_descriptions() {
     assert!(holds_none(target.join("release/app_release")));
 }
 
+/// With a front end, `balise check` writes the client the API needs, says so, and with
+/// `--ci` only compares; two types of one name are refused.
+#[test]
+fn check_writes_the_client_of_the_front_end() {
+    let root = project("client");
+    std::fs::create_dir_all(root.join("frontend")).unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("note: the client in `frontend/src/balise/` was generated again: client.ts, types.ts, shapes.ts, rules.ts, routes.ts, index.ts\n"),
+        "{out}"
+    );
+    let routes = root.join("frontend/src/balise/routes.ts");
+    let text = std::fs::read_to_string(&routes).unwrap();
+    assert!(text.contains("export const orders = {"), "{text}");
+    assert!(
+        text.contains(
+            "  update: route<{ params: { id: OrderId }; body: UpdateOrder }, OrderView, "
+        ),
+        "{text}"
+    );
+
+    // Nothing to write a second time.
+    let (out, _) = balise(&root, &["check"], false);
+    assert!(!out.contains("generated again"), "{out}");
+
+    std::fs::write(&routes, "// edited by hand\n").unwrap();
+    std::fs::write(root.join("frontend/src/balise/old.ts"), "").unwrap();
+    let (out, code) = balise(&root, &["check", "--ci"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("error DEV0015  The generated client in `frontend/src/balise/` does not follow the API: routes.ts, old.ts\n"),
+        "{out}"
+    );
+    let (out, _) = balise(&root, &["check"], false);
+    assert!(
+        out.contains("was generated again: routes.ts, old.ts"),
+        "{out}"
+    );
+    assert!(!root.join("frontend/src/balise/old.ts").exists());
+
+    // A second `OrderView`, in a resource of its own.
+    std::fs::create_dir_all(root.join("src/shops")).unwrap();
+    std::fs::write(
+        root.join("src/shops/mod.rs"),
+        "use balise::prelude::*;\n\n#[derive(Output)]\npub struct OrderView {\n    pub name: String,\n}\n\n#[get(\"/shops\")]\nasync fn list() -> Vec<OrderView> {\n    Vec::new()\n}\n",
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        main.replace("mod orders;", "mod orders;\nmod shops;"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "error CMP0047  `OrderView` names two types of the API, at src/orders/api.rs:"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("at src/shops/mod.rs:3"), "{out}");
+}
+
 #[test]
 fn every_setting_is_explained_with_its_default_and_variable() {
     let (out, code) = balise(Path::new("."), &["explain", "config"], false);

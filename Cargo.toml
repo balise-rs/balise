@@ -16,7 +16,7 @@ balise-core = { path = "crates/balise-core", version = "=0.1.0-alpha.6" }
 balise-macros = { path = "crates/balise-macros", version = "=0.1.0-alpha.6" }
 balise-engine = { path = "crates/balise-engine", version = "=0.1.0-alpha.6" }
 balise-realtime = { path = "crates/balise-realtime" }
-balise-ts = { path = "crates/balise-ts" }
+balise-ts = { path = "crates/balise-ts", version = "=0.1.0-alpha.6" }
 balise-orm = { path = "crates/balise-orm", version = "=0.1.0-alpha.6" }
 balise-auth = { path = "crates/balise-auth" }
 balise-mail = { path = "crates/balise-mail" }

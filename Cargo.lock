@@ -42,6 +42,7 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "balise-core",
  "balise-orm",
+ "balise-ts",
  "libc",
  "proc-macro2",
  "syn 3.0.6",
@@ -111,6 +112,9 @@ version = "0.1.0-alpha.6"
 [[package]]
 name = "balise-ts"
 version = "0.1.0-alpha.6"
+dependencies = [
+ "balise-core",
+]
 
 [[package]]
 name = "base64"

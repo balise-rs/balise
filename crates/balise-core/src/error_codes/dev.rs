@@ -165,4 +165,15 @@ fails, what it wrote is rolled back. A factory refused by a constraint names the
 set it with `.set(|r| …)`.
 "#,
     }
+    DEV0015 {
+        title: "The generated client is out of date",
+        message: "The generated client in `frontend/src/balise/` does not follow the API: {files}",
+        fix: "Run `balise check` without `--ci`, or `balise dev`: each writes the client again; then commit `frontend/src/balise/`.",
+        explanation: r#"
+The client of the front end, its types, route functions and rules, is generated from the
+Rust types of the API: `balise dev` writes it again after each build, and `balise check`
+when it differs. `balise check --ci` writes nothing: a client that differs, edited by hand
+or not committed after a change of the API, fails the check.
+"#,
+    }
 }

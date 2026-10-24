@@ -711,4 +711,22 @@ is refused when it compiles, before a request finds it out:
 A rule and a default are compared when they are written as literals.
 "#,
     }
+    CMP0047 {
+        title: "Two names that are one in the generated client",
+        message: "`{name}` names two {what} of the API, at {first} and at {second}",
+        fix: "Rename one of them: the generated client has one name for each type, and one for each route of a resource.",
+        explanation: r#"
+The generated client of the front end exports every type of the API by its name, and the
+routes of each resource as functions named after their handlers: `orders.create`. Two
+structs of the same name in two resources, or two handlers of the same name in one
+resource, would be one name in TypeScript:
+
+    // src/orders/api.rs                // src/shops/api.rs
+    pub struct Address { … }            pub struct Address { … }
+
+Rename one, `ShopAddress`; the client is generated again by `balise check` and
+`balise dev`. A struct that derives `Input` and `Output` and whose input may leave fields
+out is two types in the client, `Address` and `AddressInput`: that name is taken too.
+"#,
+    }
 }

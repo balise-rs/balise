@@ -31,7 +31,7 @@ balise-core       routing, extractors, errors, logs, config
 balise-macros     procedural macros: routes, derives
 balise-engine     hyper / Tokio wrapper, startup, shutdown
 balise-realtime   WebSocket, SSE, pub/sub
-balise-ts         TypeScript generation
+balise-ts         TypeScript client generation, for the CLI
 balise-orm        ORM                       feature `orm`
 balise-auth       authentication            feature `auth`
 balise-mail       sending mail              feature `mail`

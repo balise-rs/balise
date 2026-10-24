@@ -137,7 +137,7 @@ fn report(checked: &Checked, note: Option<&str>, ci: bool, p: Painter) -> Report
         .iter()
         .map(|d| render::diagnostic(d, p))
         .collect();
-    if let Some(note) = note {
+    for note in checked.notes.iter().map(String::as_str).chain(note) {
         parts.push(format!("note: {note}"));
     }
     parts.push(render::summary(checked.errors(), checked.warnings(), ci, p));

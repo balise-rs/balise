@@ -347,6 +347,7 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
         checkout: source.checkout.as_deref(),
         example: plan.example,
         database: plan.database.as_deref(),
+        front: plan.front.is_some(),
     };
     for (path, content) in template::render(&choices) {
         let path = root.join(path);
