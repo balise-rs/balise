@@ -4,6 +4,8 @@
 //! boundary into the facade: errors leave as Balise events with their codes.
 
 #[cfg(feature = "dev")]
+mod front;
+#[cfg(feature = "dev")]
 mod introspect;
 #[cfg(feature = "dev")]
 mod seeds;
@@ -56,8 +58,8 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 /// How long to wait before accepting again when the process is out of file descriptors.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
@@ -278,7 +280,8 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Fu
         last_report: None,
         unreported: 0,
     };
-    let connections = GracefulShutdown::new();
+    // Each connection holds a receiver: once they are all dropped, the connections are closed.
+    let (connections, stopping) = watch::channel(false);
     let mut shutdown = pin!(shutdown);
     server.ready.store(true, Ordering::SeqCst);
     loop {
@@ -304,9 +307,11 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Fu
         };
         let server = server.clone();
         let service = service_fn(move |request| respond(server.clone(), request));
-        let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+        let connection = http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades();
         // Closed after its request in progress once the shutdown starts.
-        let connection = Catch(Box::pin(connections.watch(connection)));
+        let connection = Catch(Box::pin(shutdown::graceful(connection, stopping.clone())));
         tokio::spawn(async move {
             match connection.await {
                 Ok(Ok(())) => {}
@@ -317,6 +322,7 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Fu
     }
     server.ready.store(false, Ordering::SeqCst);
     drop(listener);
+    drop(stopping);
     shutdown::drain(server.shutdown_timeout, connections).await;
 }
 
@@ -341,6 +347,12 @@ async fn respond(
     server: Arc<Server>,
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    #[cfg(feature = "dev")]
+    if let Some(port) = front::port()
+        && front::serves(server.router.base(), request.uri().path())
+    {
+        return Ok(front::forward(port, request).await);
+    }
     let (parts, body) = request.into_parts();
     let headers = parts
         .headers

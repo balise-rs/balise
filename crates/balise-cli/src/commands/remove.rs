@@ -1,6 +1,6 @@
 //! `balise remove resource orders`: removes a resource, its folder, its `mod` line, the
-//! blocks marked `balise:orders` elsewhere (in the datasets), and its tables, by rewriting
-//! the draft migration. What another resource uses refuses the removal, with each use.
+//! blocks marked `balise:orders` elsewhere (in the datasets, and in the front end with its
+//! pages' folder), and its tables, by rewriting the draft migration. What another resource uses refuses the removal, with each use.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ use crate::{Command, Context, Failure, Report, app, migrations, project};
 
 pub const COMMAND: Command = Command {
     name: "remove",
-    summary: "Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets, and its tables from the draft migration.",
+    summary: "Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.",
     arguments: "resource <name>",
     options: &[],
     for_agents: true,
@@ -137,7 +137,13 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let mut removed = vec![format!("src/{name}/")];
     let folder = root.join("src").join(name);
     std::fs::remove_dir_all(&folder).map_err(|error| cannot_write(&folder, &error))?;
-    for path in &files {
+    // Its pages, in the front end.
+    let pages = root.join("frontend/src/pages").join(name);
+    if pages.is_dir() {
+        std::fs::remove_dir_all(&pages).map_err(|error| cannot_write(&pages, &error))?;
+        removed.push(format!("frontend/src/pages/{name}/"));
+    }
+    for path in files.iter().chain(&front_sources(&root)) {
         if path.starts_with(&folder) {
             continue;
         }
@@ -240,6 +246,32 @@ pub(crate) fn sources(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The TypeScript files of the front end's `src/`, but the generated client.
+fn front_sources(root: &Path) -> Vec<PathBuf> {
+    fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, files);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext == "ts" || ext == "tsx")
+            {
+                files.push(path);
+            }
+        }
+    }
+    let src = root.join("frontend/src");
+    let mut files = Vec::new();
+    collect(&src, &mut files);
+    files.retain(|path| !path.starts_with(src.join("balise")));
+    files.sort();
+    files
+}
+
 pub(crate) fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -265,20 +297,27 @@ fn uses_of(root: &Path, path: &Path, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `text` without its blocks marked `// balise:<name>` … `// /balise:<name>`, and how many
-/// there were. A block left open runs to the end.
+/// `text` without its blocks marked `// balise:<name>` … `// /balise:<name>`, or in JSX
+/// `{/* balise:<name> */}` … `{/* /balise:<name> */}`, and how many there were. A block
+/// left open runs to the end.
 fn without_blocks(text: &str, name: &str) -> (String, usize) {
-    let open = format!("// balise:{name}");
-    let close = format!("// /balise:{name}");
+    let open = [
+        format!("// balise:{name}"),
+        format!("{{/* balise:{name} */}}"),
+    ];
+    let close = [
+        format!("// /balise:{name}"),
+        format!("{{/* /balise:{name} */}}"),
+    ];
     let mut kept = String::new();
     let mut inside = false;
     let mut blocks = 0;
     for line in text.split_inclusive('\n') {
         let marker = line.trim();
-        if !inside && marker == open {
+        if !inside && open.iter().any(|m| m == marker) {
             inside = true;
             blocks += 1;
-        } else if inside && marker == close {
+        } else if inside && close.iter().any(|m| m == marker) {
             inside = false;
         } else if !inside {
             kept.push_str(line);
@@ -337,6 +376,11 @@ mod tests {
     fn marked_blocks_and_the_declaration_go() {
         let seeds = "use a;\n// balise:orders\nuse crate::orders::model::Order;\n// /balise:orders\nfn dev() {\n    // balise:orders\n    Order::fake();\n    // /balise:orders\n    // balise:shops\n    Shop::fake();\n    // /balise:shops\n}\n";
         let (kept, blocks) = without_blocks(seeds, "orders");
+        let app = "<Routes>\n  {/* balise:orders */}\n  <Route path=\"/orders\" />\n  {/* /balise:orders */}\n</Routes>\n";
+        assert_eq!(
+            without_blocks(app, "orders"),
+            ("<Routes>\n</Routes>\n".to_string(), 1)
+        );
         assert_eq!(blocks, 2);
         assert_eq!(
             kept,

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 use balise_core::json::{self, Value};
-use balise_ts::{Clash, generate};
+use balise_ts::{Clash, Framework, generate};
 
 fn description() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/description.json");
@@ -19,7 +19,7 @@ fn description() -> Value {
 fn the_client_follows_the_description() {
     let update = std::env::var_os("BALISE_UPDATE_CLIENT").is_some();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/client");
-    for file in generate(&description()).unwrap() {
+    for file in generate(&description(), Some(Framework::React)).unwrap() {
         let path = dir.join(file.name);
         if update {
             std::fs::write(&path, &file.text).unwrap();
@@ -50,6 +50,34 @@ fn the_client_runs() {
     );
 }
 
+/// The hooks of React, rendered over the client: what they read, keep, read again and send.
+/// They need their packages, which `pnpm` installs: run with `TEST_BALISE_FRONTEND=1`, or
+/// `just test-frontend`.
+#[test]
+fn the_hooks_run() {
+    if std::env::var_os("TEST_BALISE_FRONTEND").is_none() {
+        eprintln!("the hooks are not run: set TEST_BALISE_FRONTEND, or run `just test-frontend`");
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let run = |program: &str, args: &[&str]| {
+        let output = Command::new(program)
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap_or_else(|error| panic!("cannot run {program}: {error}"));
+        assert!(
+            output.status.success(),
+            "{program} {}: {}{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run("pnpm", &["install", "--frozen-lockfile"]);
+    run("node", &["--test", "hooks.test.ts"]);
+}
+
 /// Two types of one name, and two routes of a resource of one name, are one in the client.
 #[test]
 fn names_that_meet_are_refused() {
@@ -76,7 +104,7 @@ fn names_that_meet_are_refused() {
     }
     types.push(twin);
     assert_eq!(
-        generate(&description).unwrap_err(),
+        generate(&description, None).unwrap_err(),
         Clash {
             name: "OrderView".into(),
             what: "types".into(),

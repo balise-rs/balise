@@ -73,7 +73,12 @@ impl Compose {
 
     /// Where the API answers on this machine.
     pub fn url(&self) -> String {
-        format!("http://localhost:{}{}", self.port, self.api_base)
+        format!("{}{}", self.origin(), self.api_base)
+    }
+
+    /// Where the app answers on this machine: its pages, with a front end.
+    pub fn origin(&self) -> String {
+        format!("http://localhost:{}", self.port)
     }
 
     /// Takes the port the running container publishes: the one it was started with, which
@@ -330,9 +335,12 @@ impl Compose {
 
 #[cfg(unix)]
 fn forward(child: &Child, signal: i32) {
-    // SAFETY: sending a signal to a process this one started and has not reaped.
+    // To its whole group, as the terminal would: `docker` runs compose as a plugin, a
+    // process of its own that a signal to `docker` alone never reaches.
+    // SAFETY: signalling the group of a process this one started in a group of its own, and
+    // has not reaped.
     unsafe {
-        libc::kill(child.id() as libc::pid_t, signal);
+        libc::killpg(child.id() as libc::pid_t, signal);
     }
 }
 

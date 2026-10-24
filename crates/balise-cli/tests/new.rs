@@ -105,14 +105,14 @@ fn an_agent_must_choose_the_front_end() {
     );
     let (out, code, _) = balise(
         &cwd,
-        &["new", "shop", "--front", "react"],
+        &["new", "shop", "--front", "vue"],
         false,
         "",
         &EVERYTHING,
     );
     assert_eq!(code, 2);
     assert!(
-        out.starts_with("CLI0006: The `react` front end is not available in Balise"),
+        out.starts_with("CLI0006: The `vue` front end is not available in Balise"),
         "{out}"
     );
     assert!(!cwd.join("shop").exists());
@@ -178,16 +178,14 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
 #[test]
 fn a_person_is_asked_and_gets_the_equivalent_command() {
     let cwd = folder("person");
-    // Database: SQLite; example: no; policy: autonomous (default); confirm: yes.
-    let (out, code, asked) = balise(&cwd, &["new", "shop"], true, "2\nn\n\n\n", &EVERYTHING);
+    // Database: SQLite; front end: none; example: no; policy: autonomous (default);
+    // confirm: yes.
+    let (out, code, asked) = balise(&cwd, &["new", "shop"], true, "2\n2\nn\n\n\n", &EVERYTHING);
     assert_eq!(code, 0, "{out}");
     assert!(asked.contains("Database?"), "{asked}");
     assert!(asked.contains("Add the example resource"), "{asked}");
     assert!(asked.contains("1) autonomous"), "{asked}");
-    assert!(
-        !asked.contains("Front end?"),
-        "a question with one answer is not asked"
-    );
+    assert!(asked.contains("Front end?\n  1) react"), "{asked}");
     assert!(
         out.contains(
             "To create the same project again without the questions (in a script, or by an agent):\n  balise new shop --no-front --db sqlite --no-example"

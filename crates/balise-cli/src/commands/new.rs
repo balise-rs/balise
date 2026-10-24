@@ -21,7 +21,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Front-end frameworks `--front` knows, and those this version can generate.
 const FRONTS: &[&str] = &["react", "vue", "svelte"];
-const AVAILABLE_FRONTS: &[&str] = &[];
+const AVAILABLE_FRONTS: &[&str] = &["react"];
 
 /// Names a project cannot take: crates every project already has.
 const RESERVED: &[&str] = &[
@@ -347,7 +347,7 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
         checkout: source.checkout.as_deref(),
         example: plan.example,
         database: plan.database.as_deref(),
-        front: plan.front.is_some(),
+        front: plan.front.as_deref(),
     };
     for (path, content) in template::render(&choices) {
         let path = root.join(path);
@@ -538,13 +538,24 @@ fn report(
         text.push_str(&format!("\n{note}\n"));
     }
     let config = Config::defaults(Environment::Dev);
-    let url = format!("http://localhost:{}{}", config.port, config.api_base());
+    let served = match plan.front {
+        Some(_) => format!(
+            "# the app on http://localhost:{}, the API under {}",
+            config.port,
+            config.api_base()
+        ),
+        None => format!(
+            "# the API on http://localhost:{}{}",
+            config.port,
+            config.api_base()
+        ),
+    };
     text.push_str(&format!(
         "\n{}\n  {}\n  {}     {}\n",
         p.bold("Start the dev environment:"),
         p.command(&format!("cd {}", plan.name)),
         p.command("balise dev"),
-        p.dim(&format!("# the API on {url}"))
+        p.dim(&served)
     ));
     if interactive {
         text.push_str(&format!("\n{}\n", p.accent("Happy building!")));

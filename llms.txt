@@ -1617,6 +1617,9 @@ database.pool_wait = "5s"
 - `DEV0013` No dataset of this name
 - `DEV0014` A dataset failed
 - `DEV0015` The generated client is out of date
+- `DEV0016` pnpm is not installed
+- `DEV0017` The front end's packages were not installed
+- `DEV0018` The front end's dev server stopped
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -1639,6 +1642,7 @@ database.pool_wait = "5s"
 - `HTTP0013` Handler timed out
 - `HTTP0014` Reserved path
 - `HTTP0015` No answer from the API
+- `HTTP0016` The front end's dev server does not answer
 - `HTTP0500` Internal error
 - `PERF0002` Event loop blocked
 - `RUN0001` Cannot start the server
@@ -1672,7 +1676,7 @@ database.pool_wait = "5s"
 - `balise schema`: Show the database schema the models declare: each table, with the SQL type of each column for the project's engine.
 - `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
-- `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets, and its tables from the draft migration.
+- `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.

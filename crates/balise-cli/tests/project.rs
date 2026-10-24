@@ -79,7 +79,10 @@ fn new_project(test: &str, options: &[&str]) -> PathBuf {
     std::fs::create_dir_all(&cwd).unwrap();
     let name = format!("app_{test}");
     let path = workspace.to_str().unwrap();
-    let mut args = vec!["new", &name, "--no-front", "--balise-path", path];
+    let mut args = vec!["new", &name, "--balise-path", path];
+    if !options.contains(&"--front") {
+        args.push("--no-front");
+    }
     args.extend(options);
     let (out, code) = balise(&cwd, &args, false);
     assert_eq!(code, 0, "{out}");
@@ -740,6 +743,39 @@ fn a_release_build_has_no_descriptions() {
         .unwrap();
     assert!(built.success());
     assert!(holds_none(target.join("release/app_release")));
+}
+
+/// The React front end of a new project, with the client `balise check` writes for it,
+/// type-checks and builds. It needs Node and pnpm: run with `TEST_BALISE_FRONTEND=1`, or
+/// `just test-frontend`.
+#[test]
+fn a_react_front_end_builds() {
+    if std::env::var_os("TEST_BALISE_FRONTEND").is_none() {
+        eprintln!(
+            "the front end is not built: set TEST_BALISE_FRONTEND, or run `just test-frontend`"
+        );
+        return;
+    }
+    let root = new_project("react", &["--front", "react"]);
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("index.ts, react.ts\n"), "{out}");
+    let frontend = root.join("frontend");
+    for args in [&["install", "--frozen-lockfile"][..], &["run", "build"]] {
+        let output = std::process::Command::new("pnpm")
+            .args(args)
+            .current_dir(&frontend)
+            .output()
+            .unwrap_or_else(|error| panic!("cannot run pnpm: {error}"));
+        assert!(
+            output.status.success(),
+            "pnpm {}: {}{}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(frontend.join("dist/index.html").exists());
 }
 
 /// With a front end, `balise check` writes the client the API needs, says so, and with

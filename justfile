@@ -14,3 +14,8 @@ test-postgres *args:
     status=$?
     docker rm -f balise-test-postgres > /dev/null
     exit $status
+
+# The tests of the front end too: the hooks of React, and a project's front end built. Needs
+# Node and pnpm
+test-frontend *args:
+    TEST_BALISE_FRONTEND=1 cargo test -p balise-ts -p balise-cli -- {{args}}

@@ -144,7 +144,7 @@ fn generated_client(root: &Path, ci: bool) -> (Vec<Diagnostic>, Option<String>) 
     let generated = (|| {
         let answer = crate::app::ask_here(root, "check", &["describe"])?;
         let description = answer.json("check")?;
-        let files = match client::generate(&description) {
+        let files = match client::generate(root, &description) {
             Ok(files) => files,
             Err((failure, at)) => {
                 let mut diagnostic = from_failure(failure);

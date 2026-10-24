@@ -6,7 +6,7 @@ use std::path::Path;
 
 use balise_core::error_codes::{CLI0012, CMP0047};
 use balise_core::json::Value;
-use balise_ts::{DIR, File};
+use balise_ts::{DIR, File, Framework};
 
 use crate::Failure;
 
@@ -15,10 +15,22 @@ pub fn wanted(root: &Path) -> bool {
     root.join("frontend").is_dir()
 }
 
-/// The files of the client for `description`, or the two names of the API that are one in
-/// it (`CMP0047`), with where the second is.
-pub fn generate(description: &Value) -> Result<Vec<File>, (Failure, String)> {
-    balise_ts::generate(description).map_err(|clash| {
+/// The framework the client has hooks for: the one `frontend/package.json` depends on.
+pub fn framework(root: &Path) -> Option<Framework> {
+    let text = std::fs::read(root.join("frontend/package.json")).ok()?;
+    let package = balise_core::json::parse(&text).ok()?;
+    let depends = |name: &str| {
+        ["dependencies", "devDependencies"].iter().any(|list| {
+            crate::value::get(&package, list).is_some_and(|d| crate::value::get(d, name).is_some())
+        })
+    };
+    depends("react").then_some(Framework::React)
+}
+
+/// The files of the client of the project at `root` for `description`, or the two names of
+/// the API that are one in it (`CMP0047`), with where the second is.
+pub fn generate(root: &Path, description: &Value) -> Result<Vec<File>, (Failure, String)> {
+    balise_ts::generate(description, framework(root)).map_err(|clash| {
         let failure = Failure::problem(
             CMP0047,
             &[

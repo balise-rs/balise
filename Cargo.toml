@@ -28,7 +28,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1.11", features = ["server", "http1"] }
 # Dates, behind `DateTime` and `Date`: UTC only so far, so without the time zone database.
 jiff = { version = "0.2.38", default-features = false, features = ["std"] }
-hyper-util = { version = "0.1.21", features = ["tokio", "server-graceful", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio", "http1"] }
 linkme = "0.3.37"
 # The drivers' own logs, bridged into Balise's events.
 log = "0.4.34"

@@ -26,9 +26,15 @@ pub struct Choices<'a> {
     pub example: bool,
     /// The database, `postgres` or `sqlite`, with the `orm` module; none without it.
     pub database: Option<&'a str>,
-    /// Whether the project has a front end, with the generated client.
-    pub front: bool,
+    /// The front end's framework, `react`: its files are those of `frontend/react/`, and the
+    /// client is generated for it. None for an API alone.
+    pub front: Option<&'a str>,
 }
+
+/// The versions of Node and pnpm the dev image installs, for a project with a front end;
+/// `package.json` pins the same pnpm.
+const NODE: &str = "24";
+const PNPM: &str = "12.14.0";
 
 /// Every file of the project, with its path and content.
 pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
@@ -39,6 +45,8 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("balise_test_dependency", choices.test_dependency),
         ("balise_path", choices.checkout.unwrap_or_default()),
         ("rust", rust),
+        ("node", NODE),
+        ("pnpm", PNPM),
     ];
     let flags = [
         ("example", choices.example),
@@ -47,25 +55,35 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("orm", choices.database.is_some()),
         ("postgres", choices.database == Some("postgres")),
         ("sqlite", choices.database == Some("sqlite")),
-        ("front", choices.front),
+        ("front", choices.front.is_some()),
     ];
     files::FILES
         .iter()
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
+        // The front end of the framework chosen, without the example's pages unless chosen.
+        .filter_map(|(path, content)| match path.strip_prefix("frontend/") {
+            None => Some((path.to_string(), *content)),
+            Some(rest) => {
+                let (framework, rest) = rest.split_once('/')?;
+                let kept = choices.front == Some(framework)
+                    && (choices.example || !rest.starts_with("src/pages/orders/"));
+                kept.then(|| (format!("frontend/{rest}"), *content))
+            }
+        })
         // Datasets are written with the factories of the models.
         .filter(|(path, _)| choices.database.is_some() || !path.starts_with("src/seeds/"))
         // The build script makes cargo notice a new migration.
-        .filter(|(path, _)| choices.database.is_some() || *path != "build.rs")
+        .filter(|(path, _)| choices.database.is_some() || path != "build.rs")
         // The example's table, created by the draft migration, in the SQL of the engine:
         // `migrations/sqlite/draft/up.sql` is `migrations/draft/up.sql`. A draft, not a
         // frozen migration: a new project has deployed nothing, and removing the example
         // rewrites it.
         .filter_map(|(path, content)| match path.strip_prefix("migrations/") {
-            None => Some((path.to_string(), *content)),
+            None => Some((path, content)),
             Some(rest) => {
                 let (engine, rest) = rest.split_once('/')?;
                 (choices.example && choices.database == Some(engine))
-                    .then(|| (format!("migrations/{rest}"), *content))
+                    .then(|| (format!("migrations/{rest}"), content))
             }
         })
         .map(|(path, content)| {
@@ -153,7 +171,7 @@ mod tests {
                 checkout: None,
                 example: false,
                 database,
-                front: false,
+                front: None,
             };
             render(&choices)
         };
@@ -199,7 +217,7 @@ mod tests {
             checkout: None,
             example,
             database: Some("postgres"),
-            front: false,
+            front: None,
         };
         let with: Vec<String> = render(&choices(true)).into_iter().map(|(p, _)| p).collect();
         assert!(with.contains(&"src/orders/mod.rs".to_string()));
@@ -222,7 +240,7 @@ mod tests {
                 checkout,
                 example: false,
                 database: Some("postgres"),
-                front: false,
+                front: None,
             };
             let (_, content) = render(&choices)
                 .into_iter()
@@ -244,6 +262,78 @@ mod tests {
         assert!(!compose.contains("BALISE_VERSION"));
     }
 
+    #[test]
+    fn the_front_end_follows_its_framework() {
+        let files = |front, example| {
+            let choices = Choices {
+                name: "shop",
+                dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+                checkout: None,
+                example,
+                database: Some("postgres"),
+                front,
+            };
+            render(&choices)
+        };
+        let file = |files: &[(String, Vec<u8>)], name: &str| {
+            files
+                .iter()
+                .find(|(path, _)| path == name)
+                .map(|(_, content)| String::from_utf8_lossy(content).into_owned())
+        };
+
+        let react = files(Some("react"), true);
+        for path in [
+            "frontend/package.json",
+            "frontend/pnpm-lock.yaml",
+            "frontend/vite.config.ts",
+            "frontend/src/main.tsx",
+            "frontend/src/pages/orders/OrderList.tsx",
+        ] {
+            assert!(file(&react, path).is_some(), "{path}");
+        }
+        assert!(
+            !react
+                .iter()
+                .any(|(path, _)| path.starts_with("frontend/react"))
+        );
+        let package = file(&react, "frontend/package.json").unwrap();
+        assert!(package.contains("\"name\": \"shop-frontend\""), "{package}");
+        assert!(package.contains(&format!("\"packageManager\": \"pnpm@{PNPM}\"")));
+        let app = file(&react, "frontend/src/App.tsx").unwrap();
+        assert!(
+            app.contains("<Route path=\"/orders\" element={<OrderList />} />"),
+            "{app}"
+        );
+        let image = file(&react, "Dockerfile").unwrap();
+        assert!(
+            image.contains(&format!("COPY --from=node:{NODE}-slim")),
+            "{image}"
+        );
+        assert!(image.contains(&format!("pnpm@{PNPM}")), "{image}");
+        assert!(
+            file(&react, ".gitignore")
+                .unwrap()
+                .contains("/frontend/node_modules/")
+        );
+
+        let alone = files(Some("react"), false);
+        assert!(!alone.iter().any(|(path, _)| path.contains("pages/orders")));
+        let app = file(&alone, "frontend/src/App.tsx").unwrap();
+        assert!(!app.contains("orders"), "{app}");
+        assert!(
+            !file(&alone, "frontend/src/pages/Home.tsx")
+                .unwrap()
+                .contains("orders")
+        );
+
+        let none = files(None, true);
+        assert!(!none.iter().any(|(path, _)| path.starts_with("frontend")));
+        assert!(!file(&none, "Dockerfile").unwrap().contains("node"));
+        assert!(!file(&none, ".gitignore").unwrap().contains("frontend"));
+    }
+
     fn agents(example: bool) -> String {
         let choices = Choices {
             name: "shop",
@@ -253,7 +343,7 @@ mod tests {
             example,
             database: Some("postgres"),
             // With the example, every part: the front end's too.
-            front: example,
+            front: example.then_some("react"),
         };
         let (_, content) = render(&choices)
             .into_iter()
@@ -349,9 +439,9 @@ mod tests {
             balise_core::json::parse(text.as_bytes()).unwrap();
             text
         };
-        assert!(settings(true).contains("\"Edit(frontend/src/balise/**)\","));
-        assert!(!settings(false).contains("frontend"));
-        let text = settings(false);
+        assert!(settings(Some("react")).contains("\"Edit(frontend/src/balise/**)\","));
+        assert!(!settings(None).contains("frontend"));
+        let text = settings(None);
         for allowed in text.split("Bash(balise ").skip(1) {
             let name: String = allowed
                 .chars()
@@ -377,7 +467,7 @@ mod tests {
             checkout: None,
             example: false,
             database: Some("postgres"),
-            front: false,
+            front: None,
         };
         let files = render(&choices);
         let file = |name: &str| {
@@ -411,7 +501,7 @@ mod tests {
                 checkout,
                 example: false,
                 database: Some("postgres"),
-                front: false,
+                front: None,
             };
             let (_, content) = render(&choices)
                 .into_iter()

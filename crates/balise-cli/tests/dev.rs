@@ -247,8 +247,23 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
     )
     .unwrap();
     std::fs::write(root.join("src/hello.rs"), hello("v1")).unwrap();
-    // With a front end, the client follows each build.
+    // With a front end, the client follows each build, and its dev server gets the
+    // requests outside the API: here, a server that says what it was asked.
     std::fs::create_dir_all(root.join("frontend")).unwrap();
+    std::fs::write(
+        root.join("frontend/package.json"),
+        r#"{ "name": "front", "private": true, "scripts": { "dev": "node server.mjs" } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("frontend/server.mjs"),
+        "import { createServer } from \"node:http\";\ncreateServer((req, res) => res.end(`front ${req.url}`)).listen(Number(process.env.BALISE_DEV_FRONT_PORT), \"127.0.0.1\");\n",
+    )
+    .unwrap();
+    let pnpm = std::process::Command::new("pnpm")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
 
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -293,10 +308,21 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         routes.contains("export const app = {\n  /** GET /api/hello · src/hello.rs:"),
         "{routes}"
     );
-    let ready = format!("Ready: http://localhost:{port}/api");
+    let ready = format!("Ready: http://localhost:{port}, the API under /api");
     wait(Duration::from_secs(5), "ready", &logs, || {
         logs.text().contains(&ready)
     });
+    if pnpm {
+        wait(Duration::from_secs(60), "the front end", &logs, || {
+            get(port, "/orders/7").is_some_and(|r| r.ends_with("\r\n\r\nfront /orders/7"))
+        });
+    } else {
+        // Without pnpm, the API runs, and the page says why it is not there.
+        assert!(logs.text().contains("DEV0016"), "{}", logs.text());
+        let page = get(port, "/orders/7").unwrap();
+        assert!(page.starts_with("HTTP/1.1 502"), "{page}");
+        assert!(page.contains("HTTP0016"), "{page}");
+    }
 
     // The journal has the supervisor's events and the app's, with what routing decided.
     let missed = get(port, "/api/nope").unwrap();
@@ -312,7 +338,8 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         docker: None,
         holder: None,
     };
-    let (out, _) = balise(&root, &["logs", "--limit", "3"], &quiet);
+    // Ready, the page refused without pnpm, then the two requests.
+    let (out, _) = balise(&root, &["logs", "--limit", "4"], &quiet);
     assert!(out.contains("Ready: http://localhost:"), "{out}");
     assert!(out.contains("GET /api/nope → request"), "{out}");
     assert!(

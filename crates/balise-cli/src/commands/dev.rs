@@ -149,13 +149,16 @@ fn waited(
         );
     }
     let url = compose.url();
+    let runs = match crate::dev::has_front(root) {
+        true => format!(
+            "The app runs: its pages on {}/, its API on {url}",
+            compose.origin()
+        ),
+        false => format!("The app runs and answers on {url}"),
+    };
     let (text, answers, exit) = match ready::wait(root, since, &|| compose.answers()) {
         ready::State::Failed(failure) => return Err(failure),
-        ready::State::Answers { failed: None } => (
-            format!("The app runs and answers on {url}\n{then}"),
-            true,
-            0,
-        ),
+        ready::State::Answers { failed: None } => (format!("{runs}\n{then}"), true, 0),
         // The address ends its line, so that a script reads it without punctuation.
         ready::State::Answers {
             failed: Some(errors),

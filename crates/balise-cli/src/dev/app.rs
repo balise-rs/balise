@@ -14,14 +14,26 @@ pub struct App {
 }
 
 impl App {
-    /// Starts `binary` from the project's folder. It runs from a copy, so that the next build
-    /// can replace the binary while this one runs, on every system.
-    pub fn start(binary: &Path, root: &Path, runs: &Path, generation: u64) -> std::io::Result<App> {
+    /// Starts `binary` from the project's folder, with the port of the front end's dev server
+    /// when there is one. It runs from a copy, so that the next build can replace the binary
+    /// while this one runs, on every system.
+    pub fn start(
+        binary: &Path,
+        root: &Path,
+        runs: &Path,
+        generation: u64,
+        front: Option<u16>,
+    ) -> std::io::Result<App> {
         std::fs::create_dir_all(runs)?;
         let name = binary.file_name().unwrap_or_default().to_string_lossy();
         let copy = runs.join(format!("{generation}-{name}"));
         std::fs::copy(binary, &copy)?;
-        let child = Command::new(&copy).current_dir(root).spawn()?;
+        let mut command = Command::new(&copy);
+        command.current_dir(root);
+        if let Some(port) = front {
+            command.env(super::front::PORT, port.to_string());
+        }
+        let child = command.spawn()?;
         Ok(App {
             child,
             started: Instant::now(),

@@ -66,7 +66,7 @@ The application is built once. Nothing above runs again per request.
 
 `balise::run!()` is synchronous and never returns: it creates Tokio's multi-threaded runtime itself, so application code has no `#[tokio::main]` and no `Result` in `main`. A fatal error at startup (the port is taken: `HTTP0001`) is reported with its code, and the process exits with a non-zero code.
 
-The server speaks HTTP/1.1, what reverse proxies and the Vite proxy use towards the app. HTTP/2 comes with built-in TLS.
+The server speaks HTTP/1.1, what reverse proxies use towards the app, and the app in dev towards the front end's dev server. HTTP/2 comes with built-in TLS.
  
 ## Configuration
  
@@ -189,7 +189,7 @@ This cannot stop an agent from opening `Cargo.lock` or a dependency's source, bu
 On `SIGTERM`, or Ctrl-C:
  
 1. `/ready` starts failing, so load balancers stop sending traffic.
-2. The server stops accepting connections; open connections close once their request in progress is answered.
+2. The server stops accepting connections; open connections close once their request in progress is answered. A connection upgraded to another protocol is not waited for.
 3. Requests in progress and background tasks (`balise::spawn`) finish, for `shutdown.timeout` at most (10 s by default). What is left then is cut and reported (`RUN0008`).
 4. WebSocket connections receive a close frame.
 5. The pool closes and the process exits with `0`.
@@ -215,7 +215,7 @@ Compiled only in dev builds. A binary built with `dev` refuses to start with `BA
 - The dev journal, written for `balise logs` and `balise trace`, and the binary's `routes`, `why <METHOD> <path>` and `describe` commands, for `balise routes`, `balise why` and `balise introspect`, and the MCP tools of the same names that `balise mcp` serves on the host ([agent-experience.md](agent-experience.md#mcp)).
 - Detailed instrumentation: N+1 detection, query plans, blocked event loop.
 - Detailed error pages.
-- Proxy to the Vite dev server ([web.md](web.md)).
+- Every request outside the API base passed to the front end's dev server, on the port `balise dev` gives in `BALISE_DEV_FRONT_PORT`, WebSocket upgrades included; `HTTP0016` when it does not answer ([web.md](web.md#dev-server)).
 ## Open questions
 
 - Middleware: no model yet, the request pipeline is fixed code in the engine. Whether to build one, on Tower or in-house, is discussed with the first cross-cutting needs (sessions, CSRF, rate limits), in step 8.1 of the plan ([alternatives.md](alternatives.md)).

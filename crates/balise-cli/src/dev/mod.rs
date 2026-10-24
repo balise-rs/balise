@@ -5,6 +5,7 @@
 mod app;
 mod build;
 pub mod docker;
+mod front;
 pub mod ready;
 mod signal;
 mod watch;
@@ -19,8 +20,10 @@ use balise_core::event::{Event, Level};
 use crate::{Failure, client, migrations, project};
 use app::App;
 use build::Built;
+use front::Front;
 use watch::Watcher;
 
+pub(crate) use front::wanted as has_front;
 pub use signal::install as catch_signals;
 
 /// How often the files are read.
@@ -55,12 +58,22 @@ pub fn supervise(
     let variables: Vec<(String, String)> = std::env::vars().collect();
     let config = project::config(root, &variables);
     let grace = config.shutdown_timeout + GRACE_MARGIN;
+    // The front end's dev server, which the app passes the page's requests to.
+    let mut front = front::wanted(root).then(|| Front::new(root));
+    let front_port = front.as_ref().map(|front| front.port);
     // In a container, the port is published on the machine as it is.
-    let ready = format!(
-        "{READY}http://localhost:{}{}",
-        config.port,
-        config.api_base()
-    );
+    let ready = match front_port {
+        Some(_) => format!(
+            "{READY}http://localhost:{}, the API under {}",
+            config.port,
+            config.api_base()
+        ),
+        None => format!(
+            "{READY}http://localhost:{}{}",
+            config.port,
+            config.api_base()
+        ),
+    };
     balise_core::journal::open(root);
     let say = |out: &mut dyn Write, event: Event| {
         let _ = writeln!(out, "{}", event.render_text(color));
@@ -68,6 +81,11 @@ pub fn supervise(
         balise_core::journal::event(&event);
     };
 
+    if let Some(front) = front.as_mut() {
+        for event in front.start() {
+            say(out, event);
+        }
+    }
     let mut watcher = Watcher::new(root);
     let mut app: Option<App> = None;
     let mut generation = 0;
@@ -80,6 +98,11 @@ pub fn supervise(
                 app.stop(grace);
             }
             return Ok(());
+        }
+        if let Some(front) = front.as_mut() {
+            for event in front.poll() {
+                say(out, event);
+            }
         }
         if let Some(reason) = rebuild.take() {
             say(out, Event::new(Level::Info, reason));
@@ -127,7 +150,7 @@ pub fn supervise(
                         old.stop(grace);
                     }
                     generation += 1;
-                    app = Some(start(&binary, root, &runs, generation)?);
+                    app = Some(start(&binary, root, &runs, generation, front_port)?);
                     starting = true;
                 }
                 Built::Failed { errors, lines } => {
@@ -186,7 +209,7 @@ pub fn supervise(
             if uptime > STARTUP && rebuild.is_none() {
                 say(out, Event::new(Level::Info, RESTARTING));
                 generation += 1;
-                app = Some(start(&binary, root, &runs, generation)?);
+                app = Some(start(&binary, root, &runs, generation, front_port)?);
                 starting = true;
             }
         }
@@ -259,7 +282,8 @@ fn generate_client(root: &Path, binary: &Path) -> Option<Event> {
         let alone = |failure| (failure, None);
         let answer = crate::app::run_built(binary, root, "dev", &["describe"]).map_err(alone)?;
         let description = answer.json("dev").map_err(alone)?;
-        let files = client::generate(&description).map_err(|(failure, at)| (failure, Some(at)))?;
+        let files =
+            client::generate(root, &description).map_err(|(failure, at)| (failure, Some(at)))?;
         client::write(root, &files).map_err(alone)
     })();
     let written = match generated {
@@ -299,8 +323,14 @@ fn listens(port: u16) -> bool {
     std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
 }
 
-fn start(binary: &Path, root: &Path, runs: &Path, generation: u64) -> Result<App, Failure> {
-    App::start(binary, root, runs, generation).map_err(|error| {
+fn start(
+    binary: &Path,
+    root: &Path,
+    runs: &Path,
+    generation: u64,
+    front: Option<u16>,
+) -> Result<App, Failure> {
+    App::start(binary, root, runs, generation, front).map_err(|error| {
         Failure::problem(
             balise_core::error_codes::DEV0003,
             &[(

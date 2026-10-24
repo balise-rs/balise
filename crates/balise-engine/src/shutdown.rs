@@ -9,7 +9,14 @@ use std::time::Duration;
 use balise_core::error_codes::RUN0008;
 use balise_core::event::{Event, Level};
 use balise_core::text::format_duration;
-use hyper_util::server::graceful::GracefulShutdown;
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::server::conn::http1::UpgradeableConnection;
+use hyper::service::HttpService;
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+use tokio::sync::watch;
 
 use crate::tasks::{REQUESTS, TASKS};
 
@@ -39,8 +46,33 @@ pub async fn signal() {
     .await
 }
 
+/// Serves `connection` until it ends, or once `stopping` says so, until its request in
+/// progress is answered. A connection upgraded to another protocol ends here: what it
+/// became is not waited for.
+pub(crate) async fn graceful<S>(
+    connection: UpgradeableConnection<TokioIo<TcpStream>, S>,
+    mut stopping: watch::Receiver<bool>,
+) -> hyper::Result<()>
+where
+    S: HttpService<Incoming, ResBody = Full<Bytes>>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let mut connection = pin!(connection);
+    let mut stop = pin!(stopping.wait_for(|stop| *stop));
+    let mut asked = false;
+    poll_fn(|cx| {
+        if !asked && stop.as_mut().poll(cx).is_ready() {
+            asked = true;
+            connection.as_mut().graceful_shutdown();
+        }
+        connection.as_mut().poll(cx)
+    })
+    .await
+}
+
 /// Waits for the connections, requests and tasks in progress, for `timeout` at most.
-pub(crate) async fn drain(timeout: Duration, connections: GracefulShutdown) {
+/// `connections` tells the connections to close: each holds one of its receivers.
+pub(crate) async fn drain(timeout: Duration, connections: watch::Sender<bool>) {
     let (requests, tasks) = (REQUESTS.get(), TASKS.get());
     let message = match (requests, tasks) {
         (0, 0) => "Shutting down".to_string(),
@@ -51,8 +83,9 @@ pub(crate) async fn drain(timeout: Duration, connections: GracefulShutdown) {
         ),
     };
     Event::new(Level::Info, message).emit();
+    connections.send_replace(true);
     let finished = async {
-        connections.shutdown().await;
+        connections.closed().await;
         REQUESTS.idle().await;
         TASKS.idle().await;
     };

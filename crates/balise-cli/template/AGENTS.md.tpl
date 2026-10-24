@@ -47,6 +47,10 @@ src/
 {{#if orm}}  seeds/          the datasets of the dev database: `dev.rs` is loaded in a new one
 migrations/       written by Balise from the models: never by hand, except data steps
 build.rs          builds the app again when a migration changes
+{{/if}}{{#if front}}frontend/
+  src/balise/     the client of the API, generated: never edited by hand
+  src/pages/      the pages, one folder per resource
+  src/App.tsx     the routes of the pages
 {{/if}}balise.toml       configuration; secrets come from environment variables, never from here
 budgets.toml      per-handler limits (`body_size`, `timeout`)
 ```
@@ -134,17 +138,29 @@ from the draft migration{{/if}}. It refuses while other code uses it, and says w
 
 {{/if}}{{#if front}}## Front end
 
+- `frontend/` is a React app (Vite, TypeScript, react-router). `balise dev` serves it with
+  the API on one origin: the pages at `/`, the API under `/api`. It installs its packages
+  and runs `pnpm dev`, whose lines are in the logs, starting with `Front end:`.
 - `frontend/src/balise/` is the client of the API, generated from its Rust types by
   `balise dev` after each build and by `balise check`: never edit it, and call the API
   through it only, never with `fetch`.
-- `import { orders } from "@/balise";` then
+- In a component, read and change through the hooks of `@/balise/react`, which keep what
+  they read and read it again after a change of its resource:
+  - `const { data, error, isPending } = useQuery(orders.get, { params: { id } });`: check
+    `isPending`, then `error`, then use `data`, typed as the route's `Output`;
+  - `useInfiniteQuery(orders.list, { query })` for a `Page<T>`: `data.items`,
+    `fetchNextPage()`, `hasNextPage`;
+  - `const update = useMutation(orders.update, { onSuccess })`, then
+    `update.mutate({ params: { id }, body: { quantity: 2 } })`; `update.isPending`,
+    `update.error`.
+- Outside a component, `import { orders } from "@/balise";` then
   `const res = await orders.update({ params: { id }, body: { quantity: 2 } });`: `res.ok`
-  then `res.data`, typed as the route's `Output`, or `res.error`, with its `code`, its
-  `message` and `fields`, by field. A call never throws for an HTTP error.
+  then `res.data`, or `res.error`. A call never throws for an HTTP error.
+- An error has its `code`, its `message` and `fields`, by field: show
+  `error.fields.quantity?.message` under its input.
 - Names are camelCase in TypeScript (`unitPriceCents` for `unit_price_cents`).
-- A list returns a `Page<T>` (`items`, `nextCursor`, `hasMore`) for infinite scroll, next
-  page with `query: { cursor: page.nextCursor }`, or a `NumberedPage<T>` (`page`,
-  `totalPages`) for page controls, with `query: { page: 2 }`.
+- A list returns a `Page<T>` (`items`, `nextCursor`, `hasMore`) for infinite scroll, or a
+  `NumberedPage<T>` (`page`, `totalPages`) for page controls, with `query: { page: 2 }`.
 - `validate("CreateOrder", value)` checks a value with the API's rules before sending it,
   and gives the same codes and messages as the API.
 

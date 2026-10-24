@@ -147,9 +147,7 @@ Done !
 Done !
 
 ### 7.3 React template and `@balise-rs/react`
-Create the React template with a working example resource, and the adapter hooks over TanStack Query.
-- More: [web.md](web.md#framework-adapter)
-- To decide: hook names close to TanStack Query and consistent across hooks ([web.md](web.md#open-questions))
+Done !
 
 ### 7.4 `balise generate`
 Generate a resource, `balise generate resource <name>`: its folder (handlers, inputs and outputs, model, tests), its `mod` line, its pages and routes in the front end, and its lines in the datasets, each outside its folder between `balise:<name>` marks that `balise remove resource` takes away ([agent-experience.md](agent-experience.md#generators)).

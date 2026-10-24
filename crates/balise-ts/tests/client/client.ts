@@ -82,6 +82,8 @@ export interface FileLimits {
 
 /** A route, as the generated client declares it. */
 export interface RouteSpec {
+  /** The resource it belongs to, `orders`: a change through it makes the resource's reads stale. */
+  resource: string;
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   /** Its path parameters: their names in the API and here. */

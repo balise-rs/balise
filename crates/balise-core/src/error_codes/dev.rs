@@ -176,4 +176,36 @@ when it differs. `balise check --ci` writes nothing: a client that differs, edit
 or not committed after a change of the API, fails the check.
 "#,
     }
+    DEV0016 {
+        title: "pnpm is not installed",
+        message: "The front end is not served: pnpm is not installed ({cause})",
+        fix: "Run `balise dev` without `--native`: the dev container has Node and pnpm. On this machine, install Node, then pnpm (https://pnpm.io/installation).",
+        explanation: r#"
+When `frontend/package.json` has a `dev` script, `balise dev` installs the front end's
+packages with pnpm and runs `pnpm dev`, whose server the app passes the page's requests
+to. The dev container has Node and pnpm at the versions of the project; `balise dev
+--native` uses those of this machine. Without them, the API runs, and the page answers
+`HTTP0016`.
+"#,
+    }
+    DEV0017 {
+        title: "The front end's packages were not installed",
+        message: "`pnpm install` failed in `frontend/` ({status})",
+        fix: "Read its lines just above: a version that does not exist, a lockfile that does not follow `package.json`, no network. Fix `frontend/package.json`; `balise dev` installs again when it changes.",
+        explanation: r#"
+`balise dev` installs the front end's packages when `frontend/package.json` or
+`pnpm-lock.yaml` changed since the last install, then starts its dev server. Until they
+install, the dev server is not started, and the page answers `HTTP0016`.
+"#,
+    }
+    DEV0018 {
+        title: "The front end's dev server stopped",
+        message: "The front end's dev server stopped on its own ({status})",
+        fix: "Read its lines just above. `balise dev` starts it again when a file of `frontend/` changes, `vite.config.ts` or `package.json`.",
+        explanation: r#"
+`balise dev` runs `pnpm dev` in `frontend/` and watches it. It stopped without being asked
+to: an error in its configuration, a port already taken, a missing package. Until it runs
+again, the page answers `HTTP0016`; the API still runs.
+"#,
+    }
 }

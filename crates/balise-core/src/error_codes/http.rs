@@ -197,6 +197,20 @@ or something else answered it, such as a proxy's error page, without an error of
 `{ ok: false, error }`: the client never throws for HTTP.
 "#,
     }
+    HTTP0016 {
+        title: "The front end's dev server does not answer",
+        message: "The front end's dev server does not answer on port {port}: {cause}",
+        fix: "Read the front end's lines in `balise logs`: `balise dev` runs `pnpm dev` in `frontend/`, whose server must listen on the port in `BALISE_DEV_FRONT_PORT`.",
+        explanation: r#"
+In dev, the app serves the page and the API on one origin: it answers the routes under the
+API base, and passes every other request to the front end's dev server, which `balise dev`
+starts with `pnpm dev` when `frontend/package.json` has a `dev` script. The template's
+`vite.config.ts` listens on the port `BALISE_DEV_FRONT_PORT` gives.
+
+The server did not answer: it is still starting, it stopped on an error (its lines are in
+the logs), or it listens on another port. Only a dev build passes requests on.
+"#,
+    }
     HTTP0500 {
         title: "Internal error",
         message: "Internal error",

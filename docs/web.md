@@ -1,6 +1,6 @@
 # Web
  
-Status: draft. This describes the target design; nothing is implemented yet.
+Status: draft. The generated client, the hooks of React, the React template and the dev server are implemented; the rest describes the target design.
  
 Choosing Rust for a back end usually means wiring the front end alone: front-end frameworks are not documented for a Rust back end. Balise removes that gap. The front end is a first-class part of a Balise project: created, wired, checked and secured by the same tool, under the same rule as the back end: **Balise owns what the agent sees, on the front end too.**
  
@@ -10,11 +10,13 @@ Choosing Rust for a back end usually means wiring the front end alone: front-end
 src/                 Rust application (see application.md)
 frontend/
   src/
-    balise/          generated client, types and validation rules, never edited by hand
+    balise/          generated client, types, validation rules and hooks, never edited by hand
     pages/
       orders/        example resource: list, detail, form
+    App.tsx          the routes of the pages
   package.json
   pnpm-lock.yaml
+  vite.config.ts
 ```
  
 - API routes live under a prefix, `/api` by default, set in `balise.toml` with its version if any (`/api/v1`). Route attributes never repeat it. Everything else is served by the front end.
@@ -25,8 +27,8 @@ React first: it is the framework agents know best, so the one where they make th
  
 `balise new shop --front react` creates a project that works end to end (`--no-front` for an API alone; in a terminal, `balise new` asks):
  
-- Vite, React, TypeScript and a router, configured;
-- the generated client, already wired;
+- Vite, React, TypeScript, react-router and TanStack Query, at exact versions, with their lockfile;
+- the generated client and its hooks, already wired;
 - an example resource with a list page, a detail page and a form, calling the real API;
 - with the `auth` module (enabled unless `--no-auth`): working sign-in, sign-up, sign-out and password reset pages, and route guards.
 The agent starts from a live example, not a blank page.
@@ -58,18 +60,34 @@ if (res.ok) {
 - `balise dev` generates it again after each build, and `balise check` when it differs, and says so; `balise check --ci` writes nothing and fails on a client that differs (`DEV0015`). Two types of one name, or two routes of a resource of one name, are one name in the client: `CMP0047`.
 - When a Rust type changes, the front end stops compiling until it follows: the agent is told exactly what to update.
 ## Framework adapter
- 
-`@balise-rs/react` (then `@balise-rs/vue`, `@balise-rs/svelte`) builds on the generated client:
- 
+
+The hooks of a framework are generated with the client, in `frontend/src/balise/react.ts`, when `frontend/package.json` depends on React (then Vue, Svelte): like `client.ts`, a file written by hand in Balise and copied, never a package to install. Its version is Balise's, and the 7-day release age of npm packages never delays it.
+
 | Hook | Purpose |
 | --- | --- |
-| `useQuery(orders.list, params)` | fetch with loading, error and cache |
-| `useMutation(orders.create)` | send, then invalidate the affected queries |
+| `useQuery(orders.get, { params: { id } })` | read, with loading, error and cache |
+| `useInfiniteQuery(orders.list, { query })` | read a `Page<T>` page after page: `data.items`, `fetchNextPage`, `hasNextPage` |
+| `useMutation(orders.update, { onSuccess })` | change, `mutate({ params, body })`; the reads of the resource are read again |
 | `useForm(orders.create)` | form state, validation, submission |
 | `useChannel(shops.orders, { shopId })` | realtime subscription, with automatic reconnection |
 | `useCurrentUser()` | signed-in user, or `null` |
- 
-The same package provides the Vite plugin (`@balise-rs/react/vite`) and the lint configuration (`@balise-rs/react/eslint`); it will be split only if that becomes useful.
+
+```tsx
+import { orders } from "@/balise";
+import { useMutation, useQuery } from "@/balise/react";
+
+const { data, error, isPending } = useQuery(orders.get, { params: { id } });
+const update = useMutation(orders.update);
+update.mutate({ params: { id }, body: { quantity: 2 } });
+```
+
+- Names are TanStack Query's, the same across hooks: `data`, `error`, `isPending`, `isError`, `isSuccess`, `isFetching`, `refetch`; `mutate`, `mutateAsync`, `reset`. A hook takes the route function, then what the route function takes: `params`, `query`, `body`.
+- `error` is the route's error, typed with its codes: the hooks never throw. `mutateAsync` gives a `Result`, as the route function does.
+- A change makes stale every read of its resource, `orders`, which is read again where it is shown.
+- A read the API refused is not tried again; one it failed (`5xx`, `HTTP0015`) is, once. A numbered page keeps the last one shown while the next is read.
+- `BaliseProvider`, around the app, keeps what the hooks read.
+
+The template's `vite.config.ts` sets the `@/` alias and the dev server's port. The lint configuration comes with the front end in the agent loop.
 
 Caching and invalidation are delegated to TanStack Query, hidden behind Balise's API. Replacing it later is possible without changing application code.
  
@@ -130,11 +148,12 @@ channels.publish(format!("/shops/{}/orders", shop_id), OrderEvent { id, status }
 - Pub/sub runs in-process. With several instances, the Redis module relays messages between them.
 - Connections are closed cleanly on shutdown ([engine.md](engine.md#shutdown)).
 ## Dev server
- 
-`balise dev` starts the Rust server and the Vite dev server together:
- 
-- requests to `/api` go to Rust, everything else to Vite, with hot module replacement;
-- one URL, one command, one log stream in Balise's format, including browser errors;
+
+`balise dev` starts the Rust server and the front end's dev server together:
+
+- when `frontend/package.json` has a `dev` script, `balise dev` installs the packages (`pnpm install`, again when `package.json` or the lockfile changes), then runs `pnpm dev` with `BALISE_DEV_FRONT_PORT`, the port it must listen on. Any framework or tool that keeps to it works; the template's `vite.config.ts` does;
+- the app's dev build passes every request outside the API base and `/health`, `/ready` to that server, WebSocket upgrades included for hot reloading: one URL, one origin. While Rust builds, the last version that built keeps serving the page;
+- one command, one log stream: the dev server's lines start with `Front end:`; when it stops, `DEV0018`, and the page answers `HTTP0016` until a file of `frontend/` changes;
 - changing the front end never recompiles Rust.
 ## Production assets
  
@@ -173,8 +192,7 @@ Provided by the `mail` module: a small sending interface with two implementation
 
 From the review of the mock-up by agents (2026-10-11):
 
-- **Path parameters in hooks**: all three agents wrote `useForm(orders.create, { params: { shopId } })` without any doc. The same guess from three models is a good sign: adopt it, for `useQuery` and `useMutation` too. The route functions take it already.
-- **Hook names diverge from TanStack Query and from each other**: `cancel.run()` and `isRunning` where agents expect `mutate()` and `isPending`. Pick names agents already know, and the same ones across hooks.
+- **Path parameters in hooks**: all three agents wrote `useForm(orders.create, { params: { shopId } })` without any doc. The same guess from three models is a good sign: adopt it for `useForm`; `useQuery` and `useMutation` take it already.
 - **Realtime**: publishing on a channel is identified by a string, and authorization is checked once at subscription. Both must be typed and re-checked when permissions change.
 - **Auth security**, to settle in the auth step:
   - Argon2 hashing runs on the async worker threads: it must go through `balise::blocking`;
