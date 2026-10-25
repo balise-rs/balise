@@ -261,6 +261,7 @@ mod tests {
         states: &[StateKey::of::<Cache>],
         files: &[],
         page: None,
+        channel: false,
     }];
 
     fn cache() -> StateFuture {

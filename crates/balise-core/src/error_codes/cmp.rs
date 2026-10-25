@@ -36,11 +36,12 @@ async fn get(shop_id: Path<ShopId>, id: Path<OrderId>, …)
     CMP0004 {
         title: "Invalid route path",
         message: "Invalid route path `{path}`: {reason}",
-        fix: "Write a path that starts with `/`, with segments separated by `/` and parameters written `{name}`.",
+        fix: "Write a path that starts with `/`, with segments separated by `/` and parameters written `{name}`, outside `/_channels`, which is Balise's.",
         explanation: r#"
 A route path starts with `/`, never includes the API prefix (`/api` is added by Balise), and
 writes each parameter as a whole segment: `/orders/{id}`, not `/orders/id-{id}`. Parameter
-names are snake_case and unique in the path.
+names are snake_case and unique in the path. `/_channels` and what is under it are Balise's:
+a page subscribes to its channels there.
 "#,
     }
     CMP0005 {
@@ -727,6 +728,26 @@ resource, would be one name in TypeScript:
 Rename one, `ShopAddress`; the client is generated again by `balise check` and
 `balise dev`. A struct that derives `Input` and `Output` and whose input may leave fields
 out is two types in the client, `Address` and `AddressInput`: that name is taken too.
+"#,
+    }
+    CMP0048 {
+        title: "A channel declared as it cannot be",
+        message: "The channel `{function}` cannot be declared so: {reason}",
+        fix: "{fix}",
+        explanation: r#"
+A channel is an `async fn` with `#[channel("/path")]`, which returns `Result<Channel<E>>`,
+`E` the `Output` its events are. Its parameters are those of a `GET` route without a body
+or a page: `Path<T>` for each parameter of its path, and services such as `Db`. It runs
+when a client subscribes, and its error refuses the subscription:
+
+    #[channel("/shops/{shop_id}/orders")]
+    async fn shop_orders(shop_id: Path<ShopId>, db: Db) -> Result<Channel<OrderEvent>> {
+        Shop::get(db, shop_id).await?;
+        Ok(Channel::open())
+    }
+
+Its name is then the function that names one of its channels, to publish on it:
+`channels.publish(shop_orders(shop_id), OrderEvent { … })`.
 "#,
     }
 }

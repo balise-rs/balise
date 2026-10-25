@@ -270,6 +270,9 @@ macro_rules! as_text {
             fn from_param(text: &str) -> Option<$t> {
                 text.parse().ok()
             }
+            fn to_param(&self) -> String {
+                self.to_string()
+            }
         }
 
         impl crate::log::LogValue for $t {

@@ -331,6 +331,7 @@ mod tests {
             states: &[],
             files: &[],
             page: None,
+            channel: false,
         },
         Route {
             method: Method::Post,
@@ -343,6 +344,7 @@ mod tests {
             states: &[],
             files: &VIDEO,
             page: None,
+            channel: false,
         },
         Route {
             method: Method::Get,
@@ -358,6 +360,7 @@ mod tests {
                 default: Some(500),
                 max: None,
             }),
+            channel: false,
         },
     ];
 

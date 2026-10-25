@@ -24,6 +24,7 @@ balise-core.workspace = true
 balise-macros.workspace = true
 balise-engine.workspace = true
 balise-orm = { workspace = true, optional = true }
+balise-realtime.workspace = true
 
 [dev-dependencies]
 # The tests cover the optional modules too.

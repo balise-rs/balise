@@ -1,6 +1,6 @@
 //! Route attributes: `#[get("/orders/{id}")]` and the other methods.
 
-use balise_core::error_codes::{CMP0001, CMP0002, CMP0003, CMP0004, CMP0005, CMP0018};
+use balise_core::error_codes::{CMP0001, CMP0002, CMP0003, CMP0004, CMP0005, CMP0018, CMP0048};
 use proc_macro::TokenStream;
 use proc_macro2::{Spacing, Span, TokenStream as TokenStream2, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -11,8 +11,18 @@ use syn::{FnArg, GenericArgument, ItemFn, LitInt, LitStr, PathArguments, ReturnT
 use crate::error;
 
 pub(crate) fn route(method: &str, attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(method, false, attr, item)
+}
+
+/// `#[channel("/shops/{shop_id}/orders")]`: a `GET` route subscribed to, whose name becomes
+/// the function that names one of its instances, to publish on.
+pub(crate) fn channel(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute("Get", true, attr, item)
+}
+
+fn attribute(method: &str, channel: bool, attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = TokenStream2::from(item);
-    match expand(method, attr.into(), item.clone()) {
+    match expand(method, channel, attr.into(), item.clone()) {
         Ok(tokens) => tokens.into(),
         // Keep the function, so the only error shown is ours.
         Err(error) => {
@@ -115,7 +125,12 @@ fn parse_attribute(function: &str, input: ParseStream) -> syn::Result<Attribute>
     Ok(Attribute { path, page })
 }
 
-fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+fn expand(
+    method: &str,
+    channel: bool,
+    attr: TokenStream2,
+    item: TokenStream2,
+) -> syn::Result<TokenStream2> {
     let mut function: ItemFn = syn::parse2(item.clone()).map_err(|_| {
         error(
             item.span(),
@@ -127,7 +142,7 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
     let function_name = function.sig.ident.to_string();
     let attribute = (|input: ParseStream| parse_attribute(&function_name, input)).parse2(attr)?;
     let path = attribute.path;
-    let name = &function.sig.ident;
+    let name = &function.sig.ident.clone();
     let name_text = name.to_string();
     let args = [("function", name_text.as_str())];
 
@@ -226,6 +241,38 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
         ));
     }
 
+    let event = match channel {
+        true => Some(check_channel(
+            &function,
+            attribute.page.is_some(),
+            reads_page || !bodies.is_empty() || !queries.is_empty(),
+        )?),
+        false => None,
+    };
+    // A channel's path values, each with the name the function that names it gives it.
+    let path_args: Vec<(syn::Ident, Type)> = function
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            FnArg::Typed(typed) if matches!(last_segment(&typed.ty), Some(("Path", _))) => {
+                Some(typed)
+            }
+            _ => None,
+        })
+        .enumerate()
+        .map(|(i, typed)| {
+            let name = match &*typed.pat {
+                syn::Pat::Ident(ident) => ident.ident.clone(),
+                _ => format_ident!("value_{}", i),
+            };
+            (
+                name,
+                inner_value(&typed.ty).unwrap_or_else(|| (*typed.ty).clone()),
+            )
+        })
+        .collect();
+
     // The paths its body names that may be variants of an `AppError`, read before the body
     // moves: the description of the route resolves them against the registered ones.
     let mut raised = Vec::new();
@@ -241,6 +288,30 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
         }
     }
 
+    // A channel's handler goes under another name: its own names its instances.
+    let topic = event.as_ref().map(|event| {
+        let docs = function.attrs.iter().filter(|a| a.path().is_ident("doc"));
+        let vis = &function.vis;
+        let (names, types): (Vec<_>, Vec<_>) = path_args.iter().cloned().unzip();
+        let private = quote!(::balise::__private);
+        quote! {
+            #(#docs)*
+            #vis fn #name(#(#names: #types),*) -> #private::Topic<#event> {
+                #[allow(unused_mut)]
+                let mut values = ::std::vec::Vec::new();
+                #(values.extend(#private::PathValue::to_params(&#names));)*
+                #private::Topic::new(#path, values)
+            }
+        }
+    });
+    let handler = match channel {
+        true => format_ident!("__balise_channel_{}", name),
+        false => name.clone(),
+    };
+    if channel {
+        function.sig.ident = handler.clone();
+        function.vis = syn::Visibility::Inherited;
+    }
     let invoke = format_ident!("__balise_invoke_{}", name);
     let describe = format_ident!("__balise_describe_{}", name);
     let description = format_ident!("__BALISE_DESCRIBE_{}", name_text.to_uppercase());
@@ -314,13 +385,15 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
     Ok(quote! {
         #function
 
+        #topic
+
         #(#no_files)*
 
         #[doc(hidden)]
         fn #invoke(mut request: #private::Request) -> #private::ResponseFuture {
             ::std::boxed::Box::pin(async move {
                 #(#extractions)*
-                #private::respond::<#output>(#name(#(#values),*).await, &request)
+                #private::respond::<#output>(#handler(#(#values),*).await, &request)
             })
         }
 
@@ -352,8 +425,56 @@ fn expand(method: &str, attr: TokenStream2, item: TokenStream2) -> syn::Result<T
             states: &[#(#private::StateKey::of::<#states>),*],
             files: #files,
             page: #page,
+            channel: #channel,
         });
     })
+}
+
+/// The `E` of a channel's `Result<Channel<E>>`, or why it cannot be a channel: it reads a
+/// body, a query or a page.
+fn check_channel(function: &ItemFn, declares_page: bool, reads_more: bool) -> syn::Result<Type> {
+    let name = function.sig.ident.to_string();
+    let refuse = |span: Span, reason: &str, fix: &str| {
+        error(
+            span,
+            CMP0048,
+            &[("function", &name), ("reason", reason)],
+            &[("fix", fix)],
+        )
+    };
+    if declares_page || reads_more {
+        return Err(refuse(
+            function.sig.inputs.span(),
+            "it reads a body, a query or a page: a client subscribes with the path alone",
+            "Read only `Path<T>` values and services; put what varies in the path.",
+        ));
+    }
+    let returns = |span: Span| {
+        refuse(
+            span,
+            "it does not return `Result<Channel<E>>`",
+            "Return `Result<Channel<E>>`, `E` the `Output` of its events, with `Ok(Channel::open())`.",
+        )
+    };
+    let ReturnType::Type(_, ty) = &function.sig.output else {
+        return Err(returns(function.sig.ident.span()));
+    };
+    let generic = |ty: &Type, wanted: &str| -> Option<Type> {
+        let Type::Path(path) = ty else { return None };
+        let segment = path.path.segments.last()?;
+        if segment.ident != wanted {
+            return None;
+        }
+        let PathArguments::AngleBracketed(args) = &segment.arguments else {
+            return None;
+        };
+        match args.args.first()? {
+            GenericArgument::Type(inner) => Some(inner.clone()),
+            _ => None,
+        }
+    };
+    let channel = generic(ty, "Result").unwrap_or_else(|| (**ty).clone());
+    generic(&channel, "Channel").ok_or_else(|| returns(ty.span()))
 }
 
 /// The paths of `tokens` whose last two segments are written like a type and a variant,
@@ -417,6 +538,11 @@ fn route_params(path: &str) -> Result<Vec<String>, String> {
     }
     if path.contains(['?', '#']) {
         return Err("query strings and fragments are not part of a route".into());
+    }
+    if path == "/_channels" || path.starts_with("/_channels/") {
+        return Err(
+            "`/_channels` is Balise's: the channels of a page are subscribed to there".into(),
+        );
     }
     let mut names = Vec::new();
     for segment in path[1..].split('/') {
@@ -528,6 +654,8 @@ mod tests {
             "/orders/{Id}",
             "/a/{x}/b/{x}",
             "/orders/{}",
+            "/_channels",
+            "/_channels/x",
         ] {
             assert!(route_params(bad).is_err(), "{bad}");
         }

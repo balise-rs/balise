@@ -20,6 +20,15 @@ mod test;
 
 use route::route;
 
+/// `#[channel("/shops/{shop_id}/orders")]`: a channel clients subscribe to, its handler
+/// deciding who may. Its name becomes the function that names one of its instances:
+/// `channels.publish(shop_orders(shop_id), event)`.
+#[doc(alias("realtime", "sse", "websocket", "subscribe", "publish"))]
+#[proc_macro_attribute]
+pub fn channel(attr: TokenStream, item: TokenStream) -> TokenStream {
+    route::channel(attr, item)
+}
+
 /// `#[get("/orders/{id}")]`: a handler for `GET` requests on this path.
 #[doc(alias("route", "endpoint", "handler"))]
 #[proc_macro_attribute]

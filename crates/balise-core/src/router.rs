@@ -339,6 +339,7 @@ mod tests {
                 states: &[],
                 files: &[],
                 page: None,
+                channel: false,
             }),*];
             Box::leak(routes.into_boxed_slice())
         }};

@@ -208,7 +208,11 @@ impl<'a> Api<'a> {
         let mut api = Api {
             named,
             split: BTreeSet::new(),
-            routes: array(description, "routes").iter().collect(),
+            // Channels are subscribed to, not called: not routes of the client.
+            routes: array(description, "routes")
+                .iter()
+                .filter(|route| !matches!(get(route, "channel"), Some(Value::Bool(true))))
+                .collect(),
         };
         // An input that may leave a field out, or holds files, is not its output; nor is a
         // type that holds one of those.

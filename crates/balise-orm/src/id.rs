@@ -157,6 +157,9 @@ impl<T: Model> FromParam for Id<T> {
     fn from_param(text: &str) -> Option<Id<T>> {
         Id::parse(text)
     }
+    fn to_param(&self) -> String {
+        self.to_string()
+    }
 }
 
 impl<T: Model> LogValue for Id<T> {

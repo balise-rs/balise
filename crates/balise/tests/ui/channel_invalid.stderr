@@ -1,0 +1,23 @@
+error: CMP0048: The channel `returns_an_output` cannot be declared so: it does not return `Result<Channel<E>>`
+         fix: Return `Result<Channel<E>>`, `E` the `Output` of its events, with `Ok(Channel::open())`.
+         more: balise explain CMP0048
+  --> tests/ui/channel_invalid.rs:14:33
+   |
+14 | async fn returns_an_output() -> Result<Event> {
+   |                                 ^^^^^^
+
+error: CMP0048: The channel `reads_a_query` cannot be declared so: it reads a body, a query or a page: a client subscribes with the path alone
+         fix: Read only `Path<T>` values and services; put what varies in the path.
+         more: balise explain CMP0048
+  --> tests/ui/channel_invalid.rs:19:24
+   |
+19 | async fn reads_a_query(_filter: Query<Filter>) -> Result<Channel<Event>> {
+   |                        ^^^^^^^
+
+error: CMP0004: Invalid route path `/_channels/x`: `/_channels` is Balise's: the channels of a page are subscribed to there
+         fix: Write a path that starts with `/`, with segments separated by `/` and parameters written `{name}`, outside `/_channels`, which is Balise's.
+         more: balise explain CMP0004
+  --> tests/ui/channel_invalid.rs:23:11
+   |
+23 | #[channel("/_channels/x")]
+   |           ^^^^^^^^^^^^^^

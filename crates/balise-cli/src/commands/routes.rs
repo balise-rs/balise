@@ -35,7 +35,7 @@ fn run(_: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         .map(|route| {
             let text = |key| get(route, key).and_then(as_text).unwrap_or_default();
             [
-                text("method").to_string(),
+                method(route).to_string(),
                 text("path").to_string(),
                 text("handler").to_string(),
                 format!("{}  {}", text("location"), limits(route)),
@@ -75,6 +75,14 @@ fn run(_: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         data: value,
         exit: 0,
     })
+}
+
+/// `GET`, or `CHANNEL` for a channel, which clients subscribe to.
+pub fn method(route: &Value) -> &str {
+    match get(route, "channel") {
+        Some(Value::Bool(true)) => "CHANNEL",
+        _ => get(route, "method").and_then(as_text).unwrap_or_default(),
+    }
 }
 
 /// The limits of a route, on one line: body size, timeout, page sizes.

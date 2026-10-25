@@ -113,7 +113,10 @@ pub fn spawn<Params>(task: impl Task<Params>) {
     let spawned_at = Location::caller();
     let context = REQUEST.try_with(Clone::clone).ok();
     let running = TASKS.enter();
-    let future = Catch(watch(registry::task_scoped(task.into_future()), "a task"));
+    // What it publishes goes once it returns `Ok`.
+    let scoped = registry::task_scoped(task.into_future());
+    let scoped = balise_realtime::deferred(scoped, Result::is_ok);
+    let future = Catch(watch(scoped, "a task"));
     let run = async move {
         let _running = running;
         let outcome = match future.await {

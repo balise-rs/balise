@@ -241,7 +241,7 @@ fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
         ]),
         None => Value::Null,
     };
-    Value::Object(vec![
+    let mut fields = vec![
         ("method".into(), text(route.method.as_str())),
         ("path".into(), text(&format!("{base}{}", route.path))),
         ("handler".into(), text(&route.handler_name())),
@@ -252,7 +252,12 @@ fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
             count(limits.timeout.as_millis() as u64),
         ),
         ("page".into(), page),
-    ])
+    ];
+    // A channel is subscribed to: its answer is the type of its events.
+    if route.channel {
+        fields.push(("channel".into(), Value::Bool(true)));
+    }
+    Value::Object(fields)
 }
 
 /// What stops the command, as the CLI writes its errors.

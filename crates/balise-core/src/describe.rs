@@ -1201,6 +1201,7 @@ mod tests {
             states: &[],
             files: &[],
             page: None,
+            channel: false,
         };
         let description = RouteDescription {
             module: "app::orders",

@@ -400,6 +400,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation.
 - A route whose input holds files is sent a form: `.field("caption", "New")` for each other field, `.file("logo", TestFile::sample("logo.png"))` for each file, given again for a `Vec<File>`. `TestFile::sample` writes the least content of the type its extension names, since the route checks a file's content; `.size(3 * 1024 * 1024)` makes it that long, for a route's limits; `TestFile::new("a.txt", "some text")` sends a given content.
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()` and `fields()`.
+- A channel is subscribed to as a page does: `let mut live = app.subscribe("/shops/shop_1/orders").await;`, then `live.next().await` gives the next event published on it, read with `.json::<OrderEvent>()`, or `None` when none comes within a second; `live.assert_status(403)` checks a refusal ([web.md](web.md#realtime)).
 - What the app logs goes with the test's output, shown when it fails.
 - `sign_in_as_new_user` exists when the `auth` module is enabled.
 - Mails are captured: `app.mails()` checks that a mail was sent and gives its links, as `/_balise/mails` does in dev.

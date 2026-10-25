@@ -13,11 +13,14 @@ pub mod prelude {
     pub use balise_core::state::State;
     pub use balise_core::time::{Date, DateTime, Time};
     pub use balise_engine::Shared;
-    pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
+    pub use balise_macros::{
+        AppError, Enum, Input, Output, channel, delete, get, patch, post, put,
+    };
     #[cfg(feature = "orm")]
     pub use balise_macros::{Model, Row};
     #[cfg(feature = "orm")]
     pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
+    pub use balise_realtime::{Channel, Channels};
     // How a model reads and writes its rows: `Shop::get(db, id)`,
     // `Order::owned_by(owner).query()`, `Order::create(db, NewOrder { … })`.
     #[cfg(feature = "orm")]
@@ -35,12 +38,13 @@ pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
-pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
+pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
 #[cfg(feature = "orm")]
 pub use balise_macros::{Model, Row};
 pub use balise_macros::{seed, state, test};
 #[cfg(feature = "orm")]
 pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
+pub use balise_realtime::{Channel, Channels, Topic};
 
 /// Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 /// `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -67,7 +71,9 @@ pub mod test {
     #[cfg(feature = "test")]
     pub use crate::__json as json;
     #[cfg(feature = "test")]
-    pub use crate::testing::{TestApp, TestError, TestFile, TestRequest, TestResponse};
+    pub use crate::testing::{
+        TestApp, TestError, TestEvent, TestFile, TestRequest, TestResponse, TestSubscription,
+    };
 }
 
 /// A JSON value written as JSON: `json!({ "quantity": 0, "tags": ["a", "b"], "note": null })`.
@@ -290,7 +296,7 @@ pub mod __private {
     pub use balise_core::error::Error;
     pub use balise_core::error_codes::ErrorCode;
     pub use balise_core::event::Level;
-    pub use balise_core::extract::{FieldError, FieldErrors, FromParam};
+    pub use balise_core::extract::{FieldError, FieldErrors, FromParam, PathValue};
     pub use balise_core::file::FileSpec;
     pub use balise_core::handler::{
         FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, respond,
@@ -323,6 +329,7 @@ pub mod __private {
     pub use balise_macros::__run;
     #[cfg(feature = "orm")]
     pub use balise_orm::RelationField;
+    pub use balise_realtime::Topic;
 
     /// What `#[derive(Model)]` writes names.
     #[cfg(feature = "orm")]

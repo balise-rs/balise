@@ -86,6 +86,11 @@ says where.
 - Logs: `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`,
   `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`.
+- Realtime, when the user asks for it: a channel is an `async fn shop_orders` with
+  `#[channel("/shops/{shop_id}/orders")]` returning `Result<Channel<E>>`, `E` the `Output` of
+  its events, its error refusing the subscription; publish with `channels: Channels` and
+  `channels.publish(shop_orders(shop_id), event)`, sent once the request succeeds. Clients
+  send through routes. In tests, `app.subscribe(path).await`, then `.next().await`.
 
 {{#if orm}}## Data
 

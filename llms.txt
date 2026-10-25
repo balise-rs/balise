@@ -511,6 +511,14 @@ Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, `Op
 `#[output(from = Product)]` on the struct writes `From<Product>`: `product.into()` copies
 the fields of the same name.
 
+### #[channel]
+
+attribute, in the prelude
+
+`#[channel("/shops/{shop_id}/orders")]`: a channel clients subscribe to, its handler
+deciding who may. Its name becomes the function that names one of its instances:
+`channels.publish(shop_orders(shop_id), event)`.
+
 ### #[delete]
 
 attribute, in the prelude
@@ -811,6 +819,41 @@ An owner from an id the app trusts, with why: `Owner::trusted(user_id, "the sess
 `pub fn id(&self) -> Id<T>` · method of `Owner`
 
 Its id.
+
+### Channel
+
+`pub struct Channel<E>` · in the prelude
+
+What a channel's handler returns once it allows the subscription: `Ok(Channel::open())`.
+`E` is the `Output` its events are.
+
+### Channel::open
+
+`pub fn open() -> Channel<E>` · method of `Channel`
+
+Allows the subscription.
+
+### Channels
+
+`pub struct Channels` · in the prelude
+
+Publishes events on channels, in a handler or a task: `channels: Channels`. An event
+published in a request is sent once it succeeds, after its transaction is committed, and
+never when it fails; in a task, the same once the task returns `Ok`.
+
+### Channels::publish
+
+`pub fn publish<E: Output>(&self, topic: Topic<E>, event: E)` · method of `Channels`
+
+Publishes `event` to the subscribers of `topic`: `channels.publish(shop_orders(shop_id),
+OrderEvent { … })`.
+
+### Topic
+
+`pub struct Topic<E>` · `use balise::Topic;`
+
+One instance of a channel, to publish on: `shop_orders(shop_id)`, the function of the same
+name as the channel's handler, which `#[channel]` writes.
 
 ### query
 
@@ -1248,7 +1291,7 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -1302,6 +1345,14 @@ without the API's prefix.
 
 `pub fn delete(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
 
+### test::TestApp::subscribe
+
+`pub async fn subscribe(&self, path: &str) -> TestSubscription` · method of `test::TestApp`
+
+Subscribes to a channel as a page does, its path filled in, without the API's
+prefix: `app.subscribe("/shops/shop_1/orders").await`. Its handler runs first, and
+may refuse it: `assert_status`.
+
 ### test::TestError::status
 
 `pub fn status(&self) -> u16` · method of `test::TestError`
@@ -1322,6 +1373,18 @@ Its code: `VAL0001`, `DB0042`, or one of the app's.
 
 Each field in error with its code, in alphabetical order:
 `[("quantity", "VAL0006")]`.
+
+### test::TestEvent::text
+
+`pub fn text(&self) -> &str` · method of `test::TestEvent`
+
+The event as JSON, as the client reads it.
+
+### test::TestEvent::json
+
+`pub fn json<T: ReadJson>(&self) -> T` · method of `test::TestEvent`
+
+The event, read as the `Output` it was published as.
 
 ### test::TestFile::sample
 
@@ -1422,6 +1485,25 @@ not compared, and a list is compared item by item.
 
 The error the app answered: `res.error().code()`, `res.error().fields()`.
 
+### test::TestSubscription::status
+
+`pub fn status(&self) -> u16` · method of `test::TestSubscription`
+
+`200` once subscribed, or the status the channel's handler refused it with.
+
+### test::TestSubscription::assert_status
+
+`pub fn assert_status(&self, status: u16)` · method of `test::TestSubscription`
+
+Fails the test unless the subscription has this status: `200`, or a refusal.
+
+### test::TestSubscription::next
+
+`pub async fn next(&mut self) -> Option<TestEvent>` · method of `test::TestSubscription`
+
+The next event published on it, or `None` when none comes within a second: what a
+request publishes is sent before its response.
+
 ### run!
 
 macro, `balise::run!`
@@ -1511,6 +1593,14 @@ pagination.per_page = 20
   a whole number from 1, such as `20`; variable BALISE_PAGINATION_PER_PAGE
 pagination.max_per_page = 100
   a whole number from 1, such as `100`; variable BALISE_PAGINATION_MAX_PER_PAGE
+realtime.buffer = 256
+  a whole number from 1, such as `256`; variable BALISE_REALTIME_BUFFER
+realtime.recheck = "60s"
+  a duration such as `60s` or `5m`; variable BALISE_REALTIME_RECHECK
+realtime.heartbeat = "25s"
+  a duration such as `25s`, shorter than the idle timeout of the proxies in front; variable BALISE_REALTIME_HEARTBEAT
+realtime.max_channels = 50
+  a whole number from 1, such as `50`; variable BALISE_REALTIME_MAX_CHANNELS
 log.format = "text" in dev; "json" in test, prod
   `text` or `json`; variable BALISE_LOG_FORMAT
 log.level = "info"
@@ -1607,6 +1697,7 @@ database.pool_wait = "5s"
 - `CMP0045` Datasets in the production build
 - `CMP0046` Rules no value meets
 - `CMP0047` Two names that are one in the generated client
+- `CMP0048` A channel declared as it cannot be
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -1697,6 +1788,11 @@ database.pool_wait = "5s"
 - `HTTP0016` The front end's dev server does not answer
 - `HTTP0500` Internal error
 - `PERF0002` Event loop blocked
+- `RT0001` A subscriber too slow
+- `RT0002` No channel at this path
+- `RT0003` A subscription withdrawn
+- `RT0004` The server stops
+- `RT0005` Too many channels on one connection
 - `RUN0001` Cannot start the server
 - `RUN0002` Application error code declared twice
 - `RUN0003` State not declared

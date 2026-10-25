@@ -88,11 +88,14 @@ macro_rules! unwrap_value {
 
 unwrap_value!(Path, Query, Body);
 
-/// A value read from one path segment.
+/// A value read from one path segment, and written back into one: what a channel's
+/// publisher puts in its path.
 pub trait FromParam: Sized {
     /// What the value must look like, as error messages say it: `a whole number`.
     const EXPECTED: &'static str;
     fn from_param(text: &str) -> Option<Self>;
+    /// The segment [`from_param`](Self::from_param) reads back as this value.
+    fn to_param(&self) -> String;
 }
 
 impl FromParam for String {
@@ -100,12 +103,18 @@ impl FromParam for String {
     fn from_param(text: &str) -> Option<Self> {
         Some(text.to_string())
     }
+    fn to_param(&self) -> String {
+        self.clone()
+    }
 }
 
 impl FromParam for bool {
     const EXPECTED: &'static str = "boolean (`true` or `false`)";
     fn from_param(text: &str) -> Option<Self> {
         text.parse().ok()
+    }
+    fn to_param(&self) -> String {
+        self.to_string()
     }
 }
 
@@ -116,20 +125,27 @@ macro_rules! integer_param {
             fn from_param(text: &str) -> Option<Self> {
                 text.parse().ok()
             }
+            fn to_param(&self) -> String {
+                self.to_string()
+            }
         }
     )*};
 }
 
 integer_param!(i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
-/// What a `Path` reads: one parameter, or a tuple of them.
+/// What a `Path` reads: one parameter, or a tuple of them; and their segments, written back.
 pub trait PathValue: Sized {
     fn from_params(request: &mut Request) -> Result<Self, Error>;
+    fn to_params(&self) -> Vec<String>;
 }
 
 impl<T: FromParam> PathValue for T {
     fn from_params(request: &mut Request) -> Result<Self, Error> {
         next_param(request)
+    }
+    fn to_params(&self) -> Vec<String> {
+        vec![self.to_param()]
     }
 }
 
@@ -138,6 +154,11 @@ macro_rules! tuple_path {
         impl<$($name: FromParam),*> PathValue for ($($name,)*) {
             fn from_params(request: &mut Request) -> Result<Self, Error> {
                 Ok(($(next_param::<$name>(request)?,)*))
+            }
+            #[allow(non_snake_case)]
+            fn to_params(&self) -> Vec<String> {
+                let ($($name,)*) = self;
+                vec![$($name.to_param()),*]
             }
         }
     };

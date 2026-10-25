@@ -46,15 +46,17 @@ pub fn serves(base: &str, path: &str) -> bool {
 
 /// Passes `request` to the dev server on `port`, and gives its answer; `HTTP0016` when it
 /// does not answer. The script of the pages and their reports are answered here.
-pub async fn forward(port: u16, base: &str, request: Request<Incoming>) -> Response<Full<Bytes>> {
+pub async fn forward(port: u16, base: &str, request: Request<Incoming>) -> Response<crate::Body> {
     match (request.method(), request.uri().path()) {
-        (&Method::GET, browser::SCRIPT) => return browser::script(base),
-        (&Method::POST, browser::REPORTS) => return browser::report(port, request).await,
+        (&Method::GET, browser::SCRIPT) => return browser::script(base).map(BodyExt::boxed),
+        (&Method::POST, browser::REPORTS) => {
+            return browser::report(port, request).await.map(BodyExt::boxed);
+        }
         _ => {}
     }
     let request_id = String::new();
     match pass(port, request).await {
-        Ok(response) => response,
+        Ok(response) => response.map(BodyExt::boxed),
         Err(cause) => {
             let error = Error::coded(
                 502,

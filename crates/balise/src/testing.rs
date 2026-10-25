@@ -14,6 +14,7 @@ use balise_core::error::Error;
 use balise_core::json::{Number, Value};
 use balise_core::wire::{ReadJson, SendJson};
 use balise_engine::{Call, CallBody, Server};
+use balise_realtime::{Frame, Frames, Session};
 
 /// What a test returns: nothing, or a `Result`, whose error fails it.
 pub trait Outcome {
@@ -213,6 +214,32 @@ impl TestApp {
         self.request("DELETE", path)
     }
 
+    /// Subscribes to a channel as a page does, its path filled in, without the API's
+    /// prefix: `app.subscribe("/shops/shop_1/orders").await`. Its handler runs first, and
+    /// may refuse it: `assert_status`.
+    pub async fn subscribe(&self, path: &str) -> TestSubscription {
+        let subscribed = balise_engine::subscribe_test(self.server.clone(), path, &[]);
+        let subscribed = balise_core::state::with_store(self.states.clone(), subscribed);
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        let (session, mut frames) = match self.db {
+            Some(db) => balise_orm::testing::on_database(db, subscribed).await,
+            None => subscribed.await,
+        };
+        #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+        let (session, mut frames) = subscribed.await;
+        let (status, refusal) = match frames.recv().await {
+            Some(Frame::Refused { status, error, .. }) => (status, error),
+            _ => (200, String::new()),
+        };
+        TestSubscription {
+            path: path.to_string(),
+            _session: session,
+            frames,
+            status,
+            refusal,
+        }
+    }
+
     fn request(&self, method: &'static str, path: &str) -> TestRequest<'_> {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         TestRequest {
@@ -402,6 +429,104 @@ impl TestFile {
         };
         self.content.resize(size, fill);
         self
+    }
+}
+
+/// How long [`TestSubscription::next`] waits for an event.
+const EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A subscription of a test to a channel: the events published on it, in order.
+///
+/// ```ignore
+/// let mut live = app.subscribe(&format!("/shops/{}/orders", shop.id)).await;
+/// app.post("/orders").body(CreateOrder::fake()).send().await.assert_status(201);
+/// let event: OrderEvent = live.next().await.expect("an event").json();
+/// ```
+pub struct TestSubscription {
+    path: String,
+    /// Subscribed while it lives.
+    _session: Session,
+    frames: Frames,
+    status: u16,
+    /// The error of the channel's handler, when it refused.
+    refusal: String,
+}
+
+impl TestSubscription {
+    /// `200` once subscribed, or the status the channel's handler refused it with.
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Fails the test unless the subscription has this status: `200`, or a refusal.
+    #[track_caller]
+    pub fn assert_status(&self, status: u16) {
+        assert!(
+            self.status == status,
+            "expected the status {status} for the subscription to `{}`, its channel answered {}: {}",
+            self.path,
+            self.status,
+            self.refusal
+        );
+    }
+
+    /// The next event published on it, or `None` when none comes within a second: what a
+    /// request publishes is sent before its response.
+    pub async fn next(&mut self) -> Option<TestEvent> {
+        assert!(
+            self.status < 300,
+            "the subscription to `{}` was refused ({}): {}",
+            self.path,
+            self.status,
+            self.refusal
+        );
+        loop {
+            match self.frames.within(EVENT_WAIT).await? {
+                Frame::Event { event, .. } => {
+                    return Some(TestEvent {
+                        json: event.to_string(),
+                    });
+                }
+                Frame::Refused { status, error, .. } => {
+                    panic!(
+                        "the subscription to `{}` was closed ({status}): {error}",
+                        self.path
+                    )
+                }
+                Frame::Closed { code, message } => {
+                    panic!(
+                        "the subscription to `{}` was closed: {code} {message}",
+                        self.path
+                    )
+                }
+                Frame::Subscribed { .. } => continue,
+            }
+        }
+    }
+}
+
+/// An event a test received from a channel.
+pub struct TestEvent {
+    json: String,
+}
+
+impl TestEvent {
+    /// The event as JSON, as the client reads it.
+    pub fn text(&self) -> &str {
+        &self.json
+    }
+
+    /// The event, read as the `Output` it was published as.
+    #[track_caller]
+    pub fn json<T: ReadJson>(&self) -> T {
+        let value = balise_core::json::parse(self.json.as_bytes()).unwrap_or(Value::Null);
+        T::read_json(value).unwrap_or_else(|error| {
+            panic!(
+                "the event is not a `{}`: {error}\nevent: {}",
+                short_name(std::any::type_name::<T>()),
+                self.json
+            )
+        })
     }
 }
 

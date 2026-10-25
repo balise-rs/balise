@@ -718,6 +718,35 @@ fn a_test_sends_files() {
     assert!(out.contains("The tests pass"), "{out}");
 }
 
+/// A test subscribes to a channel as a page does: what a route publishes once it
+/// succeeds, what a task publishes, and a subscription its handler refuses.
+#[test]
+fn a_test_subscribes_to_a_channel() {
+    let root = new_project("live", &["--no-orm"]);
+    std::fs::create_dir_all(root.join("src/live")).unwrap();
+    std::fs::write(
+        root.join("src/live/mod.rs"),
+        include_str!("fixtures/live_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/live/tests.rs"),
+        include_str!("fixtures/live_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod live;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The tests pass"), "{out}");
+    let (out, code) = balise(&root, &["routes"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("CHANNEL  /api/rooms/{room}/notes  live::room_notes"),
+        "{out}"
+    );
+}
+
 /// Bodies the rules of `Check` judge, written as the API reads them.
 const CASES: &[&str] = &[
     r#"{ "quantity": 3, "name": "ab", "address": { "city": "Lyon" } }"#,

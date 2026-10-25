@@ -40,6 +40,8 @@ pub struct Route {
     pub files: &'static [FileSpec],
     /// Its page sizes, when it reads `PageParams`.
     pub page: Option<PageDeclared>,
+    /// Whether it is a channel, `#[channel]`: subscribed to, never answered as a request.
+    pub channel: bool,
 }
 
 impl Route {

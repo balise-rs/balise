@@ -28,6 +28,7 @@ dependencies = [
  "balise-engine",
  "balise-macros",
  "balise-orm",
+ "balise-realtime",
  "tokio",
  "trybuild",
 ]
@@ -68,6 +69,7 @@ name = "balise-engine"
 version = "0.1.0-alpha.6"
 dependencies = [
  "balise-core",
+ "balise-realtime",
  "bytes",
  "http-body-util",
  "hyper",
@@ -108,6 +110,10 @@ dependencies = [
 [[package]]
 name = "balise-realtime"
 version = "0.1.0-alpha.6"
+dependencies = [
+ "balise-core",
+ "tokio",
+]
 
 [[package]]
 name = "balise-ts"

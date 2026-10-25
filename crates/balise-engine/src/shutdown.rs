@@ -9,8 +9,6 @@ use std::time::Duration;
 use balise_core::error_codes::RUN0008;
 use balise_core::event::{Event, Level};
 use balise_core::text::format_duration;
-use bytes::Bytes;
-use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::server::conn::http1::UpgradeableConnection;
 use hyper::service::HttpService;
@@ -54,7 +52,7 @@ pub(crate) async fn graceful<S>(
     mut stopping: watch::Receiver<bool>,
 ) -> hyper::Result<()>
 where
-    S: HttpService<Incoming, ResBody = Full<Bytes>>,
+    S: HttpService<Incoming, ResBody = crate::Body>,
     S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let mut connection = pin!(connection);

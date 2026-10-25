@@ -73,3 +73,15 @@ pub fn test_server(config: &Config, files: &Files) -> Result<Arc<Server>, Event>
         .store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(Arc::new(server))
 }
+
+/// Subscribes to `channel` as a page does, with `headers`: the session, and the frames it
+/// receives, the first saying whether the channel's handler allowed it.
+pub async fn subscribe_test(
+    server: Arc<Server>,
+    channel: &str,
+    headers: &[(String, String)],
+) -> (balise_realtime::Session, balise_realtime::Frames) {
+    let (session, frames) = balise_realtime::Session::new(server.realtime.buffer);
+    crate::subscriptions::subscribe(&server, &session, channel, headers).await;
+    (session, frames)
+}

@@ -10,7 +10,9 @@ mod introspect;
 #[cfg(feature = "dev")]
 mod seeds;
 mod shutdown;
+mod sse;
 mod start;
+mod subscriptions;
 mod tasks;
 #[cfg(feature = "test")]
 mod testing;
@@ -19,7 +21,7 @@ pub use shutdown::signal;
 pub use start::start;
 pub use tasks::{Shared, SharedRead, SharedWrite, blocking, spawn};
 #[cfg(feature = "test")]
-pub use testing::{run_test, test_server};
+pub use testing::{run_test, subscribe_test, test_server};
 
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
@@ -34,8 +36,8 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use balise_core::body::{BodySource, Progress, RequestBody};
-use balise_core::config::Config;
 use balise_core::config::load::Files;
+use balise_core::config::{Config, RealtimeConfig};
 use balise_core::error::Error;
 use balise_core::error_codes;
 use balise_core::error_codes::{
@@ -52,7 +54,8 @@ use balise_core::router::{HEALTH_PATHS, Match, Router};
 use balise_core::state;
 use balise_core::text::format_duration;
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Body as _, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -223,8 +226,11 @@ pub struct Server {
     limits: RouteLimits,
     error_details: bool,
     shutdown_timeout: Duration,
+    realtime: RealtimeConfig,
     /// What `/ready` answers: true while connections are accepted.
     ready: AtomicBool,
+    /// Set once the shutdown starts: subscriptions, which never end by themselves, close.
+    stopping: watch::Sender<bool>,
 }
 
 impl Server {
@@ -243,7 +249,9 @@ impl Server {
             limits,
             error_details: config.error_details,
             shutdown_timeout: config.shutdown_timeout,
+            realtime: config.realtime,
             ready: AtomicBool::new(false),
+            stopping: watch::Sender::new(false),
         }
     }
 }
@@ -321,6 +329,7 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Fu
         });
     }
     server.ready.store(false, Ordering::SeqCst);
+    server.stopping.send_replace(true);
     drop(listener);
     drop(stopping);
     shutdown::drain(server.shutdown_timeout, connections).await;
@@ -342,16 +351,22 @@ pub enum CallBody {
     Bytes(Vec<u8>),
 }
 
+/// What a response sends: its whole body, or a stream, the events of channels.
+pub(crate) type Body = BoxBody<Bytes, Infallible>;
+
 /// Answers one request from a connection.
 async fn respond(
     server: Arc<Server>,
     request: Request<Incoming>,
-) -> Result<Response<Full<Bytes>>, Infallible> {
+) -> Result<Response<Body>, Infallible> {
     #[cfg(feature = "dev")]
     if let Some(port) = front::port()
         && front::serves(server.router.base(), request.uri().path())
     {
         return Ok(front::forward(port, server.router.base(), request).await);
+    }
+    if let Some(channels) = subscriptions::asked(&server, &request) {
+        return Ok(sse::open(server, channels, &request).await);
     }
     let (parts, body) = request.into_parts();
     let headers = parts
@@ -540,6 +555,10 @@ async fn handle(
                 error_details: details,
             };
             let handler = registry::request_scoped((route.invoke)(request), &answering);
+            // What it publishes goes once its response is not an error: after its commit.
+            let handler = balise_realtime::deferred(handler, |response: &handler::Response| {
+                response.status < 400
+            });
             let handler = Catch(tasks::watch(handler, "a handler"));
             let handler = REQUEST.scope((request_id.clone(), route), handler);
             // A timeout cancels the handler, reading of the body included.
@@ -607,8 +626,8 @@ fn request_id() -> String {
     format!("req_{:06x}", x & 0xFF_FFFF)
 }
 
-fn to_hyper(response: handler::Response) -> Response<Full<Bytes>> {
-    let mut hyper_response = Response::new(Full::new(Bytes::from(response.body)));
+fn to_hyper(response: handler::Response) -> Response<Body> {
+    let mut hyper_response = Response::new(Full::new(Bytes::from(response.body)).boxed());
     *hyper_response.status_mut() =
         StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (name, value) in response.headers {

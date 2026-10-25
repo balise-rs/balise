@@ -150,31 +150,48 @@ npm packages can run code when they are installed, and compromised releases spre
 - **Rust crates too.** Build scripts and procedural macros also run code at compile time. `balise add crate` applies the same checks to crates; Cargo cannot pick versions by age, so the crates too recent that come with one are pinned to the newest version old enough of the same major (`cargo update --precise`), and those that run code at compile time are said. Compilation runs in the container.
 - **Balise's own packages** are published from CI with provenance, and keep few dependencies.
 ## Realtime
- 
-Two transports, one model:
- 
-- **SSE** for server-to-client updates (notifications, live lists). The default.
-- **WebSocket** when the client also sends messages (chat, collaborative editing).
-Channels are declared and typed like routes:
- 
+
+A channel is what a client subscribes to; the app publishes events on it. Channels are declared and typed like routes:
+
 ```rust
 #[derive(Output)]
-struct OrderEvent { id: OrderId, status: String }
- 
+struct OrderEvent { id: OrderId, status: OrderStatus }
+
+/// The orders of a shop, live.
 #[channel("/shops/{shop_id}/orders")]
-async fn subscribe(shop_id: Path<ShopId>, user: CurrentUser) -> Result<Channel<OrderEvent>> {
-    user.require_shop(*shop_id)?;            // authorization runs once, on subscribe
+async fn shop_orders(shop_id: Path<ShopId>, db: Db) -> Result<Channel<OrderEvent>> {
+    Shop::get(db, shop_id).await?;          // who may subscribe: an error refuses
     Ok(Channel::open())
 }
- 
-// anywhere in a handler
-channels.publish(format!("/shops/{}/orders", shop_id), OrderEvent { id, status })?;
+
+// in a handler or a task, `channels: Channels`:
+channels.publish(shop_orders(shop_id), OrderEvent { id, status });
 ```
- 
-- The front end subscribes with `useChannel`.
-- Each connection has a bounded buffer. A client too slow to keep up is disconnected with an `RT` code rather than growing memory.
-- Pub/sub runs in-process. With several instances, the Redis module relays messages between them.
-- Connections are closed cleanly on shutdown ([engine.md](engine.md#shutdown)).
+
+- **A channel is a `GET` route** that is subscribed to: its handler reads `Path<T>` values and services, never a body, a query or a page (`CMP0048`), and runs when a client subscribes. Its error refuses the subscription, with its status and code, as a route answers it. `balise routes` and `balise introspect` mark it `CHANNEL`, with the type of its events.
+- **Publishing is typed.** `#[channel]` makes the handler's name the function that names one of its instances: `shop_orders(shop_id)` takes the path's values, typed as the handler reads them, and the event must be the channel's `E`. A wrong parameter or event does not compile; no path is written by hand.
+- **Publishing is deferred**: what a request publishes is sent once its response is not an error, after its transaction is committed, and dropped when it fails; in a task, once it returns `Ok`; elsewhere, at once. It is kept in memory: an event lost on a crash is not sent again ([data.md](data.md#side-effects-after-commit)).
+- **Authorization is checked again**: each subscription's handler runs again every `realtime.recheck` (60 s by default); one it refuses now is closed, `RT0003`. The auth module will also close the subscriptions of a session it revokes.
+- **Each connection has a bounded buffer**, `realtime.buffer` events (256 by default). A client too slow to keep up is disconnected with `RT0001` rather than growing memory; it reconnects and reads again what it shows.
+- **Each connection subscribes to `realtime.max_channels` channels at most** (50 by default): each runs its handler when subscribed and at each check, so those past it are refused, `RT0005`, and the others work. A channel asked twice is subscribed once.
+- **Shutdown** closes every subscription first, `RT0004`: it never ends by itself, and would hold the shutdown ([engine.md](engine.md#shutdown)).
+- Pub/sub runs in-process. With several instances, the Redis module will relay events between them.
+- `TestApp` subscribes as a page does: `app.subscribe("/shops/shop_1/orders").await`, then `.next().await` gives the next event, or `None`; `.assert_status(403)` for a refusal.
+
+### Transports
+
+Two transports, one model. What they share is everything but the wire: the hub that hands each event to the connections subscribed to its instance, the **session** of a connection (its channels, its buffer, the checks again), subscribing (the channel's handler, run as a `GET` of its path with the connection's headers), and the **frames**, one JSON object each, which the client reads the same way whatever brings them:
+
+```
+{"channel":"/shops/shop_1/orders","subscribed":true}
+{"channel":"/shops/shop_1/orders","event":{"id":"ord_…","status":"paid"}}
+{"channel":"/shops/shop_2/orders","status":403,"error":{"code":"SHP0001","message":"…"}}
+{"closed":{"code":"RT0001","message":"…"}}
+```
+
+- **SSE**, available now: a page opens one connection for all its channels, `GET /api/_channels?c=/shops/shop_1/orders&c=…`, each frame a `data:` line, a comment line every `realtime.heartbeat` (25 s by default) to keep proxies from closing it: shorter than the idle timeout of the proxies in front (60 s for nginx and AWS load balancers, 100 s for Cloudflare). A browser keeps 6 connections per origin over HTTP/1.1, all tabs together: one per page, not one per channel. When the page's channels change, the client opens the connection again with the new list. A channel's own path, `GET /api/shops/shop_1/orders`, is a subscription to it alone. `/_channels` is Balise's: no route can take it (`CMP0004`).
+- **WebSocket**, a second transport to come, for what the use of an app asks: many changes of channels on a page, or many events. Only what is the transport's changes: the connection is upgraded instead of streamed, frames are text messages, and the page subscribes and unsubscribes by sending `{"subscribe":"/shops/shop_1/orders"}` and `{"unsubscribe":…}` instead of opening the connection again. The session, the frames and the client's dispatch of events stay. Clients still send through routes: one way to send, typed, validated and in a transaction.
+
 ## Dev server
 
 `balise dev` starts the Rust server and the front end's dev server together:
@@ -221,7 +238,6 @@ Provided by the `mail` module: a small sending interface with two implementation
 
 From the review of the mock-up by agents (2026-10-11):
 
-- **Realtime**: publishing on a channel is identified by a string, and authorization is checked once at subscription. Both must be typed and re-checked when permissions change.
 - **Auth security**, to settle in the auth step:
   - Argon2 hashing runs on the async worker threads: it must go through `balise::blocking`;
   - sign-up answers `409` "email already exists", which reveals accounts: answer the same way and send an email instead;

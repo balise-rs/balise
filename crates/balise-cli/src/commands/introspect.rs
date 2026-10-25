@@ -328,7 +328,7 @@ fn map(
                     let handler = field("handler");
                     let function = handler.rsplit("::").next().unwrap_or_default();
                     [
-                        field("method"),
+                        crate::commands::routes::method(route).to_string(),
                         field("path"),
                         input(route),
                         answer(route),
@@ -459,8 +459,16 @@ fn input(route: &Value) -> String {
     parts.join(" ")
 }
 
-/// `→ 201 OrderView`, `→ 204`.
+/// `→ 201 OrderView`, `→ 204`; `→ events OrderEvent` for a channel.
 fn answer(route: &Value) -> String {
+    if matches!(get(route, "channel"), Some(Value::Bool(true))) {
+        let event = array(route, "responses")
+            .iter()
+            .find_map(|answer| get(answer, "type").filter(|ty| **ty != Value::Null))
+            .map(type_name)
+            .unwrap_or_default();
+        return format!("→ events {event}");
+    }
     let answers: Vec<String> = array(route, "responses")
         .iter()
         .map(|answer| {
@@ -552,7 +560,7 @@ fn details(
         lines.push(String::new());
         lines.push(format!(
             "{} {}  {}  {}",
-            p.bold(text(route, "method").unwrap_or_default()),
+            p.bold(crate::commands::routes::method(route)),
             p.command(text(route, "path").unwrap_or_default()),
             text(route, "handler").unwrap_or_default(),
             p.dim(text(route, "location").unwrap_or_default()),

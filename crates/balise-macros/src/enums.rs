@@ -106,6 +106,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             fn from_param(text: &str) -> ::core::option::Option<#name> {
                 #private::enums::parse(text)
             }
+            fn to_param(&self) -> ::std::string::String {
+                #private::enums::text(self).to_string()
+            }
         }
 
         impl #private::Shaped for #name {

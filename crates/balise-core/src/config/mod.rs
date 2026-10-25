@@ -33,6 +33,7 @@ pub struct Config {
     /// Where `File::store` puts files, and uploads wait in `.uploads` meanwhile.
     pub storage_dir: String,
     pub pagination: PaginationConfig,
+    pub realtime: RealtimeConfig,
     /// Whether error responses show location, fix and cause, and keep a `5xx` as it is.
     /// Follows the environment, never set directly: on in dev and test only.
     pub error_details: bool,
@@ -51,6 +52,19 @@ pub struct ApiConfig {
     pub prefix: String,
     /// When set, routes are served under `{prefix}/v{version}`.
     pub version: Option<u32>,
+}
+
+/// The subscriptions of channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RealtimeConfig {
+    /// The events waiting for one connection, past which its client is too slow.
+    pub buffer: usize,
+    /// How often a subscription's channel handler runs again, to check it is still allowed.
+    pub recheck: Duration,
+    /// How often a quiet connection sends a comment line, so that proxies keep it open.
+    pub heartbeat: Duration,
+    /// The channels one connection may subscribe to; those past it are refused.
+    pub max_channels: usize,
 }
 
 /// Page sizes, for routes that do not declare theirs with `page(…)`.
@@ -115,6 +129,12 @@ impl Config {
             pagination: PaginationConfig {
                 per_page: 20,
                 max_per_page: 100,
+            },
+            realtime: RealtimeConfig {
+                buffer: 256,
+                recheck: Duration::from_secs(60),
+                heartbeat: Duration::from_secs(25),
+                max_channels: 50,
             },
             error_details: environment != Environment::Prod,
             log_format: match environment {
@@ -344,6 +364,62 @@ pub const SETTINGS: &[Setting] = &[
             _ => false,
         },
         value: |config| Some(config.pagination.max_per_page.to_string()),
+    },
+    Setting {
+        key: "realtime.buffer",
+        kind: Kind::Safe,
+        expected: "a whole number from 1, such as `256`",
+        also: &[],
+        apply: |config, raw| match raw.integer().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n > 0 => {
+                config.realtime.buffer = n;
+                true
+            }
+            _ => false,
+        },
+        value: |config| Some(config.realtime.buffer.to_string()),
+    },
+    Setting {
+        key: "realtime.recheck",
+        kind: Kind::Safe,
+        expected: "a duration such as `60s` or `5m`",
+        also: &[],
+        apply: |config, raw| match raw.text().and_then(crate::text::parse_duration) {
+            Some(every) if !every.is_zero() => {
+                config.realtime.recheck = every;
+                true
+            }
+            _ => false,
+        },
+        value: |config| Some(toml_duration(config.realtime.recheck)),
+    },
+    Setting {
+        key: "realtime.heartbeat",
+        kind: Kind::Safe,
+        expected: "a duration such as `25s`, shorter than the idle timeout of the proxies in front",
+        also: &[],
+        apply: |config, raw| match raw.text().and_then(crate::text::parse_duration) {
+            Some(every) if !every.is_zero() => {
+                config.realtime.heartbeat = every;
+                true
+            }
+            _ => false,
+        },
+        value: |config| Some(toml_duration(config.realtime.heartbeat)),
+    },
+    Setting {
+        key: "realtime.max_channels",
+        kind: Kind::Safe,
+        expected: "a whole number from 1, such as `50`",
+        also: &[],
+        apply: |config, raw| match raw.integer().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n > 0 => {
+                config.realtime.max_channels = n;
+                true
+            }
+            _ => false,
+        },
+        value: |config| Some(config.realtime.max_channels.to_string()),
     },
     Setting {
         key: "log.format",

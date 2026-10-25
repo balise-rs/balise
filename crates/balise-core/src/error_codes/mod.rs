@@ -42,6 +42,7 @@ mod ext;
 mod file;
 mod http;
 mod perf;
+mod rt;
 mod run;
 mod val;
 mod web;
@@ -56,6 +57,7 @@ pub use ext::*;
 pub use file::*;
 pub use http::*;
 pub use perf::*;
+pub use rt::*;
 pub use run::*;
 pub use val::*;
 pub use web::*;
@@ -72,6 +74,7 @@ pub const AREAS: &[(&str, &[&ErrorCode])] = &[
     ("FILE", file::ALL),
     ("HTTP", http::ALL),
     ("PERF", perf::ALL),
+    ("RT", rt::ALL),
     ("RUN", run::ALL),
     ("VAL", val::ALL),
     ("WEB", web::ALL),
