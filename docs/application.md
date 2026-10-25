@@ -398,6 +398,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - With `app: TestApp`, a test calls the app's routes in the process, as the server runs them: limits, transactions and errors included. Its requests use the test's database, which `db: Db` reads too, and states of its own.
 - Paths are written without the API prefix, as in route attributes: the test client adds it. `.query("status=paid")` adds to the query string, `.header(name, value)` a header.
 - Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation.
+- A route whose input holds files is sent a form: `.field("caption", "New")` for each other field, `.file("logo", TestFile::sample("logo.png"))` for each file, given again for a `Vec<File>`. `TestFile::sample` writes the least content of the type its extension names, since the route checks a file's content; `.size(3 * 1024 * 1024)` makes it that long, for a route's limits; `TestFile::new("a.txt", "some text")` sends a given content.
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()` and `fields()`.
 - What the app logs goes with the test's output, shown when it fails.
 - `sign_in_as_new_user` exists when the `auth` module is enabled.

@@ -679,6 +679,170 @@ fn a_generated_resource_works_and_leaves_with_its_removal() {
     }
 }
 
+/// A test sends a form with files, as the route reads them: its fields, its files, and
+/// those its limits refuse.
+#[test]
+fn a_test_sends_files() {
+    let root = new_project("files", &["--no-orm"]);
+    std::fs::create_dir_all(root.join("src/logos")).unwrap();
+    std::fs::write(
+        root.join("src/logos/mod.rs"),
+        include_str!("fixtures/logos_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/logos/tests.rs"),
+        include_str!("fixtures/logos_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod logos;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The tests pass"), "{out}");
+}
+
+/// Bodies the rules of `Check` judge, written as the API reads them.
+const CASES: &[&str] = &[
+    r#"{ "quantity": 3, "name": "ab", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 0, "name": "ab", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 101, "name": "ab", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "é", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ééééé", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "😀😀😀😀😀😀", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "email": "a@b", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "email": "a b@c.fr", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "email": "ann@example.com", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "website": "ftp://x.fr", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "website": "http://", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "website": "https://x.fr/a?b", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "size": "medium", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "note": null, "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "note": "abcd", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab" }"#,
+    r#"{ "quantity": 1, "name": "ab", "address": { "zip": "12345" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "count": -6, "address": { "city": "Lyon" } }"#,
+    r#"{ "name": "", "count": -5, "address": { "city": "" } }"#,
+];
+
+/// The rules of an input give the same codes and messages in the generated client, before
+/// sending, and in the API: each case is judged by both. Needs Node, as the client's tests.
+#[test]
+fn the_rules_are_the_same_in_the_client_and_the_api() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: the client's rules are not compared with the API's");
+        return;
+    }
+    let root = new_project("parity", &["--no-orm"]);
+    std::fs::create_dir_all(root.join("src/checks")).unwrap();
+    std::fs::write(
+        root.join("src/checks/mod.rs"),
+        include_str!("fixtures/checks_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(root.join("src/checks/tests.rs"), "").unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod checks;\n{main}")).unwrap();
+    // The client, with the rules of `Check`.
+    std::fs::create_dir_all(root.join("frontend")).unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // What the API answers each case, written by the project's tests.
+    let mut tests = String::from("use balise::test::*;\n");
+    for (i, case) in CASES.iter().enumerate() {
+        tests.push_str(&format!(
+            "\n#[balise::test]\nasync fn case_{i}(app: TestApp) {{\n    let res = app.post(\"/checks\").body(json!({case})).send().await;\n    println!(\"PARITY {i} {{}}\", res.text());\n}}\n"
+        ));
+    }
+    std::fs::write(root.join("src/checks/tests.rs"), tests).unwrap();
+    let output = std::process::Command::new("cargo")
+        .args([
+            "test",
+            "--quiet",
+            "--",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let fields = |text: &str| -> Vec<(String, String, String)> {
+        let Ok(value) = json::parse(text.as_bytes()) else {
+            return Vec::new();
+        };
+        let field = |v: &Value, key: &str| match v {
+            Value::Object(f) => f.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
+            _ => None,
+        };
+        let Some(Value::Object(by_field)) =
+            field(&value, "error").and_then(|e| field(&e, "fields"))
+        else {
+            return Vec::new();
+        };
+        let mut found: Vec<(String, String, String)> = by_field
+            .iter()
+            .map(|(path, error)| {
+                let text = |key| match field(error, key) {
+                    Some(Value::String(s)) => s,
+                    _ => String::new(),
+                };
+                (path.clone(), text("code"), text("message"))
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let api: Vec<Vec<(String, String, String)>> = (0..CASES.len())
+        .map(|i| {
+            let prefix = format!("PARITY {i} ");
+            let line = stdout
+                .lines()
+                .find(|l| l.starts_with(&prefix))
+                .unwrap_or_else(|| panic!("case {i}: {stdout}"));
+            fields(&line[prefix.len()..])
+        })
+        .collect();
+
+    // What the client's `validate` says of the same cases.
+    let script = "import { validate } from \"./frontend/src/balise/index.ts\";\nconst cases = JSON.parse(process.argv[2]);\nconsole.log(JSON.stringify(cases.map((c) => ({ error: { fields: validate(\"Check\", c) } }))));\n";
+    std::fs::write(root.join("parity.mjs"), script).unwrap();
+    let cases = format!("[{}]", CASES.join(","));
+    let output = std::process::Command::new("node")
+        .args(["parity.mjs", &cases])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let Ok(Value::Array(judged)) = json::parse(&output.stdout) else {
+        panic!("{}", String::from_utf8_lossy(&output.stdout));
+    };
+    for (i, (api, client)) in api.iter().zip(&judged).enumerate() {
+        let mut text = String::new();
+        json::write_value(&mut text, client);
+        let client = fields(&text);
+        assert_eq!(&client, api, "case {i}: {}", CASES[i]);
+    }
+    // The cases break rules: not every one passes.
+    assert!(api.iter().filter(|fields| !fields.is_empty()).count() > 10);
+}
+
 /// Without the ORM, a resource has no model: a route that lists, and its test.
 #[test]
 fn a_resource_without_the_orm_has_no_model() {

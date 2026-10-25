@@ -153,10 +153,7 @@ Done !
 Done !
 
 ### 7.5 Forms and shared validation
-Implement `useForm` with client-side validation from the generated rules and server errors placed under their fields.
-- More: [web.md](web.md#forms)
-- To handle: path parameters as `{ params: { shopId } }` in every hook ([web.md](web.md#open-questions))
-- Also: `TestApp` sends files (multipart), for the routes that take a `File`
+Done !
 
 ### 7.6 Front end in the loop
 Run TypeScript and lint in `balise check`, forward browser errors to the dev logs, forbid raw `fetch` to `/api`, add pages to the project map.

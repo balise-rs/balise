@@ -2,8 +2,8 @@
 // between components, changes that make the reads of their resource stale. Written by Balise
 // with the rest of this folder: never edited by hand.
 
-import { createElement, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import { createElement, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, FormEvent, ReactNode } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -14,7 +14,10 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-import type { ApiError, Page, Result, RouteSpec } from "./client.ts";
+import { fileErrors } from "./client.ts";
+import type { ApiError, FieldError, FieldKind, FieldRules, Page, Result, RouteSpec } from "./client.ts";
+import { rules } from "./rules.ts";
+import { validate } from "./routes.ts";
 
 /** A route of the client. */
 type AnyRoute = RouteSpec & ((args: never) => Promise<Result<unknown, string>>);
@@ -27,6 +30,8 @@ type DataOf<R extends AnyRoute> = Extract<Awaited<ReturnType<R>>, { ok: true }>[
 type ErrorOf<R extends AnyRoute> = Extract<Awaited<ReturnType<R>>, { ok: false }>["error"];
 type CodeOf<R extends AnyRoute> = ErrorOf<R>["code"];
 type ItemOf<R extends AnyRoute> = DataOf<R> extends Page<infer T> ? T : never;
+type BodyOf<R> = NonNullable<ArgsOf<R>> extends { body: infer B } ? B : never;
+type ParamsOf<R> = NonNullable<ArgsOf<R>> extends { params: infer P } ? P : undefined;
 
 /** The arguments of a route, which may be left out when it needs none. */
 type Call<R> = {} extends NonNullable<ArgsOf<R>> ? [args?: ArgsOf<R>] : [args: NonNullable<ArgsOf<R>>];
@@ -213,4 +218,204 @@ function withCursor(args: unknown, cursor: string | null): unknown {
   if (cursor === null) return args;
   const given = (args ?? {}) as { query?: Record<string, unknown> };
   return { ...given, query: { ...given.query, cursor } };
+}
+
+/** The paths of a form's fields: `quantity`, `address.zipCode`. */
+export type FieldPath<T> = T extends object
+  ? {
+      [K in keyof T & string]: NonNullable<T[K]> extends File | readonly unknown[]
+        ? K
+        : NonNullable<T[K]> extends object
+          ? K | `${K}.${FieldPath<NonNullable<T[K]>>}`
+          : K;
+    }[keyof T & string]
+  : never;
+
+/** What to spread on an `<input>`, a `<select>` or a `<textarea>`. */
+export interface FieldProps {
+  name: string;
+  value?: string;
+  checked?: boolean;
+  onChange: (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => void;
+}
+
+/** A form's options: the route's path parameters, its first values, what to do once sent. */
+export type FormOptions<R extends AnyRoute> = {
+  values?: Partial<BodyOf<R>>;
+  onSuccess?: (data: DataOf<R>) => void;
+  onError?: (error: ErrorOf<R>) => void;
+} & (ParamsOf<R> extends undefined ? { params?: undefined } : { params: ParamsOf<R> });
+
+/** A form, by field: its values, its errors, and how it is sent. */
+export interface FormResult<R extends AnyRoute> {
+  /** The props of the field at `path`, to spread on its input. */
+  field: (path: FieldPath<BodyOf<R>>) => FieldProps;
+  /** Checks the values with the API's rules, then sends them: the form's `onSubmit`. */
+  submit: (event?: FormEvent) => void;
+  /** What each field breaks, by path: the rules before sending, then the API. */
+  errors: { [P in FieldPath<BodyOf<R>>]?: FieldError } & { [path: string]: FieldError | undefined };
+  /** An error of the API that belongs to no field. */
+  error: ErrorOf<R> | null;
+  isPending: boolean;
+  values: Partial<BodyOf<R>>;
+  setValue: (path: FieldPath<BodyOf<R>>, value: unknown) => void;
+  /** Back to the first values, without errors. */
+  reset: () => void;
+}
+
+/** A route that takes a body: the only ones a form sends. */
+type WithBody<R> = R & (NonNullable<ArgsOf<R>> extends { body: unknown } ? unknown : { "useForm takes a route with a body": never });
+
+/**
+ * A form that sends a route's body, `useForm(orders.create, { onSuccess })`: each field with
+ * `form.field("quantity")`, its errors in `form.errors.quantity`. It checks the values with
+ * the API's rules before sending, and places the API's refusals under their fields; once
+ * sent, the reads of its resource are stale, as after `useMutation`.
+ */
+export function useForm<R extends AnyRoute>(
+  route: WithBody<R>,
+  ...[options]: ParamsOf<R> extends undefined ? [options?: FormOptions<R>] : [options: FormOptions<R>]
+): FormResult<R> {
+  const first = (options?.values ?? {}) as Record<string, unknown>;
+  const [values, setValues] = useState<Record<string, unknown>>(first);
+  // The values as last set, for two changes before the next render.
+  const latest = useRef(values);
+  // What is typed in a number field, as typed: `1.` is no number yet.
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [submitted, setSubmitted] = useState(false);
+  const [checked, setChecked] = useState<Record<string, FieldError>>({});
+  const [refused, setRefused] = useState<Record<string, FieldError>>({});
+  // Its types are the hook's: the mutation's are those of any route.
+  const mutation = useMutation(route as unknown as AnyRoute, {
+    onSuccess: (data) => options?.onSuccess?.(data as DataOf<R>),
+    onError: (error) => {
+      setRefused(error.fields);
+      options?.onError?.(error as ErrorOf<R>);
+    },
+  });
+  const body = route.body;
+
+  /** What the rules and the file limits refuse in `next`. */
+  const check = (next: Record<string, unknown>) => {
+    if (body === null) return {};
+    return { ...validate(body.shape, next), ...fileErrors(body.files, next) };
+  };
+
+  const setValue = (path: string, value: unknown) => {
+    const next = setAt(latest.current, path, value);
+    latest.current = next;
+    setValues(next);
+    if (submitted) setChecked(check(next));
+    if (path in refused) {
+      const { [path]: _, ...rest } = refused;
+      setRefused(rest);
+    }
+  };
+
+  const field = (path: string): FieldProps => {
+    const kind = kindOf(body?.shape ?? null, path);
+    const value = getAt(values, path);
+    const onChange = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+      const target = event.target as HTMLInputElement;
+      switch (kind) {
+        case "boolean":
+          return setValue(path, target.checked);
+        case "file":
+          return setValue(path, target.files?.[0] ?? undefined);
+        case "files":
+          return setValue(path, Array.from(target.files ?? []));
+        case "number": {
+          const text = target.value;
+          setTyped({ ...typed, [path]: text });
+          const number = Number(text);
+          // Not a number yet: the API says what it is.
+          return setValue(path, text.trim() === "" ? undefined : Number.isNaN(number) ? text : number);
+        }
+        default:
+          // An empty field is absent, as the API reads it.
+          return setValue(path, target.value === "" ? undefined : target.value);
+      }
+    };
+    switch (kind) {
+      case "boolean":
+        return { name: path, checked: value === true, onChange };
+      case "file":
+      case "files":
+        return { name: path, onChange };
+      case "number":
+        return { name: path, value: typed[path] ?? (value === undefined || value === null ? "" : String(value)), onChange };
+      default:
+        return { name: path, value: value === undefined || value === null ? "" : String(value), onChange };
+    }
+  };
+
+  const submit = (event?: FormEvent) => {
+    event?.preventDefault();
+    setSubmitted(true);
+    const current = latest.current;
+    const broken = check(current);
+    setChecked(broken);
+    if (Object.keys(broken).length > 0) return;
+    setRefused({});
+    const args = options?.params === undefined ? { body: current } : { params: options.params, body: current };
+    mutation.mutate(args as never);
+  };
+
+  const reset = () => {
+    latest.current = first;
+    setValues(first);
+    setTyped({});
+    setSubmitted(false);
+    setChecked({});
+    setRefused({});
+    mutation.reset();
+  };
+
+  const error = mutation.error as ApiError | null;
+  return {
+    field: field as FormResult<R>["field"],
+    submit,
+    errors: { ...refused, ...checked } as FormResult<R>["errors"],
+    error: (error !== null && Object.keys(error.fields).length === 0 ? error : null) as ErrorOf<R> | null,
+    isPending: mutation.isPending,
+    values: values as Partial<BodyOf<R>>,
+    setValue: setValue as FormResult<R>["setValue"],
+    reset,
+  };
+}
+
+/** What the field at `path` of the input `shape` holds, through the inputs it holds. */
+function kindOf(shape: string | null, path: string): FieldKind {
+  let current: string | undefined = shape ?? undefined;
+  let kind: FieldKind = "text";
+  for (const segment of path.split(".")) {
+    const all = rules as Record<string, Record<string, FieldRules>>;
+    const field: FieldRules | undefined = current === undefined ? undefined : all[current]?.[segment];
+    if (field === undefined) return "text";
+    kind = field.kind;
+    current = field.of;
+  }
+  return kind;
+}
+
+function getAt(values: Record<string, unknown>, path: string): unknown {
+  let current: unknown = values;
+  for (const segment of path.split(".")) {
+    if (current === null || typeof current !== "object") return undefined;
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return current;
+}
+
+/** `values` with `value` at `path`, the objects on the way copied. */
+function setAt(values: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
+  const [head, ...rest] = path.split(".");
+  const key = head ?? "";
+  if (rest.length === 0) {
+    const { [key]: _, ...others } = values;
+    return value === undefined ? others : { ...values, [key]: value };
+  }
+  const inner = values[key];
+  const nested = inner !== null && typeof inner === "object" ? (inner as Record<string, unknown>) : {};
+  return { ...values, [key]: setAt(nested, rest.join("."), value) };
 }

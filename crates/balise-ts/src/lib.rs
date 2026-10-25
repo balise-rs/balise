@@ -361,6 +361,26 @@ impl<'a> Api<'a> {
         }
     }
 
+    /// What a form holds for a field of type `ty`, which says how its input is read:
+    /// `number` from a text, `boolean` from a checkbox, `files` from a file input.
+    fn form_kind(&self, ty: &Value) -> &'static str {
+        match text(ty, "kind").unwrap_or_default() {
+            "integer" | "float" => "number",
+            "bool" => "boolean",
+            "file" => "file",
+            "optional" => get(ty, "of").map_or("text", |of| self.form_kind(of)),
+            "list" => match get(ty, "of").map(|of| self.form_kind(of)) {
+                Some("file") => "files",
+                _ => "list",
+            },
+            "named" => match self.find(text(ty, "path").unwrap_or_default()) {
+                Some(named) if named.is_struct() => "object",
+                _ => "text",
+            },
+            _ => "text",
+        }
+    }
+
     /// The struct a type holds, through options, lists and pages, by its name in `role`:
     /// what the runtime converts it with.
     fn shape_of(&self, ty: &Value, role: Role) -> Option<String> {
@@ -480,6 +500,7 @@ impl<'a> Api<'a> {
                 .iter()
                 .filter_map(|field| {
                     let mut rules = Rules {
+                        kind: get(field, "type").map_or("text", |ty| self.form_kind(ty)),
                         required: text(field, "absent") == Some("required"),
                         ..Rules::default()
                     };
@@ -718,6 +739,7 @@ impl<'a> Api<'a> {
 /// The rules of a field, its own and its model's together: the stricter of each bound.
 #[derive(Default)]
 struct Rules {
+    kind: &'static str,
     required: bool,
     min: Option<f64>,
     max: Option<f64>,
@@ -758,7 +780,7 @@ impl Rules {
     }
 
     fn ts(&self) -> String {
-        let mut parts = Vec::new();
+        let mut parts = vec![format!("kind: \"{}\"", self.kind)];
         if self.required {
             parts.push("required: true".to_string());
         }

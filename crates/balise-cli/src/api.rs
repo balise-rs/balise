@@ -202,9 +202,11 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
                 continue;
             }
             checked += 1;
-            // An item, or a member of a module: `TestApp` of `balise::test`.
+            // An item, or a member of a module: `TestApp` of `balise::test`, and the
+            // methods of its types, `TestFile::sample`.
             let exists = items.iter().any(|item| {
                 item.name == word
+                    || item.name.ends_with(&format!("::{word}"))
                     || item.members.iter().any(|m| {
                         let m = m.trim_end_matches('!');
                         m == word || m.rsplit("::").next() == Some(word)

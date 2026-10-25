@@ -68,7 +68,7 @@ The hooks of a framework are generated with the client, in `frontend/src/balise/
 | `useQuery(orders.get, { params: { id } })` | read, with loading, error and cache |
 | `useInfiniteQuery(orders.list, { query })` | read a `Page<T>` page after page: `data.items`, `fetchNextPage`, `hasNextPage` |
 | `useMutation(orders.update, { onSuccess })` | change, `mutate({ params, body })`; the reads of the resource are read again |
-| `useForm(orders.create)` | form state, validation, submission |
+| `useForm(orders.update, { params: { id }, values })` | form state, validation, submission: `field`, `submit`, `errors`, `error`, `isPending` |
 | `useChannel(shops.orders, { shopId })` | realtime subscription, with automatic reconnection |
 | `useCurrentUser()` | signed-in user, or `null` |
 
@@ -96,9 +96,26 @@ Caching and invalidation are delegated to TanStack Query, hidden behind Balise's
 Validation rules are declared once, in the Rust `Input`, and enforced on both sides:
  
 - `useForm` validates on the client with the generated rules, before sending;
-- the server validates again, with the same rules;
+- the server validates again, with the same rules: a test judges the same bodies with both, codes and messages compared;
 - a `422` from the server places each message under its field.
 File fields check size and type before upload, with the limits declared on the route.
+
+```tsx
+const form = useForm(orders.create, { values: { quantity: 1 }, onSuccess: (order) => navigate(`/orders/${order.id}`) });
+
+<form onSubmit={form.submit}>
+  <input type="number" {...form.field("quantity")} />
+  {form.errors.quantity && <p>{form.errors.quantity.message}</p>}
+  {form.error && <p>{form.error.message}</p>}
+  <button disabled={form.isPending}>Create</button>
+</form>
+```
+
+- `field(path)` gives `name`, `value` (`checked` for a checkbox) and `onChange`, to spread on an input, a `select` or a `textarea`; nested fields are paths, `field("address.zipCode")`, typed. The value is read as its field holds it: a number, a boolean, a file, files; an empty input is absent, so that a required field is `VAL0004`, as in the API. A list of inputs is set with `setValue("lines", …)`.
+- `submit` checks every value, with the rules and the file limits; nothing is said before. Once tried, a field is checked again as it changes, and an error of the API leaves its field once the field changes.
+- `errors.quantity` is `{ code, message }`, as `error.fields.quantity` of the other hooks; `error` is an error of the API that belongs to no field. Path parameters are `params`, as in every hook; first values `values`; `reset()` goes back to them.
+- Once sent, the reads of the resource are stale, as after `useMutation`.
+- The client knows what each field holds (`kind` in its rules), and a file the route would refuse is refused under its field, `FILE0001` to `FILE0003`.
  
 ## The front end in the agent loop
  
@@ -192,7 +209,6 @@ Provided by the `mail` module: a small sending interface with two implementation
 
 From the review of the mock-up by agents (2026-10-11):
 
-- **Path parameters in hooks**: all three agents wrote `useForm(orders.create, { params: { shopId } })` without any doc. The same guess from three models is a good sign: adopt it for `useForm`; `useQuery` and `useMutation` take it already.
 - **Realtime**: publishing on a channel is identified by a string, and authorization is checked once at subscription. Both must be typed and re-checked when permissions change.
 - **Auth security**, to settle in the auth step:
   - Argon2 hashing runs on the async worker threads: it must go through `balise::blocking`;

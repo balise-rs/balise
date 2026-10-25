@@ -222,6 +222,7 @@ impl TestApp {
             query: query.to_string(),
             headers: Vec::new(),
             body: Vec::new(),
+            form: Vec::new(),
         }
     }
 }
@@ -234,7 +235,18 @@ pub struct TestRequest<'a> {
     query: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    /// The parts of a `multipart/form-data` body, in order.
+    form: Vec<Part>,
 }
+
+/// A part of a form: a text field, or a file.
+enum Part {
+    Field(String, String),
+    File(String, TestFile),
+}
+
+/// The boundary between the parts of a form a test sends.
+const BOUNDARY: &str = "balise-test-boundary";
 
 impl TestRequest<'_> {
     /// Adds to the query string: `.query("status=paid&per_page=5")`.
@@ -264,8 +276,35 @@ impl TestRequest<'_> {
         self
     }
 
+    /// A text field of a form: the body goes as `multipart/form-data`, the way an `Input`
+    /// with files is read. `.field("caption", "New")`.
+    pub fn field(mut self, name: &str, value: impl ToString) -> Self {
+        self.form
+            .push(Part::Field(name.to_string(), value.to_string()));
+        self
+    }
+
+    /// A file of a form: `.file("logo", TestFile::sample("logo.png"))`. Given again for a
+    /// field that takes several, a `Vec<File>`.
+    pub fn file(mut self, name: &str, file: TestFile) -> Self {
+        self.form.push(Part::File(name.to_string(), file));
+        self
+    }
+
     /// Sends it, through the app's routes, limits and handlers.
-    pub async fn send(self) -> TestResponse {
+    pub async fn send(mut self) -> TestResponse {
+        if !self.form.is_empty() {
+            assert!(
+                self.body.is_empty(),
+                "a test request has a JSON body, `.body(…)`, or a form, `.field(…)` and `.file(…)`, not both"
+            );
+            self.body = multipart(&self.form);
+            self.headers.retain(|(name, _)| name != "content-type");
+            self.headers.push((
+                "content-type".into(),
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            ));
+        }
         let app = self.app;
         let call = Call {
             method: self.method.to_string(),
@@ -288,6 +327,81 @@ impl TestRequest<'_> {
             headers: response.headers,
             body: response.body,
         }
+    }
+}
+
+/// The body of a form: each part between boundaries.
+fn multipart(parts: &[Part]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for part in parts {
+        body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+        match part {
+            Part::Field(name, value) => {
+                let head = format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n");
+                body.extend_from_slice(head.as_bytes());
+                body.extend_from_slice(value.as_bytes());
+            }
+            Part::File(name, file) => {
+                let head = format!(
+                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                    file.name, file.content_type
+                );
+                body.extend_from_slice(head.as_bytes());
+                body.extend_from_slice(&file.content);
+            }
+        }
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    body
+}
+
+/// A file a test sends in a form, with `.file("logo", TestFile::sample("logo.png"))`.
+#[doc(alias("upload", "multipart", "attachment"))]
+pub struct TestFile {
+    name: String,
+    content_type: String,
+    content: Vec<u8>,
+}
+
+impl TestFile {
+    /// A file of the type its extension names, with content Balise recognizes as that type,
+    /// since a route checks a file's content: `logo.png`, `report.pdf`, `sheet.csv`.
+    pub fn sample(name: &str) -> TestFile {
+        let Some((content_type, content)) = balise_core::file::sample(name) else {
+            let known = balise_core::file::sample_extensions().join(", .");
+            panic!("`{name}` has no extension of a type Balise checks: .{known}");
+        };
+        TestFile {
+            name: name.to_string(),
+            content_type: content_type.to_string(),
+            content,
+        }
+    }
+
+    /// A file with this content, which the route checks: its type is the one its
+    /// extension names, `application/octet-stream` without one.
+    pub fn new(name: &str, content: impl Into<Vec<u8>>) -> TestFile {
+        let content_type = balise_core::file::sample(name)
+            .map_or("application/octet-stream", |(content_type, _)| content_type);
+        TestFile {
+            name: name.to_string(),
+            content_type: content_type.to_string(),
+            content: content.into(),
+        }
+    }
+
+    /// The same file, `size` long, in octets, for the limits of a route: its content is kept,
+    /// then filled up, or cut.
+    pub fn size(mut self, size: usize) -> TestFile {
+        let fill = match self.content_type.starts_with("text/")
+            || self.content_type == "application/json"
+        {
+            true => b' ',
+            false => 0,
+        };
+        self.content.resize(size, fill);
+        self
     }
 }
 

@@ -211,6 +211,48 @@ pub fn known_types() -> Vec<&'static str> {
     TYPES.iter().map(|t| t.mime).collect()
 }
 
+/// The type a file's extension names, and the least content Balise recognizes as that type:
+/// `logo.png` gives `image/png` and the bytes a PNG starts with. For the files of tests.
+pub fn sample(name: &str) -> Option<(&'static str, Vec<u8>)> {
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let extension = match extension.as_str() {
+        "jpeg" => "jpg",
+        other => other,
+    };
+    let file = TYPES.iter().find(|t| t.extension == extension)?;
+    let iso = |brand: &[u8]| [&[0, 0, 0, 0x18][..], b"ftyp", brand, &[0; 12]].concat();
+    let riff = |format: &[u8]| [b"RIFF", &[0x24, 0, 0, 0][..], format, &[0; 8]].concat();
+    let bytes: Vec<u8> = match file.mime {
+        "image/png" => b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(),
+        "image/jpeg" => b"\xff\xd8\xff\xe0\0\x10JFIF\0".to_vec(),
+        "image/gif" => b"GIF89a\x01\0\x01\0".to_vec(),
+        "image/webp" => riff(b"WEBP"),
+        "image/avif" => iso(b"avif"),
+        "image/heic" => iso(b"heic"),
+        "application/pdf" => b"%PDF-1.4\n%%EOF\n".to_vec(),
+        "application/gzip" => b"\x1f\x8b\x08\0\0\0\0\0\0\x03".to_vec(),
+        "video/mp4" => iso(b"isom"),
+        "video/quicktime" => iso(b"qt  "),
+        "video/webm" => b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm".to_vec(),
+        "audio/mpeg" => b"ID3\x04\0\0\0\0\0\0".to_vec(),
+        "audio/mp4" => iso(b"M4A "),
+        "audio/wav" => riff(b"WAVE"),
+        "audio/ogg" => b"OggS\0\x02".to_vec(),
+        "text/csv" => b"name,quantity\nsample,1\n".to_vec(),
+        "text/markdown" => b"# Sample\n".to_vec(),
+        "application/json" => b"{}\n".to_vec(),
+        "text/plain" => b"A sample file.\n".to_vec(),
+        // Archives, and the office documents they hold: an empty one.
+        _ => [b"PK\x05\x06", &[0u8; 18][..]].concat(),
+    };
+    Some((file.mime, bytes))
+}
+
+/// The extensions [`sample`] knows, for messages.
+pub fn sample_extensions() -> Vec<&'static str> {
+    TYPES.iter().map(|t| t.extension).collect()
+}
+
 /// Whether a declared type is checked as text.
 pub(crate) fn is_text(mime: &str) -> bool {
     find(mime).is_some_and(|t| matches!(t.signature, Signature::Text))
@@ -483,6 +525,19 @@ mod tests {
             assert_eq!(types.iter().filter(|t| *t == mime).count(), 1, "{mime}");
         }
         assert!(is_known("text/csv") && !is_known("image/svg+xml"));
+    }
+
+    #[test]
+    fn each_sample_is_recognized_as_its_type() {
+        for extension in sample_extensions() {
+            let (mime, bytes) = sample(&format!("a.{extension}")).unwrap();
+            match is_text(mime) {
+                true => assert!(std::str::from_utf8(&bytes).is_ok(), "{extension}"),
+                false => assert_eq!(binary_match(&[mime], &bytes), Some(mime), "{extension}"),
+            }
+        }
+        assert_eq!(sample("photo.JPEG").unwrap().0, "image/jpeg");
+        assert!(sample("a.svg").is_none() && sample("README").is_none());
     }
 
     #[test]

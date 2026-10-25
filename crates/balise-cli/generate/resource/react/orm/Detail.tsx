@@ -1,8 +1,7 @@
-import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { {{group}} } from "@/balise";
 import type { {{Model}}Id, {{Model}}View } from "@/balise";
-import { useMutation, useQuery } from "@/balise/react";
+import { useForm, useMutation, useQuery } from "@/balise/react";
 
 /** One {{model_words}}: its name changed, or the {{model_words}} deleted. */
 export function {{Model}}Detail() {
@@ -23,25 +22,21 @@ export function {{Model}}Detail() {
 }
 
 function NameForm({ {{model_camel}} }: { {{model_camel}}: {{Model}}View }) {
-  const [name, setName] = useState({{model_camel}}.name);
-  // Once it is done, the {{model_words}} is read again, here and in the list.
-  const update = useMutation({{group}}.update);
+  // Once it is saved, the {{model_words}} is read again, here and in the list.
+  const form = useForm({{group}}.update, {
+    params: { id: {{model_camel}}.id },
+    values: { name: {{model_camel}}.name },
+  });
 
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        update.mutate({ params: { id: {{model_camel}}.id }, body: { name } });
-      }}
-    >
+    <form onSubmit={form.submit}>
       <label>
         Name
-        <input value={name} onChange={(e) => setName(e.target.value)} />
+        <input {...form.field("name")} />
       </label>
-      {update.error && (
-        <p className="error">{update.error.fields.name?.message ?? update.error.message}</p>
-      )}
-      <button type="submit" disabled={update.isPending}>
+      {form.errors.name && <p className="error">{form.errors.name.message}</p>}
+      {form.error && <p className="error">{form.error.message}</p>}
+      <button type="submit" disabled={form.isPending}>
         Save
       </button>
     </form>

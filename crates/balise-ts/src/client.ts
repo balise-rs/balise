@@ -60,8 +60,13 @@ export type Result<T, C extends string = string> =
 /** The fields of a type: its name in the API, its name here, and the type it holds. */
 export type Shape = Record<string, readonly [string, string?]>;
 
-/** The rules of one field, its own and its model's together. */
+/** How a form reads a field: `number` from a text, `boolean` from a checkbox, `file` and
+ * `files` from a file input; `object` and `list` hold other inputs. */
+export type FieldKind = "text" | "number" | "boolean" | "file" | "files" | "object" | "list";
+
+/** The rules of one field, its own and its model's together, and what it holds. */
 export interface FieldRules {
+  kind: FieldKind;
   required?: boolean;
   min?: number;
   max?: number;
@@ -312,29 +317,40 @@ function form(body: Record<string, unknown>, fields: Shape | undefined): FormDat
 }
 
 /** The first file the route would refuse, before it is sent: too many, too large, of a type
- * it does not take (by the type the browser gives; the API checks the content). */
+ * it does not take (by the type the browser gives; the API checks the content). The error is
+ * also under its field. */
 function refuse(limits: Record<string, FileLimits>, body: Record<string, unknown>): ApiError | null {
-  for (const [field, limit] of Object.entries(limits)) {
-    const value = body?.[field];
-    const files = (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]) as File[];
-    if (files.length > limit.maxCount) {
-      return refused(413, "FILE0003", `\`${field}\` takes at most ${limit.maxCount} file(s)`);
-    }
-    for (const file of files) {
-      if (file.size > limit.maxSize) {
-        return refused(413, "FILE0001", `\`${field}\` is larger than its limit of ${formatSize(limit.maxSize)}`);
-      }
-      if (!limit.types.includes(file.type)) {
-        const expected = limit.types.map((t) => `\`${t}\``).join(", ");
-        return refused(415, "FILE0002", `\`${field}\` must be ${expected}; its type is \`${file.type || "unknown"}\``);
-      }
-    }
+  for (const [field, error] of Object.entries(fileErrors(limits, body))) {
+    const status = error.code === "FILE0002" ? 415 : 413;
+    return { status, code: error.code, message: error.message, fields: { [field]: error } };
   }
   return null;
 }
 
-function refused(status: number, code: string, message: string): ApiError {
-  return { status, code, message, fields: {} };
+/** The file fields of `body` the route would refuse, by field, as `validate` gives them. */
+export function fileErrors(limits: Record<string, FileLimits>, body: unknown): Record<string, FieldError> {
+  const errors: Record<string, FieldError> = {};
+  const values = (body ?? {}) as Record<string, unknown>;
+  for (const [field, limit] of Object.entries(limits)) {
+    const value = values[field];
+    const files = (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]) as File[];
+    if (files.length > limit.maxCount) {
+      errors[field] = { code: "FILE0003", message: `\`${field}\` takes at most ${limit.maxCount} file(s)` };
+      continue;
+    }
+    for (const file of files) {
+      if (file.size > limit.maxSize) {
+        errors[field] = { code: "FILE0001", message: `\`${field}\` is larger than its limit of ${formatSize(limit.maxSize)}` };
+        break;
+      }
+      if (!limit.types.includes(file.type)) {
+        const expected = limit.types.map((t) => `\`${t}\``).join(", ");
+        errors[field] = { code: "FILE0002", message: `\`${field}\` must be ${expected}; its type is \`${file.type || "unknown"}\`` };
+        break;
+      }
+    }
+  }
+  return errors;
 }
 
 /** `5 MB`, as the API writes sizes. */

@@ -160,7 +160,12 @@ says where.
     `fetchNextPage()`, `hasNextPage`;
   - `const update = useMutation(orders.update, { onSuccess })`, then
     `update.mutate({ params: { id }, body: { quantity: 2 } })`; `update.isPending`,
-    `update.error`.
+    `update.error`;
+  - a form: `const form = useForm(orders.update, { params: { id }, values, onSuccess })`,
+    `<form onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
+    `form.errors.quantity?.message` under it, `form.error` for one of no field,
+    `form.isPending`. It checks the API's rules before sending, and puts the API's
+    refusals under their fields: write no validation of your own.
 - Outside a component, `import { orders } from "@/balise";` then
   `const res = await orders.update({ params: { id }, body: { quantity: 2 } });`: `res.ok`
   then `res.data`, or `res.error`. A call never throws for an HTTP error.
@@ -181,6 +186,9 @@ says where.
   `.send().await`. Check the response by its type: `res.assert_status(201)`, then
   `let order: OrderView = res.json();`; an error with `res.error().code()` and
   `res.error().fields()`. A body the app must refuse is written with `json!({ … })`.
+- A route whose input holds files is sent a form: `.field("caption", "New")`, and
+  `.file("logo", TestFile::sample("logo.png"))` for each file, whose content is of the type
+  its extension names; `.size(3 * 1024 * 1024)` for a route's limits.
 {{#if orm}}- With `db: Db`, a test has a database of its own, with the schema of the migrations and
   no rows, dropped when it ends; `app: TestApp` and `db: Db` together share it.
 - Factories build valid rows of fake values, realistic for each field's name: a test only

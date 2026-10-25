@@ -11,9 +11,9 @@ import type { ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
-import { configure, orders } from "./client/index.ts";
+import { configure, orders, shops } from "./client/index.ts";
 import type { OrderId } from "./client/index.ts";
-import { BaliseProvider, useInfiniteQuery, useMutation, useQuery } from "./client/react.ts";
+import { BaliseProvider, useForm, useInfiniteQuery, useMutation, useQuery } from "./client/react.ts";
 
 const id = "order_1" as OrderId;
 
@@ -157,4 +157,96 @@ test("a list is read page after page, its items together", async () => {
     "GET http://app.test/api/orders?status=pending",
     "GET http://app.test/api/orders?status=pending&cursor=abc",
   ]);
+});
+
+/** What an input gives `onChange`. */
+const typed = (value: string) => ({ target: { value } }) as never;
+
+test("a form checks its values with the API's rules before sending, then as they change", async () => {
+  const sent = serve(() => [201, order(2)]);
+  const { result } = renderHook(() => useForm(orders.create), { wrapper });
+  act(() => result.current.field("quantity").onChange(typed("0")));
+  // Nothing is said before the first try.
+  assert.deepEqual(result.current.errors, {});
+  act(() => result.current.submit());
+  assert.equal(result.current.errors.quantity?.code, "VAL0006");
+  assert.equal(result.current.errors.quantity?.message, "must be at least 1");
+  assert.equal(result.current.errors.contact?.code, "VAL0004");
+  assert.equal(sent.length, 0);
+  act(() => result.current.field("quantity").onChange(typed("2")));
+  assert.equal(result.current.errors.quantity, undefined);
+  assert.equal(result.current.field("quantity").value, "2");
+  assert.equal(result.current.values.quantity, 2);
+});
+
+test("a form sends its values, with the route's path parameters, then says it is done", async () => {
+  let body: unknown;
+  configure({
+    origin: "http://app.test",
+    fetch: (async (url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body));
+      assert.equal(url, "http://app.test/api/orders/order_1");
+      return new Response(JSON.stringify(order(5)), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  const done: number[] = [];
+  const { result } = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { quantity: 1 }, onSuccess: (o) => done.push(o.quantity) }),
+    { wrapper },
+  );
+  assert.equal(result.current.field("quantity").value, "1");
+  act(() => result.current.field("quantity").onChange(typed("5")));
+  act(() => result.current.field("note").onChange(typed("")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.deepEqual(done, [5]));
+  // An empty field is absent.
+  assert.deepEqual(body, { quantity: 5 });
+  act(() => result.current.reset());
+  assert.equal(result.current.values.quantity, 1);
+});
+
+test("the API's refusals are under their fields, and leave a field as it changes", async () => {
+  serve(() => [422, {
+    error: {
+      code: "VAL0001",
+      message: "Invalid fields: address.zip_code",
+      fields: { "address.zip_code": { code: "VAL0006", message: "must be a postal code" } },
+    },
+  }]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  for (const [path, value] of [["displayName", "Corner"], ["size", "small"], ["address.street", "1 rue"], ["address.zipCode", "x"]] as const) {
+    act(() => result.current.field(path).onChange(typed(value)));
+  }
+  act(() => result.current.setValue("lines", [{ sku: "a", quantity: 1 }]));
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.errors["address.zipCode"]?.message, "must be a postal code"));
+  assert.equal(result.current.error, null);
+  act(() => result.current.field("address.zipCode").onChange(typed("75001")));
+  assert.equal(result.current.errors["address.zipCode"], undefined);
+});
+
+test("an error of no field is the form's", async () => {
+  serve(() => [409, { error: { code: "ORD0001", message: "This order is cancelled" } }]);
+  const { result } = renderHook(() => useForm(orders.update, { params: { id } }), { wrapper });
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.error?.code, "ORD0001"));
+  assert.deepEqual(result.current.errors, {});
+});
+
+test("files are read from their input and checked under their field", async () => {
+  const sent = serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.uploadLogo, { params: { shopId: 3 } }), { wrapper });
+  const text = new File(["x"], "a.txt", { type: "text/plain" });
+  const pdf = new File(["%PDF"], "a.pdf", { type: "application/pdf" });
+  assert.equal(result.current.field("logo").value, undefined);
+  act(() => result.current.field("logo").onChange({ target: { files: [text] } } as never));
+  act(() => result.current.field("documents").onChange({ target: { files: [pdf] } } as never));
+  act(() => result.current.submit());
+  assert.equal(result.current.errors.logo?.code, "FILE0002");
+  assert.equal(sent.length, 0);
+  const png = new File([new Uint8Array(10)], "logo.png", { type: "image/png" });
+  act(() => result.current.field("logo").onChange({ target: { files: [png] } } as never));
+  assert.equal(result.current.errors.logo, undefined);
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(sent.length, 1));
 });

@@ -4,36 +4,39 @@ import type { FieldRules } from "./client.ts";
 
 export const rules = {
   AddressInput: {
-    street: { required: true },
-    zipCode: { length: { max: 20 } },
+    street: { kind: "text", required: true },
+    zipCode: { kind: "text", length: { max: 20 } },
   },
   CreateOrder: {
-    quantity: { min: 1, max: 100 },
-    unitPriceCents: { required: true, min: 1 },
-    note: { length: { max: 500 } },
-    contact: { required: true, length: { max: 254 }, email: true },
+    quantity: { kind: "number", min: 1, max: 100 },
+    unitPriceCents: { kind: "number", required: true, min: 1 },
+    note: { kind: "text", length: { max: 500 } },
+    contact: { kind: "text", required: true, length: { max: 254 }, email: true },
   },
   CreateShop: {
-    displayName: { required: true, length: { min: 2, max: 80 } },
-    website: { url: true },
-    size: { required: true, oneOf: ["small", "large"] },
-    address: { required: true, of: "AddressInput" },
-    lines: { required: true, of: "LineInput" },
+    displayName: { kind: "text", required: true, length: { min: 2, max: 80 } },
+    website: { kind: "text", url: true },
+    size: { kind: "text", required: true, oneOf: ["small", "large"] },
+    address: { kind: "object", required: true, of: "AddressInput" },
+    lines: { kind: "list", required: true, of: "LineInput" },
   },
   LineInput: {
-    sku: { required: true, length: { min: 1 } },
-    quantity: { required: true, min: 1 },
+    sku: { kind: "text", required: true, length: { min: 1 } },
+    quantity: { kind: "number", required: true, min: 1 },
   },
-  OrderFilters: {},
+  OrderFilters: {
+    status: { kind: "text" },
+  },
   ShopFilters: {
-    city: { required: true },
+    city: { kind: "text", required: true },
   },
   UpdateOrder: {
-    quantity: { min: 1, max: 100 },
-    note: { length: { max: 500 } },
+    quantity: { kind: "number", min: 1, max: 100 },
+    note: { kind: "text", length: { max: 500 } },
   },
   UploadLogo: {
-    logo: { required: true },
-    documents: { required: true },
+    caption: { kind: "text" },
+    logo: { kind: "file", required: true },
+    documents: { kind: "files", required: true },
   },
 } satisfies Record<string, Record<string, FieldRules>>;

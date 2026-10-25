@@ -1,8 +1,7 @@
-import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { orders } from "@/balise";
 import type { OrderId, OrderView } from "@/balise";
-import { useMutation, useQuery } from "@/balise/react";
+import { useForm, useMutation, useQuery } from "@/balise/react";
 import { formatPrice } from "./OrderList";
 
 /** One order: its quantity changed, or the order deleted. */
@@ -28,25 +27,21 @@ export function OrderDetail() {
 }
 
 function QuantityForm({ order }: { order: OrderView }) {
-  const [quantity, setQuantity] = useState(order.quantity);
-  // Once it is done, the order is read again, here and in the list.
-  const update = useMutation(orders.update);
+  // Once it is saved, the order is read again, here and in the list.
+  const form = useForm(orders.update, {
+    params: { id: order.id },
+    values: { quantity: order.quantity },
+  });
 
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        update.mutate({ params: { id: order.id }, body: { quantity } });
-      }}
-    >
+    <form onSubmit={form.submit}>
       <label>
         Quantity
-        <input type="number" value={quantity} onChange={(e) => setQuantity(e.target.valueAsNumber)} />
+        <input type="number" {...form.field("quantity")} />
       </label>
-      {update.error && (
-        <p className="error">{update.error.fields.quantity?.message ?? update.error.message}</p>
-      )}
-      <button type="submit" disabled={update.isPending}>
+      {form.errors.quantity && <p className="error">{form.errors.quantity.message}</p>}
+      {form.error && <p className="error">{form.error.message}</p>}
+      <button type="submit" disabled={form.isPending}>
         Save
       </button>
     </form>

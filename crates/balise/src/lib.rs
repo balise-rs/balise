@@ -57,7 +57,7 @@ pub mod query {
 }
 
 /// Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
-/// answers, and `json!` for a body the app must refuse; the factories of the models,
+/// answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
 /// `Order::fake()`. Dev and test builds only; the tests themselves are `#[balise::test]`.
 #[cfg(any(feature = "dev", feature = "test"))]
 pub mod test {
@@ -67,7 +67,7 @@ pub mod test {
     #[cfg(feature = "test")]
     pub use crate::__json as json;
     #[cfg(feature = "test")]
-    pub use crate::testing::{TestApp, TestError, TestRequest, TestResponse};
+    pub use crate::testing::{TestApp, TestError, TestFile, TestRequest, TestResponse};
 }
 
 /// A JSON value written as JSON: `json!({ "quantity": 0, "tags": ["a", "b"], "note": null })`.

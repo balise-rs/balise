@@ -1248,10 +1248,10 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestRequest`, `balise::test::TestResponse`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
-answers, and `json!` for a body the app must refuse; the factories of the models,
+answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
 `Order::fake()`. Dev and test builds only; the tests themselves are `#[balise::test]`.
 
 ### test::Fake::set
@@ -1323,6 +1323,27 @@ Its code: `VAL0001`, `DB0042`, or one of the app's.
 Each field in error with its code, in alphabetical order:
 `[("quantity", "VAL0006")]`.
 
+### test::TestFile::sample
+
+`pub fn sample(name: &str) -> TestFile` · method of `test::TestFile`
+
+A file of the type its extension names, with content Balise recognizes as that type,
+since a route checks a file's content: `logo.png`, `report.pdf`, `sheet.csv`.
+
+### test::TestFile::new
+
+`pub fn new(name: &str, content: impl Into<Vec<u8>>) -> TestFile` · method of `test::TestFile`
+
+A file with this content, which the route checks: its type is the one its
+extension names, `application/octet-stream` without one.
+
+### test::TestFile::size
+
+`pub fn size(mut self, size: usize) -> TestFile` · method of `test::TestFile`
+
+The same file, `size` long, in octets, for the limits of a route: its content is kept,
+then filled up, or cut.
+
 ### test::TestRequest::query
 
 `pub fn query(mut self, query: &str) -> Self` · method of `test::TestRequest`
@@ -1340,9 +1361,23 @@ Adds to the query string: `.query("status=paid&per_page=5")`.
 The JSON body: an `Input`, `CreateOrder::fake()`, or `json!({ … })` for one the app
 must refuse.
 
+### test::TestRequest::field
+
+`pub fn field(mut self, name: &str, value: impl ToString) -> Self` · method of `test::TestRequest`
+
+A text field of a form: the body goes as `multipart/form-data`, the way an `Input`
+with files is read. `.field("caption", "New")`.
+
+### test::TestRequest::file
+
+`pub fn file(mut self, name: &str, file: TestFile) -> Self` · method of `test::TestRequest`
+
+A file of a form: `.file("logo", TestFile::sample("logo.png"))`. Given again for a
+field that takes several, a `Vec<File>`.
+
 ### test::TestRequest::send
 
-`pub async fn send(self) -> TestResponse` · method of `test::TestRequest`
+`pub async fn send(mut self) -> TestResponse` · method of `test::TestRequest`
 
 Sends it, through the app's routes, limits and handlers.
 
