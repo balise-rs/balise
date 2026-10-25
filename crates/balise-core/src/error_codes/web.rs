@@ -13,8 +13,10 @@ longer follows, before anything runs. It also reads errors in Balise's format, a
 files and rules before sending.
 
 A `fetch` (or `axios`) written by hand to the API has none of that: a wrong path or field
-is found in the browser, which an agent does not see. `balise check` reports each call whose
-URL is written in the code and starts with the API base. URLs elsewhere, a link to a file
+is found in the browser, which an agent does not see. Nor has an `EventSource` opened by
+hand on a channel: the client's subscriptions share one connection per page, reconnect, and
+read events under the client's names. `balise check` reports each call whose URL is written
+in the code and starts with the API base. URLs elsewhere, a link to a file
 to download, and other servers are not concerned.
 
 When the client cannot make the call, a comment on its line or the line above allows it,

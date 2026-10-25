@@ -256,7 +256,7 @@ fn words<'a>(code: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
 /// A call to the API written by hand: `fetch` with a URL under the API base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawCall {
-    /// `fetch`, `axios.post`.
+    /// `fetch`, `axios.post`, `new EventSource`.
     pub call: String,
     /// As written, each `${…}` as `{}`.
     pub url: String,
@@ -270,8 +270,8 @@ pub struct RawCall {
 
 const AXIOS_METHODS: &[&str] = &["get", "post", "put", "patch", "delete", "head"];
 
-/// The calls of `fetch` and `axios` in `code` whose URL, written in the call, is the API's
-/// under `base`.
+/// The calls of `fetch` and `axios`, and the `EventSource`s, in `code` whose URL, written in
+/// the call, is the API's under `base`.
 pub fn raw_calls(code: &str, base: &str) -> Vec<RawCall> {
     let mut found = Vec::new();
     let mut starts: Vec<(usize, String, usize, Option<String>)> = Vec::new();
@@ -300,6 +300,14 @@ pub fn raw_calls(code: &str, base: &str) -> Vec<RawCall> {
             None => (after, None),
         };
         starts.push((at, code[at..end].to_string(), end, method));
+    }
+    // `new EventSource(url)`: a subscription, as `GET`.
+    for at in words(code, "EventSource") {
+        if ident_before(code, at) == "new" {
+            let start = code[..at].trim_end().len() - "new".len();
+            let after = at + "EventSource".len();
+            starts.push((start, "new EventSource".into(), after, Some("GET".into())));
+        }
     }
     starts.sort();
     for (start, call, after, method) in starts {
@@ -584,7 +592,7 @@ fn client_imports(code: &str) -> Vec<(String, String)> {
                 None => (name, name),
             };
             let first_lower = exported.chars().next().is_some_and(char::is_lowercase);
-            if first_lower && !matches!(exported, "validate" | "configure") {
+            if first_lower && !matches!(exported, "validate" | "configure" | "subscribe") {
                 names.push((local.to_string(), exported.to_string()));
             }
         }
@@ -722,6 +730,7 @@ mod tests {
             "const a = await fetch(\"/api/orders\");\n\
              await window.fetch(`/api/orders/${id}`, { method: \"PATCH\", body });\n\
              axios.post('/api/orders', body);\n\
+             const live = new EventSource(\"/api/_channels?c=/live\");\n\
              fetch(\"https://example.com/api/x\");\n\
              fetch(\"/apiary\");\n\
              fetch(url);\n\
@@ -739,6 +748,7 @@ mod tests {
                 ("fetch", "/api/orders", Some("GET"), 1),
                 ("window.fetch", "/api/orders/{}", Some("PATCH"), 2),
                 ("axios.post", "/api/orders", Some("POST"), 3),
+                ("new EventSource", "/api/_channels?c=/live", Some("GET"), 4),
             ]
         );
         assert_eq!(found[1].column, 7);
@@ -774,6 +784,7 @@ mod tests {
             function: function.into(),
             method: method.into(),
             path: path.into(),
+            channel: false,
         };
         let calls = [
             call("GET", "/api/orders", "list"),

@@ -2,7 +2,7 @@
 //! resource with what the example lacks (files, nested inputs, `Json`-like structs that are
 //! both read and written, numbered pages). It is kept in `tests/client/`; after a change of
 //! the generator or the runtime: `BALISE_UPDATE_CLIENT=1 cargo test -p balise-ts`. Node runs
-//! it against a fake `fetch` when it is installed.
+//! it against a fake `fetch` and `EventSource` when it is installed.
 
 use std::path::Path;
 use std::process::Command;

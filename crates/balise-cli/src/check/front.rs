@@ -319,6 +319,7 @@ pub fn raw_calls(root: &Path, base: &str, calls: &[Call], hooks: bool) -> Vec<Di
                 let route = frontend::route_of(calls, &raw.url, raw.method.as_deref());
                 let how = match route {
                     Some(call) => how(call, hooks),
+                    None if raw.call == "new EventSource" => "each channel is an object of its resource, subscribed to with `useChannel(orders.live, { params })` or `subscribe`; `balise introspect` lists them".to_string(),
                     None => "each route is a function of its resource, `orders.list`; `balise introspect` lists them".to_string(),
                 };
                 Diagnostic::coded(
@@ -351,6 +352,18 @@ fn how(call: &Call, hooks: bool) -> String {
     let mut args = Vec::new();
     if !params.is_empty() {
         args.push(format!("params: {{ {} }}", params.join(", ")));
+    }
+    if call.channel {
+        let args = match args.pop() {
+            Some(params) => format!("{{ {params} }}"),
+            None => "{}".into(),
+        };
+        let subscribe = format!("`subscribe({route}, {args}, {{ onEvent }})`");
+        return match (hooks, args.as_str()) {
+            (false, _) => subscribe,
+            (true, "{}") => format!("`useChannel({route})` in a component, or {subscribe}"),
+            (true, args) => format!("`useChannel({route}, {args})` in a component, or {subscribe}"),
+        };
     }
     let read = matches!(call.method.as_str(), "GET" | "HEAD");
     if matches!(call.method.as_str(), "POST" | "PUT" | "PATCH") {
@@ -430,6 +443,7 @@ mod tests {
             function: function.into(),
             method: method.into(),
             path: path.into(),
+            channel: method == "CHANNEL",
         };
         assert_eq!(
             how(&call("GET", "/api/orders/{order_id}", "get"), true),
@@ -446,6 +460,17 @@ mod tests {
         assert!(
             how(&call("DELETE", "/api/orders/{id}", "remove"), true)
                 .starts_with("`useMutation(orders.remove)`")
+        );
+        assert_eq!(
+            how(
+                &call("CHANNEL", "/api/shops/{shop_id}/orders", "live"),
+                true
+            ),
+            "`useChannel(orders.live, { params: { shopId } })` in a component, or `subscribe(orders.live, { params: { shopId } }, { onEvent })`"
+        );
+        assert_eq!(
+            how(&call("CHANNEL", "/api/live", "live"), false),
+            "`subscribe(orders.live, {}, { onEvent })`"
         );
     }
 }

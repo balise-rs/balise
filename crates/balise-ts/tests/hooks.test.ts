@@ -1,11 +1,11 @@
 // The hooks of `tests/client/react.ts`, rendered by React in a document of happy-dom, over
-// a fake `fetch`: what they read, keep, read again and send. Run by `cargo test -p
+// a fake `fetch` and `EventSource`: what they read, keep, read again, send and subscribe to. Run by `cargo test -p
 // balise-ts` with `TEST_BALISE_FRONTEND=1`, after `pnpm install` in this folder.
 
 import "./dom.ts";
 
 import assert from "node:assert/strict";
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, mock, test } from "node:test";
 import { createElement } from "react";
 import type { ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -13,7 +13,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 import { configure, orders, shops } from "./client/index.ts";
 import type { OrderId } from "./client/index.ts";
-import { BaliseProvider, useForm, useInfiniteQuery, useMutation, useQuery } from "./client/react.ts";
+import { BaliseProvider, useChannel, useForm, useInfiniteQuery, useMutation, useQuery } from "./client/react.ts";
 
 const id = "order_1" as OrderId;
 
@@ -274,4 +274,102 @@ test("files are read from their input and checked under their field", async () =
   assert.equal(result.current.errors.logo, undefined);
   act(() => result.current.submit());
   await waitFor(() => assert.equal(sent.length, 1));
+});
+
+/** An `EventSource` the tests drive: what the server would send. */
+class Source {
+  static opened: Source[] = [];
+  onmessage: ((message: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  closed = false;
+  url: string;
+  constructor(url: string) {
+    this.url = url;
+    Source.opened.push(this);
+  }
+  close(): void {
+    this.closed = true;
+  }
+  send(frame: unknown): void {
+    act(() => this.onmessage?.({ data: JSON.stringify(frame) }));
+  }
+}
+
+/** The connection the page has open now. */
+const source = () => Source.opened.filter((s) => !s.closed).at(-1)!;
+
+test("an event of a channel makes the reads of its resource stale", async () => {
+  configure({ EventSource: Source as unknown as typeof EventSource });
+  let quantity = 1;
+  const sent = serve(() => [200, order(quantity)]);
+  const events: number[] = [];
+  const { result, unmount } = renderHook(
+    () => ({
+      read: useQuery(orders.get, { params: { id } }),
+      live: useChannel(orders.live, { params: { shopId: 3 } }, { onEvent: (event) => events.push(event.quantity) }),
+      quiet: useChannel(orders.live, { params: { shopId: 4 } }, { invalidate: false }),
+    }),
+    { wrapper },
+  );
+  await waitFor(() => assert.equal(result.current.read.data?.quantity, 1));
+  assert.equal(result.current.live.status, "connecting");
+  await waitFor(() => assert.ok(Source.opened.length > 0));
+  assert.equal(source().url, "http://app.test/api/_channels?c=%2Fshops%2F3%2Forders%2Flive&c=%2Fshops%2F4%2Forders%2Flive");
+  source().send({ channel: "/shops/3/orders/live", subscribed: true });
+  source().send({ channel: "/shops/4/orders/live", subscribed: true });
+  assert.equal(result.current.live.status, "open");
+
+  // Without invalidating, an event leaves the reads as they are.
+  quantity = 3;
+  source().send({ channel: "/shops/4/orders/live", event: order(3) });
+  assert.equal(result.current.quiet.last?.quantity, 3);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(sent.length, 1);
+
+  quantity = 7;
+  source().send({ channel: "/shops/3/orders/live", event: order(7) });
+  assert.equal(result.current.live.last?.unitPriceCents, 450);
+  assert.deepEqual(events, [7]);
+  await waitFor(() => assert.equal(result.current.read.data?.quantity, 7));
+  assert.equal(sent.length, 2);
+
+  unmount();
+  await waitFor(() => assert.ok(Source.opened.every((s) => s.closed)));
+});
+
+test("a channel refused says why; one connected again reads its resource again", async () => {
+  configure({ EventSource: Source as unknown as typeof EventSource });
+  mock.method(Math, "random", () => 0);
+  let quantity = 1;
+  const sent = serve(() => [200, order(quantity)]);
+  try {
+    const { result, unmount } = renderHook(
+      () => ({
+        read: useQuery(orders.get, { params: { id } }),
+        refused: useChannel(orders.live, { params: { shopId: 0 } }),
+        live: useChannel(orders.live, { params: { shopId: 1 } }),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => assert.equal(result.current.read.data?.quantity, 1));
+    await waitFor(() => assert.ok(Source.opened.some((s) => !s.closed)));
+    source().send({ channel: "/shops/0/orders/live", status: 403, error: { code: "SHP0001", message: "This shop is closed to you" } });
+    source().send({ channel: "/shops/1/orders/live", subscribed: true });
+    assert.equal(result.current.refused.status, "refused");
+    assert.equal(result.current.refused.error?.code, "SHP0001");
+
+    // Lost, then subscribed again after its wait: events may have been missed.
+    quantity = 2;
+    source().send({ closed: { code: "RT0004", message: "The server is stopping" } });
+    assert.equal(result.current.live.status, "closed");
+    assert.equal(result.current.live.error?.code, "RT0004");
+    await waitFor(() => assert.ok(Source.opened.some((s) => !s.closed)), { timeout: 2000 });
+    assert.equal(source().url, "http://app.test/api/_channels?c=%2Fshops%2F1%2Forders%2Flive");
+    source().send({ channel: "/shops/1/orders/live", subscribed: true });
+    assert.equal(result.current.live.status, "open");
+    await waitFor(() => assert.equal(result.current.read.data?.quantity, 2));
+    unmount();
+  } finally {
+    mock.restoreAll();
+  }
 });

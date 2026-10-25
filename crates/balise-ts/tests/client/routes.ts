@@ -6,7 +6,7 @@ import { rules } from "./rules.ts";
 import { shapes } from "./shapes.ts";
 import type { CreateOrder, CreateShop, OrderFilters, OrderId, OrderView, ShopFilters, ShopView, UpdateOrder, UploadLogo } from "./types.ts";
 
-const { route, validate } = client(shapes, rules);
+const { route, channel, validate } = client(shapes, rules, "/api");
 
 /** The fields of a value that break the rules of an input, by field: `validate("CreateOrder", value)`. */
 export { validate };
@@ -71,6 +71,13 @@ export const orders = {
     response: { status: 204, shape: null, page: null },
     page: null,
     limits: { bodySize: 2097152, timeoutMs: 30000 },
+  }),
+  /** CHANNEL /api/shops/{shop_id}/orders/live · src/orders/mod.rs:60 */
+  live: channel<{ params: { shopId: number } }, OrderView, "HTTP0010" | "HTTP0015" | "HTTP0500" | "RT0001" | "RT0002" | "RT0004" | "RT0005" | "SHP0001" | (string & {})>({
+    resource: "orders",
+    path: "/api/shops/{shop_id}/orders/live",
+    params: [["shop_id", "shopId"]],
+    event: "OrderView",
   }),
 };
 

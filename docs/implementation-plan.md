@@ -161,10 +161,11 @@ Done !
 ### 7.7 Dependency security
 Done !
 
-### 7.8 Realtime
-Implement typed channels, SSE and WebSocket, bounded buffers, deferred publishing, and `useChannel`.
-- More: [web.md](web.md#realtime)
-- To handle: typed publishing, authorization re-checked when permissions change ([web.md](web.md#open-questions))
+### 7.8a Realtime on the server
+Done !
+
+### 7.8b Realtime on the client
+Done !
 
 ## 8. Auth
 

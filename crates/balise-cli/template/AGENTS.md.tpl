@@ -181,7 +181,10 @@ says where.
     `<form onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
     `form.errors.quantity?.message` under it, `form.error` for one of no field,
     `form.isPending`. It checks the API's rules before sending, and puts the API's
-    refusals under their fields: write no validation of your own.
+    refusals under their fields: write no validation of your own;
+  - a channel: `const live = useChannel(orders.shopOrders, { params: { shopId } }, {
+    onEvent })` while the component is shown; each event reads its resource again, so the
+    reads above stay as they are on the server; `live.last`, `live.status`.
 - Outside a component, `import { orders } from "@/balise";` then
   `const res = await orders.update({ params: { id }, body: { quantity: 2 } });`: `res.ok`
   then `res.data`, or `res.error`. A call never throws for an HTTP error;

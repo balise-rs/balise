@@ -38,7 +38,7 @@ The agent starts from a live example, not a blank page.
 From every route, `Input`, `Output` and channel, Balise generates, in `frontend/src/balise/`:
 
 - a TypeScript type for each `Input`, `Output` and `Enum`, with the fields a client may leave out marked optional: an `Option`, a `Patch`, a field with a default. A struct that derives both `Input` and `Output` and may leave fields out is two types, `Address` and `AddressInput`. An id is a type of its own, `OrderId`; an enum is a union of its values, and the list of them;
-- a typed function per route, grouped by resource and named after its handler, `orders.create`, and per channel;
+- a typed function per route, grouped by resource and named after its handler, `orders.create`, and an object per channel, `orders.shopOrders`, to subscribe to;
 - each route's limits: body size, page sizes, and for each file field its size, types and count, checked before sending;
 - the validation rules of each `Input` (`min`, `max`, `length`, `email`, `url`, `one_of`), the model's included, and `validate`, which applies them with the codes and messages of the API.
 ```ts
@@ -69,7 +69,7 @@ The hooks of a framework are generated with the client, in `frontend/src/balise/
 | `useInfiniteQuery(orders.list, { query })` | read a `Page<T>` page after page: `data.items`, `fetchNextPage`, `hasNextPage` |
 | `useMutation(orders.update, { onSuccess })` | change, `mutate({ params, body })`; the reads of the resource are read again |
 | `useForm(orders.update, { params: { id }, values })` | form state, validation, submission: `field`, `submit`, `errors`, `error`, `isPending` |
-| `useChannel(shops.orders, { shopId })` | realtime subscription, with automatic reconnection |
+| `useChannel(orders.shopOrders, { params: { shopId } })` | realtime subscription: `last`, `status`; its events make the reads of its resource stale |
 | `useCurrentUser()` | signed-in user, or `null` |
 
 ```tsx
@@ -177,6 +177,24 @@ channels.publish(shop_orders(shop_id), OrderEvent { id, status });
 - **Shutdown** closes every subscription first, `RT0004`: it never ends by itself, and would hold the shutdown ([engine.md](engine.md#shutdown)).
 - Pub/sub runs in-process. With several instances, the Redis module will relay events between them.
 - `TestApp` subscribes as a page does: `app.subscribe("/shops/shop_1/orders").await`, then `.next().await` gives the next event, or `None`; `.assert_status(403)` for a refusal.
+
+### On the page
+
+```tsx
+import { orders } from "@/balise";
+import { useChannel, useQuery } from "@/balise/react";
+
+const { data } = useQuery(orders.list, { query: { shopId } });
+const live = useChannel(orders.shopOrders, { params: { shopId } }, { onEvent: (order) => notify(order) });
+// live.last: the last event, typed `OrderEvent`; live.status; live.error
+```
+
+- **A channel is an object of its resource in the client**, `orders.shopOrders`, typed with its parameters, its events, under the client's names, and the codes it can be refused with. It is not called: `useChannel` subscribes to it while the component is shown, and `subscribe(orders.shopOrders, { params }, { onEvent, onStatus })` outside a component, until the function it gives is called.
+- **Its events make the reads of its resource stale**, as a change does: the page shows what the server has without code for it, and `onEvent` is for the rest (a notice, a sound). The same after the connection was lost then opened again, since events may have been missed meanwhile. `invalidate: false` leaves the reads as they are.
+- **`status`** is `connecting`, then `open`; `closed` while the connection is lost (`RT0001`, `RT0004`, `HTTP0015` in `error`), until it is opened again; `refused` with the channel's error, for good: a refusal is not asked again, until the component subscribes with other parameters or is shown again.
+- **One connection per page.** The subscriptions of all its components share it, two of one instance are one; a change of them in one render opens it once again, with the new list. Lost, it is opened again after 1 s, then a wait that doubles up to 30 s, drawn between half and all of it so that pages do not all come back at once after a restart; a subscription allowed starts over.
+- What the client shares with WebSocket is apart from the transport: the subscriptions and their count, the frames read, the reconnection. WebSocket will bring only its connection, and subscribe and unsubscribe without opening it again.
+- `balise check` reports an `EventSource` opened by hand on the API, as a `fetch` (`WEB0001`).
 
 ### Transports
 

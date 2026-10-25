@@ -1,8 +1,8 @@
 // The hooks of React over the generated client, on TanStack Query: reads cached and shared
-// between components, changes that make the reads of their resource stale. Written by Balise
+// between components, changes and events that make the reads of their resource stale. Written by Balise
 // with the rest of this folder: never edited by hand.
 
-import { createElement, useMemo, useRef, useState } from "react";
+import { createElement, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, ReactNode } from "react";
 import {
   QueryClient,
@@ -14,8 +14,18 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-import { fileErrors } from "./client.ts";
-import type { ApiError, FieldError, FieldKind, FieldRules, Page, Result, RouteSpec } from "./client.ts";
+import { fileErrors, subscribe } from "./client.ts";
+import type {
+  ApiError,
+  Channel,
+  ChannelStatus,
+  FieldError,
+  FieldKind,
+  FieldRules,
+  Page,
+  Result,
+  RouteSpec,
+} from "./client.ts";
 import { rules } from "./rules.ts";
 import { validate } from "./routes.ts";
 
@@ -197,6 +207,85 @@ export function useMutation<R extends AnyRoute>(
     isError: mutation.isError,
     isSuccess: mutation.isSuccess,
   } as MutationResult<R>;
+}
+
+/** A channel of the client. */
+type AnyChannel = Channel<never, unknown, string>;
+
+type ChannelArgsOf<H> = H extends Channel<infer A, unknown, string> ? A : never;
+type EventOf<H> = H extends Channel<never, infer E, string> ? E : never;
+type ChannelErrorOf<H> = H extends Channel<never, unknown, infer C> ? ApiError<C> : never;
+
+/** The options of a subscription. */
+export interface ChannelOptions<E> {
+  /** Each event, under the client's names. */
+  onEvent?: (event: E) => void;
+  /** `false` to wait, while what the subscription needs is not known yet. */
+  enabled?: boolean;
+  /**
+   * `false` to keep the reads of the channel's resource as they are when an event comes, or
+   * the connection is opened again.
+   */
+  invalidate?: boolean;
+}
+
+/** The parameters of a channel, which may be left out when it has none, then the options. */
+type Subscribe<H> = {} extends ChannelArgsOf<H>
+  ? [args?: ChannelArgsOf<H>, options?: ChannelOptions<EventOf<H>>]
+  : [args: ChannelArgsOf<H>, options?: ChannelOptions<EventOf<H>>];
+
+/** Where a subscription is, and the last event it got. */
+export interface ChannelResult<E, Err> {
+  /** The last event, or `null` before the first. */
+  last: E | null;
+  status: ChannelStatus;
+  /** Why it is `closed` or `refused`. */
+  error: Err | null;
+}
+
+/**
+ * Subscribes to a channel while the component is shown, `useChannel(orders.live, { params:
+ * { shopId } })`: each event makes the reads of the channel's resource stale, and so does a
+ * connection opened again after it was lost, when events may have been missed. The
+ * components of a page share one connection.
+ */
+export function useChannel<H extends AnyChannel>(
+  channel: H,
+  ...[args, options]: Subscribe<H>
+): ChannelResult<EventOf<H>, ChannelErrorOf<H>> {
+  const client = useQueryClient();
+  const [state, setState] = useState<{ last: unknown; status: ChannelStatus; error: ApiError | null }>({
+    last: null,
+    status: "connecting",
+    error: null,
+  });
+  // The latest options, without subscribing again when they change.
+  const latest = useRef(options);
+  latest.current = options;
+  const enabled = options?.enabled ?? true;
+  const instance = JSON.stringify((args as { params?: unknown } | undefined)?.params ?? {});
+  useEffect(() => {
+    if (!enabled) return;
+    const stale = () => {
+      if (latest.current?.invalidate !== false) void client.invalidateQueries({ queryKey: [channel.resource] });
+    };
+    let lost = false;
+    const unsubscribe = subscribe(channel as Channel<unknown, unknown, string>, args, {
+      onEvent: (event) => {
+        setState((state) => ({ ...state, last: event }));
+        stale();
+        latest.current?.onEvent?.(event as EventOf<H>);
+      },
+      onStatus: (status, error) => {
+        setState((state) => ({ ...state, status, error }));
+        if (status === "open" && lost) stale();
+        lost = status === "closed";
+      },
+    });
+    return unsubscribe;
+    // The instance is its parameters' values, not the object that holds them.
+  }, [channel, instance, enabled, client]);
+  return state as ChannelResult<EventOf<H>, ChannelErrorOf<H>>;
 }
 
 /** What a read is kept under: its resource first, which a change makes stale. */

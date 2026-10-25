@@ -1150,7 +1150,7 @@ fn a_react_front_end_builds() {
     assert_eq!(code, 0, "{out}");
     for page in [
         "page /dashboard  → stats.summary, search.find  frontend/src/pages/dashboard/Dashboard.tsx",
-        "page /shops/:id/orders  → shops.orders  frontend/src/pages/shops/ShopOrders.tsx",
+        "page /shops/:id/orders  → shops.orders, shops.liveOrders  frontend/src/pages/shops/ShopOrders.tsx",
     ] {
         assert!(out.contains(page), "{page}\n{out}");
     }

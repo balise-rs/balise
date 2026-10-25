@@ -1,5 +1,5 @@
-// The runtime of the generated client: calls, results, errors, names, pages, files and
-// rules. Written by Balise with the rest of this folder: never edited by hand.
+// The runtime of the generated client: calls, results, errors, names, pages, files, rules
+// and channels. Written by Balise with the rest of this folder: never edited by hand.
 
 /** The id of a model, as the API writes it: `order_01jb8xk3m2f7q9t0v5n6c4d2ha`. */
 export type Id<M extends string> = string & { readonly __model: M };
@@ -124,24 +124,67 @@ export type Route<A, T, C extends string> = RouteSpec &
     ? (args?: A, options?: CallOptions) => Promise<Result<T, C>>
     : (args: A, options?: CallOptions) => Promise<Result<T, C>>);
 
-const options: { fetch?: typeof fetch; origin: string } = { origin: "" };
+/** A channel, as the generated client declares it. */
+export interface ChannelSpec {
+  /** The resource it belongs to, `orders`: its events make the resource's reads stale. */
+  resource: string;
+  path: string;
+  /** Its path parameters: their names in the API and here. */
+  params: readonly (readonly [string, string])[];
+  /** The type of its events, for their names here. */
+  event: string | null;
+}
 
 /**
- * Where the API is, for code that does not run on the page's origin, and the `fetch` to call
- * it with: by default, the page's origin and the global `fetch`.
+ * A channel of the API: subscribed to with its parameters, `subscribe(orders.live, { params },
+ * { onEvent })`, and its events typed `E`.
  */
-export function configure(set: { fetch?: typeof fetch; origin?: string }): void {
+export type Channel<A, E, C extends string> = ChannelSpec & {
+  /** Its parameters, events and codes: for the types only, never there. */
+  readonly __types?: (args: A) => [E, C];
+};
+
+/**
+ * Where a subscription is: `connecting` until the API allows it, then `open`; `closed` while
+ * the connection is lost, until it is opened again; `refused` by the channel, for good.
+ */
+export type ChannelStatus = "connecting" | "open" | "closed" | "refused";
+
+/** What a subscription is told. */
+export interface ChannelHandlers<E, C extends string> {
+  /** Each event of the channel, under the client's names. */
+  onEvent?: (event: E) => void;
+  /**
+   * Each change of status, with the error of `closed` and `refused`: `open` after `closed`
+   * means events may have been missed meanwhile.
+   */
+  onStatus?: (status: ChannelStatus, error: ApiError<C> | null) => void;
+}
+
+const options: { fetch?: typeof fetch; EventSource?: typeof EventSource; origin: string } = { origin: "" };
+
+/**
+ * Where the API is, for code that does not run on the page's origin, and the `fetch` and
+ * `EventSource` to reach it with: by default, the page's origin and the global ones.
+ */
+export function configure(set: { fetch?: typeof fetch; EventSource?: typeof EventSource; origin?: string }): void {
   if (set.fetch !== undefined) options.fetch = set.fetch;
+  if (set.EventSource !== undefined) options.EventSource = set.EventSource;
   if (set.origin !== undefined) options.origin = set.origin;
 }
 
-/** The routes' builder, for the types of this client. */
-export function client(shapes: Record<string, Shape>, rules: Record<string, Record<string, FieldRules>>) {
+/** The routes' and channels' builder, for the types of this client. */
+export function client(shapes: Record<string, Shape>, rules: Record<string, Record<string, FieldRules>>, base: string) {
+  live.base = base;
+  live.shapes = shapes;
   return {
     route<A, T, C extends string>(spec: RouteSpec): Route<A, T, C> {
       const call = (args?: unknown, options?: CallOptions) =>
         send(spec, (args ?? {}) as Args, shapes, options) as Promise<Result<T, C>>;
       return Object.assign(call, spec) as Route<A, T, C>;
+    },
+    channel<A, E, C extends string>(spec: ChannelSpec): Channel<A, E, C> {
+      return spec;
     },
     /** The fields of `value` that break the rules of the input `name`, by field. */
     validate(name: string, value: unknown): Record<string, FieldError> {
@@ -162,11 +205,7 @@ interface Args {
 const PAGE_KEYS: Record<string, string> = { cursor: "cursor", perPage: "per_page", page: "page" };
 
 async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, call?: CallOptions): Promise<Result<unknown>> {
-  let path = spec.path;
-  for (const [wire, name] of spec.params) {
-    const value = args.params?.[name];
-    path = path.replace(`{${wire}}`, encodeURIComponent(String(value)));
-  }
+  const path = fill(spec.path, spec.params, args.params);
   const query = new URLSearchParams();
   const fields = spec.query === null ? {} : shapes[spec.query];
   for (const [name, value] of Object.entries(args.query ?? {})) {
@@ -233,6 +272,14 @@ async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, 
       requestId: error.request_id === undefined ? undefined : String(error.request_id),
     },
   };
+}
+
+/** A path with the values of its parameters, each as one segment. */
+function fill(path: string, params: ChannelSpec["params"], values: Record<string, unknown> | undefined): string {
+  for (const [wire, name] of params) {
+    path = path.replace(`{${wire}}`, encodeURIComponent(String(values?.[name])));
+  }
+  return path;
 }
 
 /** `HTTP0015`: no answer from the API. */
@@ -450,4 +497,181 @@ function isUrl(text: string): boolean {
   if (rest === null) return false;
   const host = rest.split(/[/?#]/)[0];
   return host !== "" && !/\s/.test(text);
+}
+
+/**
+ * Subscribes to one instance of a channel, `subscribe(orders.live, { params: { shopId } },
+ * { onEvent })`, until the function it gives is called. The subscriptions of a page share one
+ * connection, which is opened again when they change, and after it is lost: sooner, then
+ * later, up to 30 s apart. A subscription refused is not asked again.
+ */
+export function subscribe<A, E, C extends string>(
+  channel: Channel<A, E, C>,
+  args: A,
+  handlers: ChannelHandlers<E, C>,
+): () => void {
+  const params = (args as { params?: Record<string, unknown> } | undefined)?.params;
+  const path = fill(channel.path, channel.params, params);
+  const name = path.startsWith(live.base) ? path.slice(live.base.length) : path;
+  let found = live.instances.get(name);
+  if (found === undefined) {
+    found = { spec: channel, subscribers: new Set(), status: "connecting", error: null };
+    live.instances.set(name, found);
+    changed();
+  }
+  const instance = found;
+  const subscriber = handlers as ChannelHandlers<unknown, string>;
+  instance.subscribers.add(subscriber);
+  subscriber.onStatus?.(instance.status, instance.error);
+  return () => {
+    if (instance.subscribers.delete(subscriber) && instance.subscribers.size === 0) changed();
+  };
+}
+
+/** One instance of a channel, `/shops/3/orders`, and who it tells. */
+interface Instance {
+  spec: ChannelSpec;
+  subscribers: Set<ChannelHandlers<unknown, string>>;
+  status: ChannelStatus;
+  error: ApiError | null;
+}
+
+/** What a connection brings, one JSON object each, whatever its transport. */
+type Frame =
+  | { channel: string; subscribed: true }
+  | { channel: string; event: unknown }
+  | { channel: string; status: number; error: Record<string, unknown> }
+  | { closed: { code: string; message: string } };
+
+/**
+ * How frames come: over SSE, and later over WebSocket. `open` connects for `channels`, gives
+ * each frame, then `lost` once if the connection ends by itself; it returns what closes it.
+ */
+interface Transport {
+  open(channels: string[], frame: (frame: Frame) => void, lost: (error: ApiError) => void): () => void;
+}
+
+/** One `EventSource` for every channel of the page, each frame a message. */
+const sse: Transport = {
+  open(channels, frame, lost) {
+    const query = channels.map((channel) => `c=${encodeURIComponent(channel)}`).join("&");
+    const at = `${live.base}/_channels`;
+    const source = new (options.EventSource ?? EventSource)(`${options.origin}${at}?${query}`);
+    let opened = true;
+    const close = () => {
+      opened = false;
+      source.close();
+    };
+    source.onmessage = (message) => {
+      if (opened) frame(JSON.parse(String(message.data)) as Frame);
+    };
+    // The browser would connect again by itself, with the same channels: the client does,
+    // with those the page has then.
+    source.onerror = () => {
+      if (!opened) return;
+      close();
+      lost({ status: 0, code: "HTTP0015", message: `The channels at ${at} got no answer from the API`, fields: {} });
+    };
+    return close;
+  },
+};
+
+/** The page's subscriptions, and its connection. */
+const live = {
+  base: "",
+  shapes: {} as Record<string, Shape>,
+  instances: new Map<string, Instance>(),
+  /** The channels the connection is opened with. */
+  opened: [] as string[],
+  /** Closes the connection, while it is open. */
+  close: null as (() => void) | null,
+  /** The connection lost since a channel was last allowed: the wait grows with them. */
+  failures: 0,
+  /** Opens the connection again, once it was lost. */
+  timer: null as ReturnType<typeof setTimeout> | null,
+  queued: false,
+};
+
+/** The subscriptions changed: the connection follows once the current task is done with them. */
+function changed(): void {
+  if (live.queued) return;
+  live.queued = true;
+  queueMicrotask(() => {
+    live.queued = false;
+    reopen();
+  });
+}
+
+/** Opens the connection with the channels the page has, when they are not those it has. */
+function reopen(): void {
+  for (const [name, instance] of live.instances) {
+    if (instance.subscribers.size === 0) live.instances.delete(name);
+  }
+  const wanted = [...live.instances]
+    .filter(([, instance]) => instance.status !== "refused")
+    .map(([name]) => name)
+    .sort();
+  const same = wanted.join("\n") === live.opened.join("\n");
+  if (same && (live.close !== null || live.timer !== null)) return;
+  live.close?.();
+  live.close = null;
+  live.opened = wanted;
+  if (wanted.length === 0) {
+    if (live.timer !== null) clearTimeout(live.timer);
+    live.timer = null;
+    live.failures = 0;
+    return;
+  }
+  // Once lost, the connection waits for its time.
+  if (live.timer === null) live.close = sse.open(wanted, received, lost);
+}
+
+function received(frame: Frame): void {
+  if ("closed" in frame) {
+    lost({ status: 0, code: frame.closed.code, message: frame.closed.message, fields: {} });
+    return;
+  }
+  const instance = live.instances.get(frame.channel);
+  if (instance === undefined) return;
+  if ("subscribed" in frame) {
+    live.failures = 0;
+    tell(instance, "open", null);
+  } else if ("event" in frame) {
+    const event = convert(frame.event, instance.spec.event, live.shapes, false);
+    for (const subscriber of [...instance.subscribers]) subscriber.onEvent?.(event);
+  } else {
+    const error = frame.error;
+    tell(instance, "refused", {
+      status: frame.status,
+      code: String(error.code),
+      message: String(error.message),
+      fix: error.fix === undefined ? undefined : String(error.fix),
+      fields: {},
+      requestId: error.request_id === undefined ? undefined : String(error.request_id),
+    });
+  }
+}
+
+/** The connection is lost: opened again after a wait that doubles each time, from 1 s to 30 s. */
+function lost(error: ApiError): void {
+  live.close?.();
+  live.close = null;
+  for (const instance of live.instances.values()) {
+    if (instance.status !== "refused") tell(instance, "closed", error);
+  }
+  const wait = Math.min(30_000, 1000 * 2 ** live.failures);
+  live.failures += 1;
+  // Not every page at once, after the server restarts.
+  live.timer = setTimeout(() => {
+    live.timer = null;
+    live.opened = [];
+    reopen();
+  }, wait * (0.5 + Math.random() / 2));
+}
+
+function tell(instance: Instance, status: ChannelStatus, error: ApiError | null): void {
+  if (instance.status === status && instance.error === error) return;
+  instance.status = status;
+  instance.error = error;
+  for (const subscriber of [...instance.subscribers]) subscriber.onStatus?.(status, error);
 }

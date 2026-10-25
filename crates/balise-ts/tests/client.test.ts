@@ -1,10 +1,12 @@
-// The generated client of `tests/client/`, run by Node against a fake `fetch`: what it
-// sends, and what it makes of the answers. Run by `cargo test -p balise-ts`.
+// The generated client of `tests/client/`, run by Node against a fake `fetch` and
+// `EventSource`: what it sends and subscribes to, and what it makes of the answers and
+// frames. Run by `cargo test -p balise-ts`.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
-import { configure, orders, shops, validate } from "./client/index.ts";
+import { configure, orders, shops, subscribe, validate } from "./client/index.ts";
+import type { ChannelStatus, OrderView } from "./client/index.ts";
 
 interface Sent {
   url: string;
@@ -168,4 +170,154 @@ test("an aborted call rejects with the signal's reason, and is never sent after"
   const pending = orders.list({}, { signal: controller.signal });
   controller.abort(new Error("typed further"));
   await assert.rejects(pending, /typed further/);
+});
+
+/** An `EventSource` the tests drive: what the server would send, or the connection lost. */
+class Source {
+  static opened: Source[] = [];
+  onmessage: ((message: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  closed = false;
+  url: string;
+  constructor(url: string) {
+    this.url = url;
+    Source.opened.push(this);
+  }
+  close(): void {
+    this.closed = true;
+  }
+  send(frame: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+  /** The connections still open. */
+  static live(): Source[] {
+    return Source.opened.filter((source) => !source.closed);
+  }
+}
+
+/** The client's changes of subscriptions are applied once the current task is done. */
+const settled = () => Promise.resolve();
+
+const channels = (...paths: string[]) =>
+  `http://app.test/api/_channels?${paths.map((p) => `c=${encodeURIComponent(p)}`).join("&")}`;
+
+/** What one subscriber is told. */
+function listener() {
+  const told = { events: [] as OrderView[], statuses: [] as string[] };
+  const handlers = {
+    onEvent: (event: OrderView) => told.events.push(event),
+    onStatus: (status: ChannelStatus, error: { code: string } | null) =>
+      told.statuses.push(error === null ? status : `${status} ${error.code}`),
+  };
+  return { told, handlers };
+}
+
+const wireOrder = { id: "order_1", quantity: 2, unit_price_cents: 450, note: null, contact: "a@b.fr", status: "pending", created_at: "2026-10-24T10:00:00Z" };
+
+test("the subscriptions of a page share one connection, opened again when they change", async () => {
+  configure({ origin: "http://app.test", EventSource: Source as unknown as typeof EventSource });
+  Source.opened = [];
+  const a = listener();
+  const b = listener();
+  const stopA = subscribe(orders.live, { params: { shopId: 3 } }, a.handlers);
+  const stopB = subscribe(orders.live, { params: { shopId: 3 } }, b.handlers);
+  await settled();
+  assert.deepEqual(Source.opened.map((s) => s.url), [channels("/shops/3/orders/live")]);
+  const [first] = Source.opened;
+  first.send({ channel: "/shops/3/orders/live", subscribed: true });
+  first.send({ channel: "/shops/3/orders/live", event: wireOrder });
+  assert.deepEqual(a.told.statuses, ["connecting", "open"]);
+  assert.deepEqual(b.told.statuses, ["connecting", "open"]);
+  assert.equal(a.told.events[0].unitPriceCents, 450);
+  assert.equal(b.told.events.length, 1);
+
+  // Another shop: one connection again, with both.
+  const c = listener();
+  const stopC = subscribe(orders.live, { params: { shopId: 4 } }, c.handlers);
+  await settled();
+  assert.ok(first.closed);
+  assert.deepEqual(Source.live().map((s) => s.url), [channels("/shops/3/orders/live", "/shops/4/orders/live")]);
+  // Unsubscribed, then subscribed again in the same task, as React does: nothing changes.
+  stopC();
+  const stopC2 = subscribe(orders.live, { params: { shopId: 4 } }, c.handlers);
+  await settled();
+  assert.equal(Source.opened.length, 2);
+
+  stopA();
+  await settled();
+  assert.equal(Source.opened.length, 2, "shop 3 still has a subscriber");
+  stopB();
+  stopC2();
+  await settled();
+  assert.deepEqual(Source.live(), []);
+});
+
+test("a refused subscription is not asked again; the others are", async () => {
+  configure({ origin: "http://app.test", EventSource: Source as unknown as typeof EventSource });
+  Source.opened = [];
+  const refused = listener();
+  const allowed = listener();
+  const stopRefused = subscribe(orders.live, { params: { shopId: 0 } }, refused.handlers);
+  const stopAllowed = subscribe(orders.live, { params: { shopId: 1 } }, allowed.handlers);
+  await settled();
+  const [source] = Source.opened;
+  source.send({ channel: "/shops/0/orders/live", status: 403, error: { code: "SHP0001", message: "This shop is closed to you" } });
+  source.send({ channel: "/shops/1/orders/live", subscribed: true });
+  assert.deepEqual(refused.told.statuses, ["connecting", "refused SHP0001"]);
+
+  // Another subscriber of the refused shop is told so, and nothing is asked.
+  const again = listener();
+  const stopAgain = subscribe(orders.live, { params: { shopId: 0 } }, again.handlers);
+  assert.deepEqual(again.told.statuses, ["refused SHP0001"]);
+  const other = listener();
+  const stopOther = subscribe(orders.live, { params: { shopId: 2 } }, other.handlers);
+  await settled();
+  assert.deepEqual(Source.live().map((s) => s.url), [channels("/shops/1/orders/live", "/shops/2/orders/live")]);
+
+  for (const stop of [stopRefused, stopAllowed, stopAgain, stopOther]) stop();
+  await settled();
+  assert.deepEqual(Source.live(), []);
+});
+
+test("a connection lost is opened again, later each time, and its subscriptions told", async () => {
+  configure({ origin: "http://app.test", EventSource: Source as unknown as typeof EventSource });
+  Source.opened = [];
+  mock.timers.enable({ apis: ["setTimeout"] });
+  // The longest of the waits it draws.
+  mock.method(Math, "random", () => 1);
+  try {
+    const one = listener();
+    const stop = subscribe(orders.live, { params: { shopId: 5 } }, one.handlers);
+    await settled();
+    Source.opened[0].send({ channel: "/shops/5/orders/live", subscribed: true });
+
+    // The server closes it: too slow to read its events.
+    Source.opened[0].send({ closed: { code: "RT0001", message: "Too slow" } });
+    assert.ok(Source.opened[0].closed);
+    assert.deepEqual(one.told.statuses, ["connecting", "open", "closed RT0001"]);
+    mock.timers.tick(999);
+    assert.equal(Source.opened.length, 1);
+    mock.timers.tick(1);
+    assert.equal(Source.opened.length, 2);
+
+    // No answer: the wait doubles, until a subscription is allowed.
+    Source.opened[1].onerror?.();
+    assert.deepEqual(one.told.statuses.at(-1), "closed HTTP0015");
+    mock.timers.tick(1999);
+    assert.equal(Source.opened.length, 2);
+    mock.timers.tick(1);
+    assert.equal(Source.opened.length, 3);
+    Source.opened[2].send({ channel: "/shops/5/orders/live", subscribed: true });
+    assert.deepEqual(one.told.statuses.at(-1), "open");
+
+    // Unsubscribed while it waits: it is not opened again.
+    Source.opened[2].onerror?.();
+    stop();
+    await settled();
+    mock.timers.tick(30_000);
+    assert.equal(Source.opened.length, 3);
+  } finally {
+    mock.timers.reset();
+    mock.restoreAll();
+  }
 });

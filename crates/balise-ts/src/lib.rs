@@ -1,6 +1,7 @@
 //! The generated client: from the description of the app its dev build gives (`describe`),
-//! the TypeScript types of the API, one function per route, grouped by resource, and the
-//! rules of each input, over a runtime written by hand (`client.ts`). Names follow
+//! the TypeScript types of the API, one function per route and one object per channel,
+//! grouped by resource, and the rules of each input, over a runtime written by hand
+//! (`client.ts`). Names follow
 //! TypeScript's convention, converted field by field from the types, never on whole objects.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,6 +91,8 @@ pub struct Call {
     pub function: String,
     pub method: String,
     pub path: String,
+    /// A channel, subscribed to rather than called.
+    pub channel: bool,
 }
 
 /// The routes of `description`, as the client names them.
@@ -104,6 +107,7 @@ pub fn calls(description: &Value) -> Vec<Call> {
                 function: function_name(route),
                 method: text(route, "method").unwrap_or_default().to_string(),
                 path: text(route, "path").unwrap_or_default().to_string(),
+                channel: is_channel(route),
             })
         })
         .collect()
@@ -172,6 +176,7 @@ impl Named<'_> {
 }
 
 struct Api<'a> {
+    base: &'a str,
     named: Vec<Named<'a>>,
     /// The structs with an input and an output type of their own.
     split: BTreeSet<&'a str>,
@@ -206,13 +211,10 @@ impl<'a> Api<'a> {
             .collect();
         named.sort_by_key(|n| (n.name, n.path));
         let mut api = Api {
+            base: text(description, "base").unwrap_or_default(),
             named,
             split: BTreeSet::new(),
-            // Channels are subscribed to, not called: not routes of the client.
-            routes: array(description, "routes")
-                .iter()
-                .filter(|route| !matches!(get(route, "channel"), Some(Value::Bool(true))))
-                .collect(),
+            routes: array(description, "routes").iter().collect(),
         };
         // An input that may leave a field out, or holds files, is not its output; nor is a
         // type that holds one of those.
@@ -340,6 +342,7 @@ impl<'a> Api<'a> {
         let mut exports: BTreeMap<String, String> = BTreeMap::from([
             ("configure".to_string(), "the client".to_string()),
             ("validate".to_string(), "the client".to_string()),
+            ("subscribe".to_string(), "the client".to_string()),
         ]);
         for (resource, routes) in self.resources() {
             let group = group_name(resource);
@@ -603,7 +606,11 @@ impl<'a> Api<'a> {
             let group = group_name(resource);
             let _ = write!(body, "\nexport const {group} = {{\n");
             for route in routes {
-                body.push_str(&self.route(route, &group, &mut used));
+                let member = match is_channel(route) {
+                    true => self.channel(route, &group, &mut used),
+                    false => self.route(route, &group, &mut used),
+                };
+                body.push_str(&member);
             }
             body.push_str("};\n");
         }
@@ -637,8 +644,14 @@ impl<'a> Api<'a> {
                 names.join(", ")
             );
         }
-        out.push_str(
-            "\nconst { route, validate } = client(shapes, rules);\n\n/** The fields of a value that break the rules of an input, by field: `validate(\"CreateOrder\", value)`. */\nexport { validate };\n",
+        let channel = match self.routes.iter().any(|route| is_channel(route)) {
+            true => "channel, ",
+            false => "",
+        };
+        let _ = write!(
+            out,
+            "\nconst {{ route, {channel}validate }} = client(shapes, rules, \"{}\");\n\n/** The fields of a value that break the rules of an input, by field: `validate(\"CreateOrder\", value)`. */\nexport {{ validate }};\n",
+            self.base
         );
         out.push_str(&body);
         out
@@ -764,6 +777,51 @@ impl<'a> Api<'a> {
         )
     }
 
+    /// One channel of `group`: its object, typed with its parameters, its events and the
+    /// codes it is refused or closed with, over what the runtime needs to subscribe to it.
+    fn channel(&self, route: &Value, group: &str, used: &mut BTreeSet<String>) -> String {
+        let path = text(route, "path").unwrap_or_default();
+        let mut params: Vec<String> = Vec::new();
+        let mut spec_params: Vec<String> = Vec::new();
+        for param in array(route, "params") {
+            if text(param, "in") == Some("path") {
+                let wire = text(param, "name").unwrap_or_default();
+                let ts = get(param, "type")
+                    .map_or("unknown".into(), |ty| self.ts(ty, Role::Input, used));
+                params.push(format!("{}: {ts}", camel(wire)));
+                spec_params.push(format!("[\"{wire}\", \"{}\"]", camel(wire)));
+            }
+        }
+        let args = match params.is_empty() {
+            true => "{}".to_string(),
+            false => format!("{{ params: {{ {} }} }}", params.join("; ")),
+        };
+        let event = array(route, "responses")
+            .first()
+            .and_then(|a| get(a, "type"))
+            .filter(|ty| **ty != Value::Null);
+        let ts = event.map_or("unknown".into(), |ty| self.ts(ty, Role::Output, used));
+        let shape = event
+            .and_then(|ty| self.shape_of(ty, Role::Output))
+            .map_or("null".into(), |s| format!("\"{s}\""));
+        // Refused by its handler or the connection's limit, or closed with the connection.
+        let mut codes: BTreeSet<&str> = array(route, "errors")
+            .iter()
+            .filter_map(|e| text(e, "code"))
+            .collect();
+        codes.extend([
+            "HTTP0015", "HTTP0500", "RT0001", "RT0002", "RT0004", "RT0005",
+        ]);
+        let codes: Vec<String> = codes.iter().map(|c| format!("\"{c}\"")).collect();
+        let location = text(route, "location").unwrap_or_default();
+        format!(
+            "  /** CHANNEL {path} · {location} */\n  {}: channel<{args}, {ts}, {} | (string & {{}})>({{\n    resource: \"{group}\",\n    path: \"{path}\",\n    params: [{}],\n    event: {shape},\n  }}),\n",
+            function_name(route),
+            codes.join(" | "),
+            spec_params.join(", "),
+        )
+    }
+
     /// The file fields of the input `ty`, with what each accepts.
     fn files(&self, ty: &Value) -> String {
         let Some((_, fields)) = reached(ty).and_then(|p| self.find(p)).and_then(|n| n.input) else {
@@ -795,7 +853,7 @@ impl<'a> Api<'a> {
 
     fn index(&self) -> String {
         format!(
-            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure }} from \"./client.ts\";\nexport type {{ ApiError, CursorQuery, FieldError, Id, NumberedPage, NumberedQuery, Page, Result }} from \"./client.ts\";\n"
+            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure, subscribe }} from \"./client.ts\";\nexport type {{ ApiError, ChannelStatus, CursorQuery, FieldError, Id, NumberedPage, NumberedQuery, Page, Result }} from \"./client.ts\";\n"
         )
     }
 }
@@ -917,6 +975,11 @@ fn group_name(resource: &str) -> String {
         "" => "app".into(),
         resource => camel(resource),
     }
+}
+
+/// Whether a route is a channel, which clients subscribe to.
+fn is_channel(route: &Value) -> bool {
+    matches!(get(route, "channel"), Some(Value::Bool(true)))
 }
 
 /// `orders::create` is `create`; `list_all` is `listAll`.
