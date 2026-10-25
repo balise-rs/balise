@@ -12,7 +12,8 @@ struct Rust;
 
 impl Machine for Rust {
     fn installed(&self, program: &str) -> bool {
-        program == "cargo"
+        // pnpm installs packages from the network: in the front end's suite only.
+        program == "cargo" || (program == "pnpm" && front_end_suite())
     }
     fn docker_running(&self) -> bool {
         false
@@ -61,6 +62,12 @@ fn balise(cwd: &Path, args: &[&str], interactive: bool) -> (String, u8) {
 /// tests so that Balise compiles once.
 fn project(test: &str) -> PathBuf {
     new_project(test, &[])
+}
+
+/// Whether the front end's suite runs: it needs Node, and pnpm, which installs packages
+/// from the network.
+fn front_end_suite() -> bool {
+    std::env::var_os("TEST_BALISE_FRONTEND").is_some()
 }
 
 /// A new project created with `options`.
@@ -554,6 +561,7 @@ fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
                 ".balise",
                 ".git",
                 "frontend/src/balise",
+                "frontend/node_modules",
                 "storage",
             ]
             .contains(&relative.as_str())
@@ -1072,7 +1080,7 @@ fn a_release_build_has_no_descriptions() {
 /// `just test-frontend`.
 #[test]
 fn a_react_front_end_builds() {
-    if std::env::var_os("TEST_BALISE_FRONTEND").is_none() {
+    if !front_end_suite() {
         eprintln!(
             "the front end is not built: set TEST_BALISE_FRONTEND, or run `just test-frontend`"
         );
@@ -1084,9 +1092,42 @@ fn a_react_front_end_builds() {
     assert_eq!(code, 0, "{out}");
     let (out, code) = balise(&root, &["migrate"], false);
     assert_eq!(code, 0, "{out}");
+    // Routes no model is behind, or several: numbers, a search read as it is typed and
+    // aborted when typed further, a list under another resource; their pages, with the hooks.
+    complex_api(&root);
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("index.ts, react.ts\n"), "{out}");
+    let (out, code) = balise(&root, &["introspect"], false);
+    assert_eq!(code, 0, "{out}");
+    for page in [
+        "page /dashboard  → stats.summary, search.find  frontend/src/pages/dashboard/Dashboard.tsx",
+        "page /shops/:id/orders  → shops.orders  frontend/src/pages/shops/ShopOrders.tsx",
+    ] {
+        assert!(out.contains(page), "{page}\n{out}");
+    }
+    // TypeScript runs on the pages: a field the client does not have points to its Rust
+    // type.
+    let list = root.join("frontend/src/pages/orders/OrderList.tsx");
+    let page = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, page.replace("order.contact", "order.email")).unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("error TS2339  Property 'email' does not exist on type 'OrderView'."),
+        "{out}"
+    );
+    assert!(
+        out.contains("frontend/src/pages/orders/OrderList.tsx:"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fix: `OrderView` has `id`, ")
+            && out.contains("the client follows the Rust type at src/orders/"),
+        "{out}"
+    );
+    assert!(out.contains("more: balise explain TS2339"), "{out}");
+    std::fs::write(&list, page).unwrap();
     let frontend = root.join("frontend");
     for args in [&["install", "--frozen-lockfile"][..], &["run", "build"]] {
         let output = std::process::Command::new("pnpm")
@@ -1103,6 +1144,130 @@ fn a_react_front_end_builds() {
         );
     }
     assert!(frontend.join("dist/index.html").exists());
+}
+
+/// The front end in the agent's loop, without its packages: `balise check` reports the
+/// calls to the API written by hand, with the route of the client to call instead, and
+/// `balise introspect` maps the pages with the routes they call.
+#[test]
+fn the_front_end_is_read_by_check_and_introspect() {
+    let root = project("pages");
+    let pages = root.join("frontend/src/pages/orders");
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::write(
+        root.join("frontend/src/App.tsx"),
+        "import { OrderList } from \"./pages/orders/OrderList\";\n\nexport const routes = (\n  <Routes>\n    <Route path=\"/orders\" element={<OrderList />} />\n  </Routes>\n);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pages.join("OrderList.tsx"),
+        "import { orders } from \"@/balise\";\nimport { useQuery } from \"@/balise/react\";\n\nexport function OrderList() {\n  const { data } = useQuery(orders.list);\n  // fetch(\"/api/orders\") is how it was done before.\n  return data;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pages.join("OrderDetail.tsx"),
+        "export async function load(id: string) {\n  const order = await fetch(`/api/orders/${id}`);\n  await fetch(\"/api/orders\", { method: \"POST\", body: \"{}\" });\n  await fetch(\"/api/nothing\");\n  // balise:allow WEB0001 the export streams a CSV\n  await fetch(`/api/orders/${id}/export`);\n  // balise:allow WEB0001\n  await fetch(\"/api/orders/count\");\n  return order;\n}\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("error WEB0001  `fetch` calls the API at `/api/orders/${…}` without the generated client\n      at frontend/src/pages/orders/OrderDetail.tsx:2\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fix: Call the route through the generated client, which `frontend/src/balise/` exports: `await orders.get({ params: { id } })`."),
+        "{out}"
+    );
+    assert!(
+        out.contains("fix: Call the route through the generated client, which `frontend/src/balise/` exports: `await orders.create({ body })`."),
+        "{out}"
+    );
+    assert!(out.contains("`balise introspect` lists them."), "{out}");
+    assert_eq!(out.matches("error WEB0001").count(), 3, "{out}");
+    // Allowed with its reason only.
+    assert!(
+        out.contains("error WEB0003  `balise:allow WEB0001` allows this call without saying why\n      at frontend/src/pages/orders/OrderDetail.tsx:8\n"),
+        "{out}"
+    );
+    assert!(!out.contains("/export"), "{out}");
+
+    let (out, code) = balise(&root, &["introspect"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("page /orders  → orders.list  frontend/src/pages/orders/OrderList.tsx"),
+        "{out}"
+    );
+    assert!(
+        out.contains("page (no route)  frontend/src/pages/orders/OrderDetail.tsx"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Calls to the API by hand, allowed (`balise:allow WEB0001`)\n  frontend/src/pages/orders/OrderDetail.tsx:6  fetch /api/orders/${…}/export  the export streams a CSV\n"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["introspect", "--resource", "orders"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\nPages\n"), "{out}");
+    assert!(
+        out.contains("OrderDetail.tsx:6  fetch /api/orders/${…}/export"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "  /orders     frontend/src/pages/orders/OrderList.tsx    orders.list (useQuery)\n"
+        ),
+        "{out}"
+    );
+    let (out, _) = balise(&root, &["introspect", "--json"], false);
+    let map = json_of(&out);
+    let Some(Value::Array(pages)) = field(&map, "pages") else {
+        panic!("{out}")
+    };
+    assert_eq!(pages.len(), 2, "{out}");
+}
+
+/// Adds to a project with a front end the routes of `fixtures/complex/` and their pages.
+fn complex_api(root: &Path) {
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "src/stats/mod.rs",
+        include_str!("fixtures/complex/stats_mod.rs"),
+    );
+    write(
+        "src/search/mod.rs",
+        include_str!("fixtures/complex/search_mod.rs"),
+    );
+    let shops = std::fs::read_to_string(root.join("src/shops/mod.rs")).unwrap();
+    write(
+        "src/shops/mod.rs",
+        &(shops + include_str!("fixtures/complex/shop_orders.rs")),
+    );
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    write("src/main.rs", &format!("mod search;\nmod stats;\n{main}"));
+    write(
+        "frontend/src/pages/dashboard/Dashboard.tsx",
+        include_str!("fixtures/complex/Dashboard.tsx"),
+    );
+    write(
+        "frontend/src/pages/shops/ShopOrders.tsx",
+        include_str!("fixtures/complex/ShopOrders.tsx"),
+    );
+    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    let app = app
+        .replace(
+            "// balise:generate imports",
+            "import { Dashboard } from \"./pages/dashboard/Dashboard\";\nimport { ShopOrders } from \"./pages/shops/ShopOrders\";\n// balise:generate imports",
+        )
+        .replace(
+            "{/* balise:generate routes */}",
+            "<Route path=\"/dashboard\" element={<Dashboard />} />\n        <Route path=\"/shops/:id/orders\" element={<ShopOrders />} />\n        {/* balise:generate routes */}",
+        );
+    write("frontend/src/App.tsx", &app);
 }
 
 /// With a front end, `balise check` writes the client the API needs, says so, and with

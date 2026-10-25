@@ -81,13 +81,14 @@ const update = useMutation(orders.update);
 update.mutate({ params: { id }, body: { quantity: 2 } });
 ```
 
+- A route's function takes the options of the call after its arguments: `orders.list({ query }, { signal })` is aborted with its signal, and then rejects with the signal's reason, as `fetch` does; nothing else makes it reject. The hooks abort a read no longer wanted, a search typed further.
 - Names are TanStack Query's, the same across hooks: `data`, `error`, `isPending`, `isError`, `isSuccess`, `isFetching`, `refetch`; `mutate`, `mutateAsync`, `reset`. A hook takes the route function, then what the route function takes: `params`, `query`, `body`.
 - `error` is the route's error, typed with its codes: the hooks never throw. `mutateAsync` gives a `Result`, as the route function does.
 - A change makes stale every read of its resource, `orders`, which is read again where it is shown.
 - A read the API refused is not tried again; one it failed (`5xx`, `HTTP0015`) is, once. A numbered page keeps the last one shown while the next is read.
 - `BaliseProvider`, around the app, keeps what the hooks read.
 
-The template's `vite.config.ts` sets the `@/` alias and the dev server's port. The lint configuration comes with the front end in the agent loop.
+The template's `vite.config.ts` sets the `@/` alias and the dev server's port.
 
 Caching and invalidation are delegated to TanStack Query, hidden behind Balise's API. Replacing it later is possible without changing application code.
  
@@ -119,11 +120,13 @@ const form = useForm(orders.create, { values: { quantity: 1 }, onSuccess: (order
  
 ## The front end in the agent loop
  
-- `balise check` also runs TypeScript and the linter on the front end, and reports in Balise's format.
-- **Browser errors reach the dev server's logs.** In dev, uncaught JavaScript errors and failed API calls are sent to the Balise server and appear in `balise logs` and through MCP, with the page and the line. An agent cannot see the browser console; this closes that blind spot.
-- A lint rule forbids calling `/api` with raw `fetch`: the generated client is the only way. This is the front-end version of the hallucination traps.
-- The MCP project map includes front-end pages and the API routes each one calls.
-- `balise generate resource orders --front` creates the back end and its pages, already wired.
+An agent sees neither the browser nor its console. What the front end gets wrong reaches it where the API's problems do: `balise check`, `balise logs`, `balise introspect`, and their MCP tools. None of it depends on the framework: Balise reads the source, and the dev server sits in front of the page.
+
+- **`balise check` runs TypeScript** on the front end, `tsc --noEmit` in `frontend/`, when `frontend/package.json` depends on TypeScript, after `pnpm install` when the packages changed. Its errors keep TypeScript's code (`TS2339`), as rustc's keep theirs, and `balise explain TS2339` says what they are. A field a page reads and the client's type lacks points to the Rust type it follows. Without pnpm on the machine, a note says TypeScript was not run.
+- **No call to the API by hand.** `fetch` or `axios` with a URL under the API base, written in the call, is `WEB0001`: the generated client is the only way, typed and checked by TypeScript. Its fix names the route of the client, `orders.get`, with the hook to call it with when the client has hooks. A link to a file to download is not a call. This is the front-end version of the hallucination traps. Balise reads it in the source, `.vue` and `.svelte` scripts included: no linter to install. What the client cannot do is allowed with its reason, on the call's line or the line above: `// balise:allow WEB0001 the export streams a CSV`; without a reason, it is `WEB0003`. `balise introspect` lists the calls allowed: each says what the client lacks, and goes once it has it.
+- **Browser errors reach the dev server's logs.** In dev, the app adds a script of its own to each page it serves (`/__balise/dev.js`): uncaught errors and unhandled rejections are logged as `WEB0002`, with the page, and the line in `frontend/src/` the stack points to, through the dev server's source maps. Each call to the API from the page says the page, which its request's log shows: a failed call is found with the page that made it. Nothing of it is in the production build.
+- **The project map has the pages.** `balise introspect` lists each file of `frontend/src/pages/`, under its resource (its folder, or the routes it calls), with its URL when a router gives it one (`<Route path element>` or `{ path, element }`), and the routes of the client it calls, each with its hook. It reads the source, and answers while the Rust does not compile.
+- `balise generate resource orders` creates the back end and its pages, already wired, when the project has a front end.
 ## Dependency security
  
 npm packages can run code when they are installed, and compromised releases spread fast (the Shai-Hulud worm stole tokens and credentials through install scripts). A user who vibe codes cannot judge each package. Balise sets safe defaults for them.
@@ -203,6 +206,7 @@ Provided by the `mail` module: a small sending interface with two implementation
 ## Open questions
  
 - Replacing TanStack Query with an in-house cache, once the adapter's API is stable.
+- A change makes stale the reads of its own resource only. A route that changes what others read (an order created changes `stats`, `search`, and `shops.orders`, which lists orders under `shops`) leaves them stale. Likely declared on the Rust route, `invalidates(stats, search)`, and generated into the client, rather than given to each hook.
 - Token-based authentication for mobile or third-party clients, alongside cookies.
 - Whether to generate an OpenAPI description in addition to the TypeScript client.
 - Server-side rendering: out of scope for now.

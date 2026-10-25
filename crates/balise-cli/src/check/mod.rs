@@ -8,6 +8,7 @@
 mod diagnostic;
 pub mod draft;
 mod enrich;
+mod front;
 pub mod render;
 mod source;
 
@@ -20,6 +21,7 @@ use balise_core::json::{self, Number, Value};
 use crate::{Failure, client, project};
 
 pub use diagnostic::{Diagnostic, Severity, is_rustc_code};
+pub use front::is_typescript_code;
 
 /// What a check found, and what it did: the client it wrote.
 pub struct Checked {
@@ -79,9 +81,9 @@ impl Checked {
     }
 }
 
-/// Checks the project at `root` with the cargo of this machine. With `ci`, also its
-/// formatting and the release build.
-pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
+/// Checks the project at `root` with the cargo of this machine, and its front end with its
+/// pnpm when it has one. With `ci`, also its formatting and the release build.
+pub fn run(root: &Path, ci: bool, pnpm: bool) -> Result<Checked, Failure> {
     let target = project::target_dir(root).join("check");
     let mut diagnostics = cargo(
         root,
@@ -96,12 +98,40 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
     if project::has_orm(root) && builds {
         diagnostics.extend(migrations(root, ci));
     }
-    // The client of the front end, from the app's description.
+    // The front end, against the app's description: its client, then what calls the API
+    // by hand, against the description of the last build when this one fails, and
+    // TypeScript's errors, once the client follows the API.
     let mut notes = Vec::new();
-    if client::wanted(root) && builds {
-        let (found, written) = generated_client(root, ci);
-        diagnostics.extend(found);
-        notes.extend(written);
+    if client::wanted(root) {
+        let description = match builds {
+            true => match describe(root) {
+                Ok(description) => Some(description),
+                Err(failure) => {
+                    diagnostics.push(from_failure(failure));
+                    None
+                }
+            },
+            false => crate::commands::introspect::kept(root).map(|(description, _)| description),
+        };
+        let description = description.unwrap_or(Value::Null);
+        if builds && description != Value::Null {
+            let (found, written) = generated_client(root, ci, &description);
+            diagnostics.extend(found);
+            notes.extend(written);
+        }
+        let base = match crate::value::text(&description, "base") {
+            Some(base) => base.to_string(),
+            None => project::config(root, &[]).api_base(),
+        };
+        let calls = balise_ts::calls(&description);
+        let hooks = client::framework(root).is_some();
+        diagnostics.extend(front::raw_calls(root, &base, &calls, hooks));
+        if builds {
+            let declarations = balise_ts::declarations(&description);
+            let (found, not_run) = front::typescript(root, &declarations, pnpm);
+            diagnostics.extend(found);
+            notes.extend(not_run);
+        }
     }
     if ci {
         diagnostics.extend(formatting(root)?);
@@ -139,12 +169,23 @@ pub fn run(root: &Path, ci: bool) -> Result<Checked, Failure> {
     })
 }
 
+/// The description of the app its build gives, kept for `balise introspect` while the
+/// code does not compile.
+fn describe(root: &Path) -> Result<Value, Failure> {
+    let answer = crate::app::ask_here(root, "check", &["describe"])?;
+    let description = answer.json("check")?;
+    crate::commands::introspect::keep(root, &description);
+    Ok(description)
+}
+
 /// The client generated again: what differs is written, or with `ci`, an error (`DEV0015`).
-fn generated_client(root: &Path, ci: bool) -> (Vec<Diagnostic>, Option<String>) {
+fn generated_client(
+    root: &Path,
+    ci: bool,
+    description: &Value,
+) -> (Vec<Diagnostic>, Option<String>) {
     let generated = (|| {
-        let answer = crate::app::ask_here(root, "check", &["describe"])?;
-        let description = answer.json("check")?;
-        let files = match client::generate(root, &description) {
+        let files = match client::generate(root, description) {
             Ok(files) => files,
             Err((failure, at)) => {
                 let mut diagnostic = from_failure(failure);

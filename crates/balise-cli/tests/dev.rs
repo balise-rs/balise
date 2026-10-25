@@ -74,8 +74,14 @@ impl Logs {
 }
 
 fn get(port: u16, path: &str) -> Option<String> {
+    send(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+fn send(port: u16, request: &str) -> Option<String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = String::new();
     stream.read_to_string(&mut response).ok()?;
@@ -248,7 +254,8 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
     .unwrap();
     std::fs::write(root.join("src/hello.rs"), hello("v1")).unwrap();
     // With a front end, the client follows each build, and its dev server gets the
-    // requests outside the API: here, a server that says what it was asked.
+    // requests outside the API: here, a server that says what it was asked, with a page,
+    // and a module whose line 2 is line 3 of its source.
     std::fs::create_dir_all(root.join("frontend")).unwrap();
     std::fs::write(
         root.join("frontend/package.json"),
@@ -257,7 +264,19 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
     .unwrap();
     std::fs::write(
         root.join("frontend/server.mjs"),
-        "import { createServer } from \"node:http\";\ncreateServer((req, res) => res.end(`front ${req.url}`)).listen(Number(process.env.BALISE_DEV_FRONT_PORT), \"127.0.0.1\");\n",
+        r#"import { createServer } from "node:http";
+const map = Buffer.from(JSON.stringify({ version: 3, sources: ["boom.ts"], mappings: "AAAA;AAEA" })).toString("base64");
+createServer((req, res) => {
+  if (req.url === "/page") {
+    res.setHeader("content-type", "text/html");
+    return res.end("<html><head></head><body></body></html>");
+  }
+  if (req.url.startsWith("/src/boom.js")) {
+    return res.end(`x;\nthrow new Error("boom");\n//# sourceMappingURL=data:application/json;base64,${map}\n`);
+  }
+  res.end(`front ${req.url}`);
+}).listen(Number(process.env.BALISE_DEV_FRONT_PORT), "127.0.0.1");
+"#,
     )
     .unwrap();
     let pnpm = std::process::Command::new("pnpm")
@@ -366,6 +385,45 @@ fn the_supervisor_rebuilds_and_keeps_the_last_version_running() {
         out.starts_with("GET /api/hello → hello::hello (src/hello.rs:"),
         "{out}"
     );
+    if pnpm {
+        // Its pages get the script that reports their errors.
+        let page = get(port, "/page").unwrap();
+        assert!(
+            page.ends_with(
+                "<head><script src=\"/__balise/dev.js\"></script></head><body></body></html>"
+            ),
+            "{page}"
+        );
+        let script = get(port, "/__balise/dev.js").unwrap();
+        assert!(script.contains("const base = \"/api\";"), "{script}");
+        let report = format!(
+            r#"{{"page":"/orders","message":"boom","stack":"Error: boom\n    at http://localhost:{port}/src/boom.js?t=1:2:7"}}"#
+        );
+        let answer = send(
+                port,
+                &format!(
+                    "POST /__balise/browser HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{report}",
+                    report.len()
+                ),
+            )
+            .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+        let (out, _) = balise(&root, &["logs", "--code", "WEB0002"], &quiet);
+        assert!(
+            out.contains("WEB0002  The page `/orders` threw: boom"),
+            "{out}"
+        );
+        assert!(out.contains("at frontend/src/boom.js:3"), "{out}");
+        assert!(out.contains("at /src/boom.js?t=1:2:7"), "{out}");
+        // The API's requests say the page that made them.
+        send(
+                port,
+                "GET /api/hello HTTP/1.1\r\nHost: test\r\nX-Balise-Page: /orders\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        let (out, _) = balise(&root, &["logs", "--json", "--limit", "1"], &quiet);
+        assert!(out.contains(r#""page":"/orders""#), "{out}");
+    }
 
     std::fs::write(root.join("src/hello.rs"), hello("v2")).unwrap();
     wait(Duration::from_secs(120), "rebuild", &logs, answers("v2"));

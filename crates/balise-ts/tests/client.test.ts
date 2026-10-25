@@ -155,3 +155,17 @@ test("the rules are the API's, with its codes and messages", () => {
   );
   assert.deepEqual(validate("UpdateOrder", {}), {});
 });
+
+test("an aborted call rejects with the signal's reason, and is never sent after", async () => {
+  configure({
+    origin: "http://app.test",
+    fetch: ((_: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      })) as typeof fetch,
+  });
+  const controller = new AbortController();
+  const pending = orders.list({}, { signal: controller.signal });
+  controller.abort(new Error("typed further"));
+  await assert.rejects(pending, /typed further/);
+});

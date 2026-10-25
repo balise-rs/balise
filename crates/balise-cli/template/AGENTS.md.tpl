@@ -14,8 +14,9 @@ Look up what you are about to use; never guess a name:
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
-  and each model. `balise introspect --resource orders`: one resource in detail, with its
-  types' fields and rules, the errors of each route, its limits and its tests.
+  and each model{{#if front}}, and each page with the routes it calls{{/if}}. `balise introspect --resource orders`: one
+  resource in detail, with its types' fields and rules, the errors of each route, its
+  limits{{#if front}}, its pages{{/if}} and its tests.
 
 These, and the commands below, are also the tools of the `balise` MCP server (`.mcp.json`),
 under the same names: use the tools when you have them.
@@ -23,9 +24,10 @@ under the same names: use the tools when you have them.
 ## Working loop
 
 1. After each coherent change, run `balise check` instead of `cargo check`: it also runs the
-   project's lints, and gives each problem its code, where to fix it and how. It runs again
-   when you finish a task, and blocks on what is left.
-2. An unclear error code, Balise's (`HTTP0003`) or Rust's (`E0308`): `balise explain <CODE>`.
+   project's lints{{#if front}}, and TypeScript on the front end{{/if}}, and gives each problem its code, where to fix
+   it and how. It runs again when you finish a task, and blocks on what is left.
+2. An unclear error code, Balise's (`HTTP0003`), Rust's (`E0308`){{#if front}} or TypeScript's (`TS2339`){{/if}}:
+   `balise explain <CODE>`.
    Every setting of `balise.toml`: `balise explain config`.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
    a wrong value. `balise dev --detach` returns once the app answers, or with why it does not
@@ -151,7 +153,12 @@ says where.
   and runs `pnpm dev`, whose lines are in the logs, starting with `Front end:`.
 - `frontend/src/balise/` is the client of the API, generated from its Rust types by
   `balise dev` after each build and by `balise check`: never edit it, and call the API
-  through it only, never with `fetch`.
+  through it only, never with `fetch` (`balise check` refuses it, `WEB0001`). Only what the
+  client cannot do is written by hand, with the reason on the line above:
+  `// balise:allow WEB0001 <what the client cannot do>`. A type of the client that lacks a
+  field follows its Rust type: change the Rust type.
+- You do not see the browser: what a page throws is in `balise logs` (`WEB0002`), at its
+  line in `frontend/src/`, and each call to the API says the page that made it (`page`).
 - In a component, read and change through the hooks of `@/balise/react`, which keep what
   they read and read it again after a change of its resource:
   - `const { data, error, isPending } = useQuery(orders.get, { params: { id } });`: check
@@ -168,7 +175,8 @@ says where.
     refusals under their fields: write no validation of your own.
 - Outside a component, `import { orders } from "@/balise";` then
   `const res = await orders.update({ params: { id }, body: { quantity: 2 } });`: `res.ok`
-  then `res.data`, or `res.error`. A call never throws for an HTTP error.
+  then `res.data`, or `res.error`. A call never throws for an HTTP error;
+  `orders.list({ query }, { signal })` aborts with its signal.
 - An error has its `code`, its `message` and `fields`, by field: show
   `error.fields.quantity?.message` under its input.
 - Names are camelCase in TypeScript (`unitPriceCents` for `unit_price_cents`).

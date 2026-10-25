@@ -109,11 +109,20 @@ export interface RouteSpec {
   limits: { bodySize: number; timeoutMs: number };
 }
 
-/** A route of the API: called with its parameters, query and body. */
+/** The options of one call: `signal` aborts it, as it aborts a `fetch`. */
+export interface CallOptions {
+  signal?: AbortSignal;
+}
+
+/**
+ * A route of the API: called with its parameters, query and body, then the options of the
+ * call. An aborted call rejects with the signal's reason, as `fetch` does; nothing else
+ * makes it reject.
+ */
 export type Route<A, T, C extends string> = RouteSpec &
   ({} extends A
-    ? (args?: A) => Promise<Result<T, C>>
-    : (args: A) => Promise<Result<T, C>>);
+    ? (args?: A, options?: CallOptions) => Promise<Result<T, C>>
+    : (args: A, options?: CallOptions) => Promise<Result<T, C>>);
 
 const options: { fetch?: typeof fetch; origin: string } = { origin: "" };
 
@@ -130,7 +139,8 @@ export function configure(set: { fetch?: typeof fetch; origin?: string }): void 
 export function client(shapes: Record<string, Shape>, rules: Record<string, Record<string, FieldRules>>) {
   return {
     route<A, T, C extends string>(spec: RouteSpec): Route<A, T, C> {
-      const call = (args?: unknown) => send(spec, (args ?? {}) as Args, shapes) as Promise<Result<T, C>>;
+      const call = (args?: unknown, options?: CallOptions) =>
+        send(spec, (args ?? {}) as Args, shapes, options) as Promise<Result<T, C>>;
       return Object.assign(call, spec) as Route<A, T, C>;
     },
     /** The fields of `value` that break the rules of the input `name`, by field. */
@@ -151,7 +161,7 @@ interface Args {
 /** What the page keys are called in a query string. */
 const PAGE_KEYS: Record<string, string> = { cursor: "cursor", perPage: "per_page", page: "page" };
 
-async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>): Promise<Result<unknown>> {
+async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, call?: CallOptions): Promise<Result<unknown>> {
   let path = spec.path;
   for (const [wire, name] of spec.params) {
     const value = args.params?.[name];
@@ -169,6 +179,7 @@ async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>):
 
   const headers: Record<string, string> = { accept: "application/json" };
   const init: RequestInit = { method: spec.method, headers };
+  if (call?.signal !== undefined) init.signal = call.signal;
   if (spec.body !== null) {
     if (spec.body.multipart) {
       const refused = refuse(spec.body.files, args.body as Record<string, unknown>);
@@ -185,6 +196,7 @@ async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>):
   try {
     response = await (options.fetch ?? fetch)(url, init);
   } catch (cause) {
+    if (call?.signal?.aborted) throw call.signal.reason;
     return unreached(path, String(cause));
   }
   if (response.ok || response.type === "opaqueredirect" || response.status === 303) {

@@ -213,9 +213,13 @@ fn check_code(code: &LitStr) -> syn::Result<()> {
         ));
     }
     if RESERVED_PREFIXES.contains(&prefix) {
+        let whose = match prefix {
+            "TS" => "TypeScript's",
+            _ => "Balise's",
+        };
         return Err(invalid(
             code.span(),
-            &format!("the prefix `{prefix}` is Balise's; use one of your own, like `ORD`"),
+            &format!("the prefix `{prefix}` is {whose}; use one of your own, like `ORD`"),
         ));
     }
     Ok(())

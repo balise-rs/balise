@@ -12,6 +12,7 @@ pub mod check;
 mod client;
 mod commands;
 pub mod dev;
+mod frontend;
 mod journal;
 pub mod mcp;
 mod migrations;

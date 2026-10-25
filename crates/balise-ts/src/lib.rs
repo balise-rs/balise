@@ -83,6 +83,66 @@ pub fn generate(description: &Value, framework: Option<Framework>) -> Result<Vec
     Ok(files)
 }
 
+/// A route as the client names it: `orders.get`, for `GET /api/orders/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub group: String,
+    pub function: String,
+    pub method: String,
+    pub path: String,
+}
+
+/// The routes of `description`, as the client names them.
+pub fn calls(description: &Value) -> Vec<Call> {
+    let api = Api::read(description);
+    api.resources()
+        .into_iter()
+        .flat_map(|(resource, routes)| {
+            let group = group_name(resource);
+            routes.into_iter().map(move |route| Call {
+                group: group.clone(),
+                function: function_name(route),
+                method: text(route, "method").unwrap_or_default().to_string(),
+                path: text(route, "path").unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// A struct as the client declares it: its name, its fields as the client names them, and
+/// where its Rust type is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declaration {
+    pub name: String,
+    pub fields: Vec<String>,
+    pub location: String,
+}
+
+/// The structs the client declares for `description`.
+pub fn declarations(description: &Value) -> Vec<Declaration> {
+    let api = Api::read(description);
+    api.declared()
+        .into_iter()
+        .filter_map(|(name, location, declared)| {
+            let (n, role) = declared?;
+            let fields = match role {
+                Role::Input => n.input.map(|(_, f)| f),
+                Role::Output => n.output.map(|(_, f)| f),
+            };
+            let fields = fields
+                .unwrap_or_default()
+                .iter()
+                .map(|field| camel(text(field, "name").unwrap_or_default()))
+                .collect();
+            Some(Declaration {
+                name,
+                fields,
+                location,
+            })
+        })
+        .collect()
+}
+
 /// Whether a type is read (an input) or written (an output): a struct that derives both has
 /// two types when the client sends it with fields it may leave out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -191,11 +191,13 @@ to. The dev container has Node and pnpm at the versions of the project; `balise 
     DEV0017 {
         title: "The front end's packages were not installed",
         message: "`pnpm install` failed in `frontend/` ({status})",
-        fix: "Read its lines just above: a version that does not exist, a lockfile that does not follow `package.json`, no network. Fix `frontend/package.json`; `balise dev` installs again when it changes.",
+        fix: "Read what pnpm says, in the logs of `balise dev` or with `pnpm install` in `frontend/`: a version that does not exist, a lockfile that does not follow `package.json`, no network. Fix `frontend/package.json`; it is installed again when it changes.",
         explanation: r#"
 `balise dev` installs the front end's packages when `frontend/package.json` or
 `pnpm-lock.yaml` changed since the last install, then starts its dev server. Until they
 install, the dev server is not started, and the page answers `HTTP0016`.
+
+`balise check` installs them too before it runs TypeScript, which reads their types.
 "#,
     }
     DEV0018 {

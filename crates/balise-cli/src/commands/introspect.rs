@@ -15,13 +15,14 @@ use balise_core::text::{format_duration, format_size};
 
 use crate::args::{Opt, Parsed};
 use crate::commands::remove;
+use crate::frontend::{self, HandCall, Page};
 use crate::style::Painter;
 use crate::value::{array, get, number, text};
 use crate::{Command, Context, Failure, Report, app, project};
 
 pub const COMMAND: Command = Command {
     name: "introspect",
-    summary: "Show the map of the project: each route with its input, status and output, and each model, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.",
+    summary: "Show the map of the project: each route with its input, status and output, each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.",
     arguments: "",
     options: &[Opt::value(
         "--resource",
@@ -61,8 +62,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let (description, built, note) = match app::ask(context, &root, "introspect", &["describe"]) {
         Ok(answer) => {
             let description = answer.json("introspect")?;
-            let built = now_ms();
-            keep(&root, &description, built);
+            keep(&root, &description);
             (description, None, answer.note)
         }
         Err(failure) if failure.code.code() == DEV0009.code() => match kept(&root) {
@@ -73,13 +73,44 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     };
     let name = project::package_name(&root).unwrap_or_default();
     let p = Painter(context.color);
+    let pages = frontend::pages(&root);
+    let base = text(&description, "base").unwrap_or_default();
+    let allowed: Vec<HandCall> = frontend::hand_calls(&root, base)
+        .into_iter()
+        .filter(|hand| {
+            hand.allowed
+                .as_deref()
+                .is_some_and(|reason| !reason.is_empty())
+        })
+        .collect();
     let (mut text, data) = match resource {
-        None => (map(&name, &description, p), description.clone()),
+        None => {
+            let mut data = description.clone();
+            if let Value::Object(fields) = &mut data {
+                let resources = resources(&description);
+                let pages = pages.iter().map(|page| page_value(page, &resources));
+                fields.push(("pages".into(), Value::Array(pages.collect())));
+                let allowed = allowed.iter().map(hand_value).collect();
+                fields.push(("allowed_calls".into(), Value::Array(allowed)));
+            }
+            (map(&name, &description, &pages, &allowed, p), data)
+        }
         Some(resource) => {
             let tests = tests(&root, resource);
+            // The calls allowed in its pages.
+            let known = resources(&description);
+            let files: Vec<&str> = pages
+                .iter()
+                .filter(|page| page.resource(&known) == resource)
+                .map(|page| page.file.as_str())
+                .collect();
+            let allowed: Vec<HandCall> = allowed
+                .into_iter()
+                .filter(|hand| files.contains(&hand.file.as_str()))
+                .collect();
             (
-                details(resource, &description, &tests, p),
-                only(&description, resource, &tests),
+                details(resource, &description, &pages, &allowed, &tests, p),
+                only(&description, resource, &pages, &allowed, &tests),
             )
         }
     };
@@ -132,14 +163,122 @@ fn models(description: &Value) -> &[Value] {
         .map_or(&[], |orm| array(orm, "models"))
 }
 
-/// The map: one line per route and per model, by resource; one line per resource when it
-/// would be too long to read.
-fn map(name: &str, description: &Value, p: Painter) -> String {
+/// The resources of the app: the folders of `src/` with routes or models, in the order of
+/// the description.
+fn resources(description: &Value) -> Vec<&str> {
+    let mut resources: Vec<&str> = Vec::new();
+    for resource in array(description, "routes")
+        .iter()
+        .chain(models(description))
+        .map(located)
+    {
+        if !resources.contains(&resource) {
+            resources.push(resource);
+        }
+    }
+    resources
+}
+
+/// A page as data, with its resource.
+fn page_value(page: &Page, resources: &[&str]) -> Value {
+    let text = |text: &str| Value::String(text.to_string());
+    let calls = page
+        .calls
+        .iter()
+        .map(|call| {
+            Value::Object(vec![
+                ("route".into(), text(&call.route)),
+                (
+                    "hook".into(),
+                    call.hook.as_deref().map_or(Value::Null, text),
+                ),
+            ])
+        })
+        .collect();
+    Value::Object(vec![
+        ("file".into(), text(&page.file)),
+        ("resource".into(), text(page.resource(resources))),
+        (
+            "urls".into(),
+            Value::Array(page.urls.iter().map(|u| text(u)).collect()),
+        ),
+        ("calls".into(), Value::Array(calls)),
+    ])
+}
+
+/// A call to the API by hand, allowed, as data.
+fn hand_value(hand: &HandCall) -> Value {
+    let text = |text: &str| Value::String(text.to_string());
+    Value::Object(vec![
+        ("file".into(), text(&hand.file)),
+        (
+            "line".into(),
+            Value::Number(Number::Unsigned(hand.call.line as u64)),
+        ),
+        ("call".into(), text(&hand.call.call)),
+        ("url".into(), text(&shown_url(&hand.call.url))),
+        (
+            "reason".into(),
+            text(hand.allowed.as_deref().unwrap_or_default()),
+        ),
+    ])
+}
+
+/// `/api/orders/${…}`, as a template writes it.
+fn shown_url(url: &str) -> String {
+    url.replace("{}", "${…}")
+}
+
+/// The calls to the API by hand that are allowed, each with what the client lacks.
+fn allowed_lines(allowed: &[HandCall], p: Painter) -> Vec<String> {
+    let rows: Vec<(String, String, String)> = allowed
+        .iter()
+        .map(|hand| {
+            (
+                format!("{}:{}", hand.file, hand.call.line),
+                format!("{} {}", hand.call.call, shown_url(&hand.call.url)),
+                hand.allowed.clone().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let mut lines = vec![
+        String::new(),
+        p.bold("Calls to the API by hand, allowed (`balise:allow WEB0001`)"),
+    ];
+    lines.extend(table(&rows));
+    lines
+}
+
+/// `/orders → orders.list, orders.create`: where a page is, and what it calls.
+fn page_shown(page: &Page) -> (String, String) {
+    let urls = match page.urls.is_empty() {
+        true => "(no route)".to_string(),
+        false => page.urls.join(", "),
+    };
+    let calls: Vec<&str> = page.calls.iter().map(|call| call.route.as_str()).collect();
+    let calls = match calls.is_empty() {
+        true => String::new(),
+        false => format!("→ {}", calls.join(", ")),
+    };
+    (urls, calls)
+}
+
+/// The map: one line per route, per model and per page, by resource; one line per resource
+/// when it would be too long to read.
+fn map(
+    name: &str,
+    description: &Value,
+    pages: &[Page],
+    allowed: &[HandCall],
+    p: Painter,
+) -> String {
     let base = text(description, "base").unwrap_or_default();
     let routes = array(description, "routes");
     let models = models(description);
-    let mut resources: Vec<&str> = Vec::new();
-    for resource in routes.iter().chain(models).map(located) {
+    let known = resources(description);
+    let mut resources = known.clone();
+    for page in pages {
+        let resource = page.resource(&known);
         if !resources.contains(&resource) {
             resources.push(resource);
         }
@@ -242,6 +381,19 @@ fn map(name: &str, description: &Value, p: Painter) -> String {
             ));
             label.clear();
         }
+        for page in pages
+            .iter()
+            .filter(|page| page.resource(&known) == *resource)
+        {
+            let (urls, calls) = page_shown(page);
+            let mut line = format!("  {label:<w$}  page {}  ", p.command(&urls));
+            if !calls.is_empty() {
+                line.push_str(&format!("{calls}  "));
+            }
+            line.push_str(&p.dim(&page.file));
+            detailed.push(line);
+            label.clear();
+        }
     }
     let length: usize = detailed.iter().map(|line| line.chars().count() + 1).sum();
     if length <= MAP_LIMIT {
@@ -263,10 +415,22 @@ fn map(name: &str, description: &Value, p: Painter) -> String {
                 [one] => summary.push_str(&format!(", model {one}")),
                 many => summary.push_str(&format!(", models {}", many.join(", "))),
             }
+            match pages
+                .iter()
+                .filter(|page| page.resource(&known) == *resource)
+                .count()
+            {
+                0 => {}
+                1 => summary.push_str(", 1 page"),
+                n => summary.push_str(&format!(", {n} pages")),
+            }
             lines.push(format!("  {}: {summary}", p.bold(&shown(resource))));
         }
     }
 
+    if !allowed.is_empty() {
+        lines.extend(allowed_lines(allowed, p));
+    }
     let example = resources
         .iter()
         .find(|resource| !resource.is_empty())
@@ -358,7 +522,14 @@ fn named_in<'a>(ty: &'a Value, found: &mut Vec<&'a str>) {
 }
 
 /// The details of one resource: its routes, its types, its model, its tests.
-fn details(resource: &str, description: &Value, tests: &[(String, String)], p: Painter) -> String {
+fn details(
+    resource: &str,
+    description: &Value,
+    pages: &[Page],
+    allowed: &[HandCall],
+    tests: &[(String, String)],
+    p: Painter,
+) -> String {
     let routes: Vec<&Value> = array(description, "routes")
         .iter()
         .filter(|route| located(route) == resource)
@@ -548,6 +719,35 @@ fn details(resource: &str, description: &Value, tests: &[(String, String)], p: P
             })
             .collect();
         lines.extend(table(&rows));
+    }
+
+    let known = resources(description);
+    let pages: Vec<&Page> = pages
+        .iter()
+        .filter(|page| page.resource(&known) == resource)
+        .collect();
+    if !pages.is_empty() {
+        lines.push(String::new());
+        lines.push(p.bold("Pages"));
+        let rows: Vec<(String, String, String)> = pages
+            .iter()
+            .map(|page| {
+                let (urls, _) = page_shown(page);
+                let calls: Vec<String> = page
+                    .calls
+                    .iter()
+                    .map(|call| match &call.hook {
+                        Some(hook) => format!("{} ({hook})", call.route),
+                        None => call.route.clone(),
+                    })
+                    .collect();
+                (urls, page.file.clone(), calls.join(", "))
+            })
+            .collect();
+        lines.extend(table(&rows));
+    }
+    if !allowed.is_empty() {
+        lines.extend(allowed_lines(allowed, p));
     }
 
     lines.push(String::new());
@@ -770,8 +970,14 @@ fn tests(root: &Path, resource: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The description, as JSON, of what is in `resource`, with its tests.
-fn only(description: &Value, resource: &str, tests: &[(String, String)]) -> Value {
+/// The description, as JSON, of what is in `resource`, with its pages and tests.
+fn only(
+    description: &Value,
+    resource: &str,
+    pages: &[Page],
+    allowed: &[HandCall],
+    tests: &[(String, String)],
+) -> Value {
     let keep = |items: &[Value]| {
         Value::Array(
             items
@@ -781,6 +987,12 @@ fn only(description: &Value, resource: &str, tests: &[(String, String)]) -> Valu
                 .collect(),
         )
     };
+    let known = resources(description);
+    let pages = pages
+        .iter()
+        .filter(|page| page.resource(&known) == resource)
+        .map(|page| page_value(page, &known))
+        .collect();
     let tests = tests
         .iter()
         .map(|(location, name)| {
@@ -799,6 +1011,11 @@ fn only(description: &Value, resource: &str, tests: &[(String, String)]) -> Valu
         ("routes".into(), keep(array(description, "routes"))),
         ("types".into(), keep(array(description, "types"))),
         ("models".into(), keep(models(description))),
+        ("pages".into(), Value::Array(pages)),
+        (
+            "allowed_calls".into(),
+            Value::Array(allowed.iter().map(hand_value).collect()),
+        ),
         ("tests".into(), Value::Array(tests)),
     ])
 }
@@ -811,10 +1028,10 @@ fn quoted(names: &[String]) -> String {
         .join(", ")
 }
 
-/// Keeps the description of a build that succeeded.
-fn keep(root: &Path, description: &Value, built: u64) {
+/// Keeps the description of a build that succeeded, built now.
+pub fn keep(root: &Path, description: &Value) {
     let value = Value::Object(vec![
-        ("built_ms".into(), Value::Number(Number::Unsigned(built))),
+        ("built_ms".into(), Value::Number(Number::Unsigned(now_ms()))),
         ("description".into(), description.clone()),
     ]);
     let mut out = String::new();
@@ -825,7 +1042,7 @@ fn keep(root: &Path, description: &Value, built: u64) {
 }
 
 /// The description of the last build that succeeded, and when it was built.
-fn kept(root: &Path) -> Option<(Value, u64)> {
+pub fn kept(root: &Path) -> Option<(Value, u64)> {
     let content = std::fs::read(root.join(DIR).join(CACHE)).ok()?;
     let value = json::parse(&content).ok()?;
     let built = number(&value, "built_ms") as u64;

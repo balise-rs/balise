@@ -33,11 +33,11 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | --- | --- |
 | `balise new <name>` | create a project ([below](#balise-new)) |
 | `balise dev` | start the dev environment, with reload; `--detach` runs it in the background and returns once the app answers, or says why it does not; `balise dev status` waits for a rebuild the same way, `balise dev stop` stops it; `balise dev stop --volumes` starts over from scratch |
-| `balise check` | compile and enrich errors; `--ci` checks everything, the release configuration included |
+| `balise check` | compile and enrich errors, run TypeScript on the front end, refuse calls to the API by hand; `--ci` checks everything, the release configuration included |
 | `balise test` | start the test database, then run `cargo test` with its arguments: each `#[balise::test]` gets a database of its own |
 | `balise seed <name>` | empty the dev database and load a dataset of `src/seeds/` |
 | `balise remove resource <name>` | remove a resource: its folder, its `mod` line, its marked blocks and its tables |
-| `balise logs` | recent events of the app in dev and of `balise dev`, filtered by level, code, request and period |
+| `balise logs` | recent events of the app in dev and of `balise dev`, with the errors its pages threw in the browser, filtered by level, code, request and period |
 | `balise approve` | review and decide pending sensitive decisions ([Sensitive decisions](#sensitive-decisions)) |
 | `balise approvals` | list past decisions, filtered by author and date |
 | `balise policy preset <preset>` | choose who decides sensitive decisions, for all types at once; needs a terminal |
@@ -45,7 +45,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise audit` | run tests or a scenario and report performance problems |
 | `balise explain <CODE>` | explain an error code, Balise's or Rust's (`E0308`, explained by rustc); `balise explain api` prints Balise's whole API, `balise explain config` lists every setting and its default, `balise explain budgets` how default budgets are chosen |
 | `balise search <name>` | find a name in Balise's API, or what to write instead of a name from another framework |
-| `balise introspect` | the project map: each route with its input, status and output, and each model, by resource; `--resource orders` for the details of one; served from the last build that succeeded while the code does not compile |
+| `balise introspect` | the project map: each route with its input, status and output, each model, and each page of the front end with the routes it calls, by resource; `--resource orders` for the details of one; served from the last build that succeeded while the code does not compile |
 | `balise routes` | list routes and handlers |
 | `balise why <METHOD> <path>` | explain a `404` or `405` |
 | `balise trace <request_id>` | what happened to a request in dev: its route, parameters, limits and events |
@@ -188,7 +188,7 @@ Checks run at two levels:
 
 | When | What runs | Effect |
 | --- | --- | --- |
-| end of task (`check --hook`, later `audit --hook`) | `balise check`; with `audit`, also ESLint, schema drift, tests, runtime errors seen in dev, sensitive decisions pending in `agent` mode | blocks once on what the agent can fix |
+| end of task (`check --hook`, later `audit --hook`) | `balise check`; with `audit`, also schema drift, tests, runtime errors seen in dev, sensitive decisions pending in `agent` mode | blocks once on what the agent can fix |
 | CI (`check --ci`) | everything, plus formatting, the release build and decisions pending in `human` mode | fails |
 
 No hook runs after each edit: even incremental, a compilation takes seconds, and the agent would wait at every file of a change; what can be checked in a few milliseconds (the syntax of the edited file) is not where agents make mistakes. `AGENTS.md` asks for `balise check` after each coherent change instead. Whether a check after each edit is worth it is measured in the [log of alternatives](alternatives.md).

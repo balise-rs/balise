@@ -113,3 +113,21 @@ fn names_that_meet_are_refused() {
         }
     );
 }
+
+/// What the CLI reads to name the client's routes and types in its diagnostics.
+#[test]
+fn routes_and_structs_are_named_as_the_client_names_them() {
+    let calls = balise_ts::calls(&description());
+    let get = calls
+        .iter()
+        .find(|call| call.path == "/api/orders/{id}" && call.method == "GET")
+        .unwrap();
+    assert_eq!(
+        (get.group.as_str(), get.function.as_str()),
+        ("orders", "get")
+    );
+    let declarations = balise_ts::declarations(&description());
+    let view = declarations.iter().find(|d| d.name == "OrderView").unwrap();
+    assert!(view.fields.iter().any(|f| f == "unitPriceCents"));
+    assert!(view.location.starts_with("src/orders/"));
+}

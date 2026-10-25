@@ -109,7 +109,7 @@ function retry(failures: number, error: unknown): boolean {
 export function useQuery<R extends AnyRoute>(route: R, ...[args, options]: Read<R>): QueryResult<DataOf<R>, ErrorOf<R>> {
   const query = useTanStackQuery<unknown, ApiError>({
     queryKey: key(route, args),
-    queryFn: () => read(route, args),
+    queryFn: ({ signal }) => read(route, args, signal),
     enabled: options?.enabled ?? true,
     ...(route.page?.mode === "numbered" ? { placeholderData: keepPreviousData } : {}),
   });
@@ -134,7 +134,8 @@ export function useInfiniteQuery<R extends PagedRoute>(
 ): InfiniteQueryResult<ItemOf<R>, ErrorOf<R>> {
   const query = useTanStackInfiniteQuery({
     queryKey: [...key(route, args), "pages"],
-    queryFn: ({ pageParam }) => read(route, withCursor(args, pageParam)) as Promise<Page<unknown>>,
+    queryFn: ({ pageParam, signal }) =>
+      read(route, withCursor(args, pageParam), signal) as Promise<Page<unknown>>,
     initialPageParam: null as string | null,
     getNextPageParam: (last: Page<unknown>) => (last.hasMore ? last.nextCursor : null),
     enabled: options?.enabled ?? true,
@@ -203,13 +204,17 @@ function key(route: RouteSpec, args: unknown): unknown[] {
   return [route.resource, `${route.method} ${route.path}`, args ?? {}];
 }
 
-function call(route: AnyRoute, args: unknown): Promise<Result<unknown>> {
-  return (route as unknown as (args: unknown) => Promise<Result<unknown>>)(args);
+function call(route: AnyRoute, args: unknown, signal?: AbortSignal): Promise<Result<unknown>> {
+  type Callable = (args: unknown, options: { signal?: AbortSignal }) => Promise<Result<unknown>>;
+  return (route as unknown as Callable)(args, { signal });
 }
 
-/** The data of a route, or its error thrown, as TanStack Query reads them. */
-async function read(route: AnyRoute, args: unknown): Promise<unknown> {
-  const res = await call(route, args);
+/**
+ * The data of a route, or its error thrown, as TanStack Query reads them; aborted when the
+ * read is no longer wanted, a search typed further for one.
+ */
+async function read(route: AnyRoute, args: unknown, signal?: AbortSignal): Promise<unknown> {
+  const res = await call(route, args, signal);
   if (!res.ok) throw res.error;
   return res.data;
 }

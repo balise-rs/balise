@@ -2,7 +2,7 @@
 //! (`--inside`): it watches the files, rebuilds, restarts the app, and writes one stream of
 //! logs. While a build runs, or fails, the last version that built keeps answering.
 
-mod app;
+pub(crate) mod app;
 mod build;
 pub mod docker;
 mod front;

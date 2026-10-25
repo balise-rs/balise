@@ -351,7 +351,7 @@ async fn respond(
     if let Some(port) = front::port()
         && front::serves(server.router.base(), request.uri().path())
     {
-        return Ok(front::forward(port, request).await);
+        return Ok(front::forward(port, server.router.base(), request).await);
     }
     let (parts, body) = request.into_parts();
     let headers = parts
@@ -378,6 +378,11 @@ pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::
     let request_id = request_id();
     let method = call.method.clone();
     let path = call.path.clone();
+    // In dev, the page that made the call, which the script of the front end says.
+    #[cfg(feature = "dev")]
+    let page = front::page(&call.headers);
+    #[cfg(not(feature = "dev"))]
+    let page = None;
     let details = server.error_details;
     let handled = Catch(Box::pin(handle(server, call, request_id.clone())));
     let handled = match spawned {
@@ -405,7 +410,7 @@ pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::
         duration_us: started.elapsed().as_micros() as u64,
         queries: None,
     };
-    log_request(line, &request_id, route, &mut response, health_check);
+    log_request(line, &request_id, route, &mut response, health_check, page);
     response
 }
 
@@ -426,18 +431,21 @@ fn health(server: &Server, path: &str) -> Option<handler::Response> {
     }
 }
 
-/// Logs a request: its error first when it is a `5xx`, then its summary.
+/// Logs a request: its error first when it is a `5xx`, then its summary; each with the
+/// page of the front end that made it, when it is known.
 fn log_request(
     line: RequestLine,
     request_id: &str,
     route: Option<&'static Route>,
     response: &mut handler::Response,
     health_check: bool,
+    page: Option<String>,
 ) {
     let handler = match health_check {
         true => Some("health check".to_string()),
         false => route.map(Route::handler_name),
     };
+    let page = page.map(|page| ("page".to_string(), balise_core::json::Value::String(page)));
     let error = response.error.take();
     if let Some(error) = &error
         && error.status() >= 500
@@ -445,6 +453,7 @@ fn log_request(
         let mut event = error.event();
         event.handler = handler.clone();
         event.request_id = Some(request_id.to_string());
+        event.fields.extend(page.clone());
         event.emit();
     }
     let mut summary = Event::request(line, request_id);
@@ -456,6 +465,7 @@ fn log_request(
     if let Some(error) = &error {
         error.summarize(&mut summary);
     }
+    summary.fields.extend(page);
     summary.emit();
 }
 

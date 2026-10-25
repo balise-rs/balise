@@ -44,7 +44,10 @@ A code is an area prefix and four digits.
 | `RT` | realtime (WebSocket, SSE) |
 | `PERF` | performance warnings (N+1, slow query, blocked event loop…) |
 | `RUN` | the life of the process: startup checks, shared state, panics, crashes, shutdown |
+| `WEB` | the front end: what `balise check` finds in it, and its pages' errors in dev |
 | `EXT` | errors from outside Balise that it could not classify |
+
+`balise check` also reports the codes of rustc (`E0308`) and of TypeScript (`TS2322`) as they are; `TS` is reserved for them.
 
 Applications define their own codes with `#[derive(AppError)]` and their own prefix (`ORD0001`), see [application.md](application.md#errors).
 

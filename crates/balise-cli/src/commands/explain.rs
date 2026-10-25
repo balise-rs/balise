@@ -8,13 +8,13 @@ use crate::{Command, Context, Failure, Report, missing};
 
 pub const COMMAND: Command = Command {
     name: "explain",
-    summary: "Explain an error code, Balise's (`HTTP0003`) or Rust's (`E0308`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting.",
+    summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting.",
     arguments: "<CODE>",
     options: &[],
     for_agents: true,
     tool: Some(&[Arg::required(
         "code",
-        "an error code, Balise's (`HTTP0003`) or Rust's (`E0308`); `api` for Balise's whole API, `config` for every setting",
+        "an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`); `api` for Balise's whole API, `config` for every setting",
     )]),
     exclusive: &[],
     run,
@@ -37,6 +37,9 @@ fn run(parsed: &Parsed, _: &mut Context) -> Result<Report, Failure> {
     let code = code.to_ascii_uppercase();
     if crate::check::is_rustc_code(&code) {
         return rustc(&code);
+    }
+    if crate::check::is_typescript_code(&code) {
+        return Ok(typescript(&code));
     }
     let Some(found) = error_codes::find(&code) else {
         return Err(Failure::usage(
@@ -102,6 +105,29 @@ fn rustc(code: &str) -> Result<Report, Failure> {
         text,
         exit: 0,
     })
+}
+
+/// A TypeScript error code, which `balise check` reports from the front end. TypeScript
+/// explains none: its message is the explanation.
+fn typescript(code: &str) -> Report {
+    let text = format!(
+        "{code}  (TypeScript's)\n\n\
+         `balise check` runs TypeScript on the front end, `tsc --noEmit` in `frontend/`, and\n\
+         reports its errors as they are. TypeScript does not explain its codes: the message says\n\
+         what is wrong, at the line shown.\n\n\
+         The types in `frontend/src/balise/` are generated from the Rust types of the API. When a\n\
+         page no longer follows them, fix the page; when the page is right, change the Rust type,\n\
+         and `balise check` generates the client again. `frontend/src/balise/` is never edited by\n\
+         hand."
+    );
+    Report {
+        data: Value::Object(vec![
+            ("code".into(), Value::String(code.into())),
+            ("explanation".into(), Value::String(text.clone())),
+        ]),
+        text,
+        exit: 0,
+    }
 }
 
 /// `balise explain api`: Balise's whole API, from the index of this version.
