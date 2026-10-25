@@ -107,14 +107,25 @@ impl Front {
         if output.status.success() {
             return None;
         }
+        let mut said = String::new();
         for text in [&output.stdout, &output.stderr] {
             for line in String::from_utf8_lossy(text).lines() {
                 if !line.trim().is_empty() {
+                    said.push_str(line);
+                    said.push('\n');
                     let _ = self
                         .sender
                         .send(Event::new(Level::Info, format!("{LINE}{line}")));
                 }
             }
+        }
+        // A refusal of the project's policies has its own code.
+        if let Some(refusal) = crate::pnpm::refusal(&said) {
+            return Some(Event::coded(
+                Level::Error,
+                refusal.code,
+                &[("packages", &refusal.packages)],
+            ));
         }
         Some(Event::coded(
             Level::Error,

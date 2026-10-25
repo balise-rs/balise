@@ -17,12 +17,13 @@ RUN printf '%s\n' '#!/bin/sh' 'set -e' \
     > /usr/local/bin/balise-cli && chmod +x /usr/local/bin/balise-cli
 {{/if}}{{#if front}}
 # Node and pnpm, for the front end: `balise dev` installs its packages and runs `pnpm dev`.
-# npm only installs pnpm. pnpm keeps its store in `frontend/node_modules/`, on the mounted
-# folder: kept between runs.
+# npm only installs pnpm, without running its scripts: they only swap its launchers for
+# native ones. pnpm keeps its store in `frontend/node_modules/`, on the mounted folder: kept
+# between runs.
 COPY --from=node:{{node}}-slim /usr/local/bin/node /usr/local/bin/
 COPY --from=node:{{node}}-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && npm install --global --no-fund --no-audit pnpm@{{pnpm}} \
+    && npm install --global --no-fund --no-audit --ignore-scripts pnpm@{{pnpm}} \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /root/.npm
 # Where pnpm writes its data, cache and state, for the user the container runs as.
 ENV XDG_DATA_HOME=/tmp/pnpm/data XDG_CACHE_HOME=/tmp/pnpm/cache XDG_STATE_HOME=/tmp/pnpm/state

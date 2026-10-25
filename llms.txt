@@ -1642,6 +1642,10 @@ database.pool_wait = "5s"
 - `DB0033` Nothing to rename
 - `DB0034` No database for the tests
 - `DB0042` Row not found
+- `DEP0001` A version too recent to install
+- `DEP0002` A version published with fewer guarantees
+- `DEP0003` A package that runs a script when installed
+- `DEP0004` A protection of the dependencies lowered
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app

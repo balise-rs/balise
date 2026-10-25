@@ -1095,9 +1095,20 @@ fn a_react_front_end_builds() {
     // Routes no model is behind, or several: numbers, a search read as it is typed and
     // aborted when typed further, a list under another resource; their pages, with the hooks.
     complex_api(&root);
+    // `balise check` installs nothing: without the packages, TypeScript does not run.
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("index.ts, react.ts\n"), "{out}");
+    assert!(
+        out.contains(
+            "note: TypeScript was not run on the front end: its packages are not installed"
+        ),
+        "{out}"
+    );
+    // The packages of the template install under its protections: none too recent, none
+    // with a script.
+    let frontend = root.join("frontend");
+    pnpm(&frontend, &["install", "--frozen-lockfile"]);
     let (out, code) = balise(&root, &["introspect"], false);
     assert_eq!(code, 0, "{out}");
     for page in [
@@ -1128,22 +1139,47 @@ fn a_react_front_end_builds() {
     );
     assert!(out.contains("more: balise explain TS2339"), "{out}");
     std::fs::write(&list, page).unwrap();
-    let frontend = root.join("frontend");
-    for args in [&["install", "--frozen-lockfile"][..], &["run", "build"]] {
-        let output = std::process::Command::new("pnpm")
-            .args(args)
-            .current_dir(&frontend)
-            .output()
-            .unwrap_or_else(|error| panic!("cannot run pnpm: {error}"));
-        assert!(
-            output.status.success(),
-            "pnpm {}: {}{}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+
+    // A protection lowered is said until its line says why.
+    let workspace = frontend.join("pnpm-workspace.yaml");
+    let settings = std::fs::read_to_string(&workspace).unwrap();
+    let lowered = settings.replace("allowBuilds: {}", "allowBuilds:\n  esbuild: true");
+    std::fs::write(&workspace, &lowered).unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("warning DEP0004  `frontend/pnpm-workspace.yaml` lets `esbuild` run a script when installed (`allowBuilds`)"),
+        "{out}"
+    );
+    std::fs::write(
+        &workspace,
+        lowered.replace(
+            "  esbuild: true",
+            "  # balise:allow DEP0004 the user wants esbuild's native binary\n  esbuild: true",
+        ),
+    )
+    .unwrap();
+    let (out, _) = balise(&root, &["check"], false);
+    assert!(!out.contains("DEP0004"), "{out}");
+    std::fs::write(&workspace, settings).unwrap();
+
+    pnpm(&frontend, &["run", "build"]);
     assert!(frontend.join("dist/index.html").exists());
+}
+
+fn pnpm(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("pnpm")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run pnpm: {error}"));
+    assert!(
+        output.status.success(),
+        "pnpm {}: {}{}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The front end in the agent's loop, without its packages: `balise check` reports the

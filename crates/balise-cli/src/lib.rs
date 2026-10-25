@@ -16,6 +16,7 @@ mod frontend;
 mod journal;
 pub mod mcp;
 mod migrations;
+mod pnpm;
 mod project;
 pub mod style;
 mod template;

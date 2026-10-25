@@ -46,7 +46,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             let name = project::package_name(&root).unwrap_or_default();
             let _ = writeln!(context.output, "{}", p.dim(&format!("Checking {name}…")));
         }
-        let mut checked = check::run(&root, ci, context.machine.installed("pnpm"))?;
+        let typescript = check::Runner::of(&root, context.machine);
+        let mut checked = check::run(&root, ci, &typescript)?;
         // The SQL written in the draft, once the app builds; errors come first.
         let mut note = None;
         if project::has_orm(&root) && checked.errors() == 0 {

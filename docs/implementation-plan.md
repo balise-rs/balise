@@ -156,8 +156,7 @@ Done !
 Done !
 
 ### 7.6 Front end in the loop
-Run TypeScript and lint in `balise check`, forward browser errors to the dev logs, forbid raw `fetch` to `/api`, add pages to the project map.
-- More: [web.md](web.md#the-front-end-in-the-agent-loop)
+Done !
 
 ### 7.7 Dependency security
 Pin pnpm, set the 7-day release age, block install scripts, flag trust changes, and implement `balise add`.

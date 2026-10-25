@@ -1,0 +1,14 @@
+# What pnpm installs, and what it lets run. Lowering these is a decision of trust:
+# `balise check` reports each one.
+
+# A version is installed only once it is 7 days old (in minutes): most malicious releases
+# are found and removed before.
+minimumReleaseAge: 10080
+
+# A version published with fewer guarantees than the one before it (no provenance where
+# there was some) is refused.
+trustPolicy: no-downgrade
+
+# No package runs a script when it is installed; one that needs it is listed here, with
+# `true`.
+allowBuilds: {}

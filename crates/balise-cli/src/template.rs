@@ -296,6 +296,7 @@ mod tests {
         for path in [
             "frontend/package.json",
             "frontend/pnpm-lock.yaml",
+            "frontend/pnpm-workspace.yaml",
             "frontend/vite.config.ts",
             "frontend/src/main.tsx",
             "frontend/src/pages/orders/OrderList.tsx",
@@ -320,7 +321,10 @@ mod tests {
             image.contains(&format!("COPY --from=node:{NODE}-slim")),
             "{image}"
         );
-        assert!(image.contains(&format!("pnpm@{PNPM}")), "{image}");
+        assert!(
+            image.contains(&format!("--ignore-scripts pnpm@{PNPM}")),
+            "{image}"
+        );
         assert!(
             file(&react, ".gitignore")
                 .unwrap()

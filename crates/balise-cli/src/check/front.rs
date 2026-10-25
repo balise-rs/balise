@@ -1,78 +1,104 @@
 //! What `balise check` finds in the front end: TypeScript's errors, when it depends on
-//! TypeScript, and the calls to the API written by hand (`WEB0001`).
+//! TypeScript, the calls to the API written by hand (`WEB0001`), and the protections of its
+//! dependencies lowered (`DEP0004`).
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
-use balise_core::error_codes::{DEV0017, WEB0001, WEB0003};
+use balise_core::error_codes::{DEP0004, WEB0001, WEB0003};
 use balise_ts::{Call, Declaration};
 
 use super::diagnostic::{Diagnostic, Line, Severity};
-use crate::frontend;
+use crate::dev::docker::Compose;
+use crate::tools::Machine;
+use crate::{frontend, pnpm};
 
-/// TypeScript's errors in the front end, after its packages are installed when they changed;
-/// or, when it could not run, why. Without `pnpm` on this machine, it does not run.
+/// Where TypeScript runs: in the dev container when it runs, whose pnpm installed the
+/// packages; or with the pnpm of this machine; or nowhere, without one.
+pub enum Runner {
+    Here,
+    Container(Box<Compose>),
+    Nowhere,
+}
+
+impl Runner {
+    /// Where TypeScript runs for the project at `root`. Docker is asked only for a front
+    /// end that depends on TypeScript.
+    pub fn of(root: &Path, machine: &dyn Machine) -> Runner {
+        if !depends_on_typescript(&root.join("frontend")) {
+            return Runner::Nowhere;
+        }
+        if machine.installed("docker")
+            && let Ok(compose) = Compose::new(root, machine, false)
+            && compose.running(machine).unwrap_or(false)
+        {
+            return Runner::Container(Box::new(compose));
+        }
+        match machine.installed("pnpm") {
+            true => Runner::Here,
+            false => Runner::Nowhere,
+        }
+    }
+
+    fn tsc(&self, dir: &Path) -> Option<std::io::Result<Output>> {
+        const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
+        match self {
+            Runner::Here => Some(
+                Command::new("pnpm")
+                    .args(ARGS)
+                    .current_dir(dir)
+                    .stdin(Stdio::null())
+                    .output(),
+            ),
+            Runner::Container(compose) => {
+                let script = r#"cd frontend && exec pnpm "$@""#;
+                Some(
+                    compose
+                        .run_in(true, script, &ARGS)
+                        .map(|(_, output)| output)
+                        .map_err(|failure| std::io::Error::other(failure.message)),
+                )
+            }
+            Runner::Nowhere => None,
+        }
+    }
+}
+
+/// TypeScript's errors in the front end, with the packages `balise dev` installed; or,
+/// when it could not run, why. `balise check` never installs them.
 pub fn typescript(
     root: &Path,
     declarations: &[Declaration],
-    pnpm: bool,
+    runner: &Runner,
 ) -> (Vec<Diagnostic>, Option<String>) {
     let dir = root.join("frontend");
     if !depends_on_typescript(&dir) {
         return (Vec::new(), None);
     }
     let not_run = |cause: &str| Some(format!("TypeScript was not run on the front end: {cause}"));
-    let pnpm_run = |args: &[&str]| {
-        Command::new("pnpm")
-            .args(args)
-            .current_dir(&dir)
-            .stdin(Stdio::null())
-            .output()
-    };
-    if !pnpm {
+    if !installed(&dir) {
         return (
             Vec::new(),
             not_run(
-                "pnpm is not installed on this machine: install Node, then pnpm (https://pnpm.io/installation)",
+                "its packages are not installed since `package.json` or the lockfile changed; `balise dev` installs them",
             ),
         );
     }
-    if !installed(&dir) {
-        let output = match pnpm_run(&["install"]) {
-            Ok(output) => output,
-            Err(error) => {
-                return (
-                    Vec::new(),
-                    not_run(&format!("pnpm did not start ({error})")),
-                );
-            }
-        };
-        if !output.status.success() {
-            let mut status = crate::dev::app::describe(output.status);
-            let said = String::from_utf8_lossy(&output.stderr);
-            let said = String::from_utf8_lossy(&output.stdout).to_string() + &said;
-            if let Some(line) = said
-                .lines()
-                .map(str::trim)
-                .find(|line| line.contains("ERR"))
-            {
-                status.push_str(&format!(": {line}"));
-            }
-            let mut diagnostic =
-                Diagnostic::coded(Severity::Error, DEV0017, &[("status", &status)], &[]);
-            diagnostic.file = Some("frontend/package.json".into());
-            diagnostic.line = 1;
-            diagnostic.column = 1;
-            return (vec![diagnostic], None);
-        }
-    }
-    let output = match pnpm_run(&["exec", "tsc", "--noEmit", "--pretty", "false"]) {
-        Ok(output) => output,
-        Err(error) => {
+    let output = match runner.tsc(&dir) {
+        Some(Ok(output)) => output,
+        Some(Err(error)) => {
             return (
                 Vec::new(),
                 not_run(&format!("pnpm did not start ({error})")),
+            );
+        }
+        None => {
+            return (
+                Vec::new(),
+                not_run(
+                    "pnpm is not installed on this machine, and the dev container does not run: `balise dev` runs it",
+                ),
             );
         }
     };
@@ -97,6 +123,40 @@ pub fn typescript(
         );
     }
     (found, None)
+}
+
+/// `DEP0004`: each setting of `frontend/pnpm-workspace.yaml` that lowers a protection of the
+/// dependencies, for a front end pnpm installs.
+pub fn protections(root: &Path) -> Vec<Diagnostic> {
+    if !root.join("frontend/package.json").is_file() {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(root.join(pnpm::WORKSPACE)).ok();
+    pnpm::lowered(text.as_deref())
+        .into_iter()
+        .map(|lowered| {
+            let mut diagnostic = Diagnostic::coded(
+                Severity::Warning,
+                DEP0004,
+                &[("what", &lowered.what)],
+                &[("restore", &lowered.restore)],
+            );
+            if let Some(text) = &text
+                && let Some(line) = text.lines().nth(lowered.line - 1)
+            {
+                diagnostic.snippet = vec![Line {
+                    number: lowered.line,
+                    text: line.to_string(),
+                    start: line.len() - line.trim_start().len() + 1,
+                    end: line.trim_end().len() + 1,
+                }];
+            }
+            diagnostic.file = Some(pnpm::WORKSPACE.into());
+            diagnostic.line = lowered.line;
+            diagnostic.column = 1;
+            diagnostic
+        })
+        .collect()
 }
 
 /// Whether `frontend/package.json` depends on TypeScript.

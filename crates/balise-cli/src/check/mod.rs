@@ -21,7 +21,7 @@ use balise_core::json::{self, Number, Value};
 use crate::{Failure, client, project};
 
 pub use diagnostic::{Diagnostic, Severity, is_rustc_code};
-pub use front::is_typescript_code;
+pub use front::{Runner, is_typescript_code};
 
 /// What a check found, and what it did: the client it wrote.
 pub struct Checked {
@@ -81,9 +81,10 @@ impl Checked {
     }
 }
 
-/// Checks the project at `root` with the cargo of this machine, and its front end with its
-/// pnpm when it has one. With `ci`, also its formatting and the release build.
-pub fn run(root: &Path, ci: bool, pnpm: bool) -> Result<Checked, Failure> {
+/// Checks the project at `root` with the cargo of this machine, and its front end's
+/// TypeScript where `typescript` runs it. With `ci`, also its formatting and the release
+/// build.
+pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failure> {
     let target = project::target_dir(root).join("check");
     let mut diagnostics = cargo(
         root,
@@ -126,9 +127,10 @@ pub fn run(root: &Path, ci: bool, pnpm: bool) -> Result<Checked, Failure> {
         let calls = balise_ts::calls(&description);
         let hooks = client::framework(root).is_some();
         diagnostics.extend(front::raw_calls(root, &base, &calls, hooks));
+        diagnostics.extend(front::protections(root));
         if builds {
             let declarations = balise_ts::declarations(&description);
-            let (found, not_run) = front::typescript(root, &declarations, pnpm);
+            let (found, not_run) = front::typescript(root, &declarations, typescript);
             diagnostics.extend(found);
             notes.extend(not_run);
         }

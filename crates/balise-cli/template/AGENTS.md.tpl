@@ -159,6 +159,10 @@ says where.
   field follows its Rust type: change the Rust type.
 - You do not see the browser: what a page throws is in `balise logs` (`WEB0002`), at its
   line in `frontend/src/`, and each call to the API says the page that made it (`page`).
+- `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
+  under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
+  (`DEP0001` to `DEP0003`), follow the fix; never lower these settings yourself: it is the
+  user's decision.
 - In a component, read and change through the hooks of `@/balise/react`, which keep what
   they read and read it again after a change of its resource:
   - `const { data, error, isPending } = useQuery(orders.get, { params: { id } });`: check
