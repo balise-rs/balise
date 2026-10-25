@@ -49,7 +49,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise routes` | list routes and handlers |
 | `balise why <METHOD> <path>` | explain a `404` or `405` |
 | `balise trace <request_id>` | what happened to a request in dev: its route, parameters, limits and events |
-| `balise generate <kind> <name>` | generate a resource, model or route |
+| `balise generate resource <name>` | generate a resource to fill in; models and routes later |
 | `balise migrate …` | regenerate the draft, `freeze` it, apply migrations; never interactive ([data.md](data.md#draft-migrations)) |
 | `balise config check --env <env>` | validate configuration without starting the app |
 | `balise mcp` | MCP server for agents (stdio) |
@@ -225,7 +225,9 @@ These guard rails stop a shortcut, not a deliberate bypass: an agent could still
 
 ## Generators
 
-- `balise generate resource orders` creates the folder, the handlers, the model, the tests, and the migration.
+- `balise generate resource shops` creates the folder, with its routes (list by page, get, create, update, delete), inputs and outputs, model and tests, built like the example: a model `Shop` with a `name`, `CreateShop`, `UpdateShop`, `ShopView`. Outside the folder: its `mod` line in `main.rs`, in the order `cargo fmt` keeps, its rows in the dev dataset, and with a React front end, its pages (list, detail, form), their routes and a link on the home page. Its table goes into the draft migration at the next build or `balise migrate`, as for any model.
+- The name is the plural, the folder, the paths and the table; the model is its singular, `order_lines` gives `OrderLine`, or `--model Person` when the plural is not formed with `s`, `es` or `ies` (`CLI0018`), its table then set with `#[model(table = "people")]`. A name that is not lowercase letters and `_`, or a word Rust keeps, is refused (`CLI0016`), and so is a resource or a type that is already there (`CLI0017`). Without the `orm` module, a resource has no model: a route that lists, its output and its test.
+- Outside the resource's folder, the generator writes above lines the template leaves for it, `// balise:generate rows` in the dataset, `{/* balise:generate routes */}` among the routes: it never guesses where code goes. When one of them is gone, nothing is written, and the error names the file and the line (`CLI0019`). Its Rust files are formatted with `rustfmt`, on the machine or in the dev container, so that they are as `cargo fmt` writes them whatever the length of their names.
 - `balise remove resource orders` undoes it: the back-end and front-end folders, the `mod` line, the blocks of the seeds and pages marked for it, and its tables, by rewriting the draft migration ([data.md](data.md#draft-migrations)). It reads the tables from the app before removing the code. Code outside the resource and its marks that still uses it refuses the removal, with each use (`CLI0015`). A module declared without its folder is reported by `balise check` with the exact fix, and a folder without its declaration too (`CMP0020`).
 - To remove reliably without parsing TypeScript or Rust, generators wrap what they add outside the resource's folders in markers, `// balise:orders` … `// /balise:orders` in Rust, and in TSX:
 
@@ -235,8 +237,8 @@ These guard rails stop a shortcut, not a deliberate bypass: an agent could still
   {/* /balise:orders */}
   ```
 
-  `remove` deletes the marked blocks and both folders, rewrites the draft migration, then runs `balise check`. A marked block that was moved or edited is reported with its file and line, never guessed. `remove` refuses when another resource depends on this one.
-- The example resource of a new project doubles as a tutorial: removing it is the first use of `balise remove`. When the resource removed is the example itself, Balise suggests the next step, `balise generate resource <name>`.
+  `remove` deletes the marked blocks and both folders, and rewrites the draft migration; `balise check` is the next step. A mark without its other half is reported with its file and line, never guessed, and nothing is removed (`CLI0020`). `remove` refuses when another resource depends on this one. `generate` then `remove` leaves every file as it was.
+- The example resource of a new project doubles as a tutorial: removing it is the first use of `balise remove`. When the resource removed is the last one, Balise suggests the next step, `balise generate resource <name>`.
 - Generated code follows every convention and compiles as is. Generators write the `pub` that models, inputs and outputs need to be used from the handlers.
 - The agent fills in the generated skeleton rather than writing structure from memory.
 

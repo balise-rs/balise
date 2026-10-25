@@ -527,7 +527,7 @@ fn a_resource_is_removed_with_its_table() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         out,
-        "Removed the resource `orders`: src/orders/, `mod orders;` in src/main.rs, its 2 blocks in src/seeds/dev.rs\nIts tables leave the draft migration: `orders`\nNext: balise check\nNo resource is left: read balise explain api before writing one"
+        "Removed the resource `orders`: src/orders/, `mod orders;` in src/main.rs, its 2 blocks in src/seeds/dev.rs\nIts tables leave the draft migration: `orders`\nNext: balise check\nNo resource is left: balise generate resource <name> writes one to fill in"
     );
     assert!(!root.join("src/orders").exists());
     assert!(!root.join("migrations/draft").exists());
@@ -537,6 +537,164 @@ fn a_resource_is_removed_with_its_table() {
     assert!(!dev.contains("Order"), "{dev}");
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+}
+
+/// The files of a project, but what builds and tools write: to compare before and after.
+fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap().filter_map(Result::ok) {
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if [
+                "target",
+                ".balise",
+                ".git",
+                "frontend/src/balise",
+                "storage",
+            ]
+            .contains(&relative.as_str())
+            {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                files.push((relative, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    files.sort();
+    files
+}
+
+/// Whether the project is formatted as `cargo fmt` writes it.
+fn formatted(root: &Path) {
+    let output = std::process::Command::new("cargo")
+        .args(["fmt", "--check"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// A generated resource compiles, is formatted, passes its tests, and goes with `remove`,
+/// which leaves every file as it was.
+#[test]
+fn a_generated_resource_works_and_leaves_with_its_removal() {
+    let root = new_project("generate", &["--db", "sqlite", "--front", "react"]);
+    let before = snapshot(&root);
+
+    let (out, code) = balise(&root, &["generate", "resource", "order_lines"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("Generated the resource `order_lines`, its model `OrderLine`:\n  src/order_lines/mod.rs, src/order_lines/api.rs, src/order_lines/model.rs, src/order_lines/tests.rs, frontend/src/pages/order_lines/OrderLineList.tsx"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  its lines in src/main.rs, src/seeds/dev.rs, frontend/src/App.tsx, frontend/src/pages/Home.tsx\nNext: balise migrate, which writes its table into the draft migration"),
+        "{out}"
+    );
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    assert!(
+        main.starts_with("mod order_lines;\nmod orders;\n"),
+        "{main}"
+    );
+    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    assert!(
+        app.contains("        {/* balise:order_lines */}\n        <Route path=\"/order_lines\" element={<OrderLineList />} />\n"),
+        "{app}"
+    );
+
+    // What it would write is taken, or cannot be named.
+    let (out, code) = balise(&root, &["generate", "resource", "order_lines"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("CLI0017: `order_lines` is taken: `src/order_lines/` is there"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["generate", "resource", "order_views"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with(
+            "CLI0017: `order_views` is taken: `OrderView` is declared at src/orders/api.rs:"
+        ),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["generate", "resource", "people"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("fix: Give it: `balise generate resource people --model Person`."),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["generate", "model", "shop"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0004: "), "{out}");
+
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.ends_with("✓ 0 errors · 0 warnings"), "{out}");
+    formatted(&root);
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The tests pass"), "{out}");
+
+    // A mark alone stops the removal before anything goes.
+    let dev = root.join("src/seeds/dev.rs");
+    let seeds = std::fs::read_to_string(&dev).unwrap();
+    std::fs::write(&dev, seeds.replacen("    // /balise:order_lines\n", "", 1)).unwrap();
+    let (out, code) = balise(&root, &["remove", "resource", "order_lines"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0020: `src/seeds/dev.rs:"), "{out}");
+    assert!(
+        out.contains(" opens `balise:order_lines` without its closing mark"),
+        "{out}"
+    );
+    assert!(root.join("src/order_lines").exists());
+    std::fs::write(&dev, seeds).unwrap();
+
+    let (out, code) = balise(&root, &["remove", "resource", "order_lines"], false);
+    assert_eq!(code, 0, "{out}");
+    let after = snapshot(&root);
+    let names =
+        |files: &[(String, Vec<u8>)]| files.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&after), names(&before));
+    for ((name, was), (_, is)) in before.iter().zip(&after) {
+        assert!(
+            was == is,
+            "{name} changed:\n{}",
+            String::from_utf8_lossy(is)
+        );
+    }
+}
+
+/// Without the ORM, a resource has no model: a route that lists, and its test.
+#[test]
+fn a_resource_without_the_orm_has_no_model() {
+    let root = new_project("generate_plain", &["--no-orm"]);
+    let (out, code) = balise(&root, &["generate", "resource", "shops"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("Generated the resource `shops`, its model `Shop`:\n  src/shops/mod.rs, src/shops/api.rs, src/shops/tests.rs\n  its lines in src/main.rs\nNext: balise check"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    formatted(&root);
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The tests pass"), "{out}");
 }
 
 #[test]
@@ -757,6 +915,11 @@ fn a_react_front_end_builds() {
         return;
     }
     let root = new_project("react", &["--front", "react"]);
+    // The pages a generator writes too.
+    let (out, code) = balise(&root, &["generate", "resource", "shops"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("index.ts, react.ts\n"), "{out}");

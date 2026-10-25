@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use balise_core::error_codes::{CLI0003, CLI0004, CLI0014, CLI0015};
+use balise_core::error_codes::{CLI0003, CLI0004, CLI0014, CLI0015, CLI0020};
 use balise_core::json::Value;
 use balise_orm::diff::Decision;
 
@@ -103,6 +103,27 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         ));
     }
 
+    // A mark without its other half: where the lines end would be a guess.
+    for path in files.iter().chain(&front_sources(&root)) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        if let Some((line, what, missing)) = unbalanced(&text, name) {
+            let file = relative(&root, path);
+            return Err(Failure::problem(
+                CLI0020,
+                &[
+                    ("file", &file),
+                    ("line", &line.to_string()),
+                    ("what", what),
+                    ("name", name),
+                    ("missing", missing),
+                ],
+                &[("name", name)],
+            ));
+        }
+    }
+
     // Its tables, read from the app before its code goes.
     let mut tables = Vec::new();
     let mut recorded = Vec::new();
@@ -191,8 +212,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     lines.push(format!("Next: {}", p.command("balise check")));
     if resources.len() == 1 {
         lines.push(format!(
-            "No resource is left: read {} before writing one",
-            p.command("balise explain api")
+            "No resource is left: {} writes one to fill in",
+            p.command("balise generate resource <name>")
         ));
     }
     let list = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
@@ -297,9 +318,38 @@ fn uses_of(root: &Path, path: &Path, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The first mark of `name` in `text` without its other half: its line, whether it opens or
+/// closes, and what is missing.
+fn unbalanced(text: &str, name: &str) -> Option<(usize, &'static str, &'static str)> {
+    let open = [
+        format!("// balise:{name}"),
+        format!("{{/* balise:{name} */}}"),
+    ];
+    let close = [
+        format!("// /balise:{name}"),
+        format!("{{/* /balise:{name} */}}"),
+    ];
+    let mut opened = None;
+    for (i, line) in text.lines().enumerate() {
+        let marker = line.trim();
+        if open.iter().any(|m| m == marker) {
+            if let Some(at) = opened {
+                return Some((at, "opens", "its closing mark"));
+            }
+            opened = Some(i + 1);
+        } else if close.iter().any(|m| m == marker) {
+            match opened.take() {
+                Some(_) => {}
+                None => return Some((i + 1, "closes", "its opening mark")),
+            }
+        }
+    }
+    opened.map(|at| (at, "opens", "its closing mark"))
+}
+
 /// `text` without its blocks marked `// balise:<name>` … `// /balise:<name>`, or in JSX
-/// `{/* balise:<name> */}` … `{/* /balise:<name> */}`, and how many there were. A block
-/// left open runs to the end.
+/// `{/* balise:<name> */}` … `{/* /balise:<name> */}`, and how many there were. A mark
+/// alone is refused before, by [`unbalanced`].
 fn without_blocks(text: &str, name: &str) -> (String, usize) {
     let open = [
         format!("// balise:{name}"),
@@ -357,7 +407,7 @@ fn quoted(names: &[String]) -> String {
         .join(", ")
 }
 
-fn cannot_write(path: &Path, error: &std::io::Error) -> Failure {
+pub(crate) fn cannot_write(path: &Path, error: &std::io::Error) -> Failure {
     Failure::problem(
         balise_core::error_codes::CLI0012,
         &[
@@ -376,6 +426,16 @@ mod tests {
     fn marked_blocks_and_the_declaration_go() {
         let seeds = "use a;\n// balise:orders\nuse crate::orders::model::Order;\n// /balise:orders\nfn dev() {\n    // balise:orders\n    Order::fake();\n    // /balise:orders\n    // balise:shops\n    Shop::fake();\n    // /balise:shops\n}\n";
         let (kept, blocks) = without_blocks(seeds, "orders");
+        assert_eq!(unbalanced(seeds, "orders"), None);
+        assert_eq!(
+            unbalanced("a\n// balise:orders\nb\n", "orders"),
+            Some((2, "opens", "its closing mark"))
+        );
+        assert_eq!(
+            unbalanced("a\n  {/* /balise:orders */}\n", "orders"),
+            Some((2, "closes", "its opening mark"))
+        );
+        assert_eq!(unbalanced("// balise:ordersx\n", "orders"), None);
         let app = "<Routes>\n  {/* balise:orders */}\n  <Route path=\"/orders\" />\n  {/* /balise:orders */}\n</Routes>\n";
         assert_eq!(
             without_blocks(app, "orders"),

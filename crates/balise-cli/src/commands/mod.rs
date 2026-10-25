@@ -4,6 +4,7 @@ pub mod check;
 pub mod config;
 pub mod dev;
 pub mod explain;
+pub mod generate;
 pub mod introspect;
 pub mod logs;
 pub mod migrate;

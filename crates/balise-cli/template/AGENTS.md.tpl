@@ -55,9 +55,17 @@ build.rs          builds the app again when a migration changes
 budgets.toml      per-handler limits (`body_size`, `timeout`)
 ```
 
+A new resource starts with `balise generate resource <name>`, its name in the plural
+(`shops`; `--model Person` when the plural is irregular): its folder with its routes,
+inputs and outputs{{#if orm}}, model{{/if}} and tests, its `mod` line{{#if orm}}, its rows in the dev dataset{{/if}}{{#if front}}, and
+its pages in the front end{{/if}}, which compile and pass their tests as they are. Then fill it in,
+rather than writing a resource from memory. Outside its folder, what it writes is between
+`balise:<name>` marks, above the `balise:generate` lines it writes at: keep both.
+
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
 lines in the datasets, between `// balise:<name>` and `// /balise:<name>`, and its tables
-from the draft migration{{/if}}. It refuses while other code uses it, and says where.
+from the draft migration{{/if}}{{#if front}}, its pages and their routes{{/if}}. It refuses while other code uses it, and
+says where.
 
 ## API in brief
 

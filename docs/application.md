@@ -26,7 +26,7 @@ src/
     dev.rs          the `dev` dataset, loaded in a new dev database
 ```
  
-- Add a new resource with `balise generate resource <name>`: it creates the folder and declares its module in `main.rs`.
+- Add a new resource with `balise generate resource <name>`, its name in the plural: it creates the folder, with its routes, inputs and outputs, model and tests, declares its module in `main.rs`, and adds its rows to the dev dataset and its pages to the front end. It compiles and passes its tests as it is: fill it in.
 - Do not create `controllers/`, `services/` or `utils/` folders. A helper about one model is a method on it, in `model.rs`; a helper for the handlers stays in `mod.rs`, below them.
 - Routes are collected automatically. There is no router file to update: `main.rs` declares modules, not routes. A resource folder missing from `main.rs` is reported by `balise check`, since its routes would silently not exist.
 ## Starting the app

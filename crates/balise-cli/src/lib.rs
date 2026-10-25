@@ -64,6 +64,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::schema::COMMAND,
     &commands::migrate::COMMAND,
     &commands::rename::COMMAND,
+    &commands::generate::COMMAND,
     &commands::remove::COMMAND,
     &commands::seed::COMMAND,
     &commands::test::COMMAND,

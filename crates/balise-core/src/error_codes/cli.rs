@@ -158,4 +158,69 @@ A use written in a dataset by hand can be marked, so that the resource takes it 
     // /balise:orders
 "#,
     }
+    CLI0016 {
+        title: "Invalid resource name",
+        message: "`{name}` cannot be a resource name: {reason}",
+        fix: "Name the resource in the plural, in lowercase letters and `_`, such as `shops` or `order_lines`.",
+        explanation: r#"
+A resource's name is its folder in `src/`, its module, the path of its routes (`/shops`)
+and the group of its functions in the generated client (`shops.list`). It is written in
+the plural, in lowercase letters and `_`, from a letter: the id of its model takes it as
+its prefix, and ids hold no digit. It cannot be a word Rust keeps (`type`, `match`), nor a
+name the project already uses for something else (`seeds`).
+"#,
+    }
+    CLI0017 {
+        title: "A resource name already taken",
+        message: "`{name}` is taken: {taken}",
+        fix: "Choose another name, or remove what takes it first.",
+        explanation: r#"
+`balise generate resource` writes a folder and types of their own: `src/shops/`, the model
+`Shop`, `CreateShop`, `UpdateShop` and `ShopView`. One of them is already there: a
+resource of that name, or a type of that name elsewhere in `src/`, which the generated
+client would mistake for it (`CMP0047`).
+"#,
+    }
+    CLI0018 {
+        title: "No model name for this resource",
+        message: "The model of `{name}` cannot be named from it: {reason}",
+        fix: "Give it: `balise generate resource {name} --model {example}`.",
+        explanation: r#"
+The model of a resource is its name in the singular, in `UpperCamelCase`: `shops` gives
+`Shop`, `categories` gives `Category`, `order_lines` gives `OrderLine`. A plural English
+does not form with `s`, `es` or `ies` (`people`) is given with `--model Person`; its
+table keeps the resource's name, `#[model(table = "people")]`.
+"#,
+    }
+    CLI0019 {
+        title: "Where to write is gone",
+        message: "`{file}` has no line `{anchor}`, where `balise generate` writes",
+        fix: "Put the line `{anchor}` back where the new lines go, then run the command again; nothing was written.",
+        explanation: r#"
+Outside the resource's folder, `balise generate resource` writes its lines above a line
+the template put there for it: `// balise:generate rows` in the dev dataset,
+`{/* balise:generate routes */}` among the routes of the front end. It never guesses where
+code goes: when one of these lines is gone, it writes nothing and names the file.
+
+What it writes there is wrapped in `balise:<name>` marks, which `balise remove resource`
+takes away.
+"#,
+    }
+    CLI0020 {
+        title: "A mark without its other half",
+        message: "`{file}:{line}` {what} `balise:{name}` without {missing}",
+        fix: "Put back the mark that is missing around the lines of `{name}`, or remove the one left, then run the command again; nothing was removed.",
+        explanation: r#"
+What generators write outside a resource's folder is wrapped in marks, which `balise
+remove resource` takes away with what they hold:
+
+    // balise:orders
+    Order::fake().create_many(db, 20).await?;
+    // /balise:orders
+
+In JSX, `{/* balise:orders */}` and `{/* /balise:orders */}`. A mark without the other
+would leave the removal to guess where the lines end: it removes nothing, and says where
+the mark is.
+"#,
+    }
 }

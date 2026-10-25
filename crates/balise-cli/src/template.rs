@@ -106,6 +106,15 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+/// A skeleton of the generators, `resource/orm/mod.rs`, as it is.
+pub(crate) fn skeleton(path: &str) -> &'static str {
+    let (_, content) = files::GENERATE
+        .iter()
+        .find(|(p, _)| *p == path)
+        .unwrap_or_else(|| panic!("the generators have a skeleton `{path}`"));
+    std::str::from_utf8(content).expect("skeletons are UTF-8")
+}
+
 /// The Rust version `rust-toolchain.toml` pins, which the dev image starts from.
 fn rust_version() -> &'static str {
     let (_, content) = files::FILES
@@ -120,7 +129,7 @@ fn rust_version() -> &'static str {
 }
 
 /// Fills `{{value}}` and keeps or removes `{{#if flag}}…{{/if}}`.
-fn fill(text: &str, values: &[(&str, &str)], flags: &[(&str, bool)]) -> String {
+pub(crate) fn fill(text: &str, values: &[(&str, &str)], flags: &[(&str, bool)]) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("{{#if ") {

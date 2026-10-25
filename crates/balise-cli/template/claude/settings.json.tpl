@@ -28,6 +28,7 @@
       "Bash(balise migrate --sql)",
       "Bash(balise migrate freeze)",
       "Bash(balise rename:*)",
+      "Bash(balise generate resource:*)",
       "Bash(balise seed:*)",
       "Bash(balise test)",
       "Bash(balise test:*)",

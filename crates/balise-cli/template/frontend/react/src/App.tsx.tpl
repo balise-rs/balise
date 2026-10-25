@@ -5,7 +5,8 @@ import { OrderDetail } from "./pages/orders/OrderDetail";
 import { OrderForm } from "./pages/orders/OrderForm";
 import { OrderList } from "./pages/orders/OrderList";
 // /balise:orders
-{{/if}}
+{{/if}}// balise:generate imports
+
 export function App() {
   return (
     <BrowserRouter>
@@ -16,7 +17,8 @@ export function App() {
         <Route path="/orders/new" element={<OrderForm />} />
         <Route path="/orders/:id" element={<OrderDetail />} />
         {/* /balise:orders */}
-{{/if}}      </Routes>
+{{/if}}        {/* balise:generate routes */}
+      </Routes>
     </BrowserRouter>
   );
 }

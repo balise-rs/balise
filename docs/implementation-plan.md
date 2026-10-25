@@ -150,9 +150,7 @@ Done !
 Done !
 
 ### 7.4 `balise generate`
-Generate a resource, `balise generate resource <name>`: its folder (handlers, inputs and outputs, model, tests), its `mod` line, its pages and routes in the front end, and its lines in the datasets, each outside its folder between `balise:<name>` marks that `balise remove resource` takes away ([agent-experience.md](agent-experience.md#generators)).
-- Removing the last resource suggests it
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`
+Done !
 
 ### 7.5 Forms and shared validation
 Implement `useForm` with client-side validation from the generated rules and server errors placed under their fields.
