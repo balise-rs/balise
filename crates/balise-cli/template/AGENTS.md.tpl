@@ -221,6 +221,12 @@ says where.
 - No `std::thread::spawn`, `tokio::spawn` or `spawn_blocking`: use `balise::spawn` and
   `balise::blocking`.
 - Never edit `.balise/policy.toml`: it says what the user decides, and only they change it.
+- Add a dependency only with `balise add crate <name>`{{#if front}} or `balise add npm <package>`{{/if}}, never with
+  `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is
+  not made to look like a popular one, takes the newest version 7 days old, and refuses
+  install scripts and known advisories. A name it does not find (`DEP0005`) or finds close
+  to another (`DEP0007`) is checked on its page, never retried with a guess. Tell the user
+  what you added.
 
 ## Debugging
 

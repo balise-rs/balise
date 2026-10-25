@@ -55,4 +55,84 @@ until its line says why it was decided. The reason stays in the file, where the 
 it.
 "#,
     }
+    DEP0005 {
+        title: "No such package",
+        message: "`{name}` is not a package of {registry}",
+        fix: "Check its name at {site}. A package name guessed may be one a malicious package waits under: add only a package whose page you checked.",
+        explanation: r#"
+`balise add` looks a package up in its registry, npm or crates.io, before adding it. A name
+that does not exist is often a guess; attackers publish packages under the names agents
+guess, so the guess must be checked, never retried with a close name.
+"#,
+    }
+    DEP0006 {
+        title: "No version old enough",
+        message: "No version of `{name}`{asked} is 7 days old yet",
+        fix: "Wait until one is ({newest} was published {age}), or ask for an older version: `balise add {ecosystem} {name}@<version>`.",
+        explanation: r#"
+`balise add` adds the newest version published for 7 days at least, not a pre-release and
+not withdrawn: most malicious releases are found and removed within a week. A version
+asked for that is younger is refused, as pnpm refuses it (`DEP0001`).
+"#,
+    }
+    DEP0007 {
+        title: "A name close to a popular package",
+        message: "`{name}` is close to `{popular}`, one of the most used {kind}",
+        fix: "If you meant `{popular}`: `balise add {ecosystem} {popular}`. If `{name}` is the one wanted, checked on its page: `balise add {ecosystem} {name} --exact-name`.",
+        explanation: r#"
+Malicious packages are published under names one letter away from popular ones
+(typosquatting), waiting for a typo or a guess. `balise add` compares the name with those
+of the most downloaded npm packages and crates, and refuses a close one until it is
+confirmed with `--exact-name`.
+"#,
+    }
+    DEP0008 {
+        title: "A version with known advisories",
+        message: "`{name}@{version}` has known advisories: {advisories}",
+        fix: "Ask for a version they do not affect, `balise add {ecosystem} {name}@<version>`: each advisory says where it is fixed, at https://osv.dev/vulnerability/<id>.",
+        explanation: r#"
+`balise add` asks osv.dev, which gathers the advisories of npm, crates.io and GitHub,
+whether the version to add has known vulnerabilities, and refuses it when it does. The
+packages that come with it are asked after, and said.
+"#,
+    }
+    DEP0009 {
+        title: "A package that runs a script when installed",
+        message: "`{name}@{version}` runs a script when installed ({scripts})",
+        fix: "Use a package that needs no script, if one does the same. If this one needs it, allowing it is the user's decision: tell them; they add `{name}: true` under `allowBuilds` in `frontend/pnpm-workspace.yaml`, then `balise add` adds it.",
+        explanation: r#"
+An install script runs with the rights of whoever installs: it is how compromised packages
+steal tokens and keys. pnpm runs none unless `allowBuilds` lists the package (`DEP0003`);
+`balise add` says so before adding it.
+"#,
+    }
+    DEP0010 {
+        title: "A registry that does not answer",
+        message: "`balise add` cannot reach {what}: {cause}",
+        fix: "Check the network, and that curl is installed (`curl --version`): `balise add` adds nothing it could not check.",
+        explanation: r#"
+`balise add` reads the registry (npm or crates.io) and osv.dev with curl, on this machine,
+before anything is installed. Without an answer, nothing is checked, so nothing is added.
+"#,
+    }
+    DEP0011 {
+        title: "Nothing to install with",
+        message: "`balise add {ecosystem}` needs {tool} or Docker, and neither is installed",
+        fix: "Install Docker (https://docs.docker.com/get-docker/) to install in the dev container, or {tool} on this machine ({url}).",
+        explanation: r#"
+`balise add` installs in the dev container when Docker is installed, away from this
+machine's credentials, and with this machine's pnpm or cargo with `--native`, or without
+Docker. Balise never installs pnpm on this machine.
+"#,
+    }
+    DEP0012 {
+        title: "A dependency that could not be added",
+        message: "`{command}` failed: {cause}",
+        fix: "Read what it says: a version its other dependencies do not accept, no network. Nothing was changed: `package.json`, `Cargo.toml` and their lockfiles are as they were.",
+        explanation: r#"
+`balise add` adds the version it checked with pnpm or cargo. When they fail for another
+reason than a protection of the project (`DEP0001` to `DEP0003`), the files they changed
+are put back, and what they said is the cause.
+"#,
+    }
 }

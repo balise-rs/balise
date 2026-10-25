@@ -212,6 +212,19 @@ pub fn lowered(text: Option<&str>) -> Vec<Lowered> {
     found
 }
 
+/// Whether `text`, `frontend/pnpm-workspace.yaml`, lets `name` run its install script.
+pub fn allows_build(text: &str, name: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    read(&lines)
+        .iter()
+        .find(|s| s.key == "allowBuilds")
+        .is_some_and(|s| {
+            s.entries
+                .iter()
+                .any(|e| e.name == name && e.value == "true")
+        })
+}
+
 /// Whether line `line` (from 1), or the line above, says why its setting was decided.
 fn allowed(lines: &[&str], line: usize) -> bool {
     let above = line.checked_sub(2).and_then(|i| lines.get(i));

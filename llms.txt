@@ -1646,6 +1646,14 @@ database.pool_wait = "5s"
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` A package that runs a script when installed
 - `DEP0004` A protection of the dependencies lowered
+- `DEP0005` No such package
+- `DEP0006` No version old enough
+- `DEP0007` A name close to a popular package
+- `DEP0008` A version with known advisories
+- `DEP0009` A package that runs a script when installed
+- `DEP0010` A registry that does not answer
+- `DEP0011` Nothing to install with
+- `DEP0012` A dependency that could not be added
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app
@@ -1724,6 +1732,7 @@ database.pool_wait = "5s"
 - `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
 - `balise generate resource <name>`: Generate a resource to fill in, `balise generate resource shops`: its routes, inputs and outputs, model and tests, its rows in the dev dataset, and its pages in the front end.
+- `balise add npm|crate <package>[@version]`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one.
 - `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.

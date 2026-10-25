@@ -42,7 +42,12 @@
       "Bash(balise config check:*)"
     ],
     "deny": [
-{{#if front}}      "Edit(frontend/src/balise/**)",
+      "Bash(cargo add:*)",
+{{#if front}}      "Bash(pnpm add:*)",
+      "Bash(pnpm install:*)",
+      "Bash(npm install:*)",
+      "Bash(yarn add:*)",
+      "Edit(frontend/src/balise/**)",
       "Write(frontend/src/balise/**)",
 {{/if}}      "Edit(.balise/policy.toml)",
       "Write(.balise/policy.toml)"

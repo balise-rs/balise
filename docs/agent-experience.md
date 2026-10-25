@@ -50,6 +50,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise why <METHOD> <path>` | explain a `404` or `405` |
 | `balise trace <request_id>` | what happened to a request in dev: its route, parameters, limits and events |
 | `balise generate resource <name>` | generate a resource to fill in; models and routes later |
+| `balise add npm\|crate <package>` | add a dependency once checked: its name against the most used ones, the newest version 7 days old, no install script, no known advisory; installed in the dev container ([web.md](web.md#dependency-security)) |
 | `balise migrate …` | regenerate the draft, `freeze` it, apply migrations; never interactive ([data.md](data.md#draft-migrations)) |
 | `balise config check --env <env>` | validate configuration without starting the app |
 | `balise mcp` | MCP server for agents (stdio) |

@@ -19,3 +19,8 @@ test-postgres *args:
 # Node and pnpm
 test-frontend *args:
     TEST_BALISE_FRONTEND=1 cargo test -p balise-ts -p balise-cli -- {{args}}
+
+# The names of the most downloaded npm packages and crates, which `balise add` compares
+# names with. Needs curl and the network
+popular:
+    cargo run --quiet -p popular

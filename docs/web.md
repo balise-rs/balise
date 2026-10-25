@@ -137,11 +137,17 @@ npm packages can run code when they are installed, and compromised releases spre
 - **No trust downgrade.** A version published with fewer guarantees than the one before (no provenance where there was some) is refused.
 - These three are pnpm's own settings, which `balise new` writes in `frontend/pnpm-workspace.yaml`: `minimumReleaseAge: 10080`, `trustPolicy: no-downgrade`, `allowBuilds: {}`. When pnpm refuses an install for one of them, `balise dev` says it with its own code: a version too recent (`DEP0001`), a trust downgrade (`DEP0002`), an install script (`DEP0003`), each with the packages and what to do.
 - **Trust changes are [sensitive decisions](agent-experience.md#sensitive-decisions).** A new direct dependency, an allowlist addition or a lower release age is a `dependency` decision: who takes it follows the project's policy, and every one is recorded. Until the decisions are recorded, `balise check` reports each setting of `pnpm-workspace.yaml` that lowers a protection (`DEP0004`, a warning that `--ci` fails on): a lower or absent release age, a package excluded from it or from the trust policy, a package allowed to run its script. The line that says why it was decided, `# balise:allow DEP0004 <reason>`, silences it.
-- **`balise add <package>`** is the way to add a dependency. It checks release age, install scripts, known advisories, and names close to a popular package (typosquatting), then explains its findings.
+- **`balise add npm <package>`** (and `balise add crate <name>`) is the way to add a dependency, which the generated `AGENTS.md` and `.claude/settings.json` hold agents to (`pnpm add`, `npm install`, `cargo add` are denied). Before anything is installed, it checks:
+  - the name, against the 3,000 most downloaded npm packages and 1,000 crates (`tools/popular`): one letter away, or the same without `-`, `_` and `.`, is refused (`DEP0007`) until confirmed with `--exact-name`; a name the registry does not have is `DEP0005`, never to retry with a guess;
+  - the version: the newest published 7 days ago at least, not a pre-release nor withdrawn, or the one asked (`zod@3`, `zod@3.25.0`), refused when younger (`DEP0006`); it is pinned exactly;
+  - install scripts: refused (`DEP0009`) unless `allowBuilds` lists the package;
+  - known advisories, from osv.dev (`DEP0008`).
+
+  It installs in the dev container (`--native`: with this machine's pnpm or cargo), puts `package.json`, `Cargo.toml` and their lockfiles back when the install fails, and then says the advisories of what came with it. Registries are read with curl, on this machine.
 - **Installs run inside the dev container.** Host credentials (npm tokens, SSH keys, cloud credentials) are not mounted in it, so a malicious package has nothing to steal from the host. `balise check` installs nothing.
 - **Frozen lockfile.** CI and production builds install exactly what `pnpm-lock.yaml` records.
 - **Nothing from npm in production.** The front end is built in a build stage; the final image contains only the static assets embedded in the binary.
-- **Rust crates too.** Build scripts and procedural macros also run code at compile time. `balise add` applies the same checks to crates, and compilation runs in the container.
+- **Rust crates too.** Build scripts and procedural macros also run code at compile time. `balise add crate` applies the same checks to crates; Cargo cannot pick versions by age, so the crates too recent that come with one are pinned to the newest version old enough of the same major (`cargo update --precise`), and those that run code at compile time are said. Compilation runs in the container.
 - **Balise's own packages** are published from CI with provenance, and keep few dependencies.
 ## Realtime
  

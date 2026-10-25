@@ -18,6 +18,7 @@ pub mod mcp;
 mod migrations;
 mod pnpm;
 mod project;
+mod registry;
 pub mod style;
 mod template;
 mod tools;
@@ -67,6 +68,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::migrate::COMMAND,
     &commands::rename::COMMAND,
     &commands::generate::COMMAND,
+    &commands::add::COMMAND,
     &commands::remove::COMMAND,
     &commands::seed::COMMAND,
     &commands::test::COMMAND,

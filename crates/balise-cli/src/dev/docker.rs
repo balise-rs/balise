@@ -210,6 +210,25 @@ impl Compose {
         Ok((name, output))
     }
 
+    /// Runs `script` with `args` in the dev container, and gives what it wrote on standard
+    /// output, or on standard error when it failed.
+    pub fn output_in(
+        &self,
+        running: bool,
+        script: &str,
+        args: &[&str],
+    ) -> Result<Result<String, String>, Failure> {
+        let (name, mut command) = self.command_in(running, script, args)?;
+        let output = command
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| failed(name, &error.to_string()))?;
+        Ok(match output.status.success() {
+            true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+            false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+        })
+    }
+
     /// Runs `script` with `args` in the app's container, its output shown as it comes.
     pub fn run_shown(
         &self,

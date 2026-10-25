@@ -159,8 +159,7 @@ Done !
 Done !
 
 ### 7.7 Dependency security
-Pin pnpm, set the 7-day release age, block install scripts, flag trust changes, and implement `balise add`.
-- More: [web.md](web.md#dependency-security)
+Done !
 
 ### 7.8 Realtime
 Implement typed channels, SSE and WebSocket, bounded buffers, deferred publishing, and `useChannel`.

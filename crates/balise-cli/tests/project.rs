@@ -34,12 +34,20 @@ impl Machine for Rust {
     }
     fn output(
         &self,
-        _: &str,
-        _: &[&str],
-        _: &Path,
+        program: &str,
+        args: &[&str],
+        dir: &Path,
         _: &[(String, String)],
     ) -> Result<String, String> {
-        Ok(String::new())
+        let output = std::process::Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .map_err(|e| e.to_string())?;
+        match output.status.success() {
+            true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+            false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        }
     }
 }
 
@@ -1162,6 +1170,24 @@ fn a_react_front_end_builds() {
     let (out, _) = balise(&root, &["check"], false);
     assert!(!out.contains("DEP0004"), "{out}");
     std::fs::write(&workspace, settings).unwrap();
+
+    // Dependencies added through their checks, from the real registries.
+    let (out, code) = balise(&root, &["add", "npm", "zod", "--native"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("Added `zod@"), "{out}");
+    let package = std::fs::read_to_string(frontend.join("package.json")).unwrap();
+    assert!(package.contains("\"zod\": \""), "{package}");
+    let (out, code) = balise(&root, &["add", "npm", "reactt", "--native"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("DEP0007: `reactt` is close to `react`"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["add", "crate", "itoa", "--native"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("Added `itoa@"), "{out}");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("itoa = \""), "{manifest}");
 
     pnpm(&frontend, &["run", "build"]);
     assert!(frontend.join("dist/index.html").exists());
