@@ -103,7 +103,7 @@ pub fn parse_size(text: &str) -> Option<usize> {
     number.checked_mul(factor)
 }
 
-/// A duration as written in configuration: `500ms`, `30s`, `2m`, `1h`.
+/// A duration as written in configuration: `500ms`, `30s`, `2m`, `1h`, `7d`.
 pub fn parse_duration(text: &str) -> Option<std::time::Duration> {
     let text = text.trim();
     let digits = text
@@ -116,6 +116,7 @@ pub fn parse_duration(text: &str) -> Option<std::time::Duration> {
         "s" => 1000,
         "m" | "min" => 60 * 1000,
         "h" => 60 * 60 * 1000,
+        "d" => 24 * 60 * 60 * 1000,
         _ => return None,
     };
     number

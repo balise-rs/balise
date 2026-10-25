@@ -3,6 +3,7 @@
 //! hyper and Tokio are used here and nowhere else. Nothing from them crosses this crate's
 //! boundary into the facade: errors leave as Balise events with their codes.
 
+mod csrf;
 #[cfg(feature = "dev")]
 mod front;
 #[cfg(feature = "dev")]
@@ -42,7 +43,7 @@ use balise_core::error::Error;
 use balise_core::error_codes;
 use balise_core::error_codes::{
     EXT0001, HTTP0001, HTTP0002, HTTP0003, HTTP0004, HTTP0005, HTTP0006, HTTP0007, HTTP0008,
-    HTTP0012, HTTP0013, RUN0001,
+    HTTP0012, HTTP0013, RUN0001, SEC0001,
 };
 use balise_core::event::{Event, Level, RequestLine};
 use balise_core::handler::{self, Method};
@@ -227,6 +228,8 @@ pub struct Server {
     error_details: bool,
     shutdown_timeout: Duration,
     realtime: RealtimeConfig,
+    /// The origins of other sites whose pages may change data (`SEC0001`).
+    trusted_origins: Vec<String>,
     /// What `/ready` answers: true while connections are accepted.
     ready: AtomicBool,
     /// Set once the shutdown starts: subscriptions, which never end by themselves, close.
@@ -243,13 +246,16 @@ impl Server {
         Server::with_limits(router, config, limits)
     }
 
+    /// A server with the limits given; the optional modules read `config`.
     pub fn with_limits(router: Router, config: &Config, limits: RouteLimits) -> Server {
+        registry::configure(config);
         Server {
             router,
             limits,
             error_details: config.error_details,
             shutdown_timeout: config.shutdown_timeout,
             realtime: config.realtime,
+            trusted_origins: config.security.trusted_origins.clone(),
             ready: AtomicBool::new(false),
             stopping: watch::Sender::new(false),
         }
@@ -520,6 +526,17 @@ async fn handle(
             params,
             path,
         } => {
+            if route.method != Method::Get
+                && let Some(origin) = csrf::refused(&call.headers, &server.trusted_origins)
+            {
+                let args = [
+                    ("method", call.method.as_str()),
+                    ("path", call.path.as_str()),
+                    ("origin", origin.as_str()),
+                ];
+                let error = Error::coded(403, SEC0001, &args);
+                return (error.into_response(&request_id, details), Some(route));
+            }
             let limits = server.limits.get(route);
             #[cfg(feature = "dev")]
             balise_core::journal::route(
@@ -559,6 +576,8 @@ async fn handle(
             let handler = balise_realtime::deferred(handler, |response: &handler::Response| {
                 response.status < 400
             });
+            // And the cookies it sets.
+            let handler = balise_core::cookies::scoped(handler);
             let handler = Catch(tasks::watch(handler, "a handler"));
             let handler = REQUEST.scope((request_id.clone(), route), handler);
             // A timeout cancels the handler, reading of the body included.
@@ -634,7 +653,7 @@ fn to_hyper(response: handler::Response) -> Response<Body> {
         if let Ok(value) = hyper::header::HeaderValue::from_str(&value) {
             hyper_response
                 .headers_mut()
-                .insert(hyper::header::HeaderName::from_static(name), value);
+                .append(hyper::header::HeaderName::from_static(name), value);
         }
     }
     hyper_response

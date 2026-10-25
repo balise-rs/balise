@@ -2,6 +2,8 @@
 
 /// Everything a resource needs: `use balise::prelude::*;`.
 pub mod prelude {
+    #[cfg(feature = "auth")]
+    pub use balise_auth::Sessions;
     pub use balise_core::document::Json;
     pub use balise_core::error::{Error, Result};
     pub use balise_core::extract::{Body, Path, Query, RequestId};
@@ -27,6 +29,8 @@ pub mod prelude {
     pub use balise_orm::{PageIds as _, Read as _, Write as _};
 }
 
+#[cfg(feature = "auth")]
+pub use balise_auth::Sessions;
 pub use balise_core::document::Json;
 pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Path, Query, RequestId};
@@ -330,6 +334,10 @@ pub mod __private {
     #[cfg(feature = "orm")]
     pub use balise_orm::RelationField;
     pub use balise_realtime::Topic;
+
+    /// What the current user is read from, until it has its extractor.
+    #[cfg(feature = "auth")]
+    pub use balise_auth::SessionUser;
 
     /// What `#[derive(Model)]` writes names.
     #[cfg(feature = "orm")]

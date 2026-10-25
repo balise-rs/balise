@@ -12,6 +12,46 @@ module, `use balise::prelude::*;`
 
 Everything a resource needs: `use balise::prelude::*;`.
 
+### Sessions
+
+`pub struct Sessions` · in the prelude
+
+Starts, ends and revokes sessions: a handler parameter, `sessions: Sessions`.
+
+```
+#[post("/sign-in")]
+async fn sign_in(db: Db, sessions: Sessions, body: Body<SignIn>) -> Result<NoContent> {
+    let user = User::authenticate(db, &body.email, &body.password).await?;
+    sessions.sign_in(&user.id).await?;
+    Ok(NoContent)
+}
+```
+
+Its cookie is sent once the request succeeds, after its transaction is committed: a
+request that fails starts no session.
+
+### Sessions::sign_in
+
+`pub async fn sign_in(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
+
+Starts a session for `user`, by its id: `sessions.sign_in(&user.id)`. The session the
+request came with, if any, ends: a session is never kept across a sign-in, so that
+one set before it, by someone else, is worth nothing after.
+
+### Sessions::sign_out
+
+`pub async fn sign_out(&self) -> Result<(), Error>` · method of `Sessions`
+
+Ends the session the request came with, and removes its cookie.
+
+### Sessions::revoke_all
+
+`pub async fn revoke_all(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
+
+Ends every session of `user`, on every device, with their subscriptions: after a
+password reset, `sessions.revoke_all(&user.id)`. A session started after, in the same
+request, stays.
+
 ### Json
 
 `pub struct Json<T>` · in the prelude
@@ -1601,6 +1641,8 @@ realtime.heartbeat = "25s"
   a duration such as `25s`, shorter than the idle timeout of the proxies in front; variable BALISE_REALTIME_HEARTBEAT
 realtime.max_channels = 50
   a whole number from 1, such as `50`; variable BALISE_REALTIME_MAX_CHANNELS
+security.trusted_origins = (not set)
+  origins separated by commas, each `https://host` or `https://host:port`, such as `https://app.example.com`; variable BALISE_SECURITY_TRUSTED_ORIGINS
 log.format = "text" in dev; "json" in test, prod
   `text` or `json`; variable BALISE_LOG_FORMAT
 log.level = "info"
@@ -1793,6 +1835,7 @@ database.pool_wait = "5s"
 - `RT0003` A subscription withdrawn
 - `RT0004` The server stops
 - `RT0005` Too many channels on one connection
+- `RT0006` The session of a connection ended
 - `RUN0001` Cannot start the server
 - `RUN0002` Application error code declared twice
 - `RUN0003` State not declared
@@ -1805,6 +1848,7 @@ database.pool_wait = "5s"
 - `RUN0010` A model field cannot be stored
 - `RUN0011` An input loosens a rule of its model
 - `RUN0012` A number too large for JavaScript
+- `SEC0001` A cross-site request refused
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type

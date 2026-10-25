@@ -82,6 +82,9 @@ pub async fn subscribe_test(
     headers: &[(String, String)],
 ) -> (balise_realtime::Session, balise_realtime::Frames) {
     let (session, frames) = balise_realtime::Session::new(server.realtime.buffer);
+    for tag in registry::connection_tags(headers) {
+        session.tag(tag);
+    }
     crate::subscriptions::subscribe(&server, &session, channel, headers).await;
     (session, frames)
 }

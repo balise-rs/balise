@@ -31,7 +31,9 @@ Option A is the one implemented first.
 | 2026-10-10 | Handler execution | Multi-threaded Tokio runtime (futures must be `Send`) | `spawn_local` on a runtime per core (no `Send` requirement) | Agents ("not Send" errors), runtime | to test |
 | 2026-10-11 | API versions | One version at a time (`api.version`) | Several versions served side by side (`/api/v1` and `/api/v2`) | Agents, real needs | to test when a real case appears |
 | 2026-10-11 | HTTP versions | HTTP/1.1 only, until built-in TLS | HTTP/2 (and h2c) from the start | Compile (dependencies), runtime (behind a proxy) | to test |
-| 2026-10-10 | Middleware | Tower, internally | Small in-house model | Compile, runtime | to test |
+| 2026-10-10 | Middleware | Tower, internally | Small in-house model | Compile, runtime | settled 2026-10-25 by review: neither, a fixed pipeline and handler parameters ([decisions.md](decisions.md)) |
+| 2026-10-25 | Protection against cross-site requests | `Sec-Fetch-Site`, then `Origin`, read by the server | A token kept in the session, sent by the generated client in a header | Agents and users (clients other than the generated one, pages of other origins); browsers without `Sec-Fetch-Site` | to test; A in place since 2026-10-25 |
+| 2026-10-25 | Where sessions are kept | In the database, by the hash of their token | Signed cookies, with a version per user in the database to revoke them | Runtime (a query per request that reads the user), revocation | to test; A in place since 2026-10-25 |
 | 2026-10-10 | Handlers | Type erasure (`dyn`) after extraction | Fully monomorphized | Compile, runtime | to test |
 | 2026-10-10 | Route collection | Distributed slices (`linkme`), behind Balise's registry module | Registration at startup (`inventory`), or an in-house linker-section module | Compile, reliability across linkers | A implemented; to measure once the reference project compiles |
 | 2026-10-12 | Multipart parsing | In-house streaming parser | `multer` | Compile (its dependencies in every project), runtime on large uploads, robustness on malformed bodies | to test |

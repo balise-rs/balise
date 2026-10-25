@@ -13,4 +13,4 @@ mod hub;
 
 pub use channel::{Channel, Channels, Topic, key};
 pub use deferred::deferred;
-pub use hub::{Frame, Frames, Session, error_of, publish};
+pub use hub::{Frame, Frames, Session, close_tagged, error_of, publish};

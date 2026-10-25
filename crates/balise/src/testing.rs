@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use balise_core::config::load::{self, Files, Mode};
@@ -169,6 +169,9 @@ pub struct TestApp {
     states: balise_core::state::Store,
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     db: Option<balise_orm::Db>,
+    /// The cookies its responses set, sent with the next requests, as a browser does: a
+    /// session started by a request is the next ones'.
+    cookies: Mutex<Vec<(String, String)>>,
 }
 
 impl TestApp {
@@ -189,6 +192,7 @@ impl TestApp {
             states,
             #[cfg(any(feature = "postgres", feature = "sqlite"))]
             db,
+            cookies: Mutex::new(Vec::new()),
         }
     }
 
@@ -218,7 +222,8 @@ impl TestApp {
     /// prefix: `app.subscribe("/shops/shop_1/orders").await`. Its handler runs first, and
     /// may refuse it: `assert_status`.
     pub async fn subscribe(&self, path: &str) -> TestSubscription {
-        let subscribed = balise_engine::subscribe_test(self.server.clone(), path, &[]);
+        let headers: Vec<(String, String)> = self.cookie_header().into_iter().collect();
+        let subscribed = balise_engine::subscribe_test(self.server.clone(), path, &headers);
         let subscribed = balise_core::state::with_store(self.states.clone(), subscribed);
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         let (session, mut frames) = match self.db {
@@ -237,6 +242,30 @@ impl TestApp {
             frames,
             status,
             refusal,
+        }
+    }
+
+    /// The `Cookie` header of its next request, when it holds cookies.
+    fn cookie_header(&self) -> Option<(String, String)> {
+        let cookies = self.cookies.lock().unwrap_or_else(|e| e.into_inner());
+        let pairs: Vec<String> = cookies.iter().map(|(n, v)| format!("{n}={v}")).collect();
+        (!pairs.is_empty()).then(|| ("cookie".to_string(), pairs.join("; ")))
+    }
+
+    /// Keeps the cookies a response sets; one set empty, or expired, goes.
+    fn keep_cookies(&self, headers: &[(&'static str, String)]) {
+        let mut cookies = self.cookies.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, cookie) in headers.iter().filter(|(name, _)| *name == "set-cookie") {
+            let mut parts = cookie.split(';');
+            let Some((name, value)) = parts.next().and_then(|pair| pair.trim().split_once('='))
+            else {
+                continue;
+            };
+            let expired = parts.any(|part| part.trim().eq_ignore_ascii_case("max-age=0"));
+            cookies.retain(|(n, _)| n != name);
+            if !expired && !value.is_empty() {
+                cookies.push((name.to_string(), value.to_string()));
+            }
         }
     }
 
@@ -333,6 +362,9 @@ impl TestRequest<'_> {
             ));
         }
         let app = self.app;
+        if !self.headers.iter().any(|(name, _)| name == "cookie") {
+            self.headers.extend(app.cookie_header());
+        }
         let call = Call {
             method: self.method.to_string(),
             path: self.path,
@@ -349,6 +381,7 @@ impl TestRequest<'_> {
         };
         #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
         let response = answer.await;
+        app.keep_cookies(&response.headers);
         TestResponse {
             status: response.status,
             headers: response.headers,

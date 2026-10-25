@@ -116,7 +116,10 @@ async fn arrays_and_named_types_round_trip() {
 fn arrays_are_postgresql_types_only() {
     use balise_orm::tables;
     let postgres = tables(Engine::Postgres).unwrap();
-    let devices = &postgres[0];
+    let devices = postgres
+        .iter()
+        .find(|table| table.name == "devices")
+        .unwrap();
     let column = |name: &str| devices.columns.iter().find(|c| c.name == name).unwrap();
     assert_eq!(column("tags").sql, "text[]");
     assert_eq!(

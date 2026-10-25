@@ -56,4 +56,15 @@ of handlers. A connection subscribes to `realtime.max_channels` channels at most
 default); those past it are refused with this code, and the others work.
 "#,
     }
+    RT0006 {
+        title: "The session of a connection ended",
+        message: "The session of this connection ended: its subscriptions are closed",
+        fix: "Nothing to fix when the user signed out, or their sessions were revoked: the client subscribes again, as whoever it is now, and each channel's handler decides again.",
+        explanation: r#"
+A subscription is allowed by its channel's handler, with the cookies of its connection.
+When the session of those cookies ends (signed out, or revoked after a password reset),
+its connections are closed at once with this code, rather than at the next check of
+`realtime.recheck`: no event goes to a session that no longer is.
+"#,
+    }
 }

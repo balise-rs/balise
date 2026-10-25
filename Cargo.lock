@@ -24,6 +24,7 @@ name = "balise"
 version = "0.1.0-alpha.6"
 dependencies = [
  "balise",
+ "balise-auth",
  "balise-core",
  "balise-engine",
  "balise-macros",
@@ -36,6 +37,14 @@ dependencies = [
 [[package]]
 name = "balise-auth"
 version = "0.1.0-alpha.6"
+dependencies = [
+ "balise-core",
+ "balise-orm",
+ "balise-realtime",
+ "getrandom",
+ "sha2",
+ "uuid",
+]
 
 [[package]]
 name = "balise-cli"

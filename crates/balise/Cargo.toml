@@ -8,13 +8,21 @@ repository.workspace = true
 publish = true
 
 [features]
-# Optional modules: `orm` so far; `auth` and `mail` arrive with their crates.
+# Optional modules: `orm`, and `auth` on top of it; `mail` arrives with its crate.
 orm = ["dep:balise-orm"]
+# Sessions in a cookie, kept in the database: a database is needed.
+auth = ["orm", "dep:balise-auth"]
 # The ORM with the driver of its database: what a project with a database enables.
 postgres = ["orm", "balise-orm/postgres"]
 sqlite = ["orm", "balise-orm/sqlite"]
 # Dev builds: the tooling of `balise dev`, factories and seeds.
-dev = ["balise-engine/dev", "balise-orm?/dev", "balise-core/fake", "balise-orm?/fake"]
+dev = [
+    "balise-engine/dev",
+    "balise-orm?/dev",
+    "balise-auth?/dev",
+    "balise-core/fake",
+    "balise-orm?/fake",
+]
 # Test builds, through the project's dev-dependencies: `#[balise::test]`, factories, and
 # counters for budgets.
 test = ["balise-engine/test", "balise-core/fake", "balise-orm?/fake"]
@@ -24,11 +32,12 @@ balise-core.workspace = true
 balise-macros.workspace = true
 balise-engine.workspace = true
 balise-orm = { workspace = true, optional = true }
+balise-auth = { workspace = true, optional = true }
 balise-realtime.workspace = true
 
 [dev-dependencies]
 # The tests cover the optional modules too.
-balise = { path = ".", features = ["postgres", "sqlite", "test", "dev"] }
+balise = { path = ".", features = ["postgres", "sqlite", "auth", "test", "dev"] }
 balise-core.workspace = true
 balise-engine.workspace = true
 balise-orm.workspace = true

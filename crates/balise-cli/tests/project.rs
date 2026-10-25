@@ -747,6 +747,42 @@ fn a_test_subscribes_to_a_channel() {
     );
 }
 
+/// With the `auth` module, the migrations create the table of sessions, and a test keeps
+/// the cookies of its responses, as a browser does.
+#[test]
+fn a_test_keeps_its_session() {
+    let root = new_project("sessions", &["--no-example", "--db", "sqlite"]);
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("features = [\""), "{manifest}");
+    let manifest = manifest.replace("features = [\"", "features = [\"auth\", \"");
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    std::fs::create_dir_all(root.join("src/accounts")).unwrap();
+    std::fs::write(
+        root.join("src/accounts/mod.rs"),
+        include_str!("fixtures/accounts_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/accounts/tests.rs"),
+        include_str!("fixtures/accounts_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod accounts;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let migrations = std::fs::read_dir(root.join("migrations")).unwrap();
+    let sql: String = migrations
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("up.sql")).ok())
+        .collect();
+    assert!(sql.contains("CREATE TABLE balise_sessions"), "{sql}");
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The tests pass"), "{out}");
+}
+
 /// Bodies the rules of `Check` judge, written as the API reads them.
 const CASES: &[&str] = &[
     r#"{ "quantity": 3, "name": "ab", "address": { "city": "Lyon" } }"#,

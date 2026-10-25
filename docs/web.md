@@ -171,7 +171,7 @@ channels.publish(shop_orders(shop_id), OrderEvent { id, status });
 - **A channel is a `GET` route** that is subscribed to: its handler reads `Path<T>` values and services, never a body, a query or a page (`CMP0048`), and runs when a client subscribes. Its error refuses the subscription, with its status and code, as a route answers it. `balise routes` and `balise introspect` mark it `CHANNEL`, with the type of its events.
 - **Publishing is typed.** `#[channel]` makes the handler's name the function that names one of its instances: `shop_orders(shop_id)` takes the path's values, typed as the handler reads them, and the event must be the channel's `E`. A wrong parameter or event does not compile; no path is written by hand.
 - **Publishing is deferred**: what a request publishes is sent once its response is not an error, after its transaction is committed, and dropped when it fails; in a task, once it returns `Ok`; elsewhere, at once. It is kept in memory: an event lost on a crash is not sent again ([data.md](data.md#side-effects-after-commit)).
-- **Authorization is checked again**: each subscription's handler runs again every `realtime.recheck` (60 s by default); one it refuses now is closed, `RT0003`. The auth module will also close the subscriptions of a session it revokes.
+- **Authorization is checked again**: each subscription's handler runs again every `realtime.recheck` (60 s by default); one it refuses now is closed, `RT0003`. The connections of a session that ends (signed out, revoked, expired) close at once, `RT0006`.
 - **Each connection has a bounded buffer**, `realtime.buffer` events (256 by default). A client too slow to keep up is disconnected with `RT0001` rather than growing memory; it reconnects and reads again what it shows.
 - **Each connection subscribes to `realtime.max_channels` channels at most** (50 by default): each runs its handler when subscribed and at each check, so those past it are refused, `RT0005`, and the others work. A channel asked twice is subscribed once.
 - **Shutdown** closes every subscription first, `RT0004`: it never ends by itself, and would hold the shutdown ([engine.md](engine.md#shutdown)).
@@ -228,8 +228,11 @@ Two transports, one model. What they share is everything but the wire: the hub t
  
 Provided by the `auth` module.
  
-- Sessions in `HttpOnly`, `Secure`, `SameSite=Lax` cookies. No tokens in `localStorage`.
-- CSRF protection on every non-`GET` request. The generated client sends the token automatically.
+- **Sessions in a cookie, kept in the database.** A session is 256 random bits in an `HttpOnly`, `SameSite=Lax` cookie, `Secure` and named `__Host-balise_session` in production (`balise_session` in dev and tests, where browsers do not all keep a secure cookie of `http://localhost`). The database keeps its SHA-256 only, in `balise_sessions`, an internal table that the app's migrations create like its own: a copy of the database gives no session. No tokens in `localStorage`.
+- **`sessions: Sessions`**, a handler parameter: `sessions.sign_in(&user.id)` starts one, `sessions.sign_out()` ends the request's, `sessions.revoke_all(&user.id)` ends every session of the user, on every device (after a password reset). The cookie goes with the response once the request succeeds, after its commit: a sign-in that fails starts nothing.
+- **A sign-in ends the session the request came with**, and starts a new one: a session set before the sign-in, by someone else, is worth nothing after it.
+- **A session ends** after `session.idle` without a request (7 days by default), `session.lifetime` after it started (30 days), or at once when signed out or revoked; its last request is written at most once an hour. The connections of its subscriptions close with it (`RT0006`).
+- **Requests of other sites are refused**, whatever the route, signed in or not: a request that may change something (any method but `GET`) is `403` `SEC0001` when the browser says, in `Sec-Fetch-Site`, that a page of another site sent it, or, without it, when its `Origin` is not the app's host. A request with neither, from `curl` or another server, carries no cookie of a user by itself, and goes through. This is OWASP's recommendation: no token to keep, nothing for the client to send, and the sign-in form is protected as the rest. A front end served from another origin is named in `security.trusted_origins`.
 - Generated routes: sign up, sign in, sign out, current user, password reset, written in `src/auth/` so the agent can read and adapt them. Generated pages for each, when the project has a front end.
 - The `User` model is generated in `src/users/model.rs` and belongs to the application: the agent adds its own fields. `#[auth::user]` checks at compile time that the fields the module needs (`email`, `password_hash`) are present. A model provided by the module could not be extended, since Rust has no inheritance.
 - Passwords hashed with Argon2 (delegated crate). Sign-in attempts are rate-limited.
@@ -258,6 +261,5 @@ From the review of the mock-up by agents (2026-10-11):
 
 - **Auth security**, to settle in the auth step:
   - Argon2 hashing runs on the async worker threads: it must go through `balise::blocking`;
-  - sign-up answers `409` "email already exists", which reveals accounts: answer the same way and send an email instead;
-  - session rotation at sign-in, revoking sessions after a password reset, and CSRF on the sign-in form itself are unspecified.
+  - sign-up answers `409` "email already exists", which reveals accounts: answer the same way and send an email instead.
 

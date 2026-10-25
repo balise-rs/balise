@@ -187,11 +187,14 @@ Implement the `mail` module: `Mailer`, a handler and task service, and its outbo
 Generate sign-up, sign-in, sign-out, current user and password reset, with their pages when the project has a front end.
 - More: [web.md](web.md#authentication-for-spas)
 - To handle: Argon2 through `balise::blocking`, sign-up that does not reveal existing accounts ([web.md](web.md#open-questions))
+- Also: the `auth` part of the generated `AGENTS.md` and `.claude/settings.json`, once `balise new` can enable the module; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+- Rate limits of sign-in attempts, declared on the route
 
 ### 8.4 `CurrentUser`
 Implement the extractor for handlers and channels, and `useCurrentUser` on the front end.
 - More: [application.md](application.md#parameters)
 - `Order::owned_by(&user)` takes a `CurrentUser`, and the `DB0042` case of `mockup/outputs/` (another user's row) is checked end to end
+- A parameter declared once on a module for all its routes, `#[guard(AdminUser)]` on `src/admin/`, listed in each route's description as if its handler had it: what middleware would do elsewhere, without a route forgotten ([engine.md](engine.md#no-middleware))
 
 ## 9. Guided optimization
 

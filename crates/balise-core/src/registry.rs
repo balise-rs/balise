@@ -158,6 +158,37 @@ pub fn task_scoped(task: TaskFuture) -> TaskFuture {
         .fold(task, |future, scope| (scope.task)(future))
 }
 
+/// What an optional module reads of the configuration the server runs with, when it is
+/// built, in the app as in tests: the `auth` module, its sessions' lifetimes.
+pub type Configure = fn(&Config);
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static CONFIGURES: [Configure];
+
+/// Gives `config` to the optional modules built in.
+pub fn configure(config: &Config) {
+    for configure in CONFIGURES.iter() {
+        configure(config);
+    }
+}
+
+/// What an optional module knows a connection by, from its headers: the `auth` module, its
+/// session, so that the subscriptions of a session ended are closed.
+pub type ConnectionTag = fn(&[(String, String)]) -> Option<String>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static CONNECTION_TAGS: [ConnectionTag];
+
+/// What the optional modules built in know a connection by.
+pub fn connection_tags(headers: &[(String, String)]) -> Vec<String> {
+    CONNECTION_TAGS
+        .iter()
+        .filter_map(|tag| tag(headers))
+        .collect()
+}
+
 /// An input linked to a model with `#[input(model = …)]`: its own rules and its model's, so
 /// that the app refuses to start when the input loosens one.
 pub struct LinkedInput {
@@ -328,6 +359,26 @@ macro_rules! __register_scope {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::SCOPES)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::Scope = $scope;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_configure {
+    ($name:ident, $configure:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::CONFIGURES)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Configure = $configure;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_connection_tag {
+    ($name:ident, $tag:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::CONNECTION_TAGS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::ConnectionTag = $tag;
     };
 }
 

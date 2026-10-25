@@ -97,11 +97,15 @@ The router is Balise's own, entirely: its answers (`404`, `405`, `balise why`) a
 1. The engine accepts the connection and parses the request (hyper underneath, invisible to the application).
 2. Balise assigns a request ID and starts a log span.
 3. The router finds the handler, or answers `404` / `405`.
-4. Middleware runs: the route's timeout, which covers everything after this step, CORS, compression.
+4. A request that may change something, sent by a page of another site, is refused: `403` `SEC0001` ([web.md](web.md#authentication-for-spas)). Then the route's timeout starts, which covers everything after this step.
 5. Extraction builds each parameter in the order of the signature, except the body, always last: a request that a cheaper parameter rejects (path, query, `CurrentUser`) is answered before a byte of its body is read. A path value of the wrong type answers `404` (`HTTP0010`), a body that is not a JSON object `400` (`VAL0002`), another content type `415` (`VAL0003`), a body over the limit `413` (`HTTP0011`, read no further than the limit), and validation errors `422` (`VAL0001`) with a code and a message per field, without calling the handler. Every request gets an identifier (`req_7f3a2c`), in every error body and in logs.
 6. The handler runs.
 7. The result is converted into a response. Errors become responses with their code (see below).
 8. The request is logged once, with its duration, status, query count, and request ID.
+### No middleware
+
+The pipeline above is fixed, and an application adds no step to it. What other frameworks do in middleware is a step of the pipeline, set in `balise.toml` (logs, request ids, timeouts, refusing other sites' requests), or a parameter of the handler (`Db`, `Sessions`, the current user), whose errors the description of the route lists: `balise routes`, `balise introspect` and the generated client's codes know every answer a route can give, which a middleware's would escape. Routes that all need one parameter, all of `src/admin/` an administrator, will declare it once on their module, as if each handler had it ([alternatives.md](alternatives.md)).
+
 ### Response format
  
 - Successful responses carry the `Output` as plain JSON, with no envelope. The HTTP status comes from the return type (`Created<T>` is `201`, `NoContent` is `204`…), never from a number in application code.
@@ -217,7 +221,6 @@ Compiled only in dev builds. A binary built with `dev` refuses to start with `BA
 - Every request outside the API base passed to the front end's dev server, on the port `balise dev` gives in `BALISE_DEV_FRONT_PORT`, WebSocket upgrades included; `HTTP0016` when it does not answer ([web.md](web.md#dev-server)).
 ## Open questions
 
-- Middleware: no model yet, the request pipeline is fixed code in the engine. Whether to build one, on Tower or in-house, is discussed with the first cross-cutting needs (sessions, CSRF, rate limits), in step 8.1 of the plan ([alternatives.md](alternatives.md)).
 - Readiness checks: `/ready` only says the process accepts traffic. Modules such as the database pool will add their checks; whether an application can add its own (a service it cannot work without) is decided when a real case appears.
 - Handler execution: multi-threaded runtime (futures must be `Send`) or `spawn_local` on a runtime per core (no `Send` requirement). Also in the log of alternatives.
 - Compile-time route collection mechanism: distributed slices (`linkme`) or registration at startup (`inventory`).

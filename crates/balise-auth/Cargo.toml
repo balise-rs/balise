@@ -1,8 +1,21 @@
 [package]
 name = "balise-auth"
-description = "Authentication for Balise"
+description = "Authentication for Balise: sessions in a cookie, kept in the database"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = true
+
+[features]
+# The description of `Sessions` as a handler parameter, for the generated client.
+dev = ["balise-core/dev", "balise-orm/dev"]
+
+[dependencies]
+balise-core = { workspace = true, features = ["runtime"] }
+balise-orm.workspace = true
+balise-realtime.workspace = true
+getrandom.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+

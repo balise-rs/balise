@@ -69,7 +69,9 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
     balise_orm::check().unwrap();
     let postgres = tables(Engine::Postgres).unwrap();
     let names: Vec<&str> = postgres.iter().map(|table| table.name).collect();
-    assert_eq!(names, ["order_lines", "orders", "users"]);
+    // With the table of the `auth` module, which these tests enable.
+    assert_eq!(names, ["balise_sessions", "order_lines", "orders", "users"]);
+    let postgres = &postgres[1..];
 
     let mut json = String::new();
     balise_core::json::write_value(&mut json, &to_value(Engine::Postgres, &postgres[1..2]));
@@ -96,7 +98,7 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
     );
 
     let sqlite = tables(Engine::Sqlite).unwrap();
-    let lines = &sqlite[0];
+    let lines = &sqlite[1];
     let types: Vec<(&str, &str, bool)> = lines
         .columns
         .iter()

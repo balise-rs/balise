@@ -34,6 +34,7 @@ pub struct Config {
     pub storage_dir: String,
     pub pagination: PaginationConfig,
     pub realtime: RealtimeConfig,
+    pub security: SecurityConfig,
     /// Whether error responses show location, fix and cause, and keep a `5xx` as it is.
     /// Follows the environment, never set directly: on in dev and test only.
     pub error_details: bool,
@@ -65,6 +66,14 @@ pub struct RealtimeConfig {
     pub heartbeat: Duration,
     /// The channels one connection may subscribe to; those past it are refused.
     pub max_channels: usize,
+}
+
+/// What protects the app's users, whatever the route.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SecurityConfig {
+    /// The origins of other sites whose pages may change data, as the app's own do:
+    /// `https://app.example.com`, its front end served apart.
+    pub trusted_origins: Vec<String>,
 }
 
 /// Page sizes, for routes that do not declare theirs with `page(…)`.
@@ -136,6 +145,7 @@ impl Config {
                 heartbeat: Duration::from_secs(25),
                 max_channels: 50,
             },
+            security: SecurityConfig::default(),
             error_details: environment != Environment::Prod,
             log_format: match environment {
                 Environment::Dev => Format::Text,
@@ -212,6 +222,23 @@ pub struct Setting {
     pub apply: fn(&mut Config, &load::Raw) -> bool,
     /// The value in a configuration, as `balise.toml` writes it; `None` when unset.
     pub value: fn(&Config) -> Option<String>,
+}
+
+/// Origins separated by commas, as a browser writes them in `Origin`: a scheme, a host, and a
+/// port when it is not the scheme's.
+fn origins(text: &str) -> Option<Vec<String>> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(|origin| {
+            let origin = origin.trim_end_matches('/').to_ascii_lowercase();
+            let host = origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"))?;
+            let valid = !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ']);
+            valid.then_some(origin)
+        })
+        .collect()
 }
 
 /// A duration as `balise.toml` writes it: `30s`, `500ms`.
@@ -422,6 +449,24 @@ pub const SETTINGS: &[Setting] = &[
         value: |config| Some(config.realtime.max_channels.to_string()),
     },
     Setting {
+        key: "security.trusted_origins",
+        // Who may act in the user's name: a wrong value never falls back to a default.
+        kind: Kind::Critical,
+        expected: "origins separated by commas, each `https://host` or `https://host:port`, such as `https://app.example.com`",
+        also: &[],
+        apply: |config, raw| match raw.text().and_then(origins) {
+            Some(origins) => {
+                config.security.trusted_origins = origins;
+                true
+            }
+            None => false,
+        },
+        value: |config| {
+            let origins = &config.security.trusted_origins;
+            (!origins.is_empty()).then(|| origins.join(", "))
+        },
+    },
+    Setting {
         key: "log.format",
         kind: Kind::Safe,
         expected: "`text` or `json`",
@@ -467,6 +512,20 @@ pub const SETTINGS: &[Setting] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origins_are_read_as_browsers_write_them() {
+        assert_eq!(
+            origins("https://App.example.com/, http://localhost:5173"),
+            Some(vec![
+                "https://app.example.com".to_string(),
+                "http://localhost:5173".to_string()
+            ])
+        );
+        assert_eq!(origins(""), Some(Vec::new()));
+        assert_eq!(origins("app.example.com"), None);
+        assert_eq!(origins("https://example.com/app"), None);
+    }
 
     #[test]
     fn the_api_base_includes_the_version_when_there_is_one() {

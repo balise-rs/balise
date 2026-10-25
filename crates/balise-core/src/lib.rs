@@ -2,6 +2,8 @@
 
 pub mod body;
 pub mod config;
+#[cfg(feature = "runtime")]
+pub mod cookies;
 #[cfg(feature = "dev")]
 pub mod describe;
 pub mod document;

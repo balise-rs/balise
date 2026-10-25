@@ -19,7 +19,14 @@ fn the_template_migrations_follow_the_model() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../balise-cli/template/migrations");
     for engine in [Engine::Postgres, Engine::Sqlite] {
         let empty = Snapshot::empty(engine);
-        let models = Snapshot::of(engine, &tables(engine).unwrap());
+        // The tables of the modules these tests enable, `balise_sessions`, are not the
+        // template's.
+        let tables: Vec<_> = tables(engine)
+            .unwrap()
+            .into_iter()
+            .filter(|table| !table.name.starts_with("balise_"))
+            .collect();
+        let models = Snapshot::of(engine, &tables);
         let changes = diff::diff(&empty, &models, &[]).unwrap().changes;
         let [_] = changes.as_slice() else {
             panic!("the example creates one table: {changes:?}");

@@ -30,6 +30,10 @@ pub async fn open(
 ) -> Response<Body> {
     let headers = subscriptions::headers(request);
     let (session, mut frames) = Session::new(server.realtime.buffer);
+    // Closed with the session of its cookies, when it ends (`RT0006`).
+    for tag in balise_core::registry::connection_tags(&headers) {
+        session.tag(tag);
+    }
     subscriptions::subscribe_all(&server, &session, &channels, &headers).await;
     let (body, out) = mpsc::channel::<Bytes>(16);
     let mut stopping = server.stopping.subscribe();

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use balise_core::error_codes::{ErrorCode, RT0001};
+use balise_core::error_codes::{ErrorCode, RT0001, RT0006};
 use balise_core::event::{Event, Level};
 use balise_core::json::{self, Value};
 use tokio::sync::{Notify, mpsc};
@@ -79,6 +79,10 @@ struct Subscriber {
 /// By instance of a channel, its subscribers.
 static HUB: LazyLock<Mutex<HashMap<String, Vec<Subscriber>>>> = LazyLock::new(Default::default);
 
+/// By what an optional module knows a connection by (the `auth` module, its session), the
+/// sessions of those connections.
+static TAGGED: LazyLock<Mutex<HashMap<String, Vec<Arc<Inner>>>>> = LazyLock::new(Default::default);
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -106,6 +110,14 @@ pub fn publish(key: &str, json: String) {
             Event::coded(Level::Warn, RT0001, &[("buffer", &buffer)]).emit();
             session.close(RT0001, RT0001.format_message(&[("buffer", &buffer)]));
         }
+    }
+}
+
+/// Closes the sessions of the connections known by `tag`: their session ended (`RT0006`).
+pub fn close_tagged(tag: &str) {
+    let sessions = lock(&TAGGED).remove(tag).unwrap_or_default();
+    for session in sessions {
+        session.close(RT0006, RT0006.format_message(&[]));
     }
 }
 
@@ -206,6 +218,14 @@ impl Session {
         let _ = self.inner.sender.try_send(Frame::Subscribed { channel });
     }
 
+    /// Knows its connection by `tag` too: [`close_tagged`] closes it.
+    pub fn tag(&self, tag: String) {
+        lock(&TAGGED)
+            .entry(tag)
+            .or_default()
+            .push(self.inner.clone());
+    }
+
     /// Refuses `channel`, or closes it when it was subscribed: with the status and the error
     /// its handler answered.
     pub fn refuse(&self, channel: &str, status: u16, error: String) {
@@ -241,6 +261,11 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         unsubscribe(self.inner.id, None);
+        let id = self.inner.id;
+        lock(&TAGGED).retain(|_, sessions| {
+            sessions.retain(|session| session.id != id);
+            !sessions.is_empty()
+        });
     }
 }
 
@@ -265,6 +290,22 @@ pub fn error_of(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_sessions_of_a_tag_are_closed_together() {
+        let (one, _first) = Session::new(4);
+        let (other, _second) = Session::new(4);
+        one.tag("session-a".into());
+        other.tag("session-b".into());
+        close_tagged("session-a");
+        assert_eq!(
+            one.closed().await.to_json(),
+            r#"{"closed":{"code":"RT0006","message":"The session of this connection ended: its subscriptions are closed"}}"#
+        );
+        assert!(lock(&other.inner.closed).is_none());
+        drop(other);
+        assert!(lock(&TAGGED).get("session-b").is_none());
+    }
 
     #[tokio::test]
     async fn an_event_reaches_the_sessions_of_its_instance_only() {
