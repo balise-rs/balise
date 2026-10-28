@@ -8,6 +8,7 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 
 mod app_error;
+mod auth;
 mod enums;
 mod input;
 mod model;
@@ -255,6 +256,30 @@ pub fn derive_row(item: TokenStream) -> TokenStream {
 #[proc_macro_derive(AppError, attributes(error))]
 pub fn derive_app_error(item: TokenStream) -> TokenStream {
     derive(item, app_error::expand)
+}
+
+/// `#[auth::user]`: the app's user model, above `#[derive(Model)]`. It checks the fields
+/// sign-in needs (`email` or `username`, declared unique, `password_hash`, and
+/// `confirmed_at` by email), gives the model `User::authenticate(db, identifier, password)`,
+/// and writes `CurrentUser` next to it, the handler parameter of the signed-in user.
+///
+/// ```ignore
+/// #[auth::user]
+/// #[derive(Model)]
+/// #[model(public)]
+/// pub struct User {
+///     pub id: UserId,
+///     #[field(unique, length(min = 3, max = 32))]
+///     pub username: String,
+///     pub password_hash: String,
+///     pub created_at: DateTime,
+///     pub updated_at: DateTime,
+/// }
+/// ```
+#[doc(alias("user", "account", "login", "sign_in", "authenticate"))]
+#[proc_macro_attribute]
+pub fn auth_user(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, auth::expand)
 }
 
 /// `#[balise::state]`: a function that creates one value of shared state at startup, read

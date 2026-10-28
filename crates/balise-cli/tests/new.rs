@@ -152,7 +152,7 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     assert!(asked.is_empty(), "no question: {asked}");
     for expected in [
         "Created shop/",
-        "Defaults applied:\n  database  postgres  change it: --db sqlite, or --no-orm\n  example   orders",
+        "Defaults applied:\n  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail\n  database  postgres        change it: --db sqlite, or --no-orm\n  sign-in   email           change it: --auth username\n  example   orders          remove it later",
         "rm -r shop && balise new shop --no-front --db postgres",
         "Policy: strict",
         "balise policy preset autonomous",
@@ -169,7 +169,7 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("name = \"shop\""));
     assert!(
-        manifest.contains("balise = { features = [\"postgres\"], path = "),
+        manifest.contains("balise = { features = [\"postgres\", \"auth\", \"mail\"], path = "),
         "{manifest}"
     );
     assert!(root.join("build.rs").is_file());
@@ -178,17 +178,25 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
 #[test]
 fn a_person_is_asked_and_gets_the_equivalent_command() {
     let cwd = folder("person");
-    // Database: SQLite; front end: none; example: no; policy: autonomous (default);
-    // confirm: yes.
-    let (out, code, asked) = balise(&cwd, &["new", "shop"], true, "2\n2\nn\n\n\n", &EVERYTHING);
+    // Modules: all (default); database: SQLite; front end: none; sign-in: username;
+    // example: no; policy: autonomous (default); confirm: yes.
+    let (out, code, asked) = balise(
+        &cwd,
+        &["new", "shop"],
+        true,
+        "\n2\n2\n2\nn\n\n\n",
+        &EVERYTHING,
+    );
     assert_eq!(code, 0, "{out}");
+    assert!(asked.contains("Modules?\n  1) all"), "{asked}");
     assert!(asked.contains("Database?"), "{asked}");
+    assert!(asked.contains("How do users sign in?"), "{asked}");
     assert!(asked.contains("Add the example resource"), "{asked}");
     assert!(asked.contains("1) autonomous"), "{asked}");
     assert!(asked.contains("Front end?\n  1) react"), "{asked}");
     assert!(
         out.contains(
-            "To create the same project again without the questions (in a script, or by an agent):\n  balise new shop --no-front --db sqlite --no-example"
+            "To create the same project again without the questions (in a script, or by an agent):\n  balise new shop --no-front --db sqlite --auth username --no-example"
         ),
         "{out}"
     );
@@ -203,6 +211,11 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
     );
     let root = cwd.join("shop");
     assert!(!root.join("src/orders").exists());
+    let model = std::fs::read_to_string(root.join("src/users/model.rs")).unwrap();
+    assert!(model.contains("pub username: String"), "{model}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("CREATE TABLE users ("), "{draft}");
+    assert!(draft.contains("CREATE TABLE balise_outbox ("), "{draft}");
     assert!(root.join(".git").exists());
     let commits = Command::new("git")
         .args(["rev-list", "--all", "--count"])
@@ -248,13 +261,19 @@ fn the_template_lockfile_follows_the_workspace() {
     );
 }
 
-/// The generated project compiles and is formatted, with and without the example.
+/// The generated project compiles and is formatted: with every module, without the example,
+/// signing in by username without mail, and without any module.
 #[test]
 fn generated_projects_compile() {
     let cwd = folder("compile");
     let workspace = workspace();
     let path = workspace.to_str().unwrap();
-    for (name, extra) in [("full", None), ("bare", Some("--no-example"))] {
+    for (name, extra) in [
+        ("full", &[][..]),
+        ("bare", &["--no-example"][..]),
+        ("names", &["--no-mail", "--db", "sqlite"][..]),
+        ("minimal", &["--minimal"][..]),
+    ] {
         let mut args = vec!["new", name, "--no-front", "--balise-path", path];
         args.extend(extra);
         let (out, code, _) = balise(&cwd, &args, false, "", &EVERYTHING);

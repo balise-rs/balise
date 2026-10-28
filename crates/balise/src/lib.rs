@@ -3,6 +3,8 @@
 /// Everything a resource needs: `use balise::prelude::*;`.
 pub mod prelude {
     #[cfg(feature = "auth")]
+    pub use crate::auth;
+    #[cfg(feature = "auth")]
     pub use balise_auth::Sessions;
     pub use balise_core::document::Json;
     pub use balise_core::error::{Error, Result};
@@ -53,6 +55,14 @@ pub use balise_mail::{Mail, Mailer};
 #[cfg(feature = "orm")]
 pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
 pub use balise_realtime::{Channel, Channels, Topic};
+
+/// The `auth` module: `#[auth::user]` on the app's user model, which gives it
+/// `User::authenticate` and `CurrentUser`; `hash_password` for sign-up and password resets.
+#[cfg(feature = "auth")]
+pub mod auth {
+    pub use balise_auth::{Current, hash_password};
+    pub use balise_macros::auth_user as user;
+}
 
 /// Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 /// `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -341,9 +351,15 @@ pub mod __private {
     pub use balise_orm::RelationField;
     pub use balise_realtime::Topic;
 
-    /// What the current user is read from, until it has its extractor.
+    /// What the current user is read from: the id of its session.
     #[cfg(feature = "auth")]
     pub use balise_auth::SessionUser;
+
+    /// What `#[auth::user]` writes names.
+    #[cfg(feature = "auth")]
+    pub mod auth {
+        pub use balise_auth::{AuthUser, authenticate};
+    }
 
     /// What `#[derive(Model)]` writes names.
     #[cfg(feature = "orm")]
@@ -353,7 +369,7 @@ pub mod __private {
         pub use balise_orm::{
             __register_model, BelongsTo, Column, Condition, Db, FieldInfo, Free, HasMany,
             HasOwners, Id, IndexInfo, Model, ModelInfo, NewRow, Owned, Ownership, Parent, Public,
-            Relation, Row, ToMany, ToOne, Unbounded, Unscoped, Via, field, owned, row_column,
+            Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped, Via, field, owned, row_column,
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};

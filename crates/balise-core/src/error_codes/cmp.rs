@@ -750,4 +750,36 @@ Its name is then the function that names one of its channels, to publish on it:
 `channels.publish(shop_orders(shop_id), OrderEvent { … })`.
 "#,
     }
+    CMP0049 {
+        title: "A user model without what sign-in needs",
+        message: "`#[auth::user]` cannot apply to `{model}`: {reason}",
+        fix: "{fix}",
+        explanation: r#"
+`#[auth::user]` goes on the app's user model, above `#[derive(Model)]`, and checks the
+fields sign-in reads. Users sign in with their email or with a username, chosen by the
+field the model has:
+
+    #[auth::user]
+    #[derive(Model)]
+    #[model(public)]
+    pub struct User {
+        pub id: UserId,
+        #[field(unique, email, length(max = 254))]
+        pub email: String,
+        pub password_hash: String,
+        pub confirmed_at: Option<DateTime>,
+        pub created_at: DateTime,
+        pub updated_at: DateTime,
+    }
+
+- `email: String` or `username: String`, not both, declared `unique`: sign-in finds the
+  account by it;
+- `password_hash: String`: the hash of `balise::auth::hash_password`, never the password;
+- by email, `confirmed_at: Option<DateTime>`: an account signs in once its email is
+  confirmed.
+
+The model is the app's: it adds its own fields. It gets `User::authenticate(db, identifier,
+password)`, and `CurrentUser`, the parameter of a handler for the signed-in user.
+"#,
+    }
 }

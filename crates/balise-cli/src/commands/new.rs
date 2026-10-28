@@ -49,6 +49,12 @@ pub const COMMAND: Command = Command {
         Opt::flag("--no-mail", "without the mail module"),
         Opt::flag("--minimal", "without any optional module"),
         Opt::value(
+            "--auth",
+            "sign-in",
+            crate::template::SIGN_INS,
+            "what users sign in with (default: email with the mail module, username without)",
+        ),
+        Opt::value(
             "--db",
             "database",
             &["postgres", "sqlite"],
@@ -74,6 +80,10 @@ struct Plan {
     front: Option<String>,
     /// `postgres` or `sqlite`, with the `orm` module.
     database: Option<String>,
+    /// With the `auth` module, what users sign in with: `email` or `username`.
+    auth: Option<String>,
+    /// With the `mail` module.
+    mail: bool,
     example: bool,
     policy: String,
     /// `--balise-path`, kept in the equivalent command.
@@ -168,30 +178,32 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
     check_name(&name)?;
 
     let mut defaults = Vec::new();
-    // The database comes with the `orm` module, which `--no-orm` and `--minimal` leave out.
-    let without_orm = ["--no-orm", "--minimal"]
-        .into_iter()
-        .find(|flag| parsed.has(flag));
-    let database = match (parsed.value("--db"), without_orm) {
-        (Some(_), Some(flag)) => {
+    let modules = modules(parsed, context, &mut defaults)?;
+
+    // The database comes with the `orm` module.
+    let database = match (parsed.value("--db"), modules.orm) {
+        (Some(_), false) => {
+            let flag = ["--no-orm", "--minimal"]
+                .into_iter()
+                .find(|flag| parsed.has(flag))
+                .unwrap_or("--no-orm");
             return Err(Failure::usage(
                 CLI0005,
                 &[("first", "--db"), ("second", flag)],
                 &[],
             ));
         }
-        (Some(db), None) => Some(db.to_string()),
-        (None, Some(_)) => None,
-        (None, None) if context.interactive => {
+        (Some(db), true) => Some(db.to_string()),
+        (None, false) => None,
+        (None, true) if context.interactive => {
             let options = [
                 ("postgres", "PostgreSQL, run by `balise dev` in a container"),
                 ("sqlite", "SQLite: a file next to the app, nothing to run"),
-                ("none", "no database"),
             ];
             let i = ask::choose(context, "Database?", &options, 0);
-            (i < 2).then(|| options[i].0.to_string())
+            Some(options[i].0.to_string())
         }
-        (None, None) => {
+        (None, true) => {
             defaults.push((
                 "database",
                 "postgres".to_string(),
@@ -225,6 +237,32 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
             let missing_what = "a front end: `--front <framework>` or `--no-front`";
             let example = format!("balise new {name} --no-front");
             return Err(missing("new", missing_what, &example));
+        }
+    };
+
+    // By email, sign-up and password resets send mails: without the module, by username.
+    let auth = match (modules.auth, parsed.value("--auth")) {
+        (false, _) => None,
+        (true, Some(way)) => Some(way.to_string()),
+        (true, None) if !modules.mail => Some("username".to_string()),
+        (true, None) if context.interactive => {
+            let options = [
+                (
+                    "email",
+                    "their email, confirmed by a mail; a forgotten password is reset by mail",
+                ),
+                ("username", "a username and a password, without mail"),
+            ];
+            let i = ask::choose(context, "How do users sign in?", &options, 0);
+            Some(options[i].0.to_string())
+        }
+        (true, None) => {
+            defaults.push((
+                "sign-in",
+                "email".to_string(),
+                "change it: --auth username".to_string(),
+            ));
+            Some("email".to_string())
         }
     };
 
@@ -268,10 +306,102 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
         name,
         front,
         database,
+        auth,
+        mail: modules.mail,
         example,
         policy,
         balise_path: parsed.value("--balise-path").map(str::to_string),
         defaults,
+    })
+}
+
+/// The optional modules chosen.
+struct Modules {
+    orm: bool,
+    /// Users and sessions are rows: with `orm` only.
+    auth: bool,
+    mail: bool,
+}
+
+impl Modules {
+    /// Their names, as `balise new` lists them.
+    fn names(&self) -> Vec<&'static str> {
+        [(self.orm, "orm"), (self.auth, "auth"), (self.mail, "mail")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect()
+    }
+}
+
+/// The modules: from their flags; in a terminal, asked; otherwise all of them.
+fn modules(
+    parsed: &Parsed,
+    context: &mut Context,
+    defaults: &mut Vec<(&'static str, String, String)>,
+) -> Result<Modules, Failure> {
+    let minimal = parsed.has("--minimal");
+    if let Some(way) = parsed.value("--auth") {
+        let refused = ["--no-auth", "--minimal", "--no-orm"]
+            .into_iter()
+            .find(|flag| parsed.has(flag));
+        let refused =
+            refused.or((way == "email" && parsed.has("--no-mail")).then_some("--no-mail"));
+        if let Some(flag) = refused {
+            let first = format!("--auth {way}");
+            return Err(Failure::usage(
+                CLI0005,
+                &[("first", &first), ("second", flag)],
+                &[],
+            ));
+        }
+    }
+    let flags = ["--no-orm", "--no-auth", "--no-mail", "--minimal"];
+    if flags.iter().any(|flag| parsed.has(flag)) {
+        let orm = !(minimal || parsed.has("--no-orm"));
+        return Ok(Modules {
+            orm,
+            auth: orm && !parsed.has("--no-auth"),
+            mail: !(minimal || parsed.has("--no-mail")),
+        });
+    }
+    let all = Modules {
+        orm: true,
+        auth: true,
+        mail: true,
+    };
+    // `--db` and `--auth` say the modules they need: the others come with them.
+    let said = parsed.value("--db").is_some() || parsed.value("--auth").is_some();
+    if !context.interactive || said {
+        if !context.interactive {
+            defaults.push((
+                "modules",
+                all.names().join(", "),
+                "change it: --no-orm, --no-auth or --no-mail".to_string(),
+            ));
+        }
+        return Ok(all);
+    }
+    let options = [
+        (
+            "all",
+            "orm, auth and mail: a database, users who sign in, mails",
+        ),
+        ("none", "an app without a database"),
+        ("some", "one by one"),
+    ];
+    Ok(match ask::choose(context, "Modules?", &options, 0) {
+        0 => all,
+        1 => Modules {
+            orm: false,
+            auth: false,
+            mail: false,
+        },
+        _ => {
+            let orm = ask::confirm(context, "The database (orm)?", true);
+            let auth = orm && ask::confirm(context, "Users who sign in (auth)?", true);
+            let mail = ask::confirm(context, "Mails (mail)?", true);
+            Modules { orm, auth, mail }
+        }
     })
 }
 
@@ -338,8 +468,16 @@ fn source(path: Option<&str>) -> Source {
 }
 
 fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure> {
-    let dependency = with_features(&source.dependency, plan.database.as_deref());
-    let test_dependency = with_features(&source.dependency, Some("test"));
+    let features: Vec<&str> = [
+        plan.database.as_deref(),
+        plan.auth.as_ref().map(|_| "auth"),
+        plan.mail.then_some("mail"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let dependency = with_features(&source.dependency, &features);
+    let test_dependency = with_features(&source.dependency, &["test"]);
     let choices = Choices {
         name: &plan.name,
         dependency: &dependency,
@@ -348,6 +486,8 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
         example: plan.example,
         database: plan.database.as_deref(),
         front: plan.front.as_deref(),
+        auth: plan.auth.as_deref(),
+        mail: plan.mail,
     };
     for (path, content) in template::render(&choices) {
         let path = root.join(path);
@@ -361,15 +501,20 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
     Ok(())
 }
 
-/// The dependency on Balise with a feature: the driver of the database, which enables the
-/// `orm` module, `{ version = "=0.1.0", features = ["postgres"] }`, or its test tooling.
-fn with_features(dependency: &str, feature: Option<&str>) -> String {
-    let Some(feature) = feature else {
+/// The dependency on Balise with features: the modules, the driver of the database enabling
+/// `orm`, `{ version = "=0.1.0", features = ["postgres", "auth"] }`, or its test tooling.
+fn with_features(dependency: &str, features: &[&str]) -> String {
+    if features.is_empty() {
         return dependency.to_string();
-    };
+    }
+    let features = features
+        .iter()
+        .map(|feature| format!("\"{feature}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     match dependency.strip_prefix('{') {
-        Some(rest) => format!("{{ features = [\"{feature}\"],{rest}"),
-        None => format!("{{ version = {dependency}, features = [\"{feature}\"] }}"),
+        Some(rest) => format!("{{ features = [{features}],{rest}"),
+        None => format!("{{ version = {dependency}, features = [{features}] }}"),
     }
 }
 
@@ -419,16 +564,34 @@ fn write_prompts(context: &Context, root: &Path, tools: &[&Tool]) -> Result<Vec<
     Ok(written)
 }
 
+impl Plan {
+    fn modules(&self) -> Modules {
+        Modules {
+            orm: self.database.is_some(),
+            auth: self.auth.is_some(),
+            mail: self.mail,
+        }
+    }
+}
+
 /// The choices, before creating: what the user confirms.
 fn summary(plan: &Plan, p: Painter) -> String {
+    let modules = match plan.modules().names() {
+        names if names.is_empty() => "none".to_string(),
+        names => names.join(", "),
+    };
+    let sign_in = plan.auth.as_deref().map(|way| ("Sign-in", way));
     [
-        ("Project", plan.name.as_str()),
-        ("Front end", plan.front.as_deref().unwrap_or("none")),
-        ("Database", plan.database.as_deref().unwrap_or("none")),
-        ("Example", if plan.example { "orders" } else { "none" }),
-        ("Policy", plan.policy.as_str()),
+        Some(("Project", plan.name.as_str())),
+        Some(("Modules", modules.as_str())),
+        Some(("Front end", plan.front.as_deref().unwrap_or("none"))),
+        Some(("Database", plan.database.as_deref().unwrap_or("none"))),
+        sign_in,
+        Some(("Example", if plan.example { "orders" } else { "none" })),
+        Some(("Policy", plan.policy.as_str())),
     ]
     .iter()
+    .flatten()
     .map(|(label, value)| format!("  {} {}", p.dim(&format!("{label:<9}")), p.bold(value)))
     .collect::<Vec<_>>()
     .join("\n")
@@ -441,9 +604,20 @@ fn equivalent_command(plan: &Plan) -> String {
         Some(front) => command.push_str(&format!(" --front {front}")),
         None => command.push_str(" --no-front"),
     }
-    match &plan.database {
-        Some(db) => command.push_str(&format!(" --db {db}")),
-        None => command.push_str(" --no-orm"),
+    match (&plan.database, plan.mail) {
+        (Some(db), _) => command.push_str(&format!(" --db {db}")),
+        (None, true) => command.push_str(" --no-orm"),
+        (None, false) => command.push_str(" --minimal"),
+    }
+    if plan.database.is_some() && plan.auth.is_none() {
+        command.push_str(" --no-auth");
+    }
+    if !plan.mail && plan.database.is_some() {
+        command.push_str(" --no-mail");
+    }
+    // By username without mail, which signs in by email.
+    if plan.auth.as_deref() == Some("username") && plan.mail {
+        command.push_str(" --auth username");
     }
     // Without the database, there is no example to leave out.
     if !plan.example && plan.database.is_some() {
@@ -480,8 +654,13 @@ fn report(
     };
     if !plan.defaults.is_empty() {
         text.push_str(&format!("\n{}\n", p.bold("Defaults applied:")));
+        // The values in one column, as wide as the longest.
+        let width = (plan.defaults.iter())
+            .map(|(_, value, _)| value.len())
+            .max()
+            .unwrap_or(0);
         for (choice, value, change) in &plan.defaults {
-            let value = p.bold(&format!("{value:<9}"));
+            let value = p.bold(&format!("{value:<width$}"));
             text.push_str(&format!("  {choice:<9} {value} {}\n", p.dim(change)));
         }
         text.push_str(&format!(
@@ -578,6 +757,18 @@ fn report(
         (
             "front".into(),
             plan.front.clone().map_or(Value::Null, Value::String),
+        ),
+        (
+            "modules".into(),
+            Value::Array(
+                (plan.modules().names().into_iter())
+                    .map(|name| Value::String(name.into()))
+                    .collect(),
+            ),
+        ),
+        (
+            "sign_in".into(),
+            plan.auth.clone().map_or(Value::Null, Value::String),
         ),
         ("example".into(), Value::Bool(plan.example)),
         ("policy".into(), Value::String(plan.policy.clone())),

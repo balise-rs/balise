@@ -1,0 +1,29 @@
+{
+  "engine": "postgres",
+  "tables": [
+    {
+      "name": "balise_outbox",
+      "columns": [
+        {"name":"id","type":"uuid","nullable":false},
+        {"name":"message_id","type":"text","nullable":false},
+        {"name":"sender","type":"text","nullable":false},
+        {"name":"recipient","type":"text","nullable":false},
+        {"name":"subject","type":"text","nullable":false},
+        {"name":"text","type":"text","nullable":false},
+        {"name":"html","type":"text","nullable":true},
+        {"name":"attempts","type":"bigint","nullable":false,"check":"attempts >= 0"},
+        {"name":"next_attempt_at","type":"timestamptz","nullable":false},
+        {"name":"claim","type":"text","nullable":true},
+        {"name":"claimed_until","type":"timestamptz","nullable":true},
+        {"name":"failed_at","type":"timestamptz","nullable":true},
+        {"name":"error","type":"text","nullable":true},
+        {"name":"created_at","type":"timestamptz","nullable":false}
+      ],
+      "indexes": [
+        {"name":"balise_outbox_claim_idx","columns":["claim"],"unique":false},
+        {"name":"balise_outbox_message_id_key","columns":["message_id"],"unique":true},
+        {"name":"balise_outbox_next_attempt_at_idx","columns":["next_attempt_at"],"unique":false}
+      ]
+    }
+  ]
+}

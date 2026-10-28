@@ -1,0 +1,18 @@
+{
+  "engine": "sqlite",
+  "tables": [
+    {
+      "name": "users",
+      "columns": [
+        {"name":"id","type":"BLOB","nullable":false},
+        {"name":"username","type":"TEXT","nullable":false,"check":"length(username) >= 3 AND length(username) <= 32"},
+        {"name":"password_hash","type":"TEXT","nullable":false},
+        {"name":"created_at","type":"TEXT","nullable":false},
+        {"name":"updated_at","type":"TEXT","nullable":false}
+      ],
+      "indexes": [
+        {"name":"users_username_key","columns":["username"],"unique":true}
+      ]
+    }
+  ]
+}

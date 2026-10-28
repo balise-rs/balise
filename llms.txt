@@ -930,6 +930,13 @@ OrderEvent { … })`.
 One instance of a channel, to publish on: `shop_orders(shop_id)`, the function of the same
 name as the channel's handler, which `#[channel]` writes.
 
+### auth
+
+module, `balise::auth::Current`, `balise::auth::hash_password`, `balise::auth::user`
+
+The `auth` module: `#[auth::user]` on the app's user model, which gives it
+`User::authenticate` and `CurrentUser`; `hash_password` for sign-up and password resets.
+
 ### query
 
 module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
@@ -1715,6 +1722,10 @@ database.pool_wait = "5s"
 
 `balise explain <CODE>` explains each one: cause, fix, and what to do.
 
+- `AUTH0001` Wrong identifier or password
+- `AUTH0002` An email not confirmed yet
+- `AUTH0003` Too many failed sign-ins
+- `AUTH0004` Not signed in
 - `CFG0001` Unknown setting
 - `CFG0002` Invalid setting value
 - `CFG0003` Unknown environment
@@ -1795,6 +1806,7 @@ database.pool_wait = "5s"
 - `CMP0046` Rules no value meets
 - `CMP0047` Two names that are one in the generated client
 - `CMP0048` A channel declared as it cannot be
+- `CMP0049` A user model without what sign-in needs
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

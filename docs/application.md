@@ -16,10 +16,9 @@ src/
     api.rs          inputs and outputs: the contract with the front end
     model.rs        the Order model
     tests.rs        tests for this resource
-  users/
+  users/            with the `auth` module: who signs in
     mod.rs
-    api.rs
-    model.rs
+    model.rs        the User model, which `#[auth::user]` checks; the app adds its fields
     tests.rs
   seeds/            datasets of the dev database, never in production
     mod.rs
@@ -80,7 +79,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
 | `Db` | The app's database, passed to every query and write: `Order::owned_by(&user).get(db, id)`. The request's writes form one transaction, committed when the handler returns `Ok` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
-| `CurrentUser` | The signed-in user, or a 401 (requires the `auth` feature) |
+| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`); written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
 | `RequestId` | The request identifier, as it appears in logs |

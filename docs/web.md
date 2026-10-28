@@ -30,7 +30,7 @@ React first: it is the framework agents know best, so the one where they make th
 - Vite, React, TypeScript, react-router and TanStack Query, at exact versions, with their lockfile;
 - the generated client and its hooks, already wired;
 - an example resource with a list page, a detail page and a form, calling the real API;
-- with the `auth` module (enabled unless `--no-auth`): working sign-in, sign-up, sign-out and password reset pages, and route guards.
+- with the `auth` module (enabled unless `--no-auth`): working sign-in, sign-up and sign-out pages, email confirmation and password reset when users sign in by email, and route guards.
 The agent starts from a live example, not a blank page.
  
 ## Generated client
@@ -233,13 +233,31 @@ Provided by the `auth` module.
 - **A sign-in ends the session the request came with**, and starts a new one: a session set before the sign-in, by someone else, is worth nothing after it.
 - **A session ends** after `session.idle` without a request (7 days by default), `session.lifetime` after it started (30 days), or at once when signed out or revoked; its last request is written at most once an hour. The connections of its subscriptions close with it (`RT0006`).
 - **Requests of other sites are refused**, whatever the route, signed in or not: a request that may change something (any method but `GET`) is `403` `SEC0001` when the browser says, in `Sec-Fetch-Site`, that a page of another site sent it, or, without it, when its `Origin` is not the app's host. A request with neither, from `curl` or another server, carries no cookie of a user by itself, and goes through. This is OWASP's recommendation: no token to keep, nothing for the client to send, and the sign-in form is protected as the rest. A front end served from another origin is named in `security.trusted_origins`.
-- Generated routes: sign up, sign in, sign out, current user, password reset, written in `src/auth/` so the agent can read and adapt them. Generated pages for each, when the project has a front end.
-- The `User` model is generated in `src/users/model.rs` and belongs to the application: the agent adds its own fields. `#[auth::user]` checks at compile time that the fields the module needs (`email`, `password_hash`) are present. A model provided by the module could not be extended, since Rust has no inheritance.
-- Passwords hashed with Argon2 (delegated crate). Sign-in attempts are rate-limited.
-- Sign-in goes through `User::authenticate(db, email, password)`, which gives the same error and the same response time whether the email exists or not (a dummy hash is checked when it does not).
-- Emails (password reset) go through the `mail` module. Without it, the `auth` module calls a hook that the application implements.
-- The current user's output is named `CurrentUserView`: `CurrentUser` is the extractor.
-- `CurrentUser` in a handler or channel returns the user or answers `401`.
+- **Two ways to sign in, chosen by `balise new`**: by email, the default with the `mail` module, or by a username and a password, without mail (`--auth username`, and what `--no-mail` gives). A site without mail is allowed: it has no confirmation and no reset by mail. By email, an account signs in once its email is confirmed.
+- **The `User` model is generated in `src/users/model.rs`** and belongs to the application: the agent adds its own fields. A model provided by the module could not be extended, since Rust has no inheritance. `#[auth::user]`, above `#[derive(Model)]`, checks at compile time the fields sign-in reads (`CMP0049`): `email` or `username`, declared `unique`, `password_hash`, and `confirmed_at: Option<DateTime>` by email. It gives the model `User::authenticate` and writes `CurrentUser` next to it.
+
+```rust
+#[auth::user]
+#[derive(Model)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    #[field(unique, email, length(max = 254))]
+    pub email: String,
+    pub password_hash: String,
+    pub confirmed_at: Option<DateTime>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+```
+
+- **Passwords are hashed with Argon2id** (a delegated crate), at OWASP's cost, on the pool of `balise::blocking`: `balise::auth::hash_password(&password).await?`. A hash keeps its parameters; one made at another cost is hashed again at the next sign-in. Tests hash at the lowest cost.
+- **Sign-in goes through `User::authenticate(db, identifier, password)`**, which compares the identifier trimmed and in lowercase, and gives the same error, `401` `AUTH0001`, in the same time, whether the account exists or not (a dummy hash is checked when it does not). By email, the right password of an unconfirmed account is `403` `AUTH0002`.
+- **Failed sign-ins are counted per identifier**, not per IP address, which an attacker changes at will and many users share: in `balise_sign_in_failures`, written by `db.independent()` so that a failed request keeps them, whether an account has the identifier or not. After `auth.max_failures` failures in 24 hours (10), the identifier waits `auth.lockout` (15 minutes), twice as long after each further series: `429` `AUTH0003`, with `Retry-After`. A browser that signed in to the account before has a device cookie, its hash in `balise_devices`, and keeps a count of its own: an attack on an account does not lock its owner out (OWASP's device cookies).
+- **`user: CurrentUser`**, a handler parameter: the signed-in user's id, `user.id`, or `401` `AUTH0004` before the handler runs. A session of another model's users is none. Its output is named `CurrentUserView`.
+- Generated routes: sign up, sign in, sign out, current user, and by email, email confirmation and password reset, written in `src/auth/` so the agent can read and adapt them. Generated pages for each, when the project has a front end.
+- By email, sign-up answers the same whether the email is taken or not, and sends a mail in both cases; by username, a name taken is said, as on every site: a username is public.
+- `CurrentUser` in a channel returns the user or refuses the subscription.
 ## Mail
 
 Provided by the `mail` module, a Cargo feature like the others: a project without it builds nothing of it, nor of the SMTP crate behind it.
@@ -272,12 +290,12 @@ async fn send_receipt(id: Path<OrderId>, db: Db, mailer: Mailer) -> Result<NoCon
 - Replacing TanStack Query with an in-house cache, once the adapter's API is stable.
 - A change makes stale the reads of its own resource only. A route that changes what others read (an order created changes `stats`, `search`, and `shops.orders`, which lists orders under `shops`) leaves them stale. Likely declared on the Rust route, `invalidates(stats, search)`, and generated into the client, rather than given to each hook.
 - Token-based authentication for mobile or third-party clients, alongside cookies.
+- Rate limits declared on any route, with a key the route chooses (an account, an input field), once routes other than sign-in need them; the counts of sign-in live in the database, shared by every instance.
 - Whether to generate an OpenAPI description in addition to the TypeScript client.
 - Server-side rendering: out of scope for now.
 
 From the review of the mock-up by agents (2026-10-11):
 
 - **Auth security**, to settle in the auth step:
-  - Argon2 hashing runs on the async worker threads: it must go through `balise::blocking`;
   - sign-up answers `409` "email already exists", which reveals accounts: answer the same way and send an email instead.
 

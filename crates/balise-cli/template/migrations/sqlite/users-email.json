@@ -1,0 +1,19 @@
+{
+  "engine": "sqlite",
+  "tables": [
+    {
+      "name": "users",
+      "columns": [
+        {"name":"id","type":"BLOB","nullable":false},
+        {"name":"email","type":"TEXT","nullable":false,"check":"length(email) <= 254"},
+        {"name":"password_hash","type":"TEXT","nullable":false},
+        {"name":"confirmed_at","type":"TEXT","nullable":true},
+        {"name":"created_at","type":"TEXT","nullable":false},
+        {"name":"updated_at","type":"TEXT","nullable":false}
+      ],
+      "indexes": [
+        {"name":"users_email_key","columns":["email"],"unique":true}
+      ]
+    }
+  ]
+}

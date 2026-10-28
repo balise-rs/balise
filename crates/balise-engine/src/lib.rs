@@ -562,6 +562,11 @@ async fn handle(
                 CallBody::Bytes(bytes) => RequestBody::from_bytes(bytes, limits.body_size),
             };
             let progress = body.progress();
+            // What the handler reads of its cookies, beside the headers it is given.
+            let cookies: Vec<(String, String)> = (call.headers.iter())
+                .filter(|(header, _)| header == "cookie")
+                .cloned()
+                .collect();
             let request = handler::Request {
                 method: route.method,
                 path,
@@ -587,7 +592,7 @@ async fn handle(
                 response.status < 400
             });
             // And the cookies it sets.
-            let handler = balise_core::cookies::scoped(handler);
+            let handler = balise_core::cookies::scoped(cookies, handler);
             let handler = Catch(tasks::watch(handler, "a handler"));
             let handler = REQUEST.scope((request_id.clone(), route), handler);
             // A timeout cancels the handler, reading of the body included.

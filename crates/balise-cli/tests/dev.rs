@@ -53,6 +53,31 @@ impl Machine for Quiet {
     }
 }
 
+/// The supervisor of a test, stopped when the test ends, whether it passes or fails: a failed
+/// assertion would otherwise leave the app it runs listening after the test process exits.
+struct Supervisor<T> {
+    stop: &'static AtomicBool,
+    thread: Option<std::thread::JoinHandle<T>>,
+}
+
+impl<T> Supervisor<T> {
+    /// Asks it to stop, and waits until it has stopped the app: what it returned.
+    fn stop(mut self) -> T {
+        self.stop.store(true, Ordering::SeqCst);
+        let thread = self.thread.take().expect("the supervisor runs");
+        thread.join().unwrap()
+    }
+}
+
+impl<T> Drop for Supervisor<T> {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Logs written by the supervisor, readable while it runs.
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<u8>>>);
@@ -141,6 +166,9 @@ fn project(test: &str) -> PathBuf {
         "app",
         "--no-front",
         "--no-example",
+        // The supervisor's tests need no users nor mails.
+        "--no-auth",
+        "--no-mail",
         // A database with nothing to run beside the app.
         "--db",
         "sqlite",
@@ -298,12 +326,15 @@ createServer((req, res) => {
     }
     static STOP: AtomicBool = AtomicBool::new(false);
     let logs = Logs::default();
-    let supervisor = {
-        let root = root.clone();
-        let mut logs = logs.clone();
-        std::thread::spawn(move || {
-            balise_cli::dev::supervise(&root, &mut logs, false, &|| STOP.load(Ordering::SeqCst))
-        })
+    let supervisor = Supervisor {
+        stop: &STOP,
+        thread: Some({
+            let root = root.clone();
+            let mut logs = logs.clone();
+            std::thread::spawn(move || {
+                balise_cli::dev::supervise(&root, &mut logs, false, &|| STOP.load(Ordering::SeqCst))
+            })
+        }),
     };
     let answers = |text: &str| {
         let expected = format!(r#"{{"text":"{text}"}}"#);
@@ -501,8 +532,7 @@ createServer((req, res) => {
     });
     assert!(answers("v3")(), "the app runs while the question is asked");
 
-    STOP.store(true, Ordering::SeqCst);
-    supervisor.join().unwrap().unwrap();
+    supervisor.stop().unwrap();
     assert!(
         get(port, "/api/hello").is_none(),
         "the app stops with the supervisor"

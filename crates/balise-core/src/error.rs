@@ -36,6 +36,8 @@ struct Details {
     cause: Option<String>,
     /// The application's frames, for a panic.
     backtrace: Vec<String>,
+    /// Headers of the response: `Retry-After`.
+    headers: Vec<(&'static str, String)>,
 }
 
 impl Error {
@@ -66,6 +68,7 @@ impl Error {
             detail: None,
             cause: None,
             backtrace: Vec::new(),
+            headers: Vec::new(),
         }))
     }
 
@@ -83,6 +86,7 @@ impl Error {
             detail: None,
             cause: None,
             backtrace: Vec::new(),
+            headers: Vec::new(),
         }))
     }
 
@@ -96,6 +100,13 @@ impl Error {
     #[doc(hidden)]
     pub fn at(mut self, file: &'static str, line: u32) -> Error {
         self.0.location = Some((file, line));
+        self
+    }
+
+    /// Adds a header to the response: `Retry-After` with a `429`.
+    #[doc(hidden)]
+    pub fn with_header(mut self, name: &'static str, value: String) -> Error {
+        self.0.headers.push((name, value));
         self
     }
 
@@ -173,7 +184,9 @@ impl Error {
         json::write_string(&mut body, request_id);
         body.push_str("}}");
         // The status stays: a `503` tells a load balancer to retry, and reveals nothing.
-        Response::json(self.0.status, body)
+        let mut response = Response::json(self.0.status, body);
+        response.headers.extend(self.0.headers.iter().cloned());
+        response
     }
 
     /// The event logged for a `5xx`, before the request's summary.

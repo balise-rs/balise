@@ -62,17 +62,19 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 The questions, in order:
 
 1. modules: all (`orm`, `auth`, `mail`, and those to come), none, or one by one;
-2. front end: React, or none;
-3. database: PostgreSQL or SQLite, when `orm` is chosen;
-4. the example resource: yes by default;
-5. the policy for sensitive decisions: `autonomous`, `strict` or `full-auto`, each explained in one line ([Sensitive decisions](#sensitive-decisions)).
+2. database: PostgreSQL or SQLite, when `orm` is chosen;
+3. front end: React, or none;
+4. how users sign in, with `auth` and `mail`: by email or by username (without `mail`, by username);
+5. the example resource: yes by default;
+6. the policy for sensitive decisions: `autonomous`, `strict` or `full-auto`, each explained in one line ([Sensitive decisions](#sensitive-decisions)).
 
 A summary is confirmed, then `balise new` prints the equivalent command with flags, to create the same project again.
 
 | Flag | Without a terminal |
 | --- | --- |
 | `--front <framework>` or `--no-front` | required, exactly one of the two; `react` today, Vue and Svelte later |
-| `--no-orm`, `--no-auth`, `--no-mail` | every module by default; `--minimal` refuses them all |
+| `--no-orm`, `--no-auth`, `--no-mail` | every module by default; `--minimal` refuses them all; `auth` needs `orm`, which `--no-orm` leaves out with it |
+| `--auth email\|username` | `email` with the `mail` module, `username` without; `email` is an error with `--no-mail` |
 | `--db postgres\|sqlite` | `postgres` by default; an error with `--no-orm` |
 | `--no-example` | the example resource by default |
 
@@ -84,9 +86,10 @@ A summary is confirmed, then `balise new` prints the equivalent command with fla
 Created shop/ (Balise 0.4.2)
 
 Defaults applied:
-  modules   orm, auth, mail   change: recreate with --no-orm, --no-auth or --no-mail
-  database  postgres          change: recreate with --db sqlite
-  example   orders            remove it later: balise remove resource orders
+  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail
+  database  postgres        change it: --db sqlite, or --no-orm
+  sign-in   email           change it: --auth username
+  example   orders          remove it later: balise remove resource orders
 
 Recreate with other choices (nothing to lose yet):
   rm -r shop && balise new shop --front react --no-mail
@@ -96,7 +99,7 @@ Ask the user to choose how much you decide alone, in their terminal:
   balise policy preset autonomous   (recommended)
 ```
 
-**What it writes.** The project comes from a reference template kept in the repository, a real project compiled in CI, never from the mock-up. Most files are copied as they are (the example resource, front-end pages, configuration files); a few are assembled from the choices (`Cargo.toml`, the `mod` lines of `main.rs`, `compose.yaml`, the module sections of `AGENTS.md`, `.balise/policy.toml`). One `Cargo.lock` and one `pnpm-lock.yaml`, produced in CI with every module enabled, are copied whatever the choices: cargo and pnpm drop what a project does not use at its first build, and versions stay pinned. The lockfile also tells the launcher the project's version before its first build. CI runs `balise new` with the main combinations (all modules, `--minimal`, `--no-front`, SQLite) and checks that each project builds.
+**What it writes.** The project comes from a reference template kept in the repository, a real project compiled in CI, never from the mock-up. Most files are copied as they are (the example resource, front-end pages, configuration files); a few are assembled from the choices (`Cargo.toml`, the `mod` lines of `main.rs`, `compose.yaml`, the module sections of `AGENTS.md`, `.balise/policy.toml`, and the user model of the way users sign in). The draft migration creates the tables of the choices, assembled from those of each part (the example, the users, each module's), which tests keep equal to their models. One `Cargo.lock` and one `pnpm-lock.yaml`, produced in CI with every module enabled, are copied whatever the choices: cargo and pnpm drop what a project does not use at its first build, and versions stay pinned. The lockfile also tells the launcher the project's version before its first build. CI runs `balise new` with the main combinations (all modules, `--minimal`, `--no-front`, SQLite) and checks that each project builds.
 
 The example resource adapts: with `orm`, a resource stored in the database; without it, a route and a page, and storage is left to the agent.
 

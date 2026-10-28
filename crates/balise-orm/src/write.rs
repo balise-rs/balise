@@ -472,6 +472,34 @@ impl Independent {
             Ok(rows.pop().expect("one row inserted, one returned"))
         }
     }
+
+    /// Raw SQL that inserts a row outside the request's transaction: for the tables of
+    /// Balise's modules, which have no model of the app's.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn insert(
+        self,
+        sql: &'static str,
+        params: impl crate::db::Params,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        let at = Location::caller();
+        let params = params.values();
+        async move {
+            let db = self.db.unscoped();
+            let sql = crate::db::placeholders(sql, db.engine());
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            if let Some(scope) = self.db.must_queue().await {
+                scope.queue(crate::scope::Queued {
+                    sql,
+                    params,
+                    at,
+                    database: db.database(),
+                });
+                return Ok(());
+            }
+            db.run(&sql, &params, at).await.map(|_| ())
+        }
+    }
 }
 
 /// A change of a column in a bulk update: `p.stock.decrement(1)`, `p.status.set(…)`.

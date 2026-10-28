@@ -73,14 +73,16 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
     assert_eq!(
         names,
         [
+            "balise_devices",
             "balise_outbox",
             "balise_sessions",
+            "balise_sign_in_failures",
             "order_lines",
             "orders",
             "users"
         ]
     );
-    let postgres = &postgres[2..];
+    let postgres = &postgres[4..];
 
     let mut json = String::new();
     balise_core::json::write_value(&mut json, &to_value(Engine::Postgres, &postgres[1..2]));
@@ -107,7 +109,10 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
     );
 
     let sqlite = tables(Engine::Sqlite).unwrap();
-    let lines = &sqlite[2];
+    let lines = sqlite
+        .iter()
+        .find(|table| table.name == "order_lines")
+        .unwrap();
     let types: Vec<(&str, &str, bool)> = lines
         .columns
         .iter()

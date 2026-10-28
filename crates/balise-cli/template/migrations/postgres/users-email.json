@@ -1,0 +1,19 @@
+{
+  "engine": "postgres",
+  "tables": [
+    {
+      "name": "users",
+      "columns": [
+        {"name":"id","type":"uuid","nullable":false},
+        {"name":"email","type":"varchar(254)","nullable":false},
+        {"name":"password_hash","type":"text","nullable":false},
+        {"name":"confirmed_at","type":"timestamptz","nullable":true},
+        {"name":"created_at","type":"timestamptz","nullable":false},
+        {"name":"updated_at","type":"timestamptz","nullable":false}
+      ],
+      "indexes": [
+        {"name":"users_email_key","columns":["email"],"unique":true}
+      ]
+    }
+  ]
+}

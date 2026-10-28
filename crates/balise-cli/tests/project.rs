@@ -78,7 +78,8 @@ fn front_end_suite() -> bool {
     std::env::var_os("TEST_BALISE_FRONTEND").is_some()
 }
 
-/// A new project created with `options`.
+/// A new project created with `options`; without the `auth` and `mail` modules unless they
+/// choose modules, since the tests that need them enable them.
 fn new_project(test: &str, options: &[&str]) -> PathBuf {
     static TARGET: Once = Once::new();
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -97,6 +98,10 @@ fn new_project(test: &str, options: &[&str]) -> PathBuf {
     let mut args = vec!["new", &name, "--balise-path", path];
     if !options.contains(&"--front") {
         args.push("--no-front");
+    }
+    let modules = ["--auth", "--no-auth", "--no-mail", "--minimal"];
+    if !options.iter().any(|option| modules.contains(option)) {
+        args.extend(["--no-auth", "--no-mail"]);
     }
     args.extend(options);
     let (out, code) = balise(&cwd, &args, false);

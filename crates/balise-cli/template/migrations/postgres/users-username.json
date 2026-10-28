@@ -1,0 +1,18 @@
+{
+  "engine": "postgres",
+  "tables": [
+    {
+      "name": "users",
+      "columns": [
+        {"name":"id","type":"uuid","nullable":false},
+        {"name":"username","type":"varchar(32)","nullable":false,"check":"length(username) >= 3"},
+        {"name":"password_hash","type":"text","nullable":false},
+        {"name":"created_at","type":"timestamptz","nullable":false},
+        {"name":"updated_at","type":"timestamptz","nullable":false}
+      ],
+      "indexes": [
+        {"name":"users_username_key","columns":["username"],"unique":true}
+      ]
+    }
+  ]
+}

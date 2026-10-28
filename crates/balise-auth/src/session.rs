@@ -1,10 +1,8 @@
 //! Sessions: started, ended and revoked by [`Sessions`]; read by the current user.
 
 use std::fmt::Write as _;
-use std::sync::RwLock;
 use std::time::Duration;
 
-use balise_core::config::{Config, Environment, Kind, Setting};
 use balise_core::cookies;
 use balise_core::error::Error;
 use balise_core::extract::FromParam;
@@ -14,100 +12,11 @@ use balise_core::time::DateTime;
 use balise_orm::{Db, Row, row_column};
 use sha2::{Digest, Sha256};
 
+use crate::settings::settings;
 use crate::table::RowId;
-
-/// How long a session lasts after it started, whatever its use.
-const LIFETIME: &str = "session.lifetime";
-/// How long a session lasts without a request.
-const IDLE: &str = "session.idle";
-
-const DEFAULT_LIFETIME: Duration = Duration::from_secs(30 * 24 * 3600);
-const DEFAULT_IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// How often a session's last request is written: not at each one.
 const TOUCH: Duration = Duration::from_secs(3600);
-
-/// What the configuration says of sessions.
-struct Settings {
-    lifetime: Duration,
-    idle: Duration,
-    /// In production: the cookie is sent over HTTPS only, and named `__Host-…`, which the
-    /// browser keeps to this host. Browsers do not all keep a secure cookie of
-    /// `http://localhost`.
-    secure: bool,
-}
-
-static SETTINGS: RwLock<Settings> = RwLock::new(Settings {
-    lifetime: DEFAULT_LIFETIME,
-    idle: DEFAULT_IDLE,
-    secure: true,
-});
-
-fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {
-    read(&SETTINGS.read().unwrap_or_else(|e| e.into_inner()))
-}
-
-fn duration(config: &Config, key: &str, default: Duration) -> Duration {
-    config
-        .module(key)
-        .and_then(balise_core::text::parse_duration)
-        .unwrap_or(default)
-}
-
-balise_core::__register_configure!(CONFIGURE, |config| {
-    *SETTINGS.write().unwrap_or_else(|e| e.into_inner()) = Settings {
-        lifetime: duration(config, LIFETIME, DEFAULT_LIFETIME),
-        idle: duration(config, IDLE, DEFAULT_IDLE),
-        secure: config.environment == Environment::Prod,
-    };
-});
-
-/// A duration of sessions, as `balise.toml` writes it.
-fn set_duration(config: &mut Config, key: &'static str, text: Option<&str>) -> bool {
-    match text {
-        Some(text) if balise_core::text::parse_duration(text).is_some_and(|d| !d.is_zero()) => {
-            config.set_module(key, text.to_string());
-            true
-        }
-        _ => false,
-    }
-}
-
-/// A duration as `balise.toml` writes it, in the largest unit that is whole.
-fn toml_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    match seconds {
-        s if s % 86_400 == 0 => format!("{}d", s / 86_400),
-        s if s % 3600 == 0 => format!("{}h", s / 3600),
-        s if s % 60 == 0 => format!("{}min", s / 60),
-        s => format!("{s}s"),
-    }
-}
-
-balise_core::__register_setting!(
-    LIFETIME_SETTING,
-    Setting {
-        key: LIFETIME,
-        // How long someone stays signed in: a wrong value never falls back to a default.
-        kind: Kind::Critical,
-        expected: "a duration such as `30d`, `12h` or `30min`",
-        also: &[],
-        apply: |config, raw| set_duration(config, LIFETIME, raw.text()),
-        value: |config| Some(toml_duration(duration(config, LIFETIME, DEFAULT_LIFETIME))),
-    }
-);
-
-balise_core::__register_setting!(
-    IDLE_SETTING,
-    Setting {
-        key: IDLE,
-        kind: Kind::Critical,
-        expected: "a duration such as `7d`, `12h` or `30min`",
-        also: &[],
-        apply: |config, raw| set_duration(config, IDLE, raw.text()),
-        value: |config| Some(toml_duration(duration(config, IDLE, DEFAULT_IDLE))),
-    }
-);
 
 // The subscriptions of a connection are those of its session: closed when it ends.
 balise_core::__register_connection_tag!(TAG, |headers| token(headers).map(hash));
@@ -121,21 +30,34 @@ fn cookie_name() -> &'static str {
     }
 }
 
+/// A cookie of the module, `name=value`, kept `max_age` seconds; `0` removes it.
+pub(crate) fn cookie(name: &str, value: &str, max_age: u64) -> String {
+    let secure = match settings(|s| s.secure) {
+        true => "; Secure",
+        false => "",
+    };
+    format!("{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}")
+}
+
+/// A token as cookies hold it: 64 hexadecimal digits.
+pub(crate) fn is_token(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// The token of a request's session cookie, when it has one that may be.
-fn token(headers: &[(String, String)]) -> Option<&str> {
-    cookies::read(headers, cookie_name())
-        .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+pub(crate) fn token(headers: &[(String, String)]) -> Option<&str> {
+    cookies::read(headers, cookie_name()).filter(|token| is_token(token))
 }
 
 /// 32 bytes of the system's random source, in hexadecimal.
-fn new_token() -> Result<String, Error> {
+pub(crate) fn new_token() -> Result<String, Error> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|error| {
         let cause = error.to_string();
         Error::coded(
             500,
             balise_core::error_codes::EXT0001,
-            &[("cause", &format!("no random source for a session: {cause}"))],
+            &[("cause", &format!("no random source for a token: {cause}"))],
         )
         .with_cause(cause)
     })?;
@@ -143,7 +65,7 @@ fn new_token() -> Result<String, Error> {
 }
 
 /// What the database keeps of a token: its SHA-256, in hexadecimal.
-fn hash(token: &str) -> String {
+pub(crate) fn hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
@@ -156,19 +78,11 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The cookie of a session, or the one that removes it.
-fn cookie(token: Option<&str>) -> String {
-    let (value, max_age) = match token {
-        Some(token) => (token, settings(|s| s.lifetime).as_secs()),
-        None => ("", 0),
-    };
-    let secure = match settings(|s| s.secure) {
-        true => "; Secure",
-        false => "",
-    };
-    format!(
-        "{}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}",
-        cookie_name()
-    )
+fn session_cookie(token: Option<&str>) -> String {
+    match token {
+        Some(token) => cookie(cookie_name(), token, settings(|s| s.lifetime).as_secs()),
+        None => cookie(cookie_name(), "", 0),
+    }
 }
 
 /// Starts, ends and revokes sessions: a handler parameter, `sessions: Sessions`.
@@ -214,14 +128,14 @@ impl Sessions {
                 (RowId::new(), hash(&token), user, now),
             )
             .await?;
-        cookies::set(cookie(Some(&token)));
+        cookies::set(session_cookie(Some(&token)));
         Ok(())
     }
 
     /// Ends the session the request came with, and removes its cookie.
     pub async fn sign_out(&self) -> Result<(), Error> {
         self.end_current().await?;
-        cookies::set(cookie(None));
+        cookies::set(session_cookie(None));
         Ok(())
     }
 
@@ -379,12 +293,5 @@ mod tests {
             hash("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-    }
-
-    #[test]
-    fn durations_are_written_in_their_largest_whole_unit() {
-        assert_eq!(toml_duration(DEFAULT_LIFETIME), "30d");
-        assert_eq!(toml_duration(Duration::from_secs(5400)), "90min");
-        assert_eq!(toml_duration(Duration::from_secs(7200)), "2h");
     }
 }

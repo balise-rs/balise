@@ -667,7 +667,7 @@ db.independent().create(NewSignInAttempt { … }).await?;   // kept even if the 
 - On PostgreSQL, it uses a second connection from the pool, committed at once: a handler using it holds two connections, to keep in mind when sizing the pool.
 - On SQLite, a second writer would wait for the request's lock, so independent inserts are queued and run as soon as the request's transaction ends, committed or rolled back. They are still kept when the request fails; they are just not visible before the request ends, and `create` returns the row as Balise built it.
 - It inserts only: what must survive a failure is a new row, never a change of the request's.
-- The `auth` module uses it for sign-in attempts and rate limits. For the application, it is a named escape hatch, listed in the audit.
+- The `auth` module uses it for failed sign-ins. For the application, it is a named escape hatch, listed in the audit.
 
 ### Side effects after commit
 

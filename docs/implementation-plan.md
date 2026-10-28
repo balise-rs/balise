@@ -175,15 +175,28 @@ Done !
 ### 8.2 Mail
 Done !
 
-### 8.3 Generated routes and pages
-Generate sign-up, sign-in, sign-out, current user and password reset, with their pages when the project has a front end.
+### 8.3a Users and sign-in
+Build what the generated routes stand on: passwords, the user model, sign-in with its limits, and `balise new` with the modules.
 - More: [web.md](web.md#authentication-for-spas)
-- To handle: Argon2 through `balise::blocking`, sign-up that does not reveal existing accounts ([web.md](web.md#open-questions))
+- Two ways to sign in, chosen by `balise new`: by email, which needs the `mail` module, or by username and password, without mail
+- Passwords hashed with Argon2id through `balise::blocking`, hashed again at sign-in when the parameters change
+- `#[auth::user]` on the app's `User` model: checks its fields, and gives `User::authenticate(db, identifier, password)`, with the same error and time whether the account exists or not
+- Failed sign-ins counted per identifier, not per IP address; a device that signed in before keeps its own count, so that an attack on an account does not lock its owner out
+- A first `CurrentUser` for handlers, by id, or `401`
+- `balise new`: the modules, `--auth email|username`, the `User` model in `src/users/`
+
+### 8.3b Generated routes and pages
+Generate sign-up, email confirmation, sign-in, sign-out, current user and password reset, in `src/auth/`, with their pages when the project has a front end.
+- More: [web.md](web.md#authentication-for-spas)
+- To handle: sign-up by email that does not reveal existing accounts ([web.md](web.md#open-questions)); by username, a name taken is said, as everywhere
+- One-time tokens for confirmation and reset, the app's public URL for their links, and requests for a reset limited per address
+- Also: the `auth` part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
 
 ### 8.4 `CurrentUser`
-Implement the extractor for handlers and channels, and `useCurrentUser` on the front end.
+Complete the extractor, for channels too, and `useCurrentUser` on the front end.
 - More: [application.md](application.md#parameters)
 - `Order::owned_by(&user)` takes a `CurrentUser`, and the `DB0042` case of `mockup/outputs/` (another user's row) is checked end to end
+- A parameter declared once on a module for all its routes, `#[guard(AdminUser)]` on `src/admin/`, listed in each route's description as if its handler had it: what middleware would do elsewhere, without a route forgotten ([engine.md](engine.md#no-middleware))
 
 ## 9. Guided optimization
 

@@ -32,6 +32,7 @@ macro_rules! codes {
     };
 }
 
+mod auth;
 mod cfg;
 mod cli;
 mod cmp;
@@ -49,6 +50,7 @@ mod sec;
 mod val;
 mod web;
 
+pub use auth::*;
 pub use cfg::*;
 pub use cli::*;
 pub use cmp::*;
@@ -68,6 +70,7 @@ pub use web::*;
 
 /// Every area, with its prefix and its codes.
 pub const AREAS: &[(&str, &[&ErrorCode])] = &[
+    ("AUTH", auth::ALL),
     ("CFG", cfg::ALL),
     ("CLI", cli::ALL),
     ("CMP", cmp::ALL),

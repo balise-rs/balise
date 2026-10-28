@@ -12,7 +12,10 @@ publish = true
 dev = ["balise-core/dev", "balise-orm/dev"]
 
 [dependencies]
+argon2.workspace = true
 balise-core = { workspace = true, features = ["runtime"] }
+# `blocking`: hashing a password takes the time of a request.
+balise-engine.workspace = true
 balise-orm.workspace = true
 balise-realtime.workspace = true
 getrandom.workspace = true

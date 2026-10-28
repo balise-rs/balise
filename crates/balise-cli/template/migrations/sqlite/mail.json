@@ -1,0 +1,29 @@
+{
+  "engine": "sqlite",
+  "tables": [
+    {
+      "name": "balise_outbox",
+      "columns": [
+        {"name":"id","type":"BLOB","nullable":false},
+        {"name":"message_id","type":"TEXT","nullable":false},
+        {"name":"sender","type":"TEXT","nullable":false},
+        {"name":"recipient","type":"TEXT","nullable":false},
+        {"name":"subject","type":"TEXT","nullable":false},
+        {"name":"text","type":"TEXT","nullable":false},
+        {"name":"html","type":"TEXT","nullable":true},
+        {"name":"attempts","type":"INTEGER","nullable":false,"check":"attempts >= 0"},
+        {"name":"next_attempt_at","type":"TEXT","nullable":false},
+        {"name":"claim","type":"TEXT","nullable":true},
+        {"name":"claimed_until","type":"TEXT","nullable":true},
+        {"name":"failed_at","type":"TEXT","nullable":true},
+        {"name":"error","type":"TEXT","nullable":true},
+        {"name":"created_at","type":"TEXT","nullable":false}
+      ],
+      "indexes": [
+        {"name":"balise_outbox_claim_idx","columns":["claim"],"unique":false},
+        {"name":"balise_outbox_message_id_key","columns":["message_id"],"unique":true},
+        {"name":"balise_outbox_next_attempt_at_idx","columns":["next_attempt_at"],"unique":false}
+      ]
+    }
+  ]
+}

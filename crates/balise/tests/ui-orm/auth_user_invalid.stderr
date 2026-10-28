@@ -1,0 +1,23 @@
+error: CMP0049: `#[auth::user]` cannot apply to `User`: it has no `password_hash`
+         fix: Add `pub password_hash: String`: the hash of `balise::auth::hash_password`, never the password.
+         more: balise explain CMP0049
+ --> tests/ui-orm/auth_user_invalid.rs:7:16
+  |
+7 |     pub struct User {
+  |                ^^^^
+
+error: CMP0049: `#[auth::user]` cannot apply to `User`: `username` is not declared unique
+         fix: Declare it `#[field(unique)]`: two accounts with one username could not be told apart at sign-in.
+         more: balise explain CMP0049
+  --> tests/ui-orm/auth_user_invalid.rs:23:13
+   |
+23 |         pub username: String,
+   |             ^^^^^^^^
+
+error: CMP0049: `#[auth::user]` cannot apply to `User`: it signs in by email without `confirmed_at`
+         fix: Add `pub confirmed_at: Option<DateTime>`: an account signs in once its email is confirmed.
+         more: balise explain CMP0049
+  --> tests/ui-orm/auth_user_invalid.rs:34:16
+   |
+34 |     pub struct User {
+   |                ^^^^

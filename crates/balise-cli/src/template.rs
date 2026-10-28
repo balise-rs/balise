@@ -9,6 +9,10 @@
 //! `Cargo.lock.tpl` pins every third-party crate as Balise is tested; a test keeps it equal
 //! to the workspace's lockfile.
 
+use balise_core::json;
+use balise_orm::snapshot::Snapshot;
+use balise_orm::{Engine, diff, migration, sql};
+
 mod files {
     include!(concat!(env!("OUT_DIR"), "/template.rs"));
 }
@@ -29,7 +33,15 @@ pub struct Choices<'a> {
     /// The front end's framework, `react`: its files are those of `frontend/react/`, and the
     /// client is generated for it. None for an API alone.
     pub front: Option<&'a str>,
+    /// With the `auth` module, what users sign in with: `email` or `username`. Its files are
+    /// those of `src/users/`, the model and tests of `src/users/<email|username>/`.
+    pub auth: Option<&'a str>,
+    /// With the `mail` module.
+    pub mail: bool,
 }
+
+/// The ways users sign in.
+pub const SIGN_INS: &[&str] = &["email", "username"];
 
 /// The versions of Node and pnpm the dev image installs, for a project with a front end;
 /// `package.json` pins the same pnpm.
@@ -56,36 +68,39 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("postgres", choices.database == Some("postgres")),
         ("sqlite", choices.database == Some("sqlite")),
         ("front", choices.front.is_some()),
+        ("auth", choices.auth.is_some()),
+        ("mail", choices.mail),
     ];
-    files::FILES
+    let mut files: Vec<(String, Vec<u8>)> = files::FILES
         .iter()
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
+        // The users, with the model and tests of their way to sign in.
+        .filter_map(|(path, content)| match path.strip_prefix("src/users/") {
+            None => Some((path.to_string(), *content)),
+            Some(_) if choices.auth.is_none() => None,
+            Some(rest) => match rest.split_once('/') {
+                None => Some((path.to_string(), *content)),
+                Some((way, rest)) => {
+                    (choices.auth == Some(way)).then(|| (format!("src/users/{rest}"), *content))
+                }
+            },
+        })
         // The front end of the framework chosen, without the example's pages unless chosen.
         .filter_map(|(path, content)| match path.strip_prefix("frontend/") {
-            None => Some((path.to_string(), *content)),
+            None => Some((path, content)),
             Some(rest) => {
                 let (framework, rest) = rest.split_once('/')?;
                 let kept = choices.front == Some(framework)
                     && (choices.example || !rest.starts_with("src/pages/orders/"));
-                kept.then(|| (format!("frontend/{rest}"), *content))
+                kept.then(|| (format!("frontend/{rest}"), content))
             }
         })
         // Datasets are written with the factories of the models.
         .filter(|(path, _)| choices.database.is_some() || !path.starts_with("src/seeds/"))
         // The build script makes cargo notice a new migration.
         .filter(|(path, _)| choices.database.is_some() || path != "build.rs")
-        // The example's table, created by the draft migration, in the SQL of the engine:
-        // `migrations/sqlite/draft/up.sql` is `migrations/draft/up.sql`. A draft, not a
-        // frozen migration: a new project has deployed nothing, and removing the example
-        // rewrites it.
-        .filter_map(|(path, content)| match path.strip_prefix("migrations/") {
-            None => Some((path, content)),
-            Some(rest) => {
-                let (engine, rest) = rest.split_once('/')?;
-                (choices.example && choices.database == Some(engine))
-                    .then(|| (format!("migrations/{rest}"), content))
-            }
-        })
+        // The tables of the draft migration, assembled below.
+        .filter(|(path, _)| !path.starts_with("migrations/"))
         .map(|(path, content)| {
             let (path, content) = match path.strip_suffix(".tpl") {
                 Some(path) => {
@@ -103,7 +118,66 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
             };
             (path.to_string(), content)
         })
-        .collect()
+        .collect();
+    files.extend(draft(choices));
+    files
+}
+
+/// The draft migration that creates the tables of the choices, the example's, the users' and
+/// the modules', in the SQL of the engine, as `balise migrate` writes it. A draft, not a
+/// frozen migration: a new project has deployed nothing, and removing the example rewrites
+/// it. Each part's tables are kept in `migrations/<engine>/<part>.json`, which a test of the
+/// facade keeps equal to the models.
+fn draft(choices: &Choices) -> Vec<(String, Vec<u8>)> {
+    let Some(name) = choices.database else {
+        return Vec::new();
+    };
+    let engine = match name {
+        "sqlite" => Engine::Sqlite,
+        _ => Engine::Postgres,
+    };
+    let users = choices.auth.map(|way| format!("users-{way}"));
+    let parts = [
+        choices.example.then_some("orders"),
+        users.as_deref(),
+        choices.auth.map(|_| "auth"),
+        choices.mail.then_some("mail"),
+    ];
+    let mut models = Snapshot::empty(engine);
+    for part in parts.into_iter().flatten() {
+        let path = format!("migrations/{name}/{part}.json");
+        let (_, content) = files::FILES
+            .iter()
+            .find(|(p, _)| *p == path)
+            .unwrap_or_else(|| panic!("the template has `{path}`"));
+        let tables = json::parse(content)
+            .and_then(|value| Snapshot::from_value(&value))
+            .unwrap_or_else(|error| panic!("`{path}` is a schema: {error}"));
+        models.tables.extend(tables.tables);
+    }
+    if models.tables.is_empty() {
+        return Vec::new();
+    }
+    models.tables.sort_by(|a, b| a.name.cmp(&b.name));
+    let empty = Snapshot::empty(engine);
+    let changes = diff::diff(&empty, &models, &[])
+        .unwrap_or_else(|_| panic!("new tables need no decision"))
+        .changes;
+    let steps = sql::steps(&changes, &empty, &models);
+    let up = migration::render(
+        migration::DRAFT_HEADER,
+        &[],
+        false,
+        &steps,
+        &Default::default(),
+    );
+    vec![
+        ("migrations/draft/up.sql".to_string(), up.into_bytes()),
+        (
+            "migrations/draft/schema.json".to_string(),
+            models.to_json().into_bytes(),
+        ),
+    ]
 }
 
 /// A skeleton of the generators, `resource/orm/mod.rs`, as it is.
@@ -181,6 +255,8 @@ mod tests {
                 example: false,
                 database,
                 front: None,
+                auth: None,
+                mail: false,
             };
             render(&choices)
         };
@@ -227,6 +303,8 @@ mod tests {
             example,
             database: Some("postgres"),
             front: None,
+            auth: None,
+            mail: false,
         };
         let with: Vec<String> = render(&choices(true)).into_iter().map(|(p, _)| p).collect();
         assert!(with.contains(&"src/orders/mod.rs".to_string()));
@@ -250,6 +328,8 @@ mod tests {
                 example: false,
                 database: Some("postgres"),
                 front: None,
+                auth: None,
+                mail: false,
             };
             let (_, content) = render(&choices)
                 .into_iter()
@@ -272,6 +352,69 @@ mod tests {
     }
 
     #[test]
+    fn the_users_and_the_draft_follow_the_modules() {
+        let files = |auth, mail| {
+            let choices = Choices {
+                name: "shop",
+                dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+                checkout: None,
+                example: false,
+                database: Some("sqlite"),
+                front: None,
+                auth,
+                mail,
+            };
+            render(&choices)
+        };
+        let file = |files: &[(String, Vec<u8>)], name: &str| {
+            files
+                .iter()
+                .find(|(path, _)| path == name)
+                .map(|(_, content)| String::from_utf8_lossy(content).into_owned())
+        };
+        let by_email = files(Some("email"), true);
+        let model = file(&by_email, "src/users/model.rs").unwrap();
+        assert!(
+            model.contains("pub confirmed_at: Option<DateTime>"),
+            "{model}"
+        );
+        assert!(file(&by_email, "src/users/tests.rs").is_some());
+        assert!(
+            file(&by_email, "src/main.rs")
+                .unwrap()
+                .contains("mod users;")
+        );
+        assert!(!by_email.iter().any(|(path, _)| path.contains("username")));
+        let draft = file(&by_email, "migrations/draft/up.sql").unwrap();
+        for table in [
+            "users",
+            "balise_sessions",
+            "balise_sign_in_failures",
+            "balise_outbox",
+        ] {
+            assert!(
+                draft.contains(&format!("CREATE TABLE {table} (")),
+                "{table}: {draft}"
+            );
+        }
+        assert!(draft.starts_with("-- Draft migration"), "{draft}");
+        let schema = file(&by_email, "migrations/draft/schema.json").unwrap();
+        assert!(schema.contains(r#""engine": "sqlite""#), "{schema}");
+
+        let by_name = files(Some("username"), false);
+        let model = file(&by_name, "src/users/model.rs").unwrap();
+        assert!(model.contains("pub username: String"), "{model}");
+        let draft = file(&by_name, "migrations/draft/up.sql").unwrap();
+        assert!(!draft.contains("balise_outbox"), "{draft}");
+
+        let none = files(None, false);
+        assert!(!none.iter().any(|(path, _)| path.starts_with("src/users/")));
+        assert!(!none.iter().any(|(path, _)| path.starts_with("migrations/")));
+        assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
+    }
+
+    #[test]
     fn the_front_end_follows_its_framework() {
         let files = |front, example| {
             let choices = Choices {
@@ -282,6 +425,8 @@ mod tests {
                 example,
                 database: Some("postgres"),
                 front,
+                auth: None,
+                mail: false,
             };
             render(&choices)
         };
@@ -355,8 +500,10 @@ mod tests {
             checkout: None,
             example,
             database: Some("postgres"),
-            // With the example, every part: the front end's too.
+            // With the example, every part: the front end's and the modules' too.
             front: example.then_some("react"),
+            auth: example.then_some("email"),
+            mail: example,
         };
         let (_, content) = render(&choices)
             .into_iter()
@@ -443,6 +590,8 @@ mod tests {
                 example: false,
                 database: Some("postgres"),
                 front,
+                auth: None,
+                mail: false,
             };
             let (_, content) = render(&choices)
                 .into_iter()
@@ -481,6 +630,8 @@ mod tests {
             example: false,
             database: Some("postgres"),
             front: None,
+            auth: None,
+            mail: false,
         };
         let files = render(&choices);
         let file = |name: &str| {
@@ -515,6 +666,8 @@ mod tests {
                 example: false,
                 database: Some("postgres"),
                 front: None,
+                auth: None,
+                mail: false,
             };
             let (_, content) = render(&choices)
                 .into_iter()

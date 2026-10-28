@@ -568,7 +568,7 @@ impl Db {
 }
 
 /// `$1` as SQLite writes it, `?1`, outside quoted text.
-fn placeholders(sql: &str, engine: Engine) -> String {
+pub(crate) fn placeholders(sql: &str, engine: Engine) -> String {
     if engine == Engine::Postgres {
         return sql.to_string();
     }
