@@ -17,6 +17,7 @@ fn the_template_tables_follow_the_models() {
                 "balise_sessions",
                 "balise_sign_in_failures",
                 "balise_devices",
+                "balise_auth_tokens",
             ]
             .contains(&table)
         }),

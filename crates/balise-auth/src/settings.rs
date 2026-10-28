@@ -1,5 +1,6 @@
-//! What `balise.toml` says of the `auth` module: how long sessions last, and how many failed
-//! sign-ins an identifier is allowed.
+//! What `balise.toml` says of the `auth` module: how long sessions last, how many failed
+//! sign-ins an identifier is allowed, how sign-up takes the password, and the links of its
+//! mails.
 
 use std::sync::RwLock;
 use std::time::Duration;
@@ -14,11 +15,22 @@ const IDLE: &str = "session.idle";
 const MAX_FAILURES: &str = "auth.max_failures";
 /// How long it waits the first time.
 const LOCKOUT: &str = "auth.lockout";
+/// How long the link of an email confirmation works.
+const CONFIRM_TTL: &str = "auth.confirm_ttl";
+/// How long the link of a password reset works.
+const RESET_TTL: &str = "auth.reset_ttl";
+/// When the password is chosen, by email: `link`, from the confirmation mail's link, or
+/// `password`, at sign-up.
+const SIGN_UP: &str = "auth.sign_up";
+/// The address users open the app at, which the links of mails start with.
+const APP_URL: &str = "app.url";
 
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(30 * 24 * 3600);
 const DEFAULT_IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 const DEFAULT_MAX_FAILURES: u32 = 10;
 const DEFAULT_LOCKOUT: Duration = Duration::from_secs(15 * 60);
+const DEFAULT_CONFIRM_TTL: Duration = Duration::from_secs(24 * 3600);
+const DEFAULT_RESET_TTL: Duration = Duration::from_secs(3600);
 
 pub(crate) struct Settings {
     pub lifetime: Duration,
@@ -29,6 +41,13 @@ pub(crate) struct Settings {
     pub secure: bool,
     pub max_failures: u32,
     pub lockout: Duration,
+    pub confirm_ttl: Duration,
+    pub reset_ttl: Duration,
+    /// `auth.sign_up = "password"`: sign-up takes the password.
+    pub password_at_sign_up: bool,
+    /// Without its last `/`. Always set in dev and tests; in production, when `balise.toml`
+    /// sets it.
+    pub app_url: Option<String>,
     pub environment: Environment,
 }
 
@@ -38,6 +57,10 @@ static SETTINGS: RwLock<Settings> = RwLock::new(Settings {
     secure: true,
     max_failures: DEFAULT_MAX_FAILURES,
     lockout: DEFAULT_LOCKOUT,
+    confirm_ttl: DEFAULT_CONFIRM_TTL,
+    reset_ttl: DEFAULT_RESET_TTL,
+    password_at_sign_up: false,
+    app_url: None,
     environment: Environment::Prod,
 });
 
@@ -59,6 +82,28 @@ fn max_failures(config: &Config) -> u32 {
         .unwrap_or(DEFAULT_MAX_FAILURES)
 }
 
+fn password_at_sign_up_in(config: &Config) -> bool {
+    config.module(SIGN_UP) == Some("password")
+}
+
+/// Whether sign-up by email takes the password, `auth.sign_up = "password"`, or the link of
+/// its confirmation mail leads to a page where the user chooses it, `"link"`, the default:
+/// nobody can then choose the password of an account whose mailbox is someone else's.
+pub fn password_at_sign_up() -> bool {
+    settings(|s| s.password_at_sign_up)
+}
+
+/// The app's address: `app.url`, or in dev and tests, this machine at the app's port.
+pub(crate) fn app_url(config: &Config) -> Option<String> {
+    match (config.module(APP_URL), config.environment) {
+        (Some(url), _) => Some(url.trim_end_matches('/').to_string()),
+        (None, Environment::Prod) => None,
+        (None, Environment::Dev | Environment::Test) => {
+            Some(format!("http://localhost:{}", config.port))
+        }
+    }
+}
+
 balise_core::__register_configure!(CONFIGURE, |config| {
     *SETTINGS.write().unwrap_or_else(|e| e.into_inner()) = Settings {
         lifetime: duration(config, LIFETIME, DEFAULT_LIFETIME),
@@ -66,6 +111,10 @@ balise_core::__register_configure!(CONFIGURE, |config| {
         secure: config.environment == Environment::Prod,
         max_failures: max_failures(config),
         lockout: duration(config, LOCKOUT, DEFAULT_LOCKOUT),
+        confirm_ttl: duration(config, CONFIRM_TTL, DEFAULT_CONFIRM_TTL),
+        reset_ttl: duration(config, RESET_TTL, DEFAULT_RESET_TTL),
+        password_at_sign_up: password_at_sign_up_in(config),
+        app_url: app_url(config),
         environment: config.environment,
     };
 });
@@ -148,6 +197,96 @@ balise_core::__register_setting!(
     }
 );
 
+balise_core::__register_setting!(
+    CONFIRM_TTL_SETTING,
+    Setting {
+        key: CONFIRM_TTL,
+        kind: Kind::Critical,
+        expected: "a duration such as `24h` or `3d`",
+        also: &[],
+        apply: |config, raw| set_duration(config, CONFIRM_TTL, raw.text()),
+        value: |config| {
+            Some(toml_duration(duration(
+                config,
+                CONFIRM_TTL,
+                DEFAULT_CONFIRM_TTL,
+            )))
+        },
+    }
+);
+
+balise_core::__register_setting!(
+    RESET_TTL_SETTING,
+    Setting {
+        key: RESET_TTL,
+        kind: Kind::Critical,
+        expected: "a duration such as `1h` or `30min`",
+        also: &[],
+        apply: |config, raw| set_duration(config, RESET_TTL, raw.text()),
+        value: |config| Some(toml_duration(duration(
+            config,
+            RESET_TTL,
+            DEFAULT_RESET_TTL
+        ))),
+    }
+);
+
+balise_core::__register_setting!(
+    SIGN_UP_SETTING,
+    Setting {
+        key: SIGN_UP,
+        // Who chooses an account's password: a wrong value never falls back to a default.
+        kind: Kind::Critical,
+        expected: "`link`, the password chosen from the confirmation mail's link, or `password`, at sign-up",
+        also: &[],
+        apply: |config, raw| match raw.text() {
+            Some(way @ ("link" | "password")) => {
+                config.set_module(SIGN_UP, way.to_string());
+                true
+            }
+            _ => false,
+        },
+        value: |config| {
+            Some(match password_at_sign_up_in(config) {
+                true => "password".to_string(),
+                false => "link".to_string(),
+            })
+        },
+    }
+);
+
+/// An address users open the app at: `https://` or `http://`, a host, and maybe a port and
+/// a path, without a query.
+fn is_app_url(text: &str) -> bool {
+    let Some(rest) = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    !host.is_empty() && !text.contains(['?', '#', '@', ' '])
+}
+
+balise_core::__register_setting!(
+    APP_URL_SETTING,
+    Setting {
+        key: APP_URL,
+        // Where the links of mails lead, with their tokens: never a default in production.
+        kind: Kind::Critical,
+        expected: "the address users open the app at: `https://shop.example.com`",
+        also: &[],
+        apply: |config, raw| match raw.text().map(str::trim) {
+            Some(url) if is_app_url(url) => {
+                config.set_module(APP_URL, url.to_string());
+                true
+            }
+            _ => false,
+        },
+        value: app_url,
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +296,24 @@ mod tests {
         assert_eq!(toml_duration(DEFAULT_LIFETIME), "30d");
         assert_eq!(toml_duration(Duration::from_secs(5400)), "90min");
         assert_eq!(toml_duration(Duration::from_secs(7200)), "2h");
+    }
+
+    #[test]
+    fn the_app_url_is_this_machine_until_production() {
+        let mut config = Config::defaults(Environment::Dev);
+        config.port = 3456;
+        assert_eq!(app_url(&config).as_deref(), Some("http://localhost:3456"));
+        config.environment = Environment::Prod;
+        assert_eq!(app_url(&config), None);
+        config.set_module(APP_URL, "https://shop.example.com/".into());
+        assert_eq!(
+            app_url(&config).as_deref(),
+            Some("https://shop.example.com")
+        );
+        assert!(is_app_url("https://shop.example.com/app"));
+        assert!(is_app_url("http://localhost:3000"));
+        assert!(!is_app_url("shop.example.com"));
+        assert!(!is_app_url("https://shop.example.com/?x=1"));
+        assert!(!is_app_url("https:///path"));
     }
 }

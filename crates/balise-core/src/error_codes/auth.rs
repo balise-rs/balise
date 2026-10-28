@@ -1,4 +1,5 @@
-//! `AUTH`: the `auth` module: sign-in refused, and requests that need a signed-in user.
+//! `AUTH`: the `auth` module: sign-in refused, requests that need a signed-in user, and the
+//! links of its mails.
 
 codes! {
     AUTH0001 {
@@ -55,6 +56,35 @@ answered `401` with this code before the handler runs.
 
 The session is a cookie, which the browser sends with the requests of the app's own pages;
 a test signs in with the app's sign-in route, and its later requests keep the cookie.
+"#,
+    }
+    AUTH0005 {
+        title: "A link that no longer works",
+        message: "This link is not valid: it expired, was used, or a newer one replaced it",
+        fix: "Ask for a new link: sign up again with the same email to confirm it, or ask for a password reset.",
+        explanation: r#"
+The links of the mails that confirm an email and reset a password hold a token that works
+once: `User::redeem(db, purpose, token)` refuses it after it is used, after
+`auth.confirm_ttl` (24 hours by default) or `auth.reset_ttl` (1 hour), and once a newer link
+of the same purpose was sent to the same user, so that only the last mail counts. The
+database keeps the token's hash only.
+
+At most 3 links of each purpose are sent to a user in an hour: past them, `user.link`
+gives none, and no mail goes, so that nobody can fill a mailbox by asking again.
+"#,
+    }
+    AUTH0006 {
+        title: "No public URL for the links of mails",
+        message: "The links of mails cannot be written in production: `app.url` is not set",
+        fix: "Set the address users open the app at in `balise.toml`, `[app] url = \"https://shop.example.com\"`, or in the variable `BALISE_APP_URL`.",
+        explanation: r#"
+When users sign in by email, the mails that confirm an email and reset a password hold a
+link to a page of the app: `app.url`, then `/confirm-email` or `/reset-password`. The
+address is never taken from a request, whose `Host` an attacker chooses: a link to their
+site would carry the token to them.
+
+In dev and tests it is `http://localhost` and the app's port; in production, the app does
+not start without it.
 "#,
     }
 }

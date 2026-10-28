@@ -1,4 +1,4 @@
-//! The tables of the module: sessions, failed sign-ins and devices. Models of Balise's,
+//! The tables of the module: sessions, failed sign-ins, devices and the tokens of links. Models of Balise's,
 //! registered as the app's models are, so that the migrations create them. The app never
 //! reads them.
 
@@ -8,6 +8,7 @@ use balise_orm::{FieldInfo, IndexInfo, ModelInfo, Ownership};
 pub(crate) const TABLE: &str = "balise_sessions";
 pub(crate) const FAILURES: &str = "balise_sign_in_failures";
 pub(crate) const DEVICES: &str = "balise_devices";
+pub(crate) const TOKENS: &str = "balise_auth_tokens";
 
 balise_orm::__register_model!(
     SESSIONS,
@@ -78,6 +79,29 @@ balise_orm::__register_model!(
     }
 );
 
+balise_orm::__register_model!(
+    TOKENS_MODEL,
+    ModelInfo {
+        name: "BaliseAuthToken",
+        table: TOKENS,
+        prefix: "auth_token",
+        ownership: Ownership::Public,
+        fields: token_fields,
+        indexes: &[
+            IndexInfo {
+                columns: &["token_hash"],
+                unique: true,
+            },
+            IndexInfo {
+                columns: &["user_id", "purpose"],
+                unique: false,
+            },
+        ],
+        file: "balise-auth",
+        line: 0,
+    }
+);
+
 fn field(name: &'static str, shape: Shape) -> FieldInfo {
     FieldInfo {
         name,
@@ -130,6 +154,23 @@ fn device_fields() -> Vec<FieldInfo> {
         field("id", Shape::Id { prefix: "device" }),
         field("token_hash", Shape::Text),
         field("user_id", Shape::Text),
+        field("created_at", Shape::DateTime),
+    ]
+}
+
+/// The token of a link of a mail, for one user and one purpose: its hash, as for sessions.
+fn token_fields() -> Vec<FieldInfo> {
+    vec![
+        field(
+            "id",
+            Shape::Id {
+                prefix: "auth_token",
+            },
+        ),
+        field("token_hash", Shape::Text),
+        field("user_id", Shape::Text),
+        // `confirm_email` or `reset_password`.
+        field("purpose", Shape::Text),
         field("created_at", Shape::DateTime),
     ]
 }

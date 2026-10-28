@@ -125,6 +125,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     };
 
     let vis = &model.vis;
+    let links = match by_email {
+        true => links(name, vis),
+        false => TokenStream::new(),
+    };
     let private = quote!(::balise::__private);
     let identifier_text = identifier_name.to_string();
     let doc = format!(
@@ -188,7 +192,54 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         /// or `401` (`AUTH0004`) without a session.
         #[allow(dead_code)]
         #vis type CurrentUser = ::balise::auth::Current<#name>;
+
+        #links
     })
+}
+
+/// By email, the links of mails: `user.link(db, purpose)` and `User::redeem(db, purpose,
+/// token)`, and at startup, the check that production knows the app's address.
+fn links(name: &Ident, vis: &syn::Visibility) -> TokenStream {
+    let private = quote!(::balise::__private);
+    let check = Ident::new(
+        &format!("__BALISE_LINKS_{}", name.to_string().to_uppercase()),
+        name.span(),
+    );
+    quote! {
+        impl #name {
+            /// A link for this user, to send in a mail: `{app.url}/confirm-email?token=…` or
+            /// `/reset-password?token=…`, which works once, until `auth.confirm_ttl` or
+            /// `auth.reset_ttl`. The links sent before for this purpose stop working. None
+            /// after 3 links of this purpose in an hour: send no mail, and answer as usual.
+            #[allow(dead_code)]
+            #vis async fn link(
+                &self,
+                db: #private::orm::Db,
+                purpose: ::balise::auth::Purpose,
+            ) -> ::core::result::Result<::core::option::Option<::std::string::String>, #private::Error> {
+                let id = #private::orm::Model::row_id(self);
+                #private::auth::link(db, #private::FromParam::to_param(&id), purpose).await
+            }
+
+            /// The user a link was sent to, locked for an update, once: its token is spent.
+            /// `400` (`AUTH0005`) for a link expired, spent, or replaced by a newer one.
+            #[allow(dead_code)]
+            #vis async fn redeem(
+                db: #private::orm::Db,
+                purpose: ::balise::auth::Purpose,
+                token: &str,
+            ) -> ::core::result::Result<#private::orm::Locked<#name>, #private::Error> {
+                let id = #private::auth::redeem(db, purpose, token).await?;
+                let id = <#private::orm::Id<#name> as #private::FromParam>::from_param(&id)
+                    .ok_or_else(|| #private::auth::invalid_link())?;
+                <#name as #private::orm::Read>::get(db, id).for_update().await
+            }
+        }
+
+        #private::__register_startup_task!(#check, |config, _| {
+            ::std::boxed::Box::pin(async move { #private::auth::check_links(config) })
+        });
+    }
 }
 
 /// Whether the field's `#[field(…)]` says `unique`.

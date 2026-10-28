@@ -47,7 +47,7 @@ mod by_username {
     }
 }
 
-use by_email::{NewUser, User};
+use by_email::{NewUser, User, UserId};
 use by_username::{Member, NewMember};
 
 #[derive(Input)]
@@ -329,5 +329,53 @@ async fn failures_lock_an_identifier_out_but_not_its_known_devices() {
         // And the others still wait: Ann's sign-in does not reset an attacker's count.
         let still = sign_in(String::new(), "correct horse").await;
         assert_eq!(still.status, 429, "{engine:?}");
+    }
+}
+
+/// The user a link was sent to, as a request reads it: in a transaction, which `redeem`
+/// locks the user in.
+async fn redeem(db: Db, purpose: auth::Purpose, link: &str) -> Result<UserId> {
+    let token = link.split_once("token=").unwrap().1.to_string();
+    db.transaction(async move |db| Ok(User::redeem(db, purpose, &token).await?.id))
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_works_once_and_only_the_last_one() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("links") {
+        let db = test_database(engine, &url).await.unwrap();
+        let mut config = Config::defaults(Environment::Test);
+        config.port = 4321;
+        config.set_module("auth.confirm_ttl", "1s".into());
+        let _app = server(config);
+        let ann = new_user(db, "ann@example.com", "correct horse", true).await;
+        let refused = |result: Result<UserId>| result.err().map(|e| e.code());
+        let (reset, confirm) = (auth::Purpose::ResetPassword, auth::Purpose::ConfirmEmail);
+
+        let first = ann.link(db, reset).await.unwrap().unwrap();
+        assert!(
+            first.starts_with("http://localhost:4321/reset-password?token="),
+            "{first}"
+        );
+        let last = ann.link(db, reset).await.unwrap().unwrap();
+        // A newer link replaces it; a link is for its purpose only.
+        let replaced = redeem(db, reset, &first).await;
+        assert_eq!(refused(replaced), Some("AUTH0005"), "{engine:?}");
+        assert_eq!(refused(redeem(db, confirm, &last).await), Some("AUTH0005"));
+        assert_eq!(redeem(db, reset, &last).await.unwrap(), ann.id);
+        // Once.
+        assert_eq!(refused(redeem(db, reset, &last).await), Some("AUTH0005"));
+
+        // Three links of a purpose in an hour, then none.
+        for _ in 0..3 {
+            assert!(ann.link(db, reset).await.unwrap().is_some());
+        }
+        assert_eq!(ann.link(db, reset).await.unwrap(), None);
+
+        // Past `auth.confirm_ttl`, a link no longer works.
+        let link = ann.link(db, confirm).await.unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        assert_eq!(refused(redeem(db, confirm, &link).await), Some("AUTH0005"));
     }
 }

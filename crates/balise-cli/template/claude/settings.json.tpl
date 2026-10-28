@@ -36,6 +36,9 @@
       "Bash(balise trace:*)",
       "Bash(balise logs)",
       "Bash(balise logs:*)",
+{{#if mail}}      "Bash(balise mails)",
+      "Bash(balise mails:*)",
+{{/if}}
       "Bash(balise explain:*)",
       "Bash(balise dev status)",
       "Bash(balise config check)",

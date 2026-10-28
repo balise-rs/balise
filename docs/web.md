@@ -255,8 +255,13 @@ pub struct User {
 - **Sign-in goes through `User::authenticate(db, identifier, password)`**, which compares the identifier trimmed and in lowercase, and gives the same error, `401` `AUTH0001`, in the same time, whether the account exists or not (a dummy hash is checked when it does not). By email, the right password of an unconfirmed account is `403` `AUTH0002`.
 - **Failed sign-ins are counted per identifier**, not per IP address, which an attacker changes at will and many users share: in `balise_sign_in_failures`, written by `db.independent()` so that a failed request keeps them, whether an account has the identifier or not. After `auth.max_failures` failures in 24 hours (10), the identifier waits `auth.lockout` (15 minutes), twice as long after each further series: `429` `AUTH0003`, with `Retry-After`. A browser that signed in to the account before has a device cookie, its hash in `balise_devices`, and keeps a count of its own: an attack on an account does not lock its owner out (OWASP's device cookies).
 - **`user: CurrentUser`**, a handler parameter: the signed-in user's id, `user.id`, or `401` `AUTH0004` before the handler runs. A session of another model's users is none. Its output is named `CurrentUserView`.
-- Generated routes: sign up, sign in, sign out, current user, and by email, email confirmation and password reset, written in `src/auth/` so the agent can read and adapt them. Generated pages for each, when the project has a front end.
-- By email, sign-up answers the same whether the email is taken or not, and sends a mail in both cases; by username, a name taken is said, as on every site: a username is public.
+- **Generated routes, in `src/auth/`**, which the agent reads and adapts: `POST /auth/sign-up`, `/auth/sign-in`, `/auth/sign-out`, and `GET /auth/me`, the signed-in user as `CurrentUserView`, or `401`. By email also `POST /auth/confirm`, `/auth/password-reset` and `/auth/password-reset/confirm`, `GET /auth/settings`, and the mails' words in `src/auth/mails.rs`. With a front end, the pages `/sign-in` and `/sign-up`, and by email `/confirm-email`, `/forgot-password` and `/reset-password`; an `Account` header shows the user and signs out. The `dev` dataset creates a user to sign in as, `ann@example.com` or `ann`, with the password `password`.
+- **By email, sign-up never says whether an email has an account**: `204`, and a mail that says the rest, to the address only. A new address gets a confirmation link; an account not confirmed yet, a new one; a confirmed account, a mail saying it exists, with a link to choose a new password.
+- **When the password is chosen, by email, is a setting**, `auth.sign_up`: `link`, the default, on the page of the confirmation link, so that nobody can choose the password of an account whose address is someone else's (sign up first with the victim's address, wait for them to confirm, sign in); `password`, at sign-up, where signing up again before confirming replaces the password and accepts that risk. `GET /auth/settings` tells the sign-up page which.
+- **The links of mails hold a token that works once**, made by `user.link(db, Purpose::ConfirmEmail)` (or `ResetPassword`), written by `#[auth::user]` by email: `{app.url}/confirm-email?token=…`. Its hash only is kept, in `balise_auth_tokens`; a newer link of a purpose replaces the older ones; it expires after `auth.confirm_ttl` (24 hours) or `auth.reset_ttl` (1 hour). `User::redeem(db, purpose, token)` gives the user, locked for the update, once, or `400` `AUTH0005`. A user is sent 3 links of a purpose an hour at most: past them, `link` gives none and the route sends no mail, so that nobody fills a mailbox. The page of a link waits for a click: a mail scanner that opens it changes nothing.
+- **`app.url` is the address users open the app at**, which links start with. It is never read from a request, whose `Host` an attacker chooses. In dev and tests, `http://localhost` and the app's port; in production, an app that signs in by email does not start without it (`AUTH0006`).
+- A password reset sets the password, ends every session of the user, confirms the email (the link proves the mailbox), and signs in.
+- By username, a name taken is said at sign-up, `409` `DB0027`, as on every site: a username is public. Without mail, a forgotten password cannot be reset by the user.
 - `CurrentUser` in a channel returns the user or refuses the subscription.
 ## Mail
 
@@ -291,11 +296,8 @@ async fn send_receipt(id: Path<OrderId>, db: Db, mailer: Mailer) -> Result<NoCon
 - A change makes stale the reads of its own resource only. A route that changes what others read (an order created changes `stats`, `search`, and `shops.orders`, which lists orders under `shops`) leaves them stale. Likely declared on the Rust route, `invalidates(stats, search)`, and generated into the client, rather than given to each hook.
 - Token-based authentication for mobile or third-party clients, alongside cookies.
 - Rate limits declared on any route, with a key the route chooses (an account, an input field), once routes other than sign-in need them; the counts of sign-in live in the database, shared by every instance.
+- A unique key of one field refused, `409` `DB0027`, could name its field, as a broken rule does, so that a form shows it under the field: a username taken shows above the form for now.
 - Whether to generate an OpenAPI description in addition to the TypeScript client.
 - Server-side rendering: out of scope for now.
 
-From the review of the mock-up by agents (2026-10-11):
-
-- **Auth security**, to settle in the auth step:
-  - sign-up answers `409` "email already exists", which reveals accounts: answer the same way and send an email instead.
 

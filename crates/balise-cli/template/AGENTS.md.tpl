@@ -46,7 +46,9 @@ src/
     api.rs        inputs, outputs and errors: the contract with clients
     model.rs      data and state
     tests.rs      its tests, declared with `#[cfg(test)] mod tests;`
-{{#if orm}}  seeds/          the datasets of the dev database: `dev.rs` is loaded in a new one
+{{#if auth}}  users/          the `User` model: who signs in
+  auth/           sign-up, sign-in and sign-out routes, the app's to adapt
+{{/if}}{{#if orm}}  seeds/          the datasets of the dev database: `dev.rs` is loaded in a new one
 migrations/       written by Balise from the models: never by hand, except data steps
 build.rs          builds the app again when a migration changes
 {{/if}}{{#if front}}frontend/
@@ -91,8 +93,8 @@ says where.
   its events, its error refusing the subscription; publish with `channels: Channels` and
   `channels.publish(shop_orders(shop_id), event)`, sent once the request succeeds. Clients
   send through routes. In tests, `app.subscribe(path).await`, then `.next().await`.
-- Mails, when the user asks for it: add `"mail"` to the features of the `balise` dependency;
-  `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
+- Mails, with the `"mail"` feature of the `balise` dependency, added when the user asks for
+  it: `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
   `app.mails().await`.
 
@@ -155,6 +157,37 @@ says where.
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
   edited afterwards. A breaking change (`DB0008`) is the user's decision: tell them.
 
+{{/if}}{{#if auth}}## Users
+
+- `User`, in `src/users/model.rs`, is a model of the app: add its fields there.
+  `#[auth::user]` checks the fields sign-in reads. The routes of `src/auth/` sign up, sign
+  in, sign out and read the signed-in user, `GET /auth/me`: they belong to the app too.
+- A handler for signed-in users takes `user: CurrentUser`
+  (`use crate::users::model::CurrentUser;`): `user.id` is theirs, and a request without a
+  session is answered `401` (`AUTH0004`) before the handler runs. Read the rest with
+  `User::get(db, user.id)`.
+- Never return a `User`, which holds the hash of the password: return a view, such as
+  `CurrentUserView` in `src/auth/api.rs`.
+- Passwords: `auth::hash_password(&password).await?` into `password_hash`. Sign in only
+  with `User::authenticate(db, identifier, password)`, which counts the failures, then
+  `sessions: Sessions` and `sessions.sign_in(&user.id)`; `sessions.sign_out()`,
+  `sessions.revoke_all(&user.id)` after a password change. Identifiers are kept as
+  `auth::normalize` writes them.
+- A test signs in through the routes, `app.post("/auth/sign-in")`; the next requests of
+  its `app` carry the session.
+{{/if}}{{#if email}}- In dev, sign in as `ann@example.com`, password `password`: the `dev` dataset creates this account.
+- Sign-up answers the same whether an email has an account or not, and a mail says the
+  rest: keep it so, or anyone can list the accounts. `auth.sign_up` in `balise.toml` says
+  when the password is chosen: `link` (the default), from the confirmation mail's link,
+  so that nobody chooses the password of someone else's address; `password`, at sign-up.
+- The links of mails: `user.link(db, auth::Purpose::ResetPassword)` gives
+  `{app.url}/reset-password?token=…`, or none after 3 in an hour, then send no mail;
+  `User::redeem(db, purpose, &token)` gives the user once. In dev, `balise mails` shows the
+  last mails with their links: follow them to test a sign-up. In tests, `app.mails().await`
+  and `mail.links()`. In production, `app.url` is the address users open the app at.
+{{/if}}{{#if username}}- In dev, sign in as `ann`, password `password`: the `dev` dataset creates this account.
+- Without mail, a forgotten password cannot be reset by the user: nothing proves who they are.
+{{/if}}{{#if auth}}
 {{/if}}{{#if front}}## Front end
 
 - `frontend/` is a React app (Vite, TypeScript, react-router). `balise dev` serves it with

@@ -68,8 +68,9 @@ pub(crate) enum Checked {
     },
 }
 
-/// Checks `password` against `stored`. Without a stored hash, against a hash of nothing, so
-/// that a missing account takes the time of an existing one.
+/// Checks `password` against `stored`. Without a stored hash, or with one that is not a hash
+/// (an account whose password is not chosen yet), against a hash of nothing, so that every
+/// refusal takes the time of a real check.
 pub(crate) async fn check(stored: Option<String>, password: &str) -> Result<Checked, Error> {
     let password = password.to_string();
     let cost = cost();
@@ -77,11 +78,11 @@ pub(crate) async fn check(stored: Option<String>, password: &str) -> Result<Chec
 }
 
 fn check_now(cost: Cost, stored: Option<String>, password: &str) -> Result<Checked, Error> {
-    let (stored, real) = match stored {
-        Some(stored) => (stored, true),
-        None => (dummy(cost)?, false),
-    };
     // A hash that is not one, written by hand or by a factory, matches no password.
+    let (stored, real) = match stored {
+        Some(stored) if PasswordHash::new(&stored).is_ok() => (stored, true),
+        _ => (dummy(cost)?, false),
+    };
     let right = PasswordHash::new(&stored).is_ok_and(|parsed| {
         hasher(cost)
             .verify_password(password.as_bytes(), &parsed)

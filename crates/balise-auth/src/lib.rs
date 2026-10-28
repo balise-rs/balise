@@ -9,13 +9,15 @@
 //! The user model is the app's, in `src/users/model.rs`: `#[auth::user]` checks the fields
 //! sign-in needs and gives it `User::authenticate`. Passwords are hashed with Argon2id;
 //! failed sign-ins are counted per identifier, and per device for a browser that signed in
-//! before.
+//! before. By email, the links of its mails, which confirm an email or reset a password,
+//! hold a token that works once.
 
 mod current;
 mod password;
 mod session;
 mod settings;
 mod table;
+mod tokens;
 mod user;
 
 pub use current::Current;
@@ -23,5 +25,10 @@ pub use password::hash_password;
 #[doc(hidden)]
 pub use session::SessionUser;
 pub use session::Sessions;
+pub use settings::password_at_sign_up;
+pub use tokens::Purpose;
 #[doc(hidden)]
-pub use user::{AuthUser, authenticate, normalize};
+pub use tokens::{check_links, invalid_link, link, redeem};
+pub use user::normalize;
+#[doc(hidden)]
+pub use user::{AuthUser, authenticate};

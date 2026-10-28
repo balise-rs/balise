@@ -34,7 +34,7 @@ pub struct Choices<'a> {
     /// client is generated for it. None for an API alone.
     pub front: Option<&'a str>,
     /// With the `auth` module, what users sign in with: `email` or `username`. Its files are
-    /// those of `src/users/`, the model and tests of `src/users/<email|username>/`.
+    /// those of `src/users/` and `src/auth/`, and of their `<email|username>/` subfolder.
     pub auth: Option<&'a str>,
     /// With the `mail` module.
     pub mail: bool,
@@ -69,22 +69,15 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("sqlite", choices.database == Some("sqlite")),
         ("front", choices.front.is_some()),
         ("auth", choices.auth.is_some()),
+        ("email", choices.auth == Some("email")),
+        ("username", choices.auth == Some("username")),
         ("mail", choices.mail),
     ];
     let mut files: Vec<(String, Vec<u8>)> = files::FILES
         .iter()
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
-        // The users, with the model and tests of their way to sign in.
-        .filter_map(|(path, content)| match path.strip_prefix("src/users/") {
-            None => Some((path.to_string(), *content)),
-            Some(_) if choices.auth.is_none() => None,
-            Some(rest) => match rest.split_once('/') {
-                None => Some((path.to_string(), *content)),
-                Some((way, rest)) => {
-                    (choices.auth == Some(way)).then(|| (format!("src/users/{rest}"), *content))
-                }
-            },
-        })
+        // The users and their routes, with the files of their way to sign in.
+        .filter_map(|(path, content)| sign_in_path(path, choices.auth).map(|path| (path, *content)))
         // The front end of the framework chosen, without the example's pages unless chosen.
         .filter_map(|(path, content)| match path.strip_prefix("frontend/") {
             None => Some((path, content)),
@@ -121,6 +114,27 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         .collect();
     files.extend(draft(choices));
     files
+}
+
+/// The folders of the `auth` module, each with a subfolder per way to sign in: kept with the
+/// module, the files of the way chosen moved up.
+const SIGN_IN_FOLDERS: &[&str] = &["src/users/", "src/auth/", "frontend/react/src/pages/auth/"];
+
+/// Where `path` goes for this way to sign in, if it goes.
+fn sign_in_path(path: &str, auth: Option<&str>) -> Option<String> {
+    let Some((folder, rest)) = SIGN_IN_FOLDERS
+        .iter()
+        .find_map(|folder| Some((folder, path.strip_prefix(folder)?)))
+    else {
+        return Some(path.to_string());
+    };
+    let way = auth?;
+    match rest.split_once('/') {
+        Some((dir, rest)) if SIGN_INS.contains(&dir) => {
+            (dir == way).then(|| format!("{folder}{rest}"))
+        }
+        _ => Some(path.to_string()),
+    }
 }
 
 /// The draft migration that creates the tables of the choices, the example's, the users' and

@@ -932,10 +932,12 @@ name as the channel's handler, which `#[channel]` writes.
 
 ### auth
 
-module, `balise::auth::Current`, `balise::auth::hash_password`, `balise::auth::user`
+module, `balise::auth::Current`, `balise::auth::Purpose`, `balise::auth::hash_password`, `balise::auth::normalize`, `balise::auth::password_at_sign_up`, `balise::auth::user`
 
 The `auth` module: `#[auth::user]` on the app's user model, which gives it
-`User::authenticate` and `CurrentUser`; `hash_password` for sign-up and password resets.
+`User::authenticate` and `CurrentUser`, and by email, `user.link(db, Purpose::…)` and
+`User::redeem(db, purpose, token)` for the links of mails; `hash_password` for sign-up
+and password resets; `normalize` for an identifier as sign-in compares it.
 
 ### query
 
@@ -1726,6 +1728,8 @@ database.pool_wait = "5s"
 - `AUTH0002` An email not confirmed yet
 - `AUTH0003` Too many failed sign-ins
 - `AUTH0004` Not signed in
+- `AUTH0005` A link that no longer works
+- `AUTH0006` No public URL for the links of mails
 - `CFG0001` Unknown setting
 - `CFG0002` Invalid setting value
 - `CFG0003` Unknown environment

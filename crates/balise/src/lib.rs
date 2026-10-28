@@ -57,10 +57,12 @@ pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
 pub use balise_realtime::{Channel, Channels, Topic};
 
 /// The `auth` module: `#[auth::user]` on the app's user model, which gives it
-/// `User::authenticate` and `CurrentUser`; `hash_password` for sign-up and password resets.
+/// `User::authenticate` and `CurrentUser`, and by email, `user.link(db, Purpose::…)` and
+/// `User::redeem(db, purpose, token)` for the links of mails; `hash_password` for sign-up
+/// and password resets; `normalize` for an identifier as sign-in compares it.
 #[cfg(feature = "auth")]
 pub mod auth {
-    pub use balise_auth::{Current, hash_password};
+    pub use balise_auth::{Current, Purpose, hash_password, normalize, password_at_sign_up};
     pub use balise_macros::auth_user as user;
 }
 
@@ -341,6 +343,7 @@ pub mod __private {
     pub use balise_core::time::DateTime;
     pub use balise_core::{
         __register_app_code, __register_linked_input, __register_route, __register_seed,
+        __register_startup_task,
     };
     #[cfg(feature = "dev")]
     pub use balise_core::{__register_app_errors, __register_route_description};
@@ -358,7 +361,7 @@ pub mod __private {
     /// What `#[auth::user]` writes names.
     #[cfg(feature = "auth")]
     pub mod auth {
-        pub use balise_auth::{AuthUser, authenticate};
+        pub use balise_auth::{AuthUser, authenticate, check_links, invalid_link, link, redeem};
     }
 
     /// What `#[derive(Model)]` writes names.
@@ -368,8 +371,9 @@ pub mod __private {
         pub use balise_orm::test_database_unopened;
         pub use balise_orm::{
             __register_model, BelongsTo, Column, Condition, Db, FieldInfo, Free, HasMany,
-            HasOwners, Id, IndexInfo, Model, ModelInfo, NewRow, Owned, Ownership, Parent, Public,
-            Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped, Via, field, owned, row_column,
+            HasOwners, Id, IndexInfo, Locked, Model, ModelInfo, NewRow, Owned, Ownership, Parent,
+            Public, Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped, Via, field, owned,
+            row_column,
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};

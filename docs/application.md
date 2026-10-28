@@ -20,6 +20,11 @@ src/
     mod.rs
     model.rs        the User model, which `#[auth::user]` checks; the app adds its fields
     tests.rs
+  auth/             with the `auth` module: sign-up, sign-in, sign-out, the signed-in user,
+    mod.rs          and by email, confirmation and password reset: the app's to adapt
+    api.rs
+    mails.rs        by email: the words of its mails
+    tests.rs
   seeds/            datasets of the dev database, never in production
     mod.rs
     dev.rs          the `dev` dataset, loaded in a new dev database
@@ -31,6 +36,7 @@ src/
 ## Starting the app
  
 ```rust
+mod auth;
 mod orders;
 mod users;
 // The datasets of the dev database: in dev and test builds only.

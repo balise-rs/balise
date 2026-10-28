@@ -176,14 +176,7 @@ Done !
 Done !
 
 ### 8.3a Users and sign-in
-Build what the generated routes stand on: passwords, the user model, sign-in with its limits, and `balise new` with the modules.
-- More: [web.md](web.md#authentication-for-spas)
-- Two ways to sign in, chosen by `balise new`: by email, which needs the `mail` module, or by username and password, without mail
-- Passwords hashed with Argon2id through `balise::blocking`, hashed again at sign-in when the parameters change
-- `#[auth::user]` on the app's `User` model: checks its fields, and gives `User::authenticate(db, identifier, password)`, with the same error and time whether the account exists or not
-- Failed sign-ins counted per identifier, not per IP address; a device that signed in before keeps its own count, so that an attack on an account does not lock its owner out
-- A first `CurrentUser` for handlers, by id, or `401`
-- `balise new`: the modules, `--auth email|username`, the `User` model in `src/users/`
+Done !
 
 ### 8.3b Generated routes and pages
 Generate sign-up, email confirmation, sign-in, sign-out, current user and password reset, in `src/auth/`, with their pages when the project has a front end.

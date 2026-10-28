@@ -24,3 +24,11 @@ label {
   color: #c62828;
   margin: 0;
 }
+
+header {
+  display: flex;
+  justify-content: space-between;
+  max-width: 40rem;
+  margin: 1rem auto 0;
+  padding: 0 1rem;
+}

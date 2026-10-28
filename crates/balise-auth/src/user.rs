@@ -35,8 +35,7 @@ pub trait AuthUser: Model {
 }
 
 /// An identifier as sign-up writes it and sign-in compares it: without the spaces around it,
-/// in lowercase.
-#[doc(hidden)]
+/// in lowercase. `auth::normalize(&input.email)`.
 pub fn normalize(identifier: &str) -> String {
     identifier.trim().to_lowercase()
 }
