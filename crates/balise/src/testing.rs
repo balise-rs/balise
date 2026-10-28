@@ -172,6 +172,9 @@ pub struct TestApp {
     /// The cookies its responses set, sent with the next requests, as a browser does: a
     /// session started by a request is the next ones'.
     cookies: Mutex<Vec<(String, String)>>,
+    /// The mails its requests sent, captured.
+    #[cfg(feature = "mail")]
+    mails: balise_mail::testing::Captured,
 }
 
 impl TestApp {
@@ -193,6 +196,8 @@ impl TestApp {
             #[cfg(any(feature = "postgres", feature = "sqlite"))]
             db,
             cookies: Mutex::new(Vec::new()),
+            #[cfg(feature = "mail")]
+            mails: Default::default(),
         }
     }
 
@@ -225,6 +230,8 @@ impl TestApp {
         let headers: Vec<(String, String)> = self.cookie_header().into_iter().collect();
         let subscribed = balise_engine::subscribe_test(self.server.clone(), path, &headers);
         let subscribed = balise_core::state::with_store(self.states.clone(), subscribed);
+        #[cfg(feature = "mail")]
+        let subscribed = balise_mail::testing::capturing(self.mails.clone(), subscribed);
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         let (session, mut frames) = match self.db {
             Some(db) => balise_orm::testing::on_database(db, subscribed).await,
@@ -243,6 +250,35 @@ impl TestApp {
             status,
             refusal,
         }
+    }
+
+    /// The mails its requests sent so far, in order: captured, never sent. Those still in
+    /// the outbox are sent first, as its worker would.
+    ///
+    /// ```ignore
+    /// app.post("/orders").body(CreateOrder::fake()).send().await.assert_status(201);
+    /// let mails = app.mails().await;
+    /// assert_eq!(mails.last().unwrap().subject, "Your order");
+    /// ```
+    #[cfg(feature = "mail")]
+    pub async fn mails(&self) -> Vec<TestMail> {
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if let Some(db) = self.db {
+            let sending = balise_mail::testing::send_waiting(db);
+            let sending = balise_mail::testing::capturing(self.mails.clone(), sending);
+            balise_orm::testing::on_database(db, sending).await;
+        }
+        let mails = self.mails.lock().unwrap_or_else(|e| e.into_inner());
+        mails
+            .iter()
+            .map(|mail| TestMail {
+                from: mail.from.clone(),
+                to: mail.to.clone(),
+                subject: mail.subject.clone(),
+                text: mail.text.clone(),
+                html: mail.html.clone(),
+            })
+            .collect()
     }
 
     /// The `Cookie` header of its next request, when it holds cookies.
@@ -374,6 +410,8 @@ impl TestRequest<'_> {
         };
         let answer = balise_engine::answer(app.server.clone(), call, false);
         let answer = balise_core::state::with_store(app.states.clone(), answer);
+        #[cfg(feature = "mail")]
+        let answer = balise_mail::testing::capturing(app.mails.clone(), answer);
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         let response = match app.db {
             Some(db) => balise_orm::testing::on_database(db, answer).await,
@@ -784,6 +822,65 @@ mod tests {
         assert_eq!(
             short_name("balise_core::page::Page<app::OrderView>"),
             "Page<app::OrderView>"
+        );
+    }
+}
+
+/// A mail the app sent in a test, captured: `app.mails().await`.
+#[cfg(feature = "mail")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestMail {
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub text: String,
+    pub html: Option<String>,
+}
+
+#[cfg(feature = "mail")]
+impl TestMail {
+    /// Its links, `https://…` and `http://…`, in its text then its HTML, each once: what the
+    /// user would follow.
+    pub fn links(&self) -> Vec<String> {
+        let mut links: Vec<String> = Vec::new();
+        for part in std::iter::once(self.text.as_str()).chain(self.html.as_deref()) {
+            let mut rest = part;
+            while let Some(at) = ["https://", "http://"]
+                .iter()
+                .filter_map(|scheme| rest.find(scheme))
+                .min()
+            {
+                let link = &rest[at..];
+                let end = link
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+                    .unwrap_or(link.len());
+                let found = link[..end].trim_end_matches(['.', ',', ';']);
+                if !links.iter().any(|l| l == found) {
+                    links.push(found.to_string());
+                }
+                rest = &link[end..];
+            }
+        }
+        links
+    }
+}
+
+#[cfg(all(test, feature = "mail"))]
+mod mail_tests {
+    use super::*;
+
+    #[test]
+    fn the_links_of_a_mail_are_found_once() {
+        let mail = TestMail {
+            from: "app@localhost".into(),
+            to: "ann@example.com".into(),
+            subject: "Reset".into(),
+            text: "Follow https://app.test/reset?token=abc. Or (http://app.test/help)".into(),
+            html: Some(r#"<a href="https://app.test/reset?token=abc">Reset</a>"#.into()),
+        };
+        assert_eq!(
+            mail.links(),
+            ["https://app.test/reset?token=abc", "http://app.test/help"]
         );
     }
 }

@@ -91,6 +91,10 @@ says where.
   its events, its error refusing the subscription; publish with `channels: Channels` and
   `channels.publish(shop_orders(shop_id), event)`, sent once the request succeeds. Clients
   send through routes. In tests, `app.subscribe(path).await`, then `.next().await`.
+- Mails, when the user asks for it: add `"mail"` to the features of the `balise` dependency;
+  `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
+  once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
+  `app.mails().await`.
 
 {{#if orm}}## Data
 
@@ -244,4 +248,6 @@ Investigate through Balise, never inside its dependencies:
 - `balise why GET /api/orders/1`: which route answers a request, or why none does;
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
+- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
+  links to follow;
 - `balise config check --env prod`: the configuration, without starting the app.

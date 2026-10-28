@@ -122,7 +122,7 @@ The agent is configured with one command, whatever the setup:
 { "mcpServers": { "balise": { "command": "balise", "args": ["mcp"] } } }
 ```
 
-`balise mcp` speaks stdio to the agent (JSON-RPC, one message per line) and serves each tool itself, by running the command of the same name: what reads the project goes through its dev build or the dev journal, as the command does, in Docker or native. Nothing needs the dev server to run. A tool that needs it (`mails`) will be relayed to it; the dev server may then also expose MCP over HTTP for agents that support it.
+`balise mcp` speaks stdio to the agent (JSON-RPC, one message per line) and serves each tool itself, by running the command of the same name: what reads the project goes through its dev build or the dev journal, as the command does, in Docker or native. Nothing needs the dev server to run, `mails` included: the mails the app sends in dev are captured in the dev journal. The dev server may later also expose MCP over HTTP for agents that support it.
 
 `balise new` writes `.mcp.json` for the agents that read it, and `.claude/settings.json` enables that server and allows its tools, which only read.
 
@@ -138,7 +138,7 @@ The tools are the commands for agents that only read, under the same names, with
 | `check` | no | yes |
 | `routes`, `why`, `trace`, `config` (`config check`) | no | yes |
 | `logs` (recent events, filterable by code, level and period) | no | yes |
-| `mails` (emails captured in dev, with their links) | no | |
+| `mails` (emails captured in dev, with their links) | no | yes |
 | `audit` | no | |
 | `approve` (a sensitive decision, in `agent` mode) | yes | yes |
 | `generate` | yes, after confirmation | |
@@ -153,13 +153,13 @@ Each tool is served by what it really needs, so the agent keeps its tools when t
 | `routes`, `why`, `config` | the project's dev build | no: `DEV0009` says to run `check` |
 | `introspect` | the project's dev build; the map of the last build that succeeded, kept in `.balise/dev/` | yes, with a `stale_since` field and a line saying the code does not compile |
 | `logs`, `trace` | the dev journal, a file in the project | yes, with what the app logged while it ran |
-| `mails` | the dev server | no: the answer gives the command to start it (`balise dev --detach`) |
+| `mails` | the dev journal, a file in the project | yes, with what the app sent while it ran |
 
 The index of `search` is embedded in the CLI: since the launcher runs the CLI of the project's Balise version, the index is always that version's, with nothing to download.
 
 Every tool answers with compact text written for a model, as `content`, and nothing as `structuredContent`: an agent gives the model the data when it is there (Claude Code does), and text is 1.5 to 2 times smaller than the same data in JSON. A program runs the command with `--json`.
 
-- **`introspect` has two levels.** Without argument, one line per route, with its input, status and output (`POST /api/orders  CreateOrder  → 201 OrderView`), and one line per model, about 2,000 tokens for a project of 50 routes; beyond about 3,000 tokens, one line per resource (`orders: 6 routes, model Order`). Its first line names the modules built in; what they add for the agent comes with them (the `mails` tool, the `/_balise/mails` page). With `resource`, the details of one resource: each route's parameters, responses, and errors with what raises them, its limits with their origin (the configuration, its files, its attribute, `budgets.toml`), its types with their fields and rules, its model with its owner, its tests; its front-end pages come with the front end. The errors of `Db`, the same on every route, are said once. Every item points to a file and a line.
+- **`introspect` has two levels.** Without argument, one line per route, with its input, status and output (`POST /api/orders  CreateOrder  → 201 OrderView`), and one line per model, about 2,000 tokens for a project of 50 routes; beyond about 3,000 tokens, one line per resource (`orders: 6 routes, model Order`). Its first line names the modules built in; what they add for the agent comes with them (the `mails` tool, the `/__balise/mails` page). With `resource`, the details of one resource: each route's parameters, responses, and errors with what raises them, its limits with their origin (the configuration, its files, its attribute, `budgets.toml`), its types with their fields and rules, its model with its owner, its tests; its front-end pages come with the front end. The errors of `Db`, the same on every route, are said once. Every item points to a file and a line.
 - **One description of the app.** The derives and the route attributes describe the types of the API and each route from the types the compiler resolves, never from the text of a signature, and the dev build serves it (`describe`); `introspect` reads it, and so does the generated client. A route's errors are those of its parameters (`Path`, `Body`, `Db`…) and the variants of an `AppError` its handler's body names (`OrderError::Cancelled`), at their line. What the macros write for it is dropped from any build without `dev`, unparsed.
 - **`explain` takes a code or a topic**, as `balise explain` does: `explain(code: "DB0042")`, `explain(code: "budgets")`. Topics cover what an error code does not: pagination, responses, writes, budgets, configuration. They live in the same registry as codes, one file per topic.
 - **`search` answers invented names**: it says the name does not exist in Balise, which framework it comes from, and what to write instead, with an example. A search with no result says so, and suggests related names.

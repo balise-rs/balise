@@ -8,6 +8,7 @@ pub mod explain;
 pub mod generate;
 pub mod introspect;
 pub mod logs;
+pub mod mails;
 pub mod migrate;
 pub mod new;
 pub mod policy;

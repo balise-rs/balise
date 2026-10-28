@@ -81,12 +81,13 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Db` | The app's database, passed to every query and write: `Order::owned_by(&user).get(db, id)`. The request's writes form one transaction, committed when the handler returns `Ok` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
 | `CurrentUser` | The signed-in user, or a 401 (requires the `auth` feature) |
+| `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
 | `RequestId` | The request identifier, as it appears in logs |
  
 At most one `Body` per handler. The order of parameters does not matter: the body is always read last, so a request that another parameter rejects (a wrong path, a missing user) is answered without reading it.
 
-`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions` and `RequestId` are services, used as they are.
+`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer` and `RequestId` are services, used as they are.
 
 A type Balise cannot provide as a parameter is a compile error (`CMP0006`), and so is a return type that is not a response (`CMP0007`).
  
@@ -404,7 +405,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - A channel is subscribed to as a page does: `let mut live = app.subscribe("/shops/shop_1/orders").await;`, then `live.next().await` gives the next event published on it, read with `.json::<OrderEvent>()`, or `None` when none comes within a second; `live.assert_status(403)` checks a refusal ([web.md](web.md#realtime)).
 - What the app logs goes with the test's output, shown when it fails.
 - `sign_in_as_new_user` exists when the `auth` module is enabled.
-- Mails are captured: `app.mails()` checks that a mail was sent and gives its links, as `/_balise/mails` does in dev.
+- Mails are captured, never sent: `app.mails().await` gives those the test's requests sent, in order, each with `to`, `subject`, `text`, `html` and `links()`, as `balise mails` does in dev.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
  
 ### Datasets

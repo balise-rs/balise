@@ -170,31 +170,20 @@ Done !
 ## 8. Auth
 
 ### 8.1 Sessions and CSRF
-Implement cookie sessions and CSRF protection, with the token sent automatically by the generated client.
-- More: [web.md](web.md#authentication-for-spas)
-- To handle: session rotation at sign-in, revocation after a password reset, CSRF on the sign-in form ([web.md](web.md#open-questions))
-- To decide: a middleware model or not, on Tower or in-house, from the cross-cutting needs met here (sessions, CSRF, rate limits) ([alternatives.md](alternatives.md))
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Done !
 
 ### 8.2 Mail
-Implement the `mail` module: `Mailer`, a handler and task service, and its outbox in the database when the ORM is enabled, before the routes that send mails.
-- More: [data.md](data.md#side-effects-after-commit)
-- `mailer.send()` writes to `balise_outbox` in the request's transaction; a worker sends at least once, with retries and a stable `Message-ID`, claiming mails with `FOR UPDATE SKIP LOCKED`
-- Without the ORM, mails are sent from memory after the request
-- `Mailer` is a task service (`FromTask`)
+Done !
 
 ### 8.3 Generated routes and pages
 Generate sign-up, sign-in, sign-out, current user and password reset, with their pages when the project has a front end.
 - More: [web.md](web.md#authentication-for-spas)
 - To handle: Argon2 through `balise::blocking`, sign-up that does not reveal existing accounts ([web.md](web.md#open-questions))
-- Also: the `auth` part of the generated `AGENTS.md` and `.claude/settings.json`, once `balise new` can enable the module; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
-- Rate limits of sign-in attempts, declared on the route
 
 ### 8.4 `CurrentUser`
 Implement the extractor for handlers and channels, and `useCurrentUser` on the front end.
 - More: [application.md](application.md#parameters)
 - `Order::owned_by(&user)` takes a `CurrentUser`, and the `DB0042` case of `mockup/outputs/` (another user's row) is checked end to end
-- A parameter declared once on a module for all its routes, `#[guard(AdminUser)]` on `src/admin/`, listed in each route's description as if its handler had it: what middleware would do elsewhere, without a route forgotten ([engine.md](engine.md#no-middleware))
 
 ## 9. Guided optimization
 

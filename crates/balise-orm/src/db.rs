@@ -255,8 +255,10 @@ impl Db {
         self.database
     }
 
-    /// The engine of the app's database, which SQL is written for.
-    pub(crate) fn engine(self) -> Engine {
+    /// The engine of the app's database, which SQL is written for: for the modules that
+    /// write their own, as the `mail` module's outbox.
+    #[doc(hidden)]
+    pub fn engine(self) -> Engine {
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         if let Some(database) = current(self.database) {
             return match database.as_ref() {

@@ -6,7 +6,8 @@
 //! behind the `dev` feature, so a production build does not even check whether to write.
 //!
 //! Each line is one record: `{"kind":"event","ms":…,"text":"…","event":{…}}`, the event as
-//! the JSON logs write it and as text; or `{"kind":"route","ms":…,"request_id":…,…}`.
+//! the JSON logs write it and as text; `{"kind":"route","ms":…,"request_id":…,…}`; or
+//! `{"kind":"mail","ms":…,"to":…,"subject":…,…}`, a mail captured instead of sent.
 
 /// The journal's folder, in the project.
 pub const DIR: &str = ".balise/dev";
@@ -16,7 +17,7 @@ pub const PREVIOUS: &str = "journal.1.jsonl";
 pub const MAX_SIZE: u64 = 4 * 1024 * 1024;
 
 #[cfg(feature = "dev")]
-pub use writer::{event, open, route};
+pub use writer::{event, open, read, record, route};
 
 #[cfg(feature = "dev")]
 mod writer {
@@ -46,6 +47,35 @@ mod writer {
             file: None,
             written: 0,
         }));
+    }
+
+    /// Records what a module keeps in the journal: `{"kind":"mail",…}`.
+    pub fn record(record: &Value) {
+        let mut line = String::new();
+        write_value(&mut line, record);
+        append(&line);
+    }
+
+    /// The records of the journal, oldest first, those of the previous file included.
+    pub fn read() -> Vec<Value> {
+        let Some(journal) = JOURNAL.get() else {
+            return Vec::new();
+        };
+        let dir = journal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dir
+            .clone();
+        [PREVIOUS, FILE]
+            .iter()
+            .filter_map(|name| std::fs::read(dir.join(name)).ok())
+            .flat_map(|bytes| {
+                bytes
+                    .split(|b| *b == b'\n')
+                    .filter_map(|line| crate::json::parse(line).ok())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Records an event; `trace` ones are too many to keep.

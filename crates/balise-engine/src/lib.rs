@@ -9,6 +9,8 @@ mod front;
 #[cfg(feature = "dev")]
 mod introspect;
 #[cfg(feature = "dev")]
+mod mails;
+#[cfg(feature = "dev")]
 mod seeds;
 mod shutdown;
 mod sse;
@@ -366,6 +368,10 @@ async fn respond(
     request: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
     #[cfg(feature = "dev")]
+    if request.method() == hyper::Method::GET && request.uri().path() == mails::PAGE {
+        return Ok(mails::page());
+    }
+    #[cfg(feature = "dev")]
     if let Some(port) = front::port()
         && front::serves(server.router.base(), request.uri().path())
     {
@@ -574,6 +580,10 @@ async fn handle(
             let handler = registry::request_scoped((route.invoke)(request), &answering);
             // What it publishes goes once its response is not an error: after its commit.
             let handler = balise_realtime::deferred(handler, |response: &handler::Response| {
+                response.status < 400
+            });
+            // And the work it defers, the mails it sends without a database.
+            let handler = balise_core::after::scoped(handler, |response: &handler::Response| {
                 response.status < 400
             });
             // And the cookies it sets.

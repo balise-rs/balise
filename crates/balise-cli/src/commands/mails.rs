@@ -1,0 +1,174 @@
+//! `balise mails`: the mails the app sent in dev, captured in the dev journal instead of
+//! sent. Works whether the app runs or not: an agent reads the last mail and follows its
+//! link, a whole sign-up or password reset tested on its own.
+
+use balise_core::error_codes::CLI0004;
+use balise_core::json::{Number, Value};
+
+use crate::args::{Opt, Parsed};
+use crate::journal;
+use crate::value::text;
+use crate::{Command, Context, Failure, Report, project};
+
+pub const COMMAND: Command = Command {
+    name: "mails",
+    summary: "Show the last mails the app sent in dev, captured and never sent, with their links.",
+    arguments: "",
+    options: &[
+        Opt::value("--to", "address", &[], "only the mails to this address"),
+        Opt::value(
+            "--limit",
+            "count",
+            &[],
+            "the number of mails shown, the last ones (default: 5)",
+        ),
+    ],
+    for_agents: true,
+    tool: Some(&[]),
+    exclusive: &[],
+    run,
+};
+
+const LIMIT: usize = 5;
+
+fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
+    let root = project::require(&context.cwd, "mails")?;
+    let limit = match parsed.value("--limit") {
+        Some(given) => given
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                Failure::usage(
+                    CLI0004,
+                    &[
+                        ("value", given),
+                        ("option", "--limit"),
+                        ("expected", "a whole number from 1"),
+                    ],
+                    &[],
+                )
+            })?,
+        None => LIMIT,
+    };
+    let to = parsed.value("--to");
+    let records = journal::read(&root).unwrap_or_default();
+    let mails: Vec<&Value> = records
+        .iter()
+        .filter(|record| record.kind() == "mail")
+        .map(|record| &record.value)
+        .filter(|mail| {
+            to.is_none_or(|to| text(mail, "to").is_some_and(|t| t.eq_ignore_ascii_case(to)))
+        })
+        .collect();
+    if mails.is_empty() {
+        let text = match to {
+            Some(to) => format!("No mail to {to} yet."),
+            None => {
+                "No mail yet: in dev, the mails the app sends are captured here, never sent.".into()
+            }
+        };
+        return Ok(crate::text(text));
+    }
+    let shown = &mails[mails.len().saturating_sub(limit)..];
+    let mut out: Vec<String> = shown.iter().map(|mail| show(mail)).collect();
+    out.push(match (mails.len(), shown.len()) {
+        (total, count) if count < total => {
+            format!("The last {count} of {total} mails, the latest last; `--limit {total}` shows them all.")
+        }
+        (total, _) => format!("{total} mail(s), the latest last; captured in dev, never sent."),
+    });
+    let data = shown
+        .iter()
+        .map(|mail| {
+            let mut fields = match mail {
+                Value::Object(fields) => fields.clone(),
+                _ => Vec::new(),
+            };
+            fields.retain(|(key, _)| key != "kind");
+            let links = links(mail).into_iter().map(Value::String).collect();
+            fields.push(("links".into(), Value::Array(links)));
+            Value::Object(fields)
+        })
+        .collect();
+    Ok(Report {
+        text: out.join("\n\n"),
+        data: Value::Object(vec![
+            ("mails".into(), Value::Array(data)),
+            (
+                "total".into(),
+                Value::Number(Number::Unsigned(mails.len() as u64)),
+            ),
+        ]),
+        exit: 0,
+    })
+}
+
+/// A mail as the terminal shows it: who it is to, its subject, its text, its links.
+fn show(mail: &Value) -> String {
+    let field = |key| text(mail, key).unwrap_or_default();
+    let mut out = format!(
+        "To: {}\nFrom: {}\nSubject: {}\n\n{}",
+        field("to"),
+        field("from"),
+        field("subject"),
+        field("text").trim_end()
+    );
+    let links = links(mail);
+    if !links.is_empty() {
+        out.push_str("\n\nLinks:");
+        for link in links {
+            out.push_str("\n  ");
+            out.push_str(&link);
+        }
+    }
+    out
+}
+
+/// The links of a mail, in its text then its HTML, each once.
+fn links(mail: &Value) -> Vec<String> {
+    let mut links: Vec<String> = Vec::new();
+    for part in ["text", "html"].iter().filter_map(|key| text(mail, key)) {
+        let mut rest = part;
+        while let Some(at) = ["https://", "http://"]
+            .iter()
+            .filter_map(|scheme| rest.find(scheme))
+            .min()
+        {
+            let link = &rest[at..];
+            let end = link
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+                .unwrap_or(link.len());
+            let found = link[..end].trim_end_matches(['.', ',', ';']);
+            if !links.iter().any(|l| l == found) {
+                links.push(found.to_string());
+            }
+            rest = &link[end..];
+        }
+    }
+    links
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use balise_core::json;
+
+    #[test]
+    fn a_mail_shows_its_links_once() {
+        let mail = json::parse(
+            br#"{"kind":"mail","to":"ann@example.com","from":"app@localhost","subject":"Reset","text":"Go to https://app.test/reset?t=1.","html":"<a href=\"https://app.test/reset?t=1\">x</a>"}"#,
+        )
+        .unwrap();
+        assert_eq!(links(&mail), ["https://app.test/reset?t=1"]);
+        let shown = show(&mail);
+        assert!(
+            shown.starts_with("To: ann@example.com\nFrom: app@localhost\nSubject: Reset\n\nGo to"),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with("Links:\n  https://app.test/reset?t=1"),
+            "{shown}"
+        );
+    }
+}

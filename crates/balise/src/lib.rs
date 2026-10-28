@@ -20,6 +20,8 @@ pub mod prelude {
     };
     #[cfg(feature = "orm")]
     pub use balise_macros::{Model, Row};
+    #[cfg(feature = "mail")]
+    pub use balise_mail::{Mail, Mailer};
     #[cfg(feature = "orm")]
     pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
     pub use balise_realtime::{Channel, Channels};
@@ -46,6 +48,8 @@ pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, pat
 #[cfg(feature = "orm")]
 pub use balise_macros::{Model, Row};
 pub use balise_macros::{seed, state, test};
+#[cfg(feature = "mail")]
+pub use balise_mail::{Mail, Mailer};
 #[cfg(feature = "orm")]
 pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
 pub use balise_realtime::{Channel, Channels, Topic};
@@ -74,6 +78,8 @@ pub mod test {
 
     #[cfg(feature = "test")]
     pub use crate::__json as json;
+    #[cfg(all(feature = "test", feature = "mail"))]
+    pub use crate::testing::TestMail;
     #[cfg(feature = "test")]
     pub use crate::testing::{
         TestApp, TestError, TestEvent, TestFile, TestRequest, TestResponse, TestSubscription,

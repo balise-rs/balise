@@ -500,6 +500,7 @@ mod tests {
                 "schema",
                 "why",
                 "logs",
+                "mails",
                 "trace",
                 "config",
                 "explain"

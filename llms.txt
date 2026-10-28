@@ -706,6 +706,41 @@ async fn cancels_an_order(db: Db) -> Result<()> {
 }
 ```
 
+### Mail
+
+`pub struct Mail` · in the prelude
+
+A mail to send: `mailer.send(Mail { to, subject, text, html: None })`. `text` is what
+every mail client shows; `html`, when given, is what those that can show instead.
+
+### Mailer
+
+`pub struct Mailer` · in the prelude
+
+Sends mails: a handler or task parameter, `mailer: Mailer`.
+
+```
+mailer
+    .send(Mail {
+        to: order.contact.clone(),
+        subject: "Your order".into(),
+        text: format!("Order {} is received.", order.id),
+        html: None,
+    })
+    .await?;
+```
+
+The mail is sent once the request succeeds: with the `orm` module, it is written in the
+request's transaction and sent by a worker, at least once, even after a restart; a request
+that fails sends nothing.
+
+### Mailer::send
+
+`pub async fn send(&self, mail: Mail) -> Result<(), Error>` · method of `Mailer`
+
+Sends `mail` once the request or task succeeds. Refused only for an address that is
+not one, `MAIL0001`; what the mail server answers comes later, in the logs.
+
 ### BelongsTo
 
 `pub struct BelongsTo<T>` · in the prelude
@@ -1331,7 +1366,7 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -1361,6 +1396,13 @@ Writes the row, and returns it as written.
 `pub fn create_many(self, db: Db, count: usize) -> impl Future<Output = Result<Vec<M>, Error>> + Send + 'a` · method of `test::Fake`
 
 Writes `count` rows, each with its own fake values, in one insert.
+
+### test::TestMail::links
+
+`pub fn links(&self) -> Vec<String>` · method of `test::TestMail`
+
+Its links, `https://…` and `http://…`, in its text then its HTML, each once: what the
+user would follow.
 
 ### test::TestApp::get
 
@@ -1392,6 +1434,19 @@ without the API's prefix.
 Subscribes to a channel as a page does, its path filled in, without the API's
 prefix: `app.subscribe("/shops/shop_1/orders").await`. Its handler runs first, and
 may refuse it: `assert_status`.
+
+### test::TestApp::mails
+
+`pub async fn mails(&self) -> Vec<TestMail>` · method of `test::TestApp`
+
+The mails its requests sent so far, in order: captured, never sent. Those still in
+the outbox are sent first, as its worker would.
+
+```
+app.post("/orders").body(CreateOrder::fake()).send().await.assert_status(201);
+let mails = app.mails().await;
+assert_eq!(mails.last().unwrap().subject, "Your order");
+```
 
 ### test::TestError::status
 
@@ -1829,6 +1884,10 @@ database.pool_wait = "5s"
 - `HTTP0015` No answer from the API
 - `HTTP0016` The front end's dev server does not answer
 - `HTTP0500` Internal error
+- `MAIL0001` Not an email address
+- `MAIL0002` A mail not sent yet
+- `MAIL0003` A mail given up
+- `MAIL0004` Mail not set up for production
 - `PERF0002` Event loop blocked
 - `RT0001` A subscriber too slow
 - `RT0002` No channel at this path
@@ -1878,6 +1937,7 @@ database.pool_wait = "5s"
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
+- `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
 - `balise explain <CODE>`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting.

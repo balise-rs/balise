@@ -116,6 +116,7 @@ pub fn spawn<Params>(task: impl Task<Params>) {
     // What it publishes goes once it returns `Ok`.
     let scoped = registry::task_scoped(task.into_future());
     let scoped = balise_realtime::deferred(scoped, Result::is_ok);
+    let scoped = balise_core::after::scoped(scoped, Result::is_ok);
     let future = Catch(watch(scoped, "a task"));
     let run = async move {
         let _running = running;

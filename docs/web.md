@@ -242,15 +242,33 @@ Provided by the `auth` module.
 - `CurrentUser` in a handler or channel returns the user or answers `401`.
 ## Mail
 
-Provided by the `mail` module: a small sending interface with two implementations.
+Provided by the `mail` module, a Cargo feature like the others: a project without it builds nothing of it, nor of the SMTP crate behind it.
 
-- **In dev, mails are captured**, never sent. The page `/_balise/mails` and the `mails` MCP tool show them, so the agent can read the last mail and follow a reset link: it tests the whole flow on its own.
-- **In tests, mails are captured too**: `app.mails()` checks that a mail was sent and gives its links.
-- **In production, SMTP** through a delegated crate. Other providers come later.
-- `Mailer` is a handler parameter, like `Db`. With the `orm` module, `mailer.send()` writes the mail to an outbox table in the request's transaction, and a worker sends it: no mail for a rolled-back write, and no mail lost on a crash. Without `orm`, the mail is sent from memory after the request ([data.md](data.md#side-effects-after-commit)).
+```rust
+#[post("/orders/{id}/receipt")]
+async fn send_receipt(id: Path<OrderId>, db: Db, mailer: Mailer) -> Result<NoContent> {
+    let order = Order::get(db, id).await?;
+    mailer
+        .send(Mail {
+            to: order.contact,
+            subject: "Your order".into(),
+            text: format!("Order {} is received: https://shop.example.com/orders/{}", order.id, order.id),
+            html: None,
+        })
+        .await?;
+    Ok(NoContent)
+}
+```
+
+- **`Mailer` is a handler and task parameter**, like `Db`. `mailer.send(Mail { to, subject, text, html })` refuses only an address that is not one (`MAIL0001`); `text` is what every client shows, `html`, when given, what those that can show instead. No template engine: the text is Rust's `format!`.
+- **Sent once what sends succeeds.** With the `orm` module, the mail is written to the outbox in the request's transaction, and a worker sends it: no mail for a rolled-back write, none lost on a crash. Without `orm`, it is sent from memory after the request ([data.md](data.md#side-effects-after-commit)).
+- **In dev, mails are captured**, never sent: in the dev journal, where `balise mails` and its MCP tool read them, the app running or not, with their links; and the page `/__balise/mails` of the dev server. The agent reads the last mail and follows its link: it tests a sign-up or a password reset on its own.
+- **In tests, mails are captured too**: `app.mails().await` gives those the test's requests sent, the outbox's sent first, each with `to`, `subject`, `text`, `html` and `links()`.
+- **In production, SMTP**, through a delegated crate (`lettre`, with rustls). `mail.smtp_url`, a secret given by `BALISE_MAIL_SMTP_URL` or `SMTP_URL`: `smtps://` is TLS from the start, `smtp://` upgrades with STARTTLS and refuses a server that cannot, unless it ends with `?tls=none`, for a relay on the same machine. `mail.from` is the sender, `Shop <no-reply@example.com>`; the `Message-ID` is under its domain. Without both, the app does not start in production (`MAIL0004`). Other providers come later.
 
 ## Open questions
  
+- Templates for mails, with a layout shared by every mail of the app, once real mails show what they need.
 - Replacing TanStack Query with an in-house cache, once the adapter's API is stable.
 - A change makes stale the reads of its own resource only. A route that changes what others read (an order created changes `stats`, `search`, and `shops.orders`, which lists orders under `shops`) leaves them stale. Likely declared on the Rust route, `invalidates(stats, search)`, and generated into the client, rather than given to each hook.
 - Token-based authentication for mobile or third-party clients, alongside cookies.

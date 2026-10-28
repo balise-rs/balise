@@ -676,13 +676,14 @@ Each side effect is handled according to what losing it costs:
 | Effect | When it runs | If the process crashes |
 | --- | --- | --- |
 | `channels.publish()` | after the commit, from memory | lost: realtime events are ephemeral, clients reload on reconnection |
-| `mailer.send()` | written to the `balise_outbox` table in the request's transaction, sent by a worker | kept: sent at least once |
+| `mailer.send(mail).await` | written to the `balise_outbox` table in the request's transaction, sent by a worker | kept: sent at least once |
 | `db.after_commit(async { … })` | after the commit, before the response; at the end of the request if it wrote nothing; dropped when the request fails | lost |
 | `balise::spawn(async move \|db: Db\| { … })` | at once, never deferred | lost |
 
-- **`balise_outbox`** is an internal table managed by Balise: it appears in the snapshot and the migrations, and the agent never edits it. Mails are delivered at least once, with retries; each carries a stable `Message-ID`, so a resend can be recognized. With several instances, the worker claims mails with `FOR UPDATE SKIP LOCKED`.
-- `mailer.send()` returns an error only for an invalid address: sending happens later.
-- **Without the `orm` module**, there is no outbox: `mailer.send()` sends from memory after the request, and is lost on a crash. The durable integration compiles only when both `mail` and `orm` are enabled.
+- **`balise_outbox`** is an internal table managed by Balise: it appears in the snapshot and the migrations, and the agent never edits it. The worker is woken once a request that sent mails commits, and looks every `mail.poll` (5 s) for those due. It claims a few at a time, for 10 minutes: a worker stopped while it sends leaves them to another, which sends them again. With several instances, a mail is claimed by one only (`FOR UPDATE SKIP LOCKED` on PostgreSQL; SQLite has one writer).
+- **Mails are delivered at least once**, each with a `Message-ID` fixed when sent, the same at each attempt, so that a mail sent twice is known as one. A mail sent is deleted. One the mail server cannot take now is tried again after a minute, then twice as long each time up to six hours, `mail.max_attempts` times (10), each attempt a warning (`MAIL0002`); one it refuses for good, or past its attempts, is given up (`MAIL0003`) and stays in the table, with `failed_at` and its error.
+- `mailer.send()` returns an error only for an invalid address, and for the outbox's write: sending happens later.
+- **Without the `orm` module**, there is no outbox: `mailer.send()` sends from memory after the request, three attempts in a few seconds, and is lost on a crash. The durable integration compiles only when both `mail` and `orm` are enabled.
 - `db.after_commit` runs once the request's `db` is closed: what it writes goes through a task, `balise::spawn`.
 - **`balise::spawn`** has the same meaning everywhere. A task declares its services as parameters, like a handler (`async move |db: Db, mailer: Mailer| { … }`), and captures values with `move`. Its task gets its own `Db` and follows the rules of a request: lazy transaction, committed if the future returns `Ok`, rolled back on `Err`. A request's `Db` used after its request ended returns `DB0022`; `balise check` will also warn when a closure passed to `spawn` captures the request's `db`.
 - A durable job queue, built on the outbox, is a later module.

@@ -783,6 +783,82 @@ fn a_test_keeps_its_session() {
     assert!(out.contains("The tests pass"), "{out}");
 }
 
+/// Whether the project at `root` builds `package`, with the features it enables.
+fn builds(root: &Path, package: &str) -> bool {
+    let output = std::process::Command::new("cargo")
+        .args(["tree", "-e", "normal", "--prefix", "none", "--quiet"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.split(' ').next() == Some(package))
+}
+
+/// Adds the module `welcome`, a route that sends a mail, and its test, with `features` on
+/// `balise`.
+fn welcome(root: &Path, features: &str) {
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let manifest = match manifest.contains("features = [\"") {
+        true => manifest.replace("features = [\"", &format!("features = [{features}, \"")),
+        false => manifest.replace(
+            "balise = { path",
+            &format!("balise = {{ features = [{features}], path"),
+        ),
+    };
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    std::fs::create_dir_all(root.join("src/welcome")).unwrap();
+    std::fs::write(
+        root.join("src/welcome/mod.rs"),
+        include_str!("fixtures/welcome_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/welcome/tests.rs"),
+        include_str!("fixtures/welcome_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod welcome;\n{main}")).unwrap();
+}
+
+/// Without the `mail` module, nothing of it is built; with it, a test reads the mails its
+/// requests sent, from the outbox the migrations create.
+#[test]
+fn a_test_reads_the_mails_of_the_outbox() {
+    let root = new_project("mails", &["--no-example", "--db", "sqlite"]);
+    assert!(!builds(&root, "balise-mail") && !builds(&root, "lettre"));
+    welcome(&root, "\"mail\"");
+    assert!(builds(&root, "balise-mail") && builds(&root, "lettre"));
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let migrations = std::fs::read_dir(root.join("migrations")).unwrap();
+    let sql: String = migrations
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("up.sql")).ok())
+        .collect();
+    assert!(sql.contains("CREATE TABLE balise_outbox"), "{sql}");
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The tests pass"), "{out}");
+}
+
+/// Without a database, a test reads the mails sent from memory.
+#[test]
+fn a_test_reads_the_mails_sent_without_a_database() {
+    let root = new_project("mails_memory", &["--no-orm"]);
+    welcome(&root, "\"mail\"");
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The tests pass"), "{out}");
+}
+
 /// Bodies the rules of `Check` judge, written as the API reads them.
 const CASES: &[&str] = &[
     r#"{ "quantity": 3, "name": "ab", "address": { "city": "Lyon" } }"#,

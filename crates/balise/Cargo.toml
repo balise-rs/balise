@@ -8,10 +8,12 @@ repository.workspace = true
 publish = true
 
 [features]
-# Optional modules: `orm`, and `auth` on top of it; `mail` arrives with its crate.
-orm = ["dep:balise-orm"]
+# Optional modules: `orm`, `auth` on top of it, and `mail`, with its outbox when `orm` is on.
+orm = ["dep:balise-orm", "balise-mail?/orm"]
 # Sessions in a cookie, kept in the database: a database is needed.
 auth = ["orm", "dep:balise-auth"]
+# Mails: SMTP in production, captured in dev and tests.
+mail = ["dep:balise-mail"]
 # The ORM with the driver of its database: what a project with a database enables.
 postgres = ["orm", "balise-orm/postgres"]
 sqlite = ["orm", "balise-orm/sqlite"]
@@ -20,6 +22,7 @@ dev = [
     "balise-engine/dev",
     "balise-orm?/dev",
     "balise-auth?/dev",
+    "balise-mail?/dev",
     "balise-core/fake",
     "balise-orm?/fake",
 ]
@@ -33,13 +36,15 @@ balise-macros.workspace = true
 balise-engine.workspace = true
 balise-orm = { workspace = true, optional = true }
 balise-auth = { workspace = true, optional = true }
+balise-mail = { workspace = true, optional = true }
 balise-realtime.workspace = true
 
 [dev-dependencies]
 # The tests cover the optional modules too.
-balise = { path = ".", features = ["postgres", "sqlite", "auth", "test", "dev"] }
+balise = { path = ".", features = ["postgres", "sqlite", "auth", "mail", "test", "dev"] }
 balise-core.workspace = true
 balise-engine.workspace = true
+balise-mail = { workspace = true, features = ["orm"] }
 balise-orm.workspace = true
 tokio = { workspace = true, features = ["macros", "io-util"] }
 trybuild.workspace = true
