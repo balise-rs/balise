@@ -577,12 +577,25 @@ async fn handle(
                 limits,
                 request_id: request_id.clone(),
                 error_details: details,
+                cache: Default::default(),
             };
             let answering = registry::Answering {
                 request_id: request_id.clone(),
                 error_details: details,
             };
-            let handler = registry::request_scoped((route.invoke)(request), &answering);
+            // Its guards first, in the scopes of the request: they read the database too.
+            let guards = registry::guards_of(route.module);
+            let invoke = route.invoke;
+            let guarded: handler::ResponseFuture = Box::pin(async move {
+                let mut request = request;
+                for guard in guards {
+                    if let Some(refused) = (guard.check)(&mut request).await {
+                        return refused;
+                    }
+                }
+                invoke(request).await
+            });
+            let handler = registry::request_scoped(guarded, &answering);
             // What it publishes goes once its response is not an error: after its commit.
             let handler = balise_realtime::deferred(handler, |response: &handler::Response| {
                 response.status < 400

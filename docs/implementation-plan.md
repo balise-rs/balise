@@ -179,17 +179,10 @@ Done !
 Done !
 
 ### 8.3b Generated routes and pages
-Generate sign-up, email confirmation, sign-in, sign-out, current user and password reset, in `src/auth/`, with their pages when the project has a front end.
-- More: [web.md](web.md#authentication-for-spas)
-- To handle: sign-up by email that does not reveal existing accounts ([web.md](web.md#open-questions)); by username, a name taken is said, as everywhere
-- One-time tokens for confirmation and reset, the app's public URL for their links, and requests for a reset limited per address
-- Also: the `auth` part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Done !
 
 ### 8.4 `CurrentUser`
-Complete the extractor, for channels too, and `useCurrentUser` on the front end.
-- More: [application.md](application.md#parameters)
-- `Order::owned_by(&user)` takes a `CurrentUser`, and the `DB0042` case of `mockup/outputs/` (another user's row) is checked end to end
-- A parameter declared once on a module for all its routes, `#[guard(AdminUser)]` on `src/admin/`, listed in each route's description as if its handler had it: what middleware would do elsewhere, without a route forgotten ([engine.md](engine.md#no-middleware))
+Done !
 
 ## 9. Guided optimization
 

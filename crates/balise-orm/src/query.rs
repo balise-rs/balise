@@ -486,8 +486,10 @@ pub trait Read: Model {
     where
         Self: HasOwners,
     {
+        let owner = owner.into().id();
         Rows {
-            scope: Some(Self::owner_filter(owner.into().id().store()).0),
+            scope: Some(Self::owner_filter(owner.store()).0),
+            owner: Some(owner.to_string()),
             model: PhantomData,
         }
     }
@@ -509,6 +511,8 @@ impl<M: Model> Read for M {}
 #[must_use = "read them with `.get(db, id)`, `.get_many(db, ids)` or `.query()`"]
 pub struct Rows<M> {
     scope: Option<Expr>,
+    /// The owner's id, for the detail of a row not found.
+    owner: Option<String>,
     model: PhantomData<fn() -> M>,
 }
 
@@ -516,6 +520,7 @@ impl<M: Model> Rows<M> {
     fn everyone() -> Rows<M> {
         Rows {
             scope: None,
+            owner: None,
             model: PhantomData,
         }
     }
@@ -523,6 +528,7 @@ impl<M: Model> Rows<M> {
     /// The row with this id among them: a `404` (`DB0042`) when there is none.
     #[track_caller]
     pub fn get(self, db: Db, id: Id<M>) -> Get<M> {
+        let owner = self.owner.clone();
         let mut query = self.query();
         query.filters.push(Expr::Compare {
             column: M::COLUMNS[0],
@@ -532,6 +538,7 @@ impl<M: Model> Rows<M> {
         Get {
             db,
             id,
+            owner,
             query,
             at: Location::caller(),
         }
@@ -1058,6 +1065,8 @@ pub(crate) fn read_row<M: Model>(
 pub struct Get<M> {
     db: Db,
     id: Id<M>,
+    /// The owner whose rows it reads, when the model has owners.
+    owner: Option<String>,
     query: Query<M, Unbounded>,
     at: &'static Location<'static>,
 }
@@ -1078,10 +1087,36 @@ impl<M: Model> Get<M> {
     }
 
     async fn read(self, access: Access) -> Result<M, Error> {
-        let Get { db, id, query, at } = self;
+        let Get {
+            db,
+            id,
+            owner,
+            query,
+            at,
+        } = self;
         let (mut rows, _) = query.rows(db, access, Some(1), None, at).await?;
-        rows.pop()
-            .ok_or_else(|| not_found::<M>(&format!("with id {id}"), at))
+        if let Some(row) = rows.pop() {
+            return Ok(row);
+        }
+        let error = not_found::<M>(&format!("with id {id}"), at);
+        let Some(owner) = owner else {
+            return Err(error);
+        };
+        // For the logs only: the answer is the same, so that the row's existence is not
+        // revealed to the user.
+        let mut everyone = Query::<M, Unbounded>::scoped(None);
+        everyone.filters.push(Expr::Compare {
+            column: M::COLUMNS[0],
+            op: "=",
+            value: id.store(),
+        });
+        let (others, _) = everyone.rows(db, Access::Read, Some(1), None, at).await?;
+        let why = match others.is_empty() {
+            true => "there is none",
+            false => "it belongs to another user",
+        };
+        let name = M::RUST_NAME;
+        Err(error.with_detail(format!("No {name} with id {id} for {owner}: {why}")))
     }
 }
 

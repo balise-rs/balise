@@ -1,11 +1,11 @@
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import { auth } from "@/balise";
 import { useForm } from "@/balise/react";
+import { reloadAt } from "./useCurrentUser";
 
 /** A new account, signed in at once; a username taken is said. */
 export function SignUp() {
-  const navigate = useNavigate();
-  const form = useForm(auth.signUp, { onSuccess: () => navigate("/") });
+  const form = useForm(auth.signUp, { onSuccess: () => reloadAt("/") });
 
   return (
     <main>

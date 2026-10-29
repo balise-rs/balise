@@ -85,7 +85,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
 | `Db` | The app's database, passed to every query and write: `Order::owned_by(&user).get(db, id)`. The request's writes form one transaction, committed when the handler returns `Ok` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
-| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`); written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
+| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`); `Order::owned_by(&user)` reads their rows, `user.owner()` owns a new one; written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
 | `RequestId` | The request identifier, as it appears in logs |
@@ -285,6 +285,26 @@ let order = Order::create(db, NewOrder { user: user.owner(), … }).await?;   //
 - A relation to an owned model says whose too: `Shop::get(db, id).with(|s| s.orders.owned_by(&user).limit(20))`. The lines of an order owned through it need nothing: they have the order's owner.
 - Details, and models owned through another model: [data.md](data.md#ownership).
 
+## Guards
+
+A check that every route of a module needs goes once, in its `mod.rs`: a guard. It runs before every route and channel of the module and of the modules under it; its error refuses the request before the handler runs.
+
+```rust
+// src/admin/mod.rs
+#[balise::guard]
+async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
+    match User::get(db, user.id).await?.admin {
+        true => Ok(()),
+        false => Err(AdminError::NotAdmin.into()),
+    }
+}
+```
+
+- A guard is an `async fn` returning `Result<()>`, and takes services only: `CurrentUser`, `Db`, `Sessions`, `RequestId`. The path, the query, the body, the page and `State<T>` are each route's: a guard that takes one does not compile (`CMP0050`).
+- The guards of a route run before its parameters are read, the outermost module's first. No route of the module can forget it, and none of another module has it.
+- Its parameters and errors are in the description of each route it guards, as if its handler had them: `balise routes` shows `after admin::admins_only`, `balise introspect` and the client's codes list its errors.
+- A handler that needs the user too takes `user: CurrentUser` again: the session is read once a request.
+
 ## Shared state
  
 The application runs as one long-lived process. Values live for one of two durations:
@@ -409,7 +429,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()` and `fields()`.
 - A channel is subscribed to as a page does: `let mut live = app.subscribe("/shops/shop_1/orders").await;`, then `live.next().await` gives the next event published on it, read with `.json::<OrderEvent>()`, or `None` when none comes within a second; `live.assert_status(403)` checks a refusal ([web.md](web.md#realtime)).
 - What the app logs goes with the test's output, shown when it fails.
-- `sign_in_as_new_user` exists when the `auth` module is enabled.
+- With the `auth` module, `app.sign_in_as(&user)` signs in as a user of the test, `User::fake().create(db)`, without a password: the next requests carry the session.
 - Mails are captured, never sent: `app.mails().await` gives those the test's requests sent, in order, each with `to`, `subject`, `text`, `html` and `links()`, as `balise mails` does in dev.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
  

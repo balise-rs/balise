@@ -11,7 +11,7 @@ use crate::config::load::Files;
 use crate::config::{Config, Setting};
 use crate::event::Event;
 use crate::file::FileSpec;
-use crate::handler::{HandlerFn, Method, ResponseFuture};
+use crate::handler::{HandlerFn, Method, Request, Response, ResponseFuture};
 use crate::input::FieldRules;
 use crate::json::Value;
 use crate::page::PageDeclared;
@@ -60,6 +60,61 @@ impl Route {
 #[doc(hidden)]
 #[linkme::distributed_slice]
 pub static ROUTES: [Route];
+
+/// A guard once its parameters are erased: the response that refuses the request, if it
+/// does.
+pub type GuardFn =
+    for<'a> fn(&'a mut Request) -> Pin<Box<dyn Future<Output = Option<Response>> + Send + 'a>>;
+
+/// A guard, `#[balise::guard]`: run before every route and channel of its module and of the
+/// modules under it, as if each handler took its parameters.
+pub struct Guard {
+    /// `module_path!()` where it is defined: the routes it guards are there and below.
+    pub module: &'static str,
+    pub function: &'static str,
+    pub file: &'static str,
+    pub line: u32,
+    pub check: GuardFn,
+}
+
+impl Guard {
+    /// Its name as `balise routes` shows it: `admin::admins_only`.
+    pub fn name(&self) -> String {
+        let module = self.module.rsplit("::").next().unwrap_or(self.module);
+        format!("{module}::{}", self.function)
+    }
+
+    /// Whether it guards the routes of `module`.
+    pub fn guards(&self, module: &str) -> bool {
+        module == self.module
+            || module
+                .strip_prefix(self.module)
+                .is_some_and(|rest| rest.starts_with("::"))
+    }
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static GUARDS: [Guard];
+
+/// The guards of the routes of `module`, the outermost first, then in the order of their
+/// lines.
+pub fn guards_of(module: &str) -> Vec<&'static Guard> {
+    let mut guards: Vec<&'static Guard> = GUARDS.iter().filter(|g| g.guards(module)).collect();
+    guards.sort_by_key(|g| (g.module.len(), g.file, g.line));
+    guards
+}
+
+/// Registers a guard. Used by `#[balise::guard]`, never written by hand.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_guard {
+    ($name:ident, $guard:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::GUARDS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Guard = $guard;
+    };
+}
 
 /// Every route of the application.
 pub fn routes() -> &'static [Route] {

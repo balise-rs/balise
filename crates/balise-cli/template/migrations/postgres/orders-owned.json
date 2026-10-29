@@ -1,0 +1,22 @@
+{
+  "engine": "postgres",
+  "tables": [
+    {
+      "name": "orders",
+      "columns": [
+        {"name":"id","type":"uuid","nullable":false},
+        {"name":"user_id","type":"uuid","nullable":false,"references":"users"},
+        {"name":"quantity","type":"bigint","nullable":false,"check":"quantity >= 1 AND quantity <= 100"},
+        {"name":"unit_price_cents","type":"bigint","nullable":false,"check":"unit_price_cents >= 1"},
+        {"name":"note","type":"varchar(500)","nullable":true},
+        {"name":"contact","type":"varchar(254)","nullable":false},
+        {"name":"status","type":"text","nullable":false,"default":"'pending'","check":"status IN ('pending', 'cancelled')"},
+        {"name":"created_at","type":"timestamptz","nullable":false},
+        {"name":"updated_at","type":"timestamptz","nullable":false}
+      ],
+      "indexes": [
+        {"name":"orders_user_id_idx","columns":["user_id"],"unique":false}
+      ]
+    }
+  ]
+}

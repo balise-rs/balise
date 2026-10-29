@@ -14,11 +14,8 @@ async fn dev(db: Db) -> Result<()> {
     // One line per model, between the marks of its resource, which `balise remove resource`
     // takes away with it. `balise generate resource` writes its lines above
     // `balise:generate rows`.
-{{#if example}}    // balise:orders
-    Order::fake().create_many(db, 20).await?;
-    // /balise:orders
-{{/if}}{{#if email}}    // Who to sign in as: ann@example.com, with the password `password`.
-    User::create(
+{{#if email}}    // Who to sign in as: ann@example.com, with the password `password`.
+    let ann = User::create(
         db,
         NewUser {
             email: "ann@example.com".into(),
@@ -28,7 +25,7 @@ async fn dev(db: Db) -> Result<()> {
     )
     .await?;
 {{/if}}{{#if username}}    // Who to sign in as: ann, with the password `password`.
-    User::create(
+    let ann = User::create(
         db,
         NewUser {
             username: "ann".into(),
@@ -36,6 +33,15 @@ async fn dev(db: Db) -> Result<()> {
         },
     )
     .await?;
+{{/if}}{{#if example}}    // balise:orders
+{{/if}}{{#if owned_orders}}    Order::fake()
+        .owned_by(Owner::trusted(ann.id, "the user of the dev dataset"))
+        .create_many(db, 20)
+        .await?;
+{{/if}}{{#if public_orders}}    Order::fake().create_many(db, 20).await?;
+{{/if}}{{#if example}}    // /balise:orders
+{{/if}}{{#if auth}}    // The rows of the user, for a model owned by its users: `.owned_by(Owner::trusted(ann.id, …))`.
+    let _ = ann;
 {{/if}}    // balise:generate rows
     let _ = db;
     Ok(())

@@ -1,0 +1,23 @@
+error: CMP0050: The guard `not_async` cannot be declared so: it is not `async`
+         fix: Declare it `async fn not_async(…) -> Result<()>`.
+         more: balise explain CMP0050
+ --> tests/ui/guard_invalid.rs:9:1
+  |
+9 | fn not_async() -> Result<()> {
+  | ^^
+
+error: CMP0050: The guard `reads_the_query` cannot be declared so: it reads the query string, `Query`, which belongs to each route
+         fix: Take services only, such as `user: CurrentUser` and `db: Db`; what depends on the route goes in its handler.
+         more: balise explain CMP0050
+  --> tests/ui/guard_invalid.rs:14:35
+   |
+14 | async fn reads_the_query(filters: Query<Filters>) -> Result<()> {
+   |                                   ^^^^^
+
+error: CMP0050: The guard `returns_nothing` cannot be declared so: it returns nothing
+         fix: Return `Result<()>`: `Ok(())` lets the request through, an error refuses it.
+         more: balise explain CMP0050
+  --> tests/ui/guard_invalid.rs:20:10
+   |
+20 | async fn returns_nothing() {}
+   |          ^^^^^^^^^^^^^^^

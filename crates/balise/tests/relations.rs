@@ -134,7 +134,7 @@ async fn fill(db: Db) -> Data {
     let (alice, bob) = (users[0].id, users[1].id);
     let (corner, market) = (shops[0].id, shops[1].id);
     let order = |user: UserId, shop: ShopId, reference: &str| NewOrder {
-        user: user.into(),
+        user: Owner::trusted(user, "the user of the test"),
         shop: shop.into(),
         coupon: None,
         reference: reference.into(),

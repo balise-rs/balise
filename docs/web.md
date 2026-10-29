@@ -30,7 +30,7 @@ React first: it is the framework agents know best, so the one where they make th
 - Vite, React, TypeScript, react-router and TanStack Query, at exact versions, with their lockfile;
 - the generated client and its hooks, already wired;
 - an example resource with a list page, a detail page and a form, calling the real API;
-- with the `auth` module (enabled unless `--no-auth`): working sign-in, sign-up and sign-out pages, email confirmation and password reset when users sign in by email, and route guards.
+- with the `auth` module (enabled unless `--no-auth`): working sign-in, sign-up and sign-out pages, email confirmation and password reset when users sign in by email, and pages for signed-in users only (`<RequireUser>`).
 The agent starts from a live example, not a blank page.
  
 ## Generated client
@@ -70,7 +70,6 @@ The hooks of a framework are generated with the client, in `frontend/src/balise/
 | `useMutation(orders.update, { onSuccess })` | change, `mutate({ params, body })`; the reads of the resource are read again |
 | `useForm(orders.update, { params: { id }, values })` | form state, validation, submission: `field`, `submit`, `errors`, `error`, `isPending` |
 | `useChannel(orders.shopOrders, { params: { shopId } })` | realtime subscription: `last`, `status`; its events make the reads of its resource stale |
-| `useCurrentUser()` | signed-in user, or `null` |
 
 ```tsx
 import { orders } from "@/balise";
@@ -262,7 +261,9 @@ pub struct User {
 - **`app.url` is the address users open the app at**, which links start with. It is never read from a request, whose `Host` an attacker chooses. In dev and tests, `http://localhost` and the app's port; in production, an app that signs in by email does not start without it (`AUTH0006`).
 - A password reset sets the password, ends every session of the user, confirms the email (the link proves the mailbox), and signs in.
 - By username, a name taken is said at sign-up, `409` `DB0027`, as on every site: a username is public. Without mail, a forgotten password cannot be reset by the user.
-- `CurrentUser` in a channel returns the user or refuses the subscription.
+- **`CurrentUser` in a channel** refuses the subscription without a session, `401` `AUTH0004`; the subscription is checked again every `realtime.recheck`, and closes with its session.
+- **On the front end, in the template's code** (`frontend/src/pages/auth/`), not in the adapter, since it calls the app's own route: `useCurrentUser()` gives the signed-in user from `auth.me`, `null` when nobody is, `undefined` while it is read; `<RequireUser>` around a page in `App.tsx` sends anyone else to `/sign-in?next=…`, which comes back after the sign-in (a path of the site only). With users, the example's order pages are behind it.
+- **A sign-in and a sign-out load the app again** (`window.location.assign`): nothing read for the user before stays in the cache, whatever the resource. Simpler than a way to empty the cache, for a step taken once a session.
 ## Mail
 
 Provided by the `mail` module, a Cargo feature like the others: a project without it builds nothing of it, nor of the SMTP crate behind it.

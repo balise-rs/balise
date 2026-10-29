@@ -1,12 +1,12 @@
-import { useNavigate, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { auth } from "@/balise";
 import { useForm } from "@/balise/react";
+import { reloadAt } from "./useCurrentUser";
 
 /** The page of the reset mail's link: the new password, then signed in, here only. */
 export function ResetPassword() {
-  const navigate = useNavigate();
   const token = useSearchParams()[0].get("token") ?? "";
-  const form = useForm(auth.resetPassword, { values: { token }, onSuccess: () => navigate("/") });
+  const form = useForm(auth.resetPassword, { values: { token }, onSuccess: () => reloadAt("/") });
 
   return (
     <main>

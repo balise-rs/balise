@@ -4,7 +4,7 @@ use balise_core::error::Error;
 use balise_core::error_codes::AUTH0004;
 use balise_core::extract::FromParam;
 use balise_core::handler::{FromRequest, Request};
-use balise_orm::{Id, Model};
+use balise_orm::{Id, Model, Owner};
 
 use crate::session::SessionUser;
 
@@ -25,6 +25,22 @@ use crate::session::SessionUser;
 #[doc(alias("current_user", "signed_in", "logged_in", "authenticated", "whoami"))]
 pub struct Current<U: Model> {
     pub id: Id<U>,
+}
+
+impl<U: Model> Current<U> {
+    /// The signed-in user as the owner of rows, for a new row of a model `owned_by` the
+    /// users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
+    /// `Order::owned_by(&user)`.
+    pub fn owner(&self) -> Owner<U> {
+        Owner::trusted(self.id, "the signed-in user of the request")
+    }
+}
+
+/// `Order::owned_by(&user)`: the rows of the signed-in user.
+impl<U: Model> From<&Current<U>> for Owner<U> {
+    fn from(user: &Current<U>) -> Owner<U> {
+        user.owner()
+    }
 }
 
 impl<U: Model> Clone for Current<U> {

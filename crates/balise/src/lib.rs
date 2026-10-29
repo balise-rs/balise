@@ -49,7 +49,7 @@ pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
 pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
 #[cfg(feature = "orm")]
 pub use balise_macros::{Model, Row};
-pub use balise_macros::{seed, state, test};
+pub use balise_macros::{guard, seed, state, test};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
 #[cfg(feature = "orm")]
@@ -321,7 +321,8 @@ pub mod __private {
     pub use balise_core::extract::{FieldError, FieldErrors, FromParam, PathValue};
     pub use balise_core::file::FileSpec;
     pub use balise_core::handler::{
-        FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, respond,
+        FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, guarded,
+        respond,
     };
     pub use balise_core::input::{
         FieldRules, Fields, FileField, Input, InputField, InputValue, ModelRules, Problem, Rule,
@@ -336,17 +337,19 @@ pub mod __private {
     };
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::Seed;
-    pub use balise_core::registry::{LinkedInput, Route, routes};
+    pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
     pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
     pub use balise_core::task::task_future;
     pub use balise_core::time::DateTime;
     pub use balise_core::{
-        __register_app_code, __register_linked_input, __register_route, __register_seed,
-        __register_startup_task,
+        __register_app_code, __register_guard, __register_linked_input, __register_route,
+        __register_seed, __register_startup_task,
     };
     #[cfg(feature = "dev")]
-    pub use balise_core::{__register_app_errors, __register_route_description};
+    pub use balise_core::{
+        __register_app_errors, __register_guard_description, __register_route_description,
+    };
     #[cfg(any(feature = "dev", feature = "test"))]
     pub use balise_core::{fake, wire};
     pub use balise_macros::__run;
@@ -371,14 +374,14 @@ pub mod __private {
         pub use balise_orm::test_database_unopened;
         pub use balise_orm::{
             __register_model, BelongsTo, Column, Condition, Db, FieldInfo, Free, HasMany,
-            HasOwners, Id, IndexInfo, Locked, Model, ModelInfo, NewRow, Owned, Ownership, Parent,
-            Public, Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped, Via, field, owned,
-            row_column,
+            HasOwners, Id, IndexInfo, Locked, Model, ModelInfo, NewRow, Owned, Owner, Ownership,
+            Parent, Public, Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped, Via, field,
+            owned, row_column,
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};
         #[cfg(any(feature = "dev", feature = "test"))]
-        pub use balise_orm::{Fake, FakeModel, Owner};
+        pub use balise_orm::{Fake, FakeModel};
     }
 
     /// Starts the app, in the environment this build is for unless `BALISE_ENV` says otherwise.

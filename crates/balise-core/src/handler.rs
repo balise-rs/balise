@@ -30,6 +30,35 @@ pub struct Request {
     pub request_id: String,
     /// Whether error responses show location, fix and cause (dev only).
     pub error_details: bool,
+    /// What a parameter read once keeps for the others of the request: the session's user,
+    /// read by a guard and by the handler.
+    pub cache: Cache,
+}
+
+/// Values kept for the rest of a request, one per type.
+#[derive(Default)]
+pub struct Cache(Vec<Box<dyn std::any::Any + Send>>);
+
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cache({} values)", self.0.len())
+    }
+}
+
+impl Cache {
+    /// The value of this type kept, if any.
+    pub fn get<T: Clone + Send + 'static>(&self) -> Option<T> {
+        self.0
+            .iter()
+            .find_map(|value| value.downcast_ref::<T>())
+            .cloned()
+    }
+
+    /// Keeps `value`, in place of the one of its type kept before.
+    pub fn insert<T: Send + 'static>(&mut self, value: T) {
+        self.0.retain(|kept| !kept.is::<T>());
+        self.0.push(Box::new(value));
+    }
 }
 
 impl Request {
@@ -101,6 +130,12 @@ impl Method {
 
 /// A boxed future that returns a response.
 pub type ResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
+
+/// What a guard's result does to the request: nothing, or the response that refuses it.
+#[doc(hidden)]
+pub fn guarded(result: Result<(), Error>, request: &Request) -> Option<Response> {
+    result.err().map(|error| error.respond(request))
+}
 
 /// A handler once its parameters and result are erased: what the router stores.
 pub type HandlerFn = fn(Request) -> ResponseFuture;

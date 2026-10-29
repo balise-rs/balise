@@ -1,9 +1,9 @@
-//! The tables of the template's example resource and of the modules, from which `balise new`
+//! The tables of the template's example resource, as everyone's, and of the modules, from which `balise new`
 //! assembles the draft migration of a new project. In a test binary of its own: the models of
 //! a binary are its tables.
 
 #[allow(dead_code)]
-#[path = "../../balise-cli/template/src/orders/model.rs"]
+#[path = "../../balise-cli/template/src/orders/public/model.rs"]
 mod model;
 
 mod template_parts;

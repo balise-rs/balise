@@ -253,6 +253,14 @@ fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
         ),
         ("page".into(), page),
     ];
+    // What runs before its handler, declared on its module.
+    let guards: Vec<Value> = registry::guards_of(route.module)
+        .iter()
+        .map(|guard| text(&guard.name()))
+        .collect();
+    if !guards.is_empty() {
+        fields.push(("guards".into(), Value::Array(guards)));
+    }
     // A channel is subscribed to: its answer is the type of its events.
     if route.channel {
         fields.push(("channel".into(), Value::Bool(true)));

@@ -10,6 +10,7 @@ use proc_macro2::Span;
 mod app_error;
 mod auth;
 mod enums;
+mod guard;
 mod input;
 mod model;
 mod output;
@@ -280,6 +281,27 @@ pub fn derive_app_error(item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn auth_user(attr: TokenStream, item: TokenStream) -> TokenStream {
     attribute(attr, item, auth::expand)
+}
+
+/// `#[balise::guard]`: an `async fn` of a module of routes, run before every route and
+/// channel of the module and of the modules under it, as if each handler took its
+/// parameters; its error refuses the request before the handler runs. It takes services
+/// only, and returns `Result<()>`.
+///
+/// ```ignore
+/// // src/admin/mod.rs
+/// #[balise::guard]
+/// async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
+///     match User::get(db, user.id).await?.admin {
+///         true => Ok(()),
+///         false => Err(AdminError::NotAdmin.into()),
+///     }
+/// }
+/// ```
+#[doc(alias("middleware", "before", "filter", "require", "authorize", "policy"))]
+#[proc_macro_attribute]
+pub fn guard(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, guard::expand)
 }
 
 /// `#[balise::state]`: a function that creates one value of shared state at startup, read

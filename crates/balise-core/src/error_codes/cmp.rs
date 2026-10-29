@@ -782,4 +782,30 @@ The model is the app's: it adds its own fields. It gets `User::authenticate(db, 
 password)`, and `CurrentUser`, the parameter of a handler for the signed-in user.
 "#,
     }
+    CMP0050 {
+        title: "A guard declared as it cannot be",
+        message: "The guard `{function}` cannot be declared so: {reason}",
+        fix: "{fix}",
+        explanation: r#"
+A guard is an `async fn` with `#[balise::guard]`, in a module of routes: it runs before
+every route and channel of this module and of the modules under it, as if each handler
+took its parameters, and its error refuses the request before the handler runs. It returns
+`Result<()>`, and takes services only, such as `CurrentUser` and `Db`: the path, the query
+and the body belong to each route.
+
+    // src/admin/mod.rs
+    #[balise::guard]
+    async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
+        match User::get(db, user.id).await?.admin {
+            true => Ok(()),
+            false => Err(AdminError::NotAdmin.into()),
+        }
+    }
+
+No route of the module can forget it, and the description of each route lists it with its
+errors: `balise routes`, `balise introspect` and the client know every answer a route can
+give. A handler that needs the user too takes `user: CurrentUser` again; the session is
+read once.
+"#,
+    }
 }

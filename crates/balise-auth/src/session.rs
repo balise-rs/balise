@@ -77,6 +77,25 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// A new session of `user`, by its id as a path writes it: its token, for the cookie.
+async fn insert_session(db: Db, user: String) -> Result<String, Error> {
+    let token = new_token()?;
+    db.execute(
+        "INSERT INTO balise_sessions (id, token_hash, user_id, created_at, last_seen_at) VALUES ($1, $2, $3, $4, $4)",
+        (RowId::new(), hash(&token), user, DateTime::now()),
+    )
+    .await?;
+    Ok(token)
+}
+
+/// A session of `user` opened by a test, without a request: the cookie that carries it,
+/// as its name and value. What `app.sign_in_as(&user)` runs.
+#[doc(hidden)]
+pub async fn test_session(db: Db, user: &impl FromParam) -> Result<(String, String), Error> {
+    let token = insert_session(db, user.to_param()).await?;
+    Ok((cookie_name().to_string(), token))
+}
+
 /// The cookie of a session, or the one that removes it.
 fn session_cookie(token: Option<&str>) -> String {
     match token {
@@ -121,13 +140,7 @@ impl Sessions {
                 (user.clone(), now - lifetime, now - idle),
             )
             .await?;
-        let token = new_token()?;
-        self.db
-            .execute(
-                "INSERT INTO balise_sessions (id, token_hash, user_id, created_at, last_seen_at) VALUES ($1, $2, $3, $4, $4)",
-                (RowId::new(), hash(&token), user, now),
-            )
-            .await?;
+        let token = insert_session(self.db, user).await?;
         cookies::set(session_cookie(Some(&token)));
         Ok(())
     }
@@ -205,43 +218,55 @@ impl balise_core::describe::DescribeParam for Sessions {
 
 /// The user of the session a request came with, by the id `sign_in` was given, while the
 /// session lasts. What the current user is read from.
+#[derive(Clone)]
 pub struct SessionUser(pub Option<String>);
 
 impl FromRequest for SessionUser {
     async fn from_request(request: &mut Request) -> Result<SessionUser, Error> {
-        let Some(hash) = token(&request.headers).map(hash) else {
-            return Ok(SessionUser(None));
-        };
-        let db = Db::from_request(request).await?;
-        let found: Vec<Found> = db
-            .sql(
-                "SELECT user_id, created_at, last_seen_at FROM balise_sessions WHERE token_hash = $1",
-                (hash.clone(),),
-            )
-            .await?;
-        let Some(found) = found.into_iter().next() else {
-            return Ok(SessionUser(None));
-        };
-        let (lifetime, idle) = settings(|s| (s.lifetime, s.idle));
-        let now = DateTime::now();
-        if found.created_at < now - lifetime || found.last_seen_at < now - idle {
-            db.execute(
-                "DELETE FROM balise_sessions WHERE token_hash = $1",
-                (hash.clone(),),
-            )
-            .await?;
-            balise_realtime::close_tagged(&hash);
-            return Ok(SessionUser(None));
+        // Read once a request: a guard and its handler both take the current user.
+        if let Some(user) = request.cache.get::<SessionUser>() {
+            return Ok(user);
         }
-        if found.last_seen_at < now - TOUCH {
-            db.execute(
-                "UPDATE balise_sessions SET last_seen_at = $1 WHERE token_hash = $2",
-                (now, hash),
-            )
-            .await?;
-        }
-        Ok(SessionUser(Some(found.user_id)))
+        let user = read_session(request).await?;
+        request.cache.insert(user.clone());
+        Ok(user)
     }
+}
+
+/// The user of the request's session, from the database.
+async fn read_session(request: &mut Request) -> Result<SessionUser, Error> {
+    let Some(hash) = token(&request.headers).map(hash) else {
+        return Ok(SessionUser(None));
+    };
+    let db = Db::from_request(request).await?;
+    let found: Vec<Found> = db
+        .sql(
+            "SELECT user_id, created_at, last_seen_at FROM balise_sessions WHERE token_hash = $1",
+            (hash.clone(),),
+        )
+        .await?;
+    let Some(found) = found.into_iter().next() else {
+        return Ok(SessionUser(None));
+    };
+    let (lifetime, idle) = settings(|s| (s.lifetime, s.idle));
+    let now = DateTime::now();
+    if found.created_at < now - lifetime || found.last_seen_at < now - idle {
+        db.execute(
+            "DELETE FROM balise_sessions WHERE token_hash = $1",
+            (hash.clone(),),
+        )
+        .await?;
+        balise_realtime::close_tagged(&hash);
+        return Ok(SessionUser(None));
+    }
+    if found.last_seen_at < now - TOUCH {
+        db.execute(
+            "UPDATE balise_sessions SET last_seen_at = $1 WHERE token_hash = $2",
+            (now, hash),
+        )
+        .await?;
+    }
+    Ok(SessionUser(Some(found.user_id)))
 }
 
 /// A session as `SessionUser` reads it.

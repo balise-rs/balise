@@ -125,7 +125,7 @@ async fn fill(db: Db) -> Data {
 
 fn order(user: UserId, shop: ShopId, reference: &str, quantity: u32) -> NewOrder {
     NewOrder {
-        user: user.into(),
+        user: Owner::trusted(user, "the user of the test"),
         shop: shop.into(),
         coupon: None,
         reference: reference.to_string(),

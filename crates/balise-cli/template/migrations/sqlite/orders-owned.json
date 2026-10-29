@@ -1,0 +1,22 @@
+{
+  "engine": "sqlite",
+  "tables": [
+    {
+      "name": "orders",
+      "columns": [
+        {"name":"id","type":"BLOB","nullable":false},
+        {"name":"user_id","type":"BLOB","nullable":false,"references":"users"},
+        {"name":"quantity","type":"INTEGER","nullable":false,"check":"quantity >= 1 AND quantity <= 100"},
+        {"name":"unit_price_cents","type":"INTEGER","nullable":false,"check":"unit_price_cents >= 1"},
+        {"name":"note","type":"TEXT","nullable":true,"check":"length(note) <= 500"},
+        {"name":"contact","type":"TEXT","nullable":false,"check":"length(contact) <= 254"},
+        {"name":"status","type":"TEXT","nullable":false,"default":"'pending'","check":"status IN ('pending', 'cancelled')"},
+        {"name":"created_at","type":"TEXT","nullable":false},
+        {"name":"updated_at","type":"TEXT","nullable":false}
+      ],
+      "indexes": [
+        {"name":"orders_user_id_idx","columns":["user_id"],"unique":false}
+      ]
+    }
+  ]
+}

@@ -1,10 +1,12 @@
-import { Link, useNavigate } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { auth } from "@/balise";
 import { useForm } from "@/balise/react";
+import { nextPage, reloadAt } from "./useCurrentUser";
 
 export function SignIn() {
-  const navigate = useNavigate();
-  const form = useForm(auth.signIn, { onSuccess: () => navigate("/") });
+  const [search] = useSearchParams();
+  // Back to the page that asked for a sign-in.
+  const form = useForm(auth.signIn, { onSuccess: () => reloadAt(nextPage(search)) });
 
   return (
     <main>

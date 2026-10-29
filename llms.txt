@@ -665,6 +665,26 @@ let stats: Vec<ShopStats> = db
     .await?;
 ```
 
+### #[guard]
+
+attribute, `use balise::guard;`
+
+`#[balise::guard]`: an `async fn` of a module of routes, run before every route and
+channel of the module and of the modules under it, as if each handler took its
+parameters; its error refuses the request before the handler runs. It takes services
+only, and returns `Result<()>`.
+
+```
+// src/admin/mod.rs
+#[balise::guard]
+async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
+    match User::get(db, user.id).await?.admin {
+        true => Ok(()),
+        false => Err(AdminError::NotAdmin.into()),
+    }
+}
+```
+
 ### #[seed]
 
 attribute, `use balise::seed;`
@@ -938,6 +958,14 @@ The `auth` module: `#[auth::user]` on the app's user model, which gives it
 `User::authenticate` and `CurrentUser`, and by email, `user.link(db, Purpose::…)` and
 `User::redeem(db, purpose, token)` for the links of mails; `hash_password` for sign-up
 and password resets; `normalize` for an identifier as sign-in compares it.
+
+### auth::Current::owner
+
+`pub fn owner(&self) -> Owner<U>` · method of `auth::Current`
+
+The signed-in user as the owner of rows, for a new row of a model `owned_by` the
+users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
+`Order::owned_by(&user)`.
 
 ### query
 
@@ -1457,6 +1485,19 @@ let mails = app.mails().await;
 assert_eq!(mails.last().unwrap().subject, "Your order");
 ```
 
+### test::TestApp::sign_in_as
+
+`pub async fn sign_in_as<U: balise_orm::Model>(&self, user: &U)` · method of `test::TestApp`
+
+Signs in as `user`, a row of the app's user model, without its password: the next
+requests carry its session, as after the sign-in route.
+
+```
+let ann = User::fake().create(db).await?;
+app.sign_in_as(&ann).await;
+app.get("/orders").send().await.assert_status(200);
+```
+
 ### test::TestError::status
 
 `pub fn status(&self) -> u16` · method of `test::TestError`
@@ -1811,6 +1852,7 @@ database.pool_wait = "5s"
 - `CMP0047` Two names that are one in the generated client
 - `CMP0048` A channel declared as it cannot be
 - `CMP0049` A user model without what sign-in needs
+- `CMP0050` A guard declared as it cannot be
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

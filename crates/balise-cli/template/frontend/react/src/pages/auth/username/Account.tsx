@@ -1,19 +1,20 @@
 import { Link } from "react-router";
 import { auth } from "@/balise";
-import { useMutation, useQuery } from "@/balise/react";
+import { useMutation } from "@/balise/react";
+import { reloadAt, useCurrentUser } from "./useCurrentUser";
 
-/** Who is signed in, and how to sign out; without a session, `auth.me` answers `401`. */
+/** Who is signed in, and how to sign out. */
 export function Account() {
-  const me = useQuery(auth.me);
-  const signOut = useMutation(auth.signOut);
+  const user = useCurrentUser();
+  const signOut = useMutation(auth.signOut, { onSuccess: () => reloadAt("/") });
 
-  if (me.isPending) return null;
+  if (user === undefined) return null;
   return (
     <header>
       <Link to="/">Home</Link>
-      {me.data ? (
+      {user ? (
         <span>
-          {me.data.username}{" "}
+          {user.username}{" "}
           <button type="button" onClick={() => signOut.mutate()} disabled={signOut.isPending}>
             Sign out
           </button>

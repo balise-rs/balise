@@ -281,6 +281,28 @@ impl TestApp {
             .collect()
     }
 
+    /// Signs in as `user`, a row of the app's user model, without its password: the next
+    /// requests carry its session, as after the sign-in route.
+    ///
+    /// ```ignore
+    /// let ann = User::fake().create(db).await?;
+    /// app.sign_in_as(&ann).await;
+    /// app.get("/orders").send().await.assert_status(200);
+    /// ```
+    #[cfg(all(feature = "auth", any(feature = "postgres", feature = "sqlite")))]
+    #[doc(alias("login_as", "act_as", "authenticate", "sign_in_as_new_user"))]
+    pub async fn sign_in_as<U: balise_orm::Model>(&self, user: &U) {
+        let db = self.db.unwrap_or_else(|| {
+            panic!("`app.sign_in_as` writes the session in the test's database: the app has none")
+        });
+        let (name, token) = balise_auth::test_session(db, &user.row_id())
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.event().render_text(false)));
+        let mut cookies = self.cookies.lock().unwrap_or_else(|e| e.into_inner());
+        cookies.retain(|(n, _)| *n != name);
+        cookies.push((name, token));
+    }
+
     /// The `Cookie` header of its next request, when it holds cookies.
     fn cookie_header(&self) -> Option<(String, String)> {
         let cookies = self.cookies.lock().unwrap_or_else(|e| e.into_inner());

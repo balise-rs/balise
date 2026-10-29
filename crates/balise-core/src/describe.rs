@@ -872,6 +872,30 @@ pub struct RouteDescription {
     pub raised: &'static [Raised],
 }
 
+/// A guard's description, as `#[balise::guard]` writes it: added to each route it guards.
+pub struct GuardDescription {
+    /// `module_path!()` and the function: the `Guard` it describes.
+    pub module: &'static str,
+    pub function: &'static str,
+    pub file: &'static str,
+    pub describe: fn(&mut RouteBuilder),
+    pub raised: &'static [Raised],
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static GUARD_DESCRIPTIONS: [GuardDescription];
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_guard_description {
+    ($name:ident, $description:expr) => {
+        #[$crate::describe::__linkme::distributed_slice($crate::describe::GUARD_DESCRIPTIONS)]
+        #[linkme(crate = $crate::describe::__linkme)]
+        static $name: $crate::describe::GuardDescription = $description;
+    };
+}
+
 /// A path in a handler's body that may name a variant of an `AppError`:
 /// `OrderError::Cancelled`, at its line.
 pub struct Raised {
@@ -949,6 +973,8 @@ pub fn modules() -> &'static [Module] {
 /// A route, described.
 #[derive(Debug, Clone)]
 pub struct Described {
+    /// The guards that run before its handler: `admin::admins_only`.
+    pub guards: Vec<String>,
     pub params: Vec<Param>,
     pub answers: Vec<Answer>,
     /// By status, then code.
@@ -957,11 +983,18 @@ pub struct Described {
 
 /// The description of `route`, its types added to `types`; `None` for a route without one.
 pub fn route(route: &Route, types: &mut Types) -> Option<Described> {
-    route_in(&ROUTE_DESCRIPTIONS, &APP_ERRORS, route, types)
+    route_in(
+        &ROUTE_DESCRIPTIONS,
+        &GUARD_DESCRIPTIONS,
+        &APP_ERRORS,
+        route,
+        types,
+    )
 }
 
 fn route_in(
     descriptions: &[RouteDescription],
+    guards: &[GuardDescription],
     app_errors: &'static [AppErrors],
     route: &Route,
     types: &mut Types,
@@ -982,6 +1015,24 @@ fn route_in(
         answers: Vec::new(),
         errors: Vec::new(),
     };
+    // Its guards, as if its handler took their parameters and raised their errors.
+    let mut guarding: Vec<&GuardDescription> = guards
+        .iter()
+        .filter(|guard| {
+            route.module == guard.module
+                || (route.module.strip_prefix(guard.module)).is_some_and(|r| r.starts_with("::"))
+        })
+        .collect();
+    guarding.sort_by_key(|guard| guard.module.len());
+    for guard in &guarding {
+        (guard.describe)(&mut builder);
+        for raised in guard.raised {
+            if let Some(variant) = app_error(app_errors, raised.path, guard.module) {
+                let by = format!("{}:{}", guard.file, raised.line);
+                builder.raises(variant.status, variant.code, by);
+            }
+        }
+    }
     (description.describe)(&mut builder);
     for raised in description.raised {
         if let Some(variant) = app_error(app_errors, raised.path, route.module) {
@@ -990,14 +1041,30 @@ fn route_in(
         }
     }
     let RouteBuilder {
-        params,
+        mut params,
         answers,
         mut errors,
         ..
     } = builder;
+    // A service the guard and the handler both take is one parameter.
+    let mut seen: Vec<(Place, String)> = Vec::new();
+    params.retain(|param| {
+        let key = (param.place, param.name.clone());
+        let new = param.place != Place::Service || !seen.contains(&key);
+        seen.push(key);
+        new
+    });
+    let guards = guarding
+        .iter()
+        .map(|guard| {
+            let module = guard.module.rsplit("::").next().unwrap_or(guard.module);
+            format!("{module}::{}", guard.function)
+        })
+        .collect();
     errors.sort_by_key(|e| (e.status, e.code.code()));
     errors.dedup_by(|a, b| a.code.code() == b.code.code() && a.by == b.by);
     Some(Described {
+        guards,
         params,
         answers,
         errors,
@@ -1085,11 +1152,17 @@ impl Described {
                 ])
             })
             .collect();
-        vec![
+        let mut fields = Vec::new();
+        if !self.guards.is_empty() {
+            let guards = self.guards.iter().map(|g| text(g)).collect();
+            fields.push(("guards".into(), Value::Array(guards)));
+        }
+        fields.extend([
             ("params".into(), Value::Array(params)),
             ("responses".into(), Value::Array(answers)),
             ("errors".into(), Value::Array(errors)),
-        ]
+        ]);
+        fields
     }
 }
 
@@ -1224,7 +1297,7 @@ mod tests {
             ],
         };
         let mut types = Types::default();
-        let described = route_in(&[description], &ERRORS, &route, &mut types).unwrap();
+        let described = route_in(&[description], &[], &ERRORS, &route, &mut types).unwrap();
         let params: Vec<(Place, &str, Option<String>)> = described
             .params
             .iter()

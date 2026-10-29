@@ -598,6 +598,10 @@ fn details(
                 _ => services.push(name.to_string()),
             }
         }
+        let guards = crate::commands::routes::guards(route);
+        if !guards.is_empty() {
+            rows.push(("after", format!("{guards}, the guards of its module")));
+        }
         if !services.is_empty() {
             rows.push(("uses", services.join(", ")));
         }

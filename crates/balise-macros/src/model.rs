@@ -119,6 +119,15 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut new_values = Vec::new();
     let mut updated_at = quote!(::core::option::Option::None);
     let mut user_field = None;
+    // The field of the owner, `user: BelongsTo<User>` with `owned_by = User`: a new row takes
+    // an `Owner`, from the current user, never an id an input carried.
+    let owner_field: Option<(Ident, Ident)> = match &owner {
+        Owner::By(user) => fields
+            .iter()
+            .find(|f| generic_of(&f.ty, "BelongsTo").and_then(last_ident) == Some(user))
+            .and_then(|f| Some((f.ident.clone()?, user.clone()))),
+        _ => None,
+    };
     // Each field with a column, and its column: what `#[unique]` and `owned_by` name.
     let mut field_columns: Vec<(String, String)> = Vec::new();
     // `shop: BelongsTo<Shop>` and `coupon: Option<BelongsTo<Coupon>>`: the field, its
@@ -376,8 +385,20 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
                 None => {
                     let docs = field.attrs.iter().filter(|a| a.path().is_ident("doc"));
-                    new_fields.push(quote! { #(#docs)* pub #ident: #ty });
-                    new_values.push(quote! { #ident: self.#ident });
+                    match &owner_field {
+                        Some((owner, user)) if owner == ident => {
+                            new_fields.push(quote! {
+                                #(#docs)*
+                                /// Its owner: `user.owner()`, from the handler's `CurrentUser`.
+                                pub #ident: #private::orm::Owner<#user>
+                            });
+                            new_values.push(quote! { #ident: self.#ident.id().into() });
+                        }
+                        _ => {
+                            new_fields.push(quote! { #(#docs)* pub #ident: #ty });
+                            new_values.push(quote! { #ident: self.#ident });
+                        }
+                    }
                 }
             },
         }

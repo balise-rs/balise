@@ -1,16 +1,16 @@
-import { useNavigate, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { auth } from "@/balise";
 import { useForm, useQuery } from "@/balise/react";
+import { reloadAt } from "./useCurrentUser";
 
 /**
  * The page of the confirmation mail's link. It waits for a click: a mail scanner that opens
  * the link confirms nothing. The password is chosen here unless sign-up took it.
  */
 export function ConfirmEmail() {
-  const navigate = useNavigate();
   const token = useSearchParams()[0].get("token") ?? "";
   const settings = useQuery(auth.settings);
-  const form = useForm(auth.confirm, { values: { token }, onSuccess: () => navigate("/") });
+  const form = useForm(auth.confirm, { values: { token }, onSuccess: () => reloadAt("/") });
 
   return (
     <main>

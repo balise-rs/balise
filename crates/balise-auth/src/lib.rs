@@ -22,9 +22,9 @@ mod user;
 
 pub use current::Current;
 pub use password::hash_password;
-#[doc(hidden)]
-pub use session::SessionUser;
 pub use session::Sessions;
+#[doc(hidden)]
+pub use session::{SessionUser, test_session};
 pub use settings::password_at_sign_up;
 pub use tokens::Purpose;
 #[doc(hidden)]

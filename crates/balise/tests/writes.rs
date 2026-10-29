@@ -334,7 +334,7 @@ async fn bulk_writes_compute_in_sql() {
         .unwrap();
         let (alice, bob) = (users[0].id, users[1].id);
         let orders = [alice, alice, bob].map(|user| NewOrder {
-            user: user.into(),
+            user: owner(user),
             product: tea.into(),
             quantity: 1,
         });

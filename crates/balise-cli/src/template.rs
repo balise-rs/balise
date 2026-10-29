@@ -71,13 +71,20 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("auth", choices.auth.is_some()),
         ("email", choices.auth == Some("email")),
         ("username", choices.auth == Some("username")),
+        (
+            "auth_front",
+            choices.auth.is_some() && choices.front.is_some(),
+        ),
+        ("owned_orders", choices.example && choices.auth.is_some()),
+        ("public_orders", choices.example && choices.auth.is_none()),
         ("mail", choices.mail),
     ];
     let mut files: Vec<(String, Vec<u8>)> = files::FILES
         .iter()
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
-        // The users and their routes, with the files of their way to sign in.
-        .filter_map(|(path, content)| sign_in_path(path, choices.auth).map(|path| (path, *content)))
+        // The users and their routes, with the files of their way to sign in; the orders,
+        // owned with them.
+        .filter_map(|(path, content)| variant_path(path, choices).map(|path| (path, *content)))
         // The front end of the framework chosen, without the example's pages unless chosen.
         .filter_map(|(path, content)| match path.strip_prefix("frontend/") {
             None => Some((path, content)),
@@ -116,22 +123,35 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// The folders of the `auth` module, each with a subfolder per way to sign in: kept with the
-/// module, the files of the way chosen moved up.
-const SIGN_IN_FOLDERS: &[&str] = &["src/users/", "src/auth/", "frontend/react/src/pages/auth/"];
+/// The ways the example's orders are kept: by their owner with the `auth` module, as
+/// everyone's otherwise.
+const ORDERS: &[&str] = &["owned", "public"];
 
-/// Where `path` goes for this way to sign in, if it goes.
-fn sign_in_path(path: &str, auth: Option<&str>) -> Option<String> {
-    let Some((folder, rest)) = SIGN_IN_FOLDERS
-        .iter()
-        .find_map(|folder| Some((folder, path.strip_prefix(folder)?)))
+/// Where `path` goes, if it goes: in a folder with a subfolder per variant (a way to sign
+/// in, the orders owned or not), the files of the variant chosen move up and the others go.
+/// The folders of the `auth` module go without it.
+fn variant_path(path: &str, choices: &Choices) -> Option<String> {
+    let orders = match choices.auth {
+        Some(_) => "owned",
+        None => "public",
+    };
+    let folders: [(&str, &[&str], Option<&str>); 4] = [
+        ("src/users/", SIGN_INS, choices.auth),
+        ("src/auth/", SIGN_INS, choices.auth),
+        ("frontend/react/src/pages/auth/", SIGN_INS, choices.auth),
+        ("src/orders/", ORDERS, Some(orders)),
+    ];
+    let Some((folder, variants, chosen, rest)) =
+        folders.iter().find_map(|(folder, variants, chosen)| {
+            Some((folder, variants, chosen, path.strip_prefix(folder)?))
+        })
     else {
         return Some(path.to_string());
     };
-    let way = auth?;
+    let chosen = (*chosen)?;
     match rest.split_once('/') {
-        Some((dir, rest)) if SIGN_INS.contains(&dir) => {
-            (dir == way).then(|| format!("{folder}{rest}"))
+        Some((dir, rest)) if variants.contains(&dir) => {
+            (dir == chosen).then(|| format!("{folder}{rest}"))
         }
         _ => Some(path.to_string()),
     }
@@ -151,8 +171,12 @@ fn draft(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         _ => Engine::Postgres,
     };
     let users = choices.auth.map(|way| format!("users-{way}"));
+    let orders = match choices.auth {
+        Some(_) => "orders-owned",
+        None => "orders",
+    };
     let parts = [
-        choices.example.then_some("orders"),
+        choices.example.then_some(orders),
         users.as_deref(),
         choices.auth.map(|_| "auth"),
         choices.mail.then_some("mail"),

@@ -479,7 +479,7 @@ fn check_channel(function: &ItemFn, declares_page: bool, reads_more: bool) -> sy
 
 /// The paths of `tokens` whose last two segments are written like a type and a variant,
 /// `OrderError::Cancelled`, each once, with where it first appears; macro arguments included.
-fn mentions(tokens: TokenStream2, found: &mut Vec<(String, Span)>) {
+pub(crate) fn mentions(tokens: TokenStream2, found: &mut Vec<(String, Span)>) {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let colons = |at: usize| {
         matches!(
@@ -577,7 +577,7 @@ fn route_params(path: &str) -> Result<Vec<String>, String> {
 
 /// The last segment of a type path, with the number of path values it reads when it is
 /// `Path<T>` (the arity of a tuple, 1 otherwise).
-fn last_segment(ty: &Type) -> Option<(&'static str, usize)> {
+pub(crate) fn last_segment(ty: &Type) -> Option<(&'static str, usize)> {
     let Type::Path(path) = ty else { return None };
     let segment = path.path.segments.last()?;
     let name = match segment.ident.to_string().as_str() {

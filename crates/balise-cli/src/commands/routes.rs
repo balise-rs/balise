@@ -34,11 +34,15 @@ fn run(_: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         .iter()
         .map(|route| {
             let text = |key| get(route, key).and_then(as_text).unwrap_or_default();
+            let guards = match guards(route) {
+                guards if guards.is_empty() => String::new(),
+                guards => format!("  after {guards}"),
+            };
             [
                 method(route).to_string(),
                 text("path").to_string(),
                 text("handler").to_string(),
-                format!("{}  {}", text("location"), limits(route)),
+                format!("{}  {}{guards}", text("location"), limits(route)),
             ]
         })
         .collect();
@@ -75,6 +79,15 @@ fn run(_: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         data: value,
         exit: 0,
     })
+}
+
+/// The guards that run before a route's handler, `admin::admins_only`, separated by commas.
+pub fn guards(route: &Value) -> String {
+    let guards: Vec<&str> = match get(route, "guards") {
+        Some(Value::Array(guards)) => guards.iter().filter_map(as_text).collect(),
+        _ => Vec::new(),
+    };
+    guards.join(", ")
 }
 
 /// `GET`, or `CHANNEL` for a channel, which clients subscribe to.

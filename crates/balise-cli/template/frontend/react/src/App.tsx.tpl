@@ -7,7 +7,8 @@ import { ResetPassword } from "./pages/auth/ResetPassword";
 import { SignUp } from "./pages/auth/SignUp";
 {{/if}}import { Home } from "./pages/Home";
 {{#if example}}// balise:orders
-import { OrderDetail } from "./pages/orders/OrderDetail";
+{{/if}}{{#if owned_orders}}import { RequireUser } from "./pages/auth/RequireUser";
+{{/if}}{{#if example}}import { OrderDetail } from "./pages/orders/OrderDetail";
 import { OrderForm } from "./pages/orders/OrderForm";
 import { OrderList } from "./pages/orders/OrderList";
 // /balise:orders
@@ -26,10 +27,14 @@ export function App() {
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route path="/reset-password" element={<ResetPassword />} />
 {{/if}}{{#if example}}        {/* balise:orders */}
-        <Route path="/orders" element={<OrderList />} />
+{{/if}}{{#if owned_orders}}        {/* Each user's orders: for signed-in users. */}
+        <Route path="/orders" element={<RequireUser><OrderList /></RequireUser>} />
+        <Route path="/orders/new" element={<RequireUser><OrderForm /></RequireUser>} />
+        <Route path="/orders/:id" element={<RequireUser><OrderDetail /></RequireUser>} />
+{{/if}}{{#if public_orders}}        <Route path="/orders" element={<OrderList />} />
         <Route path="/orders/new" element={<OrderForm />} />
         <Route path="/orders/:id" element={<OrderDetail />} />
-        {/* /balise:orders */}
+{{/if}}{{#if example}}        {/* /balise:orders */}
 {{/if}}        {/* balise:generate routes */}
       </Routes>
     </BrowserRouter>

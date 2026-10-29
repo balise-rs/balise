@@ -83,6 +83,11 @@ says where.
   `Redirect`, or `Result<…>` of one of these: the status comes from the type. Errors are an
   enum that derives `AppError`, each variant with
   `#[error(status = 404, code = "ORD0001", message = "…", fix = "…")]`.
+- A check that every route of a module needs (an administrator, a member of a team): one
+  `#[balise::guard] async fn admins_only(…) -> Result<()>` in its `mod.rs`, taking services
+  only. It runs before every route and channel of the module and of the modules under it,
+  its error refusing the request, and the description of each route lists it. Never repeat
+  the check in each handler.
 - Shared state: a `#[balise::state]` function returning `Shared<T>`, read with
   `State<Shared<T>>` and `.read().await` or `.write().await`.
 - Logs: `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`,
@@ -173,8 +178,13 @@ says where.
   `sessions: Sessions` and `sessions.sign_in(&user.id)`; `sessions.sign_out()`,
   `sessions.revoke_all(&user.id)` after a password change. Identifiers are kept as
   `auth::normalize` writes them.
-- A test signs in through the routes, `app.post("/auth/sign-in")`; the next requests of
-  its `app` carry the session.
+- Rows of each user: `#[model(owned_by = User)]` with `user: BelongsTo<User>`, as
+  `src/orders/` does. Read them with `Order::owned_by(&user)`, then `.get(db, id)` or
+  `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
+  id from an input.
+- A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`; the
+  next requests of its `app` carry the session. The routes of `src/auth/` have their own
+  tests.
 {{/if}}{{#if email}}- In dev, sign in as `ann@example.com`, password `password`: the `dev` dataset creates this account.
 - Sign-up answers the same whether an email has an account or not, and a mail says the
   rest: keep it so, or anyone can list the accounts. `auth.sign_up` in `balise.toml` says
@@ -187,6 +197,9 @@ says where.
   and `mail.links()`. In production, `app.url` is the address users open the app at.
 {{/if}}{{#if username}}- In dev, sign in as `ann`, password `password`: the `dev` dataset creates this account.
 - Without mail, a forgotten password cannot be reset by the user: nothing proves who they are.
+{{/if}}{{#if auth_front}}- On the front end, `useCurrentUser()` from `src/pages/auth/useCurrentUser.ts` gives the
+  signed-in user, `null` when nobody is; a page for signed-in users goes in
+  `<RequireUser>` in `App.tsx`, which sends anyone else to `/sign-in` and back.
 {{/if}}{{#if auth}}
 {{/if}}{{#if front}}## Front end
 
