@@ -23,6 +23,8 @@ export interface Page<T> {
   prevCursor: string | null;
   hasMore: boolean;
   total: number | null;
+  /** Whether `total` is the database's estimate, for a large table. */
+  totalEstimated: boolean;
 }
 
 /** One page of a list read by number: for page controls. */
@@ -321,6 +323,7 @@ function page(raw: unknown, shape: string, mode: "cursor" | "numbered", shapes: 
       prevCursor: wire.prev_cursor,
       hasMore: wire.has_more,
       total: wire.total,
+      totalEstimated: wire.total_estimated,
     };
   }
   return {

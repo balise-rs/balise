@@ -759,7 +759,7 @@ impl<M: Model, B> Query<M, B> {
             db,
             query: self.with_state(),
             page,
-            total: false,
+            total: Total::None,
             at: Location::caller(),
         }
     }
@@ -935,14 +935,51 @@ async fn count(db: Db, sql: Sql, at: &'static Location<'static>) -> Result<u64, 
     })
 }
 
+/// The number `sql`, a `SELECT count(*)`, would read, as the planner of PostgreSQL estimates
+/// it: the rows of the plan of the same query without the count. On SQLite, the count, which
+/// it does not estimate. Whether it is an estimate.
+async fn estimate(db: Db, sql: Sql, at: &'static Location<'static>) -> Result<(u64, bool), Error> {
+    if sql.engine == Engine::Sqlite {
+        return Ok((count(db, sql, at).await?, false));
+    }
+    let text = sql.text.replacen("SELECT count(*)", "EXPLAIN SELECT 1", 1);
+    let rows = db.fetch(Access::Read, &text, &sql.params, at).await?;
+    // `Seq Scan on orders  (cost=0.00..35.50 rows=2550 width=4)`: the first line is the plan.
+    let first = rows
+        .rows
+        .into_iter()
+        .next()
+        .and_then(|row| row.into_iter().next());
+    let estimated = match first {
+        Some(Stored::Text(line)) => line
+            .split("rows=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|rows| rows.parse::<u64>().ok()),
+        _ => None,
+    };
+    match estimated {
+        Some(rows) => Ok((rows, true)),
+        None => Ok((count(db, sql, at).await?, false)),
+    }
+}
+
 /// A page of a query, `.page(db, page)`: from its cursor, forwards or backwards.
 #[must_use = "it reads the page once awaited: `.page(db, page).await?`"]
 pub struct GetPage<M> {
     db: Db,
     query: Query<M, Unbounded>,
     page: PageParams,
-    total: bool,
+    total: Total,
     at: &'static Location<'static>,
+}
+
+/// Whether a page counts the rows of the whole list, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Total {
+    None,
+    Exact,
+    Estimated,
 }
 
 impl<M: Model> GetPage<M> {
@@ -950,7 +987,17 @@ impl<M: Model> GetPage<M> {
     /// row the filters keep.
     #[doc(alias("count", "total_count", "with_count"))]
     pub fn with_total(mut self) -> Self {
-        self.total = true;
+        self.total = Total::Exact;
+        self
+    }
+
+    /// The number of rows of the whole list as the database estimates it, in `total`, with
+    /// `total_estimated`: for a large table, where counting reads every row. On PostgreSQL, it
+    /// is the planner's estimate for the query, without reading the rows; SQLite has none,
+    /// and counts.
+    #[doc(alias("estimate", "approximate_count", "reltuples"))]
+    pub fn with_estimated_total(mut self) -> Self {
+        self.total = Total::Estimated;
         self
     }
 
@@ -971,8 +1018,9 @@ impl<M: Model> GetPage<M> {
             None => None,
         };
         let total = match total {
-            true => Some(count(db, query.count_sql(db.engine()), at).await?),
-            false => None,
+            Total::None => None,
+            Total::Exact => Some((count(db, query.count_sql(db.engine()), at).await?, false)),
+            Total::Estimated => Some(estimate(db, query.count_sql(db.engine()), at).await?),
         };
         // Backwards: the rows before the cursor, read in the other order, then put back.
         let backward = cursor.as_ref().is_some_and(|cursor| cursor.backward);
@@ -1010,7 +1058,8 @@ impl<M: Model> GetPage<M> {
             has_more: next_cursor.is_some(),
             next_cursor,
             prev_cursor,
-            total,
+            total: total.map(|(rows, _)| rows),
+            total_estimated: total.is_some_and(|(_, estimated)| estimated),
         })
     }
 }

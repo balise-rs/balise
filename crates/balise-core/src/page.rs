@@ -120,10 +120,11 @@ impl FromRequest for PageParams {
 }
 
 /// One page of a list, as a handler returns it: `{ "items": […], "next_cursor": "…",
-/// "prev_cursor": "…", "has_more": true, "total": null }`. The client asks for the next one
-/// with `?cursor=` and `next_cursor`, the one before with `prev_cursor`. A query fills it with
-/// `.page(db, page)`, and `total` with `.page(db, page).with_total()`; `.map(f)` turns a page
-/// of rows into a page of views. Pages with numbers are a [`NumberedPage`].
+/// "prev_cursor": "…", "has_more": true, "total": null, "total_estimated": false }`. The
+/// client asks for the next one with `?cursor=` and `next_cursor`, the one before with
+/// `prev_cursor`. A query fills it with `.page(db, page)`, and `total` with
+/// `.page(db, page).with_total()`, or `.with_estimated_total()` on a large table; `.map(f)`
+/// turns a page of rows into a page of views. Pages with numbers are a [`NumberedPage`].
 ///
 /// ```ignore
 /// #[get("/shops")]
@@ -144,6 +145,8 @@ pub struct Page<T> {
     pub has_more: bool,
     /// How many items the whole list holds, with `.with_total()`; `None` otherwise.
     pub total: Option<u64>,
+    /// Whether `total` is the database's estimate, with `.with_estimated_total()`.
+    pub total_estimated: bool,
 }
 
 impl<T> Page<T> {
@@ -155,6 +158,7 @@ impl<T> Page<T> {
             prev_cursor: self.prev_cursor,
             has_more: self.has_more,
             total: self.total,
+            total_estimated: self.total_estimated,
         }
     }
 }
@@ -168,6 +172,7 @@ impl<T: crate::output::OutputValue> crate::output::Output for Page<T> {
         write_field(out, false, "prev_cursor", &self.prev_cursor);
         write_field(out, false, "has_more", &self.has_more);
         write_field(out, false, "total", &self.total);
+        write_field(out, false, "total_estimated", &self.total_estimated);
         out.push('}');
     }
 }

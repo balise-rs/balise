@@ -190,11 +190,7 @@ Done !
 Done !
 
 ### 9.2 Static analysis and declared sizes
-Report static candidates, promoted to warnings by `expected_rows` or by measurements.
-- More: [data.md](data.md#expected-table-size)
-- Raw SQL checked against the snapshot, without a database, and `db.raw_unscoped(reason, …)` required on an owned table ([data.md](data.md#raw-sql))
-- A closure passed to `spawn` that captures the request's `db`, reported by `balise check` before it fails at run time ([data.md](data.md#side-effects-after-commit))
-- `.with_estimated_total()` on PostgreSQL, suggested for `.with_total()` on a large table ([data.md](data.md#expected-table-size))
+Done !
 
 ### 9.3 Budgets
 Add `queries` and `response_size` to `budgets.toml` (which already holds `body_size` and `timeout`), budgets failing tests, and approval for increases.

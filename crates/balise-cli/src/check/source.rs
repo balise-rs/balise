@@ -207,7 +207,7 @@ pub fn seeds_in_production(root: &Path) -> Vec<Diagnostic> {
     found
 }
 
-fn collect(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
+pub(crate) fn collect(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

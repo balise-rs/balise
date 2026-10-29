@@ -103,7 +103,7 @@ test("a read no longer wanted is aborted: a search typed further", async () => {
           reject(init.signal?.reason);
         });
         if (url.endsWith("status=cancelled")) {
-          const page = { items: [], next_cursor: null, prev_cursor: null, has_more: false, total: null };
+          const page = { items: [], next_cursor: null, prev_cursor: null, has_more: false, total: null, total_estimated: false };
           resolve(new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } }));
         }
       })) as typeof fetch,
@@ -167,6 +167,7 @@ test("a list is read page after page, its items together", async () => {
       prev_cursor: null,
       has_more: !next,
       total: null,
+      total_estimated: false,
     }];
   });
   const { result } = renderHook(() => useInfiniteQuery(orders.list, { query: { status: "pending" } }), {

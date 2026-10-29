@@ -18,13 +18,12 @@ balise-core = { workspace = true, features = ["dev"] }
 balise-orm.workspace = true
 # The generated client of the front end.
 balise-ts.workspace = true
+# `balise check` reads the project's queries in its source: the builder's chains with `syn`,
+# with the line of each, and raw SQL with `sqlparser`.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+syn = { workspace = true, features = ["visit"] }
+sqlparser.workspace = true
 
 # Sending SIGTERM to the app and catching Ctrl-C in `balise dev`.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"
-
-[dev-dependencies]
-# Reading Balise's source, to keep the index of `balise search` and `llms.txt` up to date;
-# `span-locations` gives each signature as the source writes it.
-proc-macro2 = { workspace = true, features = ["span-locations"] }
-syn.workspace = true

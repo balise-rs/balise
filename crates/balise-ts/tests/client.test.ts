@@ -35,6 +35,7 @@ test("a page is read with the client's names", async () => {
     prev_cursor: null,
     has_more: true,
     total: null,
+    total_estimated: false,
   });
   const res = await orders.list({ query: { status: "pending", perPage: 10 } });
   assert.equal(sent[0].url, "http://app.test/api/orders?status=pending&per_page=10");
@@ -43,6 +44,7 @@ test("a page is read with the client's names", async () => {
   assert.equal(res.data.items[0].createdAt, "2026-10-24T10:00:00Z");
   assert.equal(res.data.nextCursor, "abc");
   assert.equal(res.data.hasMore, true);
+  assert.equal(res.data.totalEstimated, false);
   assert.equal(orders.list.page?.mode, "cursor");
 });
 

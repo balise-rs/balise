@@ -808,4 +808,22 @@ give. A handler that needs the user too takes `user: CurrentUser` again; the ses
 read once.
 "#,
     }
+    CMP0051 {
+        title: "A task that captures the request's `db`",
+        message: "The task started here uses `{name}`, the `db` of the request",
+        fix: "Give the task its own, as a parameter: `balise::spawn(async move |db: Db| { … })`, and capture values with `move`.",
+        explanation: r#"
+Each request and each task has its own `db`: its writes form one transaction, committed when
+the handler or the task returns `Ok`. A task runs beside the request that started it, and
+after it: the request's `db` fails there at its first query (`DB0022`).
+
+A task declares its own `db` as a parameter, like a handler:
+
+    let order_id = order.id;
+    balise::spawn(async move |db: Db| {
+        Order::all_owners("receipt job").query().filter(|o| o.id.eq(order_id)).one(db).await?;
+        Ok(())
+    });
+"#,
+    }
 }

@@ -179,6 +179,121 @@ mod private {
     assert!(out.ends_with("✗ 4 errors · 1 warning"), "{out}");
 }
 
+/// The queries of the code, read against the models without a database: indexes as the
+/// declared sizes rank them, raw SQL against the schema, and a task that captures the
+/// request's `db`.
+#[test]
+fn queries_are_read_against_the_models() {
+    let root = project("queries");
+    add(
+        &root,
+        r#"use balise::prelude::*;
+
+use crate::users::model::User;
+
+#[derive(Model)]
+#[model(public, expected_rows = "1M")]
+pub struct Visit {
+    pub id: VisitId,
+    pub path: String,
+    pub created_at: DateTime,
+}
+
+#[derive(Model)]
+#[model(public)]
+pub struct Note {
+    pub id: NoteId,
+    pub title: String,
+}
+
+#[derive(Model)]
+#[model(public, expected_rows = "300")]
+pub struct Country {
+    pub id: CountryId,
+    pub name: String,
+}
+
+#[derive(Model)]
+#[model(owned_by = User)]
+pub struct Bookmark {
+    pub id: BookmarkId,
+    pub user: BelongsTo<User>,
+    pub url: String,
+}
+
+#[derive(Row)]
+pub struct Count {
+    pub n: i64,
+}
+
+#[get("/visits")]
+async fn visits(db: Db, page: PageParams) -> Result<NoContent> {
+    let _ = Visit::query().filter(|v| v.path.eq("/".to_string())).limit(5).all(db).await?;
+    let _ = Visit::query().page_numbered(db, page).await?;
+    let _ = Note::query().filter(|n| n.title.eq("a".to_string())).limit(5).all(db).await?;
+    let _ = Country::query().filter(|c| c.name.eq("France".to_string())).limit(5).all(db).await?;
+    let _: Vec<Count> = db.sql("SELECT count(*) AS n FROM visitz", ()).await?;
+    let _ = db.execute("UPDATE visits SET path = $1 WHERE id = $2", ("/".to_string(),)).await?;
+    let _: Vec<Count> = db.sql("SELECT count(*) AS n FROM bookmarks", ()).await?;
+    let _: Vec<Count> = db
+        .raw_unscoped("a count of every bookmark")
+        .sql("SELECT count(*) AS n FROM bookmarks", ())
+        .await?;
+    balise::spawn(async move || {
+        let _ = Visit::query().count(db).await?;
+        Ok(())
+    });
+    Ok(NoContent)
+}
+"#,
+    );
+    // The draft migration the new models need is not the point.
+    let found: Vec<(String, usize)> = found(&root)
+        .into_iter()
+        .filter(|(code, _)| code != "DB0004")
+        .collect();
+    for expected in [
+        ("PERF0007", 42),
+        ("PERF0009", 43),
+        ("DB0035", 46),
+        ("DB0036", 47),
+        ("DB0037", 48),
+        ("CMP0051", 54),
+    ] {
+        let expected = (expected.0.to_string(), expected.1);
+        assert!(found.contains(&expected), "{expected:?} in {found:?}");
+    }
+    // A small table says nothing; one of no declared size is a candidate.
+    assert!(
+        !found
+            .iter()
+            .any(|(code, line)| code == "PERF0007" && *line != 42),
+        "{found:?}"
+    );
+    let (out, _) = balise(&root, &["check"], &RUST);
+    assert!(
+        out.contains("warning PERF0007  This query on `visits` reads every row for a filter on `path`: no index serves it"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fix: Add `#[index(path)]` to `Visit` (src/bad.rs:"),
+        "{out}"
+    );
+    assert!(
+        out.contains("note: 1 query reads a whole table without an index, on tables of no declared size (`PERF0007`)"),
+        "{out}"
+    );
+    let (json, _) = balise(&root, &["check", "--json"], &RUST);
+    let value = balise_core::json::parse(json.as_bytes()).unwrap();
+    let checked = balise_cli::check::Checked::from_value(&value).unwrap();
+    let candidates: Vec<(String, usize)> = checked
+        .candidates
+        .into_iter()
+        .map(|d| (d.code, d.line))
+        .collect();
+    assert_eq!(candidates, [("PERF0007".to_string(), 44)]);
+}
+
 /// Names from other frameworks, by kind: each one says what to write instead, and nothing
 /// else in the file is mistaken for one.
 #[test]

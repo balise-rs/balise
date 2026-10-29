@@ -135,11 +135,25 @@ async fn cursors_go_forwards_and_backwards() {
             .await
             .unwrap();
         assert_eq!(page.total, Some(7), "{engine:?}");
+        assert!(!page.total_estimated);
+        // An estimate on PostgreSQL, read from its plan without counting; SQLite counts.
+        let page = query()
+            .filter(|i| i.kind.eq("disc"))
+            .page(db, params("per_page=3"))
+            .with_estimated_total()
+            .await
+            .unwrap();
+        match engine {
+            Engine::Postgres => assert!(page.total_estimated && page.total.is_some()),
+            Engine::Sqlite => assert_eq!((page.total, page.total_estimated), (Some(7), false)),
+        }
         let mut json = String::new();
         let first = pages.remove(0).map(|i| i.kind);
         first.write_json(&mut json);
         assert!(
-            json.ends_with(r#""prev_cursor":null,"has_more":true,"total":null}"#),
+            json.ends_with(
+                r#""prev_cursor":null,"has_more":true,"total":null,"total_estimated":false}"#
+            ),
             "{json}"
         );
 

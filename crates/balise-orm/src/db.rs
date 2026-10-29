@@ -360,6 +360,11 @@ impl Db {
             return free(database, access, statement, at).await;
         }
         let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
+        // The `db` of a request or a task, in another one: a task that captured it.
+        let running = scope::current();
+        if scope.what != "this transaction" && running != 0 && running != self.scope {
+            return Err(ended(at));
+        }
         let mut state = scope.state.lock().await;
         if state.transaction.is_none() && access != Access::Read {
             state.transaction = Some(begin(database, at).await?);
@@ -607,6 +612,51 @@ impl Db {
             let sql = placeholders(sql, self.engine());
             self.run(&sql, &params, at).await
         }
+    }
+
+    /// Raw SQL on a table whose rows have an owner, deliberately: the SQL says whose rows
+    /// itself, if anyone's. The reason says why, and the audit lists it. `balise check`
+    /// refuses `db.sql` and `db.execute` on such a table.
+    ///
+    /// ```ignore
+    /// let stats: Vec<UserStats> = db
+    ///     .raw_unscoped("admin dashboard: orders per user")
+    ///     .sql("SELECT user_id, count(*) AS orders FROM orders GROUP BY user_id", ())
+    ///     .await?;
+    /// ```
+    #[doc(alias("unsafe_sql", "bypass"))]
+    pub fn raw_unscoped(self, reason: &'static str) -> RawUnscoped {
+        let _ = reason;
+        RawUnscoped { db: self }
+    }
+}
+
+/// Raw SQL on a table whose rows have an owner: `db.raw_unscoped(reason)`, then `.sql(…)` or
+/// `.execute(…)`, as on `Db`.
+#[derive(Debug, Clone, Copy)]
+pub struct RawUnscoped {
+    db: Db,
+}
+
+impl RawUnscoped {
+    /// Rows of raw SQL, as [`Db::sql`] reads them.
+    #[track_caller]
+    pub fn sql<T: Row>(
+        self,
+        sql: &'static str,
+        params: impl Params,
+    ) -> impl Future<Output = Result<Vec<T>, Error>> + Send {
+        self.db.sql(sql, params)
+    }
+
+    /// Raw SQL that returns no rows, as [`Db::execute`] runs it.
+    #[track_caller]
+    pub fn execute(
+        self,
+        sql: &'static str,
+        params: impl Params,
+    ) -> impl Future<Output = Result<u64, Error>> + Send {
+        self.db.execute(sql, params)
     }
 }
 

@@ -53,6 +53,7 @@ balise_orm::__register_model!(
         ],
         file: "balise-mail",
         line: 0,
+        expected_rows: None,
     }
 );
 

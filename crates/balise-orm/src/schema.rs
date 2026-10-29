@@ -62,6 +62,8 @@ pub struct Table {
     pub indexes: Vec<Index>,
     pub file: &'static str,
     pub line: u32,
+    /// The rows it will hold, as the model declares it.
+    pub expected_rows: Option<u64>,
 }
 
 /// A column, as the engine declares it.
@@ -147,6 +149,7 @@ fn table(model: &ModelInfo, engine: Engine) -> Result<Table, Event> {
         indexes,
         file: model.file,
         line: model.line,
+        expected_rows: model.expected_rows,
     })
 }
 
@@ -459,7 +462,7 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
                     ])
                 })
                 .collect();
-            Value::Object(vec![
+            let mut fields = vec![
                 ("name".into(), text(table.name)),
                 ("model".into(), text(table.model)),
                 ("prefix".into(), text(table.prefix)),
@@ -470,7 +473,20 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
                 ),
                 ("columns".into(), Value::Array(columns)),
                 ("indexes".into(), Value::Array(indexes)),
-            ])
+            ];
+            // What `balise check` reads to rank the findings about its queries.
+            if let Some(rows) = table.expected_rows {
+                fields.push((
+                    "expected_rows".into(),
+                    Value::Number(balise_core::json::Number::Unsigned(rows)),
+                ));
+            }
+            if let Ownership::OwnedBy { field, .. } | Ownership::OwnedThrough { field } =
+                table.ownership
+            {
+                fields.push(("owner_field".into(), text(field)));
+            }
+            Value::Object(fields)
         })
         .collect();
     Value::Object(vec![

@@ -131,7 +131,12 @@ says where.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids()))`, then `.group_by(|o| o.user.id())` (or
   `.index_by(…)` for one each), and `take(user.id)` in `.map(…)`.
-- What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`.
+- What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`;
+  `balise check` reads it against the models. On a table whose rows have an owner, it says
+  why it reads them without that scope: `db.raw_unscoped("reason").sql::<T>(…)`.
+- Declare how many rows a table will hold, `#[model(expected_rows = "1M")]` (`"500"`,
+  `"250k"`): from 100k, `balise check` warns about a query no index serves, and a list
+  counts with `.with_estimated_total()`, not `.with_total()`.
 - Rules and constraints go on the model's fields, once: `#[field(min = 1, max = 100)]`,
   `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`,
   `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with

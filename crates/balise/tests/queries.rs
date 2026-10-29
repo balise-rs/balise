@@ -397,7 +397,9 @@ async fn raw_sql_reads_rows_by_column_name() {
     for (engine, url) in databases("raw") {
         let db = test_database(engine, &url).await.unwrap();
         let data = fill(db).await;
+        // Every user's orders: `orders` is owned, so its raw SQL says why it has no scope.
         let mut totals: Vec<ShopTotal> = db
+            .raw_unscoped("totals of every user's orders, per shop")
             .sql(
                 "SELECT shop_id AS shop, CAST(SUM(quantity) AS bigint) AS total FROM orders GROUP BY shop_id",
                 (),
@@ -419,6 +421,7 @@ async fn raw_sql_reads_rows_by_column_name() {
             ]
         );
         let changed = db
+            .raw_unscoped("a shop's orders, whoever placed them")
             .execute(
                 "UPDATE orders SET paid = $1 WHERE shop_id = $2",
                 (true, data.market),

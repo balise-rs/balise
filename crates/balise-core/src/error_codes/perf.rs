@@ -93,4 +93,42 @@ call before the first write, or after the commit: `db.after_commit` runs once th
 transaction has committed.
 "#,
     }
+    PERF0007 {
+        title: "No index for a query",
+        message: "This query on `{table}` reads every row {reason}: no index serves it",
+        fix: "{fix}",
+        explanation: r#"
+`balise check` reads the queries of the code, `Order::query().filter(…).order_by(…)`, against
+the indexes of the models, without a database: a filter that no index starts with, a sort
+with a limit that no index gives in order, or a search inside text, read every row of the
+table.
+
+What it reports depends on the size the model declares, `#[model(expected_rows = "1M")]`:
+from 100k rows, a warning; below, nothing, since reading a small table costs nothing;
+without a declaration, a candidate, counted on the last line of `balise check` and listed
+in its JSON. Rows sorted by a column are then sorted by id: an index that gives them in
+order ends with it, `#[index(created_at, id)]`.
+"#,
+    }
+    PERF0008 {
+        title: "A total counted on a large table",
+        message: "`.with_total()` counts every row the filters keep, on `{table}`, declared at {rows} rows",
+        fix: "Use `.with_estimated_total()`: the planner's estimate of PostgreSQL, without reading the rows; `total_estimated` tells the client it is one.",
+        explanation: r#"
+A count reads every row it counts: on a large table, each page would read them all. On
+PostgreSQL, `.with_estimated_total()` gives the planner's estimate for the same query,
+which reads no row, and sets `total_estimated` in the page. An estimate is enough for "about
+1.2 million orders"; a number that must be exact counts.
+"#,
+    }
+    PERF0009 {
+        title: "Numbered pages on a large table",
+        message: "`.page_numbered()` on `{table}`, declared at {rows} rows, reads every row before a distant page",
+        fix: "Use `.page(db, page)`, which reads from a cursor, as fast on the last page as on the first; numbered pages are for short lists.",
+        explanation: r#"
+A numbered page skips the rows of the pages before it: page 5,000 reads 100,000 rows to
+show 20, and counts the whole list for the number of pages. A cursor starts where the page
+before ended, at the same cost on every page: a list that grows is read with `.page()`.
+"#,
+    }
 }

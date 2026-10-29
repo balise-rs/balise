@@ -97,6 +97,20 @@ pub trait Owned: Model {
 #[doc(hidden)]
 pub fn owned<T: Owned>() {}
 
+/// From this many declared rows, a table is large: a query that reads it whole is a warning.
+/// Below, it is not reported; without a declaration, it is information.
+pub const LARGE_TABLE: u64 = 100_000;
+
+/// How a finding about a query on a table of `expected_rows` is reported: `None` for not.
+pub fn ranked(expected_rows: Option<u64>) -> Option<balise_core::event::Level> {
+    use balise_core::event::Level;
+    match expected_rows {
+        None => Some(Level::Info),
+        Some(rows) if rows >= LARGE_TABLE => Some(Level::Warn),
+        Some(_) => None,
+    }
+}
+
 /// A model as the derive registers it, for the schema.
 pub struct ModelInfo {
     /// The struct's name: `Order`.
@@ -110,6 +124,9 @@ pub struct ModelInfo {
     /// Where it is declared: `src/orders/model.rs:12`.
     pub file: &'static str,
     pub line: u32,
+    /// How many rows its table will hold, `#[model(expected_rows = "1M")]`: what ranks the
+    /// findings about its queries.
+    pub expected_rows: Option<u64>,
 }
 
 /// A field of a model: its name, its column, its shape and what `#[field(…)]` declares.

@@ -226,6 +226,7 @@ impl<T: ReadJson> ReadJson for Page<T> {
             prev_cursor: fields.take("prev_cursor")?,
             has_more: fields.take("has_more")?,
             total: fields.take("total")?,
+            total_estimated: fields.take("total_estimated")?,
         })
     }
 }
@@ -293,7 +294,7 @@ mod tests {
         assert_eq!(out, r#""name":"Ann","tags":[1,null]"#);
 
         let page = json::parse(
-            br#"{"items":[1,2],"next_cursor":null,"prev_cursor":"a","has_more":true,"total":null}"#,
+            br#"{"items":[1,2],"next_cursor":null,"prev_cursor":"a","has_more":true,"total":null,"total_estimated":false}"#,
         )
         .unwrap();
         let page = Page::<u32>::read_json(page).unwrap();

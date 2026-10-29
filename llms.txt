@@ -259,10 +259,11 @@ The same page, each item converted: `.map(ShopView::from)`.
 `pub struct Page<T>` · in the prelude
 
 One page of a list, as a handler returns it: `{ "items": […], "next_cursor": "…",
-"prev_cursor": "…", "has_more": true, "total": null }`. The client asks for the next one
-with `?cursor=` and `next_cursor`, the one before with `prev_cursor`. A query fills it with
-`.page(db, page)`, and `total` with `.page(db, page).with_total()`; `.map(f)` turns a page
-of rows into a page of views. Pages with numbers are a `NumberedPage`.
+"prev_cursor": "…", "has_more": true, "total": null, "total_estimated": false }`. The
+client asks for the next one with `?cursor=` and `next_cursor`, the one before with
+`prev_cursor`. A query fills it with `.page(db, page)`, and `total` with
+`.page(db, page).with_total()`, or `.with_estimated_total()` on a large table; `.map(f)`
+turns a page of rows into a page of views. Pages with numbers are a `NumberedPage`.
 
 ```
 #[get("/shops")]
@@ -871,6 +872,21 @@ let stats: Vec<ShopStats> = db
 Raw SQL that returns no rows, such as an `UPDATE`: how many rows it changed.
 Parameters as for `Db::sql`.
 
+### Db::raw_unscoped
+
+`pub fn raw_unscoped(self, reason: &'static str) -> RawUnscoped` · method of `Db`
+
+Raw SQL on a table whose rows have an owner, deliberately: the SQL says whose rows
+itself, if anyone's. The reason says why, and the audit lists it. `balise check`
+refuses `db.sql` and `db.execute` on such a table.
+
+```
+let stats: Vec<UserStats> = db
+    .raw_unscoped("admin dashboard: orders per user")
+    .sql("SELECT user_id, count(*) AS orders FROM orders GROUP BY user_id", ())
+    .await?;
+```
+
 ### HasMany
 
 `pub struct HasMany<T>` · in the prelude
@@ -969,7 +985,7 @@ users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
 
 ### query
 
-module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1122,6 +1138,15 @@ Loads a relation with the rows: `.with(|o| o.shop)`, read with `order.shop.loade
 Counts the rows of the whole list too, in `total`: one more query, which reads every
 row the filters keep.
 
+### query::GetPage::with_estimated_total
+
+`pub fn with_estimated_total(mut self) -> Self` · method of `query::GetPage`
+
+The number of rows of the whole list as the database estimates it, in `total`, with
+`total_estimated`: for a large table, where counting reads every row. On PostgreSQL, it
+is the planner's estimate for the query, without reading the rows; SQLite has none,
+and counts.
+
 ### query::Independent::create
 
 `pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send` · method of `query::Independent`
@@ -1254,6 +1279,18 @@ of changes. Atomic, so it needs no lock. How many rows changed.
 `pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::Query`
 
 Deletes every row the query matches. How many rows were deleted.
+
+### query::RawUnscoped::sql
+
+`pub fn sql<T: Row>(self, sql: &'static str, params: impl Params) -> impl Future<Output = Result<Vec<T>, Error>> + Send` · method of `query::RawUnscoped`
+
+Rows of raw SQL, as `Db::sql` reads them.
+
+### query::RawUnscoped::execute
+
+`pub fn execute(self, sql: &'static str, params: impl Params) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::RawUnscoped`
+
+Raw SQL that returns no rows, as `Db::execute` runs it.
 
 ### query::Read::get
 
@@ -1853,6 +1890,7 @@ database.pool_wait = "5s"
 - `CMP0048` A channel declared as it cannot be
 - `CMP0049` A user model without what sign-in needs
 - `CMP0050` A guard declared as it cannot be
+- `CMP0051` A task that captures the request's `db`
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -1874,7 +1912,7 @@ database.pool_wait = "5s"
 - `DB0019` No connection free
 - `DB0020` A row that does not fit its struct
 - `DB0021` The app has no database
-- `DB0022` A database handle used after its request
+- `DB0022` A database handle used outside its request
 - `DB0023` A row locked outside a transaction
 - `DB0024` The transaction could not commit
 - `DB0025` Two transactions waited for each other
@@ -1887,6 +1925,9 @@ database.pool_wait = "5s"
 - `DB0032` A relation read before it was loaded
 - `DB0033` Nothing to rename
 - `DB0034` No database for the tests
+- `DB0035` Raw SQL that does not match the schema
+- `DB0036` Raw SQL whose parameters do not match
+- `DB0037` Raw SQL on a table with owners
 - `DB0042` Row not found
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
@@ -1952,6 +1993,9 @@ database.pool_wait = "5s"
 - `PERF0004` Writes in a loop
 - `PERF0005` Full scan
 - `PERF0006` Transaction held open
+- `PERF0007` No index for a query
+- `PERF0008` A total counted on a large table
+- `PERF0009` Numbered pages on a large table
 - `RT0001` A subscriber too slow
 - `RT0002` No channel at this path
 - `RT0003` A subscription withdrawn

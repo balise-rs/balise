@@ -340,13 +340,15 @@ are applied. A build without the driver of its engine has none:
 "#,
     }
     DB0022 {
-        title: "A database handle used after its request",
-        message: "This `db` belongs to a request or a task that has ended",
+        title: "A database handle used outside its request",
+        message: "This `db` belongs to another request or task, running or ended",
         fix: "Give a task its own `db` as a parameter, `balise::spawn(async move |db: Db| { … })`, and capture values with `move`, never the request's `db`.",
         explanation: r#"
 Each request and each task has its own `db`: its writes form one transaction, committed when
-the handler or the task returns `Ok`. Once it has answered, its `db` is closed, so a task
-that captured it fails with this error.
+the handler or the task returns `Ok`. A task that captured the `db` of the request that
+started it fails with this error at its first query, whether the request is still running
+or has answered: its writes would join a transaction that is not its own. `balise check`
+reports the capture before it runs.
 
 A task declares its own `db` as a parameter, like a handler:
 
@@ -549,6 +551,46 @@ never touched, and each copy is dropped when its test ends.
 
 `balise test` starts the database of `balise dev` and runs `cargo test` with its URL. On
 SQLite, nothing is needed: the databases are files of the temporary folder.
+"#,
+    }
+    DB0035 {
+        title: "Raw SQL that does not match the schema",
+        message: "{what}",
+        fix: "{fix}",
+        explanation: r#"
+`balise check` reads the raw SQL of `db.sql` and `db.execute` against the schema of the
+models, without a database: each table it names is a model's, each column a field's. A
+name that matches none would fail at its first run, with the database's message.
+
+`balise schema` lists the tables and the columns. What the query defines itself, a `WITH`,
+an alias, a subquery, is its own and not checked against the schema; SQL the parser
+cannot read is left to the database.
+"#,
+    }
+    DB0036 {
+        title: "Raw SQL whose parameters do not match",
+        message: "The SQL uses {expected}, and the call gives {given}",
+        fix: "Give one value per parameter, in their order, as a tuple: `(since, status)`, `(since,)` for one, `()` for none.",
+        explanation: r#"
+Raw SQL names its parameters `$1`, `$2`… on both engines, and the call gives their values
+as a tuple, in the same order. A parameter without a value, or a value without its
+parameter, would fail at the first run.
+"#,
+    }
+    DB0037 {
+        title: "Raw SQL on a table with owners",
+        message: "Raw SQL on `{table}`, whose rows have an owner, through `db.{method}`",
+        fix: "Read them with the query builder, `{model}::owned_by(&user).query()`, which says whose rows; or say why the SQL reads them without that scope: `db.raw_unscoped(\"reason\").{method}(…)`.",
+        explanation: r#"
+The rows of a model `owned_by` its users are read through `owned_by(&user)`, which adds the
+owner to every query: one user never reads another's rows. Raw SQL has no such scope, so on
+such a table it goes through `db.raw_unscoped("reason")`, where the reason says why, as
+`all_owners("reason")` does for the query builder. The audit lists each of them.
+
+    let stats: Vec<UserStats> = db
+        .raw_unscoped("admin dashboard: orders per user")
+        .sql("SELECT user_id, count(*) AS orders FROM orders GROUP BY user_id", ())
+        .await?;
 "#,
     }
     DB0042 {

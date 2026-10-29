@@ -9,6 +9,8 @@ mod diagnostic;
 pub mod draft;
 mod enrich;
 mod front;
+pub(crate) mod queries;
+mod raw_sql;
 pub mod render;
 mod source;
 
@@ -26,6 +28,9 @@ pub use front::{Runner, is_typescript_code};
 /// What a check found, and what it did: the client it wrote.
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
+    /// Queries that read a whole table without a declared size: neither errors nor
+    /// warnings, counted in a note, listed in the JSON.
+    pub candidates: Vec<Diagnostic>,
     pub notes: Vec<String>,
 }
 
@@ -57,6 +62,10 @@ impl Checked {
                 "diagnostics".into(),
                 Value::Array(self.diagnostics.iter().map(Diagnostic::to_value).collect()),
             ),
+            (
+                "candidates".into(),
+                Value::Array(self.candidates.iter().map(Diagnostic::to_value).collect()),
+            ),
             ("errors".into(), count(self.errors())),
             ("warnings".into(), count(self.warnings())),
             (
@@ -72,12 +81,20 @@ impl Checked {
             .iter()
             .map(Diagnostic::from_value)
             .collect::<Option<_>>()?;
+        let candidates = diagnostic::array(value, "candidates")
+            .iter()
+            .map(Diagnostic::from_value)
+            .collect::<Option<_>>()?;
         let notes = diagnostic::array(value, "notes")
             .iter()
             .filter_map(crate::commands::routes::as_text)
             .map(str::to_string)
             .collect();
-        Some(Checked { diagnostics, notes })
+        Some(Checked {
+            diagnostics,
+            candidates,
+            notes,
+        })
     }
 }
 
@@ -99,10 +116,32 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     if project::has_orm(root) && builds {
         diagnostics.extend(migrations(root, ci));
     }
+    // The queries of the code, against the schema the app gives once it builds.
+    let mut candidates = Vec::new();
+    let mut notes = Vec::new();
+    if project::has_orm(root) {
+        let schema = match builds {
+            true => match crate::app::ask_here(root, "check", &["schema"])
+                .and_then(|answer| answer.json("check"))
+            {
+                Ok(value) => Some(queries::Schema::read(&value)),
+                Err(failure) => {
+                    diagnostics.push(from_failure(failure));
+                    None
+                }
+            },
+            false => None,
+        };
+        let found = queries::check(root, schema.as_ref());
+        diagnostics.extend(found.diagnostics);
+        candidates = found.candidates;
+        if !candidates.is_empty() {
+            notes.push(candidates_note(candidates.len()));
+        }
+    }
     // The front end, against the app's description: its client, then what calls the API
     // by hand, against the description of the last build when this one fails, and
     // TypeScript's errors, once the client follows the API.
-    let mut notes = Vec::new();
     if client::wanted(root) {
         let description = match builds {
             true => match describe(root) {
@@ -167,8 +206,20 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     });
     Ok(Checked {
         diagnostics: unique,
+        candidates,
         notes,
     })
+}
+
+/// The last note: queries that read a whole table of no declared size.
+fn candidates_note(count: usize) -> String {
+    let queries = match count {
+        1 => "1 query reads".to_string(),
+        n => format!("{n} queries read"),
+    };
+    format!(
+        "{queries} a whole table without an index, on tables of no declared size (`PERF0007`): `balise check --json` lists them. Declare `#[model(expected_rows = \"…\")]` on their models: a large table makes each one a warning, a small one silences it."
+    )
 }
 
 /// The description of the app its build gives, kept for `balise introspect` while the

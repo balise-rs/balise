@@ -30,6 +30,7 @@ balise_orm::__register_model!(
         ],
         file: "balise-auth",
         line: 0,
+        expected_rows: None,
     }
 );
 
@@ -53,6 +54,7 @@ balise_orm::__register_model!(
         ],
         file: "balise-auth",
         line: 0,
+        expected_rows: None,
     }
 );
 
@@ -76,6 +78,7 @@ balise_orm::__register_model!(
         ],
         file: "balise-auth",
         line: 0,
+        expected_rows: None,
     }
 );
 
@@ -99,6 +102,7 @@ balise_orm::__register_model!(
         ],
         file: "balise-auth",
         line: 0,
+        expected_rows: None,
     }
 );
 

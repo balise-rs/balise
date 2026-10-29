@@ -246,9 +246,9 @@ let stats: Vec<ShopStats> = db.sql("SELECT shop_id, SUM(total)::bigint AS revenu
 
 - Parameters are written `$1`, `$2`… on both engines, and given as a tuple: `(since,)`, `()` for none. `db.execute(sql, params)` runs a statement without rows, and returns how many rows it changed.
 - Each row is read into the struct by column name. A field without its column, or a column of a type the field cannot hold, is `DB0020`, with the line of the call; on PostgreSQL, a `SUM` or a `numeric` is cast to the field's type (`::bigint`).
-- Later, `balise check` validates raw SQL against the schema snapshot (tables, columns, types), with no database.
+- `balise check` reads raw SQL written as a literal against the schema of the models, with no database: a table or a column that no model has is `DB0035`, parameters that do not match the tuple of values `DB0036`. What the query defines itself (a `WITH`, an alias, a subquery in `FROM`) is its own and not checked, and SQL the parser cannot read is left to the database; types are checked when it runs (`DB0020`).
 - Every raw query is listed in the audit, so it stays an exception.
-- Later, `balise check` rejects `db.sql` on an owned table: raw SQL there goes through `db.raw_unscoped(reason, …)`, a [sensitive decision](agent-experience.md#sensitive-decisions) ([Ownership](#ownership)).
+- `balise check` rejects `db.sql` and `db.execute` on an owned table (`DB0037`): raw SQL there goes through `db.raw_unscoped("reason").sql(…)` or `.execute(…)`, a [sensitive decision](agent-experience.md#sensitive-decisions) ([Ownership](#ownership)).
 
 ## Types
 
@@ -426,7 +426,7 @@ struct OrderLine { id: OrderLineId, order: BelongsTo<Order>, … }
 - **No bypass through other paths:**
   - loading a relation to an owned model needs a scope on the relation itself (`CMP0039`): `.with(|p| p.reviews.owned_by(&user).limit(20))`, or `.all_owners(reason)`, unless the relation follows the ownership ([Owned relations](#owned-relations));
   - `upsert` on an owned model includes the owner in its conflict key, so it can never overwrite another user's row;
-  - raw SQL on an owned table goes through `db.raw_unscoped(reason, …)`, listed in the audit, a [sensitive decision](agent-experience.md#sensitive-decisions) like the other escape hatches;
+  - raw SQL on an owned table goes through `db.raw_unscoped("reason")`, listed in the audit, a [sensitive decision](agent-experience.md#sensitive-decisions) like the other escape hatches;
   - mass assignment of the owner is impossible: the owner field of a new row is an `Owner<User>`, which no input carries ([Naming](#naming)).
 - **Several owners** (a marketplace where an order belongs to the customer and to the shop's owner, a team) are outside the MVP. The design does not block them: a marketplace combines several owner columns with `OR`, a team is `owned_by = Team` with an `Owner<Team>` obtained from a membership check written by the application. `Owner` stays generic internally.
 - **A model with a foreign key to `User` must say which it is**: `owned_by`, or `#[model(public)]`. Leaving it undecided is a compile error.
@@ -539,14 +539,14 @@ In dev, tables hold a few rows, and production warnings are rarely read. So the 
 
 ```rust
 #[derive(Model)]
-#[model(expected_rows = "1M")]       // 1k, 10k, 100k, 1M, 10M…
+#[model(expected_rows = "1M")]       // "500", "250k", "1.5M", "2G"
 struct Order { … }
 ```
 
-The declaration is optional. When present, it drives:
+A number of rows, with `k`, `M` or `G` for thousands, millions or billions; a text Balise cannot read is a compile error. The declaration is optional. From 100k rows, a table is large. The declaration drives:
 
-- the priority of static findings: a missing index or a `contains` on a table declared at `1M` is a warning, not information;
-- pagination advice: on a large PostgreSQL table, `.with_total()` triggers a suggestion to use `.with_estimated_total()`, and `.page_numbered()` a warning about distant pages;
+- the findings about its queries, static (`PERF0007`) or measured in dev (`PERF0005`): on a large table, a warning; on a table declared smaller, nothing, since reading it whole costs nothing; without a declaration, a candidate, information only;
+- pagination advice, on a large table: `.with_total()` on PostgreSQL suggests `.with_estimated_total()` (`PERF0008`), and `.page_numbered()` is a warning about distant pages (`PERF0009`);
 - the audit at scale: `balise audit --scale` fills each table to its declared size instead of one global number;
 - accepted findings: an `.accept()` is reconsidered when the declared or measured size grows tenfold.
 
@@ -563,7 +563,7 @@ Two modes, cursor by default:
 
 - **Deterministic order.** Balise always adds `id` as the last sort key. UUIDv7 ids are ordered in time, so sorting by creation date is sorting by `id`: the most common case is also the most efficient.
 - **Opaque, checked cursors.** A cursor encodes the sort values of a row, the sort order and a direction. A modified cursor, or one reused with another order, returns a `422` with a clear code. `next_cursor` reads the page after, `prev_cursor` the page before: read backwards, the order is reversed, then the rows are put back in order. `prev_cursor` is `null` on the first page; to save a query, a page reached forwards always has one, which may lead to an empty page when the rows before were deleted.
-- **Totals on request.** `.page(db, page).with_total()` adds a `total` to cursor pagination, with one more query; without it, `total` is `null`, so that the response has one shape. On PostgreSQL, `.with_estimated_total()` will give a fast estimate, for large tables ([Expected table size](#expected-table-size)).
+- **Totals on request.** `.page(db, page).with_total()` adds a `total` to cursor pagination, with one more query; without it, `total` is `null`, so that the response has one shape. `.with_estimated_total()` gives PostgreSQL's estimate instead, from the plan of the same query without reading its rows, and sets `total_estimated`; SQLite has no estimate and counts ([Expected table size](#expected-table-size)).
 - **Numbered pages count.** `.page_numbered(db, page)` counts the rows, then skips those of the pages before (`OFFSET`): its cost grows with the page number. A page beyond the last is empty, with its `total`, not a `404`.
 - **Parameters.** A paginated handler reads `page: PageParams`: `per_page`, and `cursor` or `page` from the query string. A `Query<T>` on the same route leaves these keys to it. `per_page` of `0` or not a number, or `cursor` and `page` together, answer `422`; so do `page` on a list with a cursor, and `cursor` on a list with numbers, with the parameter to send instead.
 - **Limits.** 20 items per page by default, 100 at most, set in `balise.toml` (`pagination.per_page`, `pagination.max_per_page`). A larger `per_page` sent by a client is lowered to the maximum.
@@ -576,7 +576,7 @@ Two modes, cursor by default:
 
 Responses:
 
-- cursor, `Page<T>`: `{ items, next_cursor, prev_cursor, has_more, total }`;
+- cursor, `Page<T>`: `{ items, next_cursor, prev_cursor, has_more, total, total_estimated }`;
 - numbered, `NumberedPage<T>`: `{ items, page, per_page, total, total_pages }`.
 
 Two types, so that the handler's return type says the mode, and every field of each is always there. The generated client knows each route's mode and limits from it: infinite scroll for cursor routes, page controls for numbered ones ([web.md](web.md)).
@@ -686,7 +686,7 @@ Each side effect is handled according to what losing it costs:
 - `mailer.send()` returns an error only for an invalid address, and for the outbox's write: sending happens later.
 - **Without the `orm` module**, there is no outbox: `mailer.send()` sends from memory after the request, three attempts in a few seconds, and is lost on a crash. The durable integration compiles only when both `mail` and `orm` are enabled.
 - `db.after_commit` runs once the request's `db` is closed: what it writes goes through a task, `balise::spawn`.
-- **`balise::spawn`** has the same meaning everywhere. A task declares its services as parameters, like a handler (`async move |db: Db, mailer: Mailer| { … }`), and captures values with `move`. Its task gets its own `Db` and follows the rules of a request: lazy transaction, committed if the future returns `Ok`, rolled back on `Err`. A request's `Db` used after its request ended returns `DB0022`; `balise check` will also warn when a closure passed to `spawn` captures the request's `db`.
+- **`balise::spawn`** has the same meaning everywhere. A task declares its services as parameters, like a handler (`async move |db: Db, mailer: Mailer| { … }`), and captures values with `move`. Its task gets its own `Db` and follows the rules of a request: lazy transaction, committed if the future returns `Ok`, rolled back on `Err`. A request's `Db` used in a task, while its request runs or after it ended, returns `DB0022` at its first query; `balise check` reports the closure passed to `spawn` that captures it before it runs (`CMP0051`).
 - A durable job queue, built on the outbox, is a later module.
 
 ### Partial updates
@@ -744,7 +744,7 @@ A non-optimal query is not always a slow one: the real risk is a query that take
 
 ### Four levels
 
-1. **Static analysis** (`balise check`, no database): filter or sort on a column without an index, foreign key without an index (Balise creates one by default), `contains` that cannot use an index, function applied to a column in a filter, and the same checks on raw SQL against the snapshot. These are **candidates**, not verdicts (see below).
+1. **Static analysis** (`balise check`, no database, `PERF0007`): the chains of the query builder written in one expression, `Order::query().filter(…).order_by(…).page(…)`, read in the source against the indexes of the models: a filter that no index starts with, a sort with a limit that no index gives in order (the index ends with `id`, which sorts rows with the same values), a search inside text; and the condition of raw SQL on one table. Foreign keys have their index by default. A query built over several statements is not followed: what is not read is not reported. These are **candidates**, not verdicts (see below).
 2. **Dev instrumentation**, per HTTP request and the tasks it starts, with each SQL query of the application's code fingerprinted by its SQL and its line:
    - N+1 (`PERF0001`): the same query run at least three times from the same line with different values;
    - duplicates (`PERF0003`): the same query with the same values, twice, with no write to its table in between;
@@ -770,8 +770,8 @@ A non-optimal query is not always a slow one: the real risk is a query that take
 
 A `LIKE '%…%'` is sometimes the right choice, an index on everything slows writes, and a large project must not drown important messages under warnings it has carried for months.
 
-- **Static findings are candidates.** On their own they are shown as information. They become warnings only when they matter: because the table is declared large (see [Expected table size](#expected-table-size)), or because the audit at scale or production statistics measured it. A `contains` on a 200-row table is not reported.
-- **Index suggestions weigh their cost.** Balise does not suggest an index on a low-cardinality column (a boolean, a status with three values), and lowers the priority on write-heavy tables.
+- **Static findings are candidates.** On their own they are information: `balise check` counts them in one note and lists them in its JSON (`candidates`). They become warnings only when they matter: because the table is declared large (see [Expected table size](#expected-table-size)), or because the audit at scale or production statistics measured it. A `contains` on a table declared at 200 rows is not reported.
+- **Index suggestions weigh their cost.** Balise does not suggest an index on low-cardinality columns alone (a boolean, an enum), and later lowers the priority on write-heavy tables.
 - **Accepting a finding is explicit, local and justified**, next to the query:
 
   ```rust

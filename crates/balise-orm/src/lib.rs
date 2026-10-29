@@ -46,12 +46,13 @@ pub mod snapshot;
 #[doc(hidden)]
 pub mod sql;
 
-pub use db::{Db, Params, Row, row_column};
+pub use db::{Db, Params, RawUnscoped, Row, row_column};
 #[cfg(feature = "fake")]
 pub use factory::{Fake, FakeModel};
 pub use id::Id;
 pub use model::{
-    FieldInfo, IndexInfo, MODELS, Model, ModelInfo, Owned, Ownership, field, models, owned,
+    FieldInfo, IndexInfo, LARGE_TABLE, MODELS, Model, ModelInfo, Owned, Ownership, field, models,
+    owned, ranked,
 };
 pub use owner::Owner;
 pub use query::{

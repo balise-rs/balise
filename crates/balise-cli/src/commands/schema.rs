@@ -50,11 +50,26 @@ fn render(value: &Value, p: Painter) -> Vec<String> {
     let tables = array(value, "tables");
     let mut lines = Vec::new();
     for table in tables {
+        // The size it declares, when it does: `1M rows expected`.
+        let rows = match get(table, "expected_rows") {
+            Some(Value::Number(balise_core::json::Number::Unsigned(rows))) => Some(*rows),
+            Some(Value::Number(balise_core::json::Number::Integer(rows))) => {
+                u64::try_from(*rows).ok()
+            }
+            _ => None,
+        }
+        .map(|rows| {
+            format!(
+                " · {} rows expected",
+                crate::check::queries::rows_text(rows)
+            )
+        })
+        .unwrap_or_default();
         lines.push(format!(
             "{}  {}",
             p.bold(&text(table, "name")),
             p.dim(&format!(
-                "{} · ids `{}_…` · {} · {}",
+                "{} · ids `{}_…` · {}{rows} · {}",
                 text(table, "model"),
                 text(table, "prefix"),
                 text(table, "owner"),

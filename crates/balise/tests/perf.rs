@@ -1,6 +1,7 @@
 //! Dev instrumentation end to end: the N+1 of `mockup/outputs/3-n-plus-one/`, logged as the
 //! mock-up shows it, then each finding and what is not one: duplicates, writes in a loop,
-//! full scans in the plans of new queries, a transaction held open without a query. On
+//! full scans in the plans of new queries, ranked by the size their table declares, a
+//! transaction held open without a query; and a task that captured the request's `db`. On
 //! SQLite, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a database the
 //! tests may empty.
 
@@ -36,6 +37,22 @@ pub struct Order {
     pub status: String,
     pub created_at: DateTime,
     pub updated_at: DateTime,
+}
+
+/// Declared small: a full scan is not reported.
+#[derive(Model)]
+#[model(public, expected_rows = "300")]
+pub struct Country {
+    pub id: CountryId,
+    pub name: String,
+}
+
+/// Declared large: a full scan is a warning.
+#[derive(Model)]
+#[model(public, expected_rows = "1M")]
+pub struct Visit {
+    pub id: VisitId,
+    pub path: String,
 }
 
 mod orders {
@@ -144,6 +161,36 @@ mod orders {
         Order::create(db, new_order(&user)).await?;
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         Order::create(db, new_order(&user)).await?;
+        Ok(NoContent)
+    }
+
+    /// A filter without an index on a small table, then on a large one.
+    #[get("/sized")]
+    async fn sized(db: Db) -> Result<NoContent> {
+        crate::Country::query()
+            .filter(|c| c.name.eq("France".to_string()))
+            .limit(5)
+            .all(db)
+            .await?;
+        crate::Visit::query()
+            .filter(|v| v.path.eq("/".to_string()))
+            .limit(5)
+            .all(db)
+            .await?;
+        Ok(NoContent)
+    }
+
+    /// A task that uses the request's `db` while the request waits for it: refused at once.
+    #[post("/captured")]
+    async fn captured(db: Db) -> Result<NoContent> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        balise::spawn(async move || {
+            let refused = User::query().count(db).await.err();
+            let _ = sender.send(refused.map(|error| error.code().to_string()));
+            Ok(())
+        });
+        let refused = receiver.await.ok().flatten();
+        assert_eq!(refused.as_deref(), Some("DB0022"));
         Ok(NoContent)
     }
 
@@ -437,4 +484,33 @@ async fn a_transaction_that_waits_without_a_query_is_reported() {
             );
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_scan_is_ranked_by_the_size_its_table_declares() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("sized") {
+        let lines = logs();
+        test_database(engine, &url).await.unwrap();
+        let app = server();
+        call(&app, "GET", "/sized").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("of `countries`"), "{engine:?}\n{logged}");
+        assert!(
+            logged.contains("WARN  PERF0005  Full scan of `visits` for a filter on `path`")
+                && logged.contains("; warning PERF0005)"),
+            "{engine:?}\n{logged}"
+        );
+        assert!(!logged.contains("declare its size instead"), "{logged}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_cannot_use_the_requests_db() {
+    let _one = ONE.lock().await;
+    let (engine, url) = databases("captured").remove(0);
+    let _lines = logs();
+    test_database(engine, &url).await.unwrap();
+    call(&server(), "POST", "/captured").await;
 }

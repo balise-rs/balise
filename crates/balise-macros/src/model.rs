@@ -42,6 +42,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut table = plural(&snake);
     let mut prefix = snake.clone();
     let mut owner = Owner::None;
+    let mut expected_rows: Option<u64> = None;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("model")) {
         attr.parse_nested_meta(|meta| {
             let declared = |owner: &Owner| !matches!(owner, Owner::None);
@@ -70,10 +71,18 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     return Err(invalid(meta.path.span(), "who owns the rows is said once"));
                 }
                 owner = Owner::Public;
+            } else if meta.path.is_ident("expected_rows") {
+                let lit = meta.value()?.parse::<LitStr>()?;
+                expected_rows = Some(rows(&lit.value()).ok_or_else(|| {
+                    invalid(
+                        lit.span(),
+                        "`expected_rows` is a number of rows, with `k`, `M` or `G` for thousands, millions or billions: `\"500\"`, `\"250k\"`, `\"1.5M\"`",
+                    )
+                })?);
             } else {
                 return Err(invalid(
                     meta.path.span(),
-                    "unknown attribute; expected `table`, `prefix`, `owned_by`, `owned_through` or `public`",
+                    "unknown attribute; expected `table`, `prefix`, `owned_by`, `owned_through`, `public` or `expected_rows`",
                 ));
             }
             Ok(())
@@ -722,6 +731,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let words = snake.replace('_', " ");
     let id_expected = format!("{words} id (`{prefix}_…`)");
     let registration = format_ident!("__BALISE_MODEL_{}", snake.to_uppercase());
+    let expected_rows = match expected_rows {
+        Some(rows) => quote!(::core::option::Option::Some(#rows)),
+        None => quote!(::core::option::Option::None),
+    };
     let fields_fn = format_ident!("__balise_fields_{}", snake);
     let id_doc = format!("The id of a `{name}`: `{prefix}_01jb8xk3m2f7q9t0v5n6c4d2ha`.");
     let columns_struct = format_ident!("{}Columns", name);
@@ -892,8 +905,27 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             indexes: &[#(#indexes),*],
             file: ::core::file!(),
             line: ::core::line!(),
+            expected_rows: #expected_rows,
         });
     })
+}
+
+/// A number of rows as a model declares it: `500`, `250k`, `1.5M`, `2G`. A whole number
+/// of rows, at least one.
+fn rows(text: &str) -> Option<u64> {
+    let (number, scale) = match text.trim().char_indices().last()? {
+        (at, 'k') => (&text.trim()[..at], 1e3),
+        (at, 'M') => (&text.trim()[..at], 1e6),
+        (at, 'G') => (&text.trim()[..at], 1e9),
+        _ => (text.trim(), 1.0),
+    };
+    let valid = !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && number.matches('.').count() <= 1
+        && !number.starts_with('.')
+        && !number.ends_with('.');
+    let rows = number.parse::<f64>().ok().filter(|_| valid)? * scale;
+    (rows >= 1.0 && rows.fract() == 0.0).then_some(rows as u64)
 }
 
 /// What `#[field(…)]` declares on one field.
@@ -1185,6 +1217,17 @@ fn invalid(span: Span, reason: &str) -> syn::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expected_rows_read_as_numbers() {
+        assert_eq!(rows("500"), Some(500));
+        assert_eq!(rows("250k"), Some(250_000));
+        assert_eq!(rows("1.5M"), Some(1_500_000));
+        assert_eq!(rows("2G"), Some(2_000_000_000));
+        for wrong in ["", "k", "1T", "-5k", "1.2.3M", ".5M", "many", "0", "0.5"] {
+            assert_eq!(rows(wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn tables_are_plural() {

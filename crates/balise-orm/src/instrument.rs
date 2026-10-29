@@ -504,6 +504,19 @@ fn full_scan(sql: &str, scan: &Scan, sorted: bool) -> Option<Event> {
         .copied()
         .filter(|column| searched_in(where_clause(sql).unwrap_or(""), column))
         .collect();
+    // An index on a boolean or an enum alone is not suggested: it narrows a read too little.
+    let few = |column: &&str| {
+        column_of(column).is_some_and(|field| {
+            let shape = match &field.shape {
+                Shape::Optional(inner) => inner.as_ref(),
+                shape => shape,
+            };
+            matches!(shape, Shape::Bool | Shape::OneOf(_))
+        })
+    };
+    if !filtered.is_empty() && filtered.iter().all(few) {
+        return None;
+    }
     let (reason, indexed) = if !filtered.is_empty() {
         let indexed: Vec<&str> = filtered
             .iter()
@@ -534,15 +547,22 @@ fn full_scan(sql: &str, scan: &Scan, sorted: bool) -> Option<Event> {
         names.push("id");
     }
     let declared = format!("`{}` ({}:{})", model.name, model.file, model.line);
-    let fix = match names.is_empty() {
-        true => "An index cannot serve a search inside text. On a table that stays small, leave it; on a large one, add a filter on an indexed column first, such as the owner of the rows.".to_string(),
+    let level = crate::model::ranked(model.expected_rows)?;
+    let mut fix = match names.is_empty() {
+        true => "An index cannot serve a search inside text: add a filter on an indexed column first, such as the owner of the rows.".to_string(),
         false => format!(
-            "Add `#[index({})]` to {declared}: the draft migration creates it. On a table that stays small, a full scan costs nothing: leave it.",
+            "Add `#[index({})]` to {declared}: the draft migration creates it.",
             names.join(", ")
         ),
     };
+    if model.expected_rows.is_none() {
+        fix.push_str(&format!(
+            " If the table stays small, declare its size instead, `#[model(expected_rows = \"5k\")]` on `{}`: a small table is not reported.",
+            model.name
+        ));
+    }
     Some(Event::coded(
-        Level::Info,
+        level,
         PERF0005,
         &[("table", table), ("reason", &reason), ("fix", &fix)],
     ))
