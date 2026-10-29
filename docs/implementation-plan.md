@@ -187,9 +187,7 @@ Done !
 ## 9. Guided optimization
 
 ### 9.1 Dev instrumentation
-Fingerprint queries and detect N+1, duplicates, writes in loops, over-fetching and open transactions during network calls. Translate `EXPLAIN` plans into plain words.
-- More: [data.md](data.md#four-levels)
-- The N+1 case of `mockup/outputs/` (`PERF0001`, with the query budget in the request line) passes at the renderer level and end to end
+Done !
 
 ### 9.2 Static analysis and declared sizes
 Report static candidates, promoted to warnings by `expected_rows` or by measurements.
@@ -253,6 +251,7 @@ Build the scripted load benchmark and use it to settle the runtime entries.
 Run the agent tasks headless on every release, on a fresh project, and have an agent read the transcripts; invented names feed the traps. Metrics compared between releases only once runs are numerous enough to mean something.
 - More: [agent-experience.md](agent-experience.md#evaluating-the-agent-experience)
 - Loading driven by `Output` (`ShopView::query()`), built when the evaluations show agents forgetting `.with()` or loading too much ([data.md](data.md#loading-driven-by-the-output-experimental))
+- With it, over-fetching in dev instrumentation: columns loaded that the `Output` never reads, a finding once a query can load fewer ([data.md](data.md#four-levels))
 
 ### 11.4 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.

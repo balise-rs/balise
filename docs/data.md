@@ -489,13 +489,13 @@ Automatic batching (DataLoader style) only works for queries sent at the same ti
 
 - `.with()` for relations;
 - `Shop::get_many(db, ids)` for a list of ids;
-- N+1 detection in dev, which suggests one of the two with the exact line.
+- N+1 detection in dev, which suggests one of the two with the exact line: the same query run at least three times from the same line with different values (`PERF0001`). When a query before it read rows that point to these, the fix is the `.with()` to add on its line; otherwise, the rows to read at once.
 
 The default `.with()` works, and Balise says when it is not the best approach.
 
 ### Bounded relations
 
-Loading a relation to many rows follows the same rule as queries: `.with(|s| s.orders.limit(20))`, or `.unbounded(reason)` when loading everything is intended. Without either, it is a compile error (`CMP0038`). `.order_by(…)` says which rows a limit keeps; the id comes last, as in queries.
+Loading a relation to many rows follows the same rule as queries: `.with(|s| s.orders.limit(20))`, or `.unbounded(reason)` when loading everything is intended. Without either, it is a compile error (`CMP0038`). `.order_by(…)` says which rows a limit keeps; the id comes last, as in queries, in the direction of the key before it, so that an index on these columns reads the rows in order. `NULLS LAST` is written only for a column that can be empty: SQLite reads an index in order only for the order it is built in.
 
 A relation is never paged: a list a client pages through is a query with a filter, `Order::query().filter(|o| o.shop.eq(shop_id)).page(db, page)`, which has the cursor, the order and the filters a page needs.
 
@@ -636,7 +636,7 @@ Outside a request or a task (a test, a startup function), each write commits at 
 
 On SQLite, one connection writes, held by a transaction from its `BEGIN IMMEDIATE` to its end, and `pool_size` connections read, which WAL lets read while it writes; a request waiting for the writer longer than `pool_wait` gets `DB0019`.
 
-Dev instrumentation flags a network call made while a transaction is open: it holds the transaction's locks during the call (on SQLite, it blocks every write of the application, so the flag is a warning there).
+Dev instrumentation flags a transaction that goes more than 100 ms without a query (`PERF0006`), between the two lines it names, or from the last one to its end: a call to another service, a timer or a lock awaited meanwhile holds the transaction's locks, and on SQLite every other write of the application. Balise cannot see what a request waits for, only that it is not the database; whatever it is, it belongs before the first write or after the commit.
 
 ### Locking rows
 
@@ -745,13 +745,14 @@ A non-optimal query is not always a slow one: the real risk is a query that take
 ### Four levels
 
 1. **Static analysis** (`balise check`, no database): filter or sort on a column without an index, foreign key without an index (Balise creates one by default), `contains` that cannot use an index, function applied to a column in a filter, and the same checks on raw SQL against the snapshot. These are **candidates**, not verdicts (see below).
-2. **Dev instrumentation**, per HTTP request, with each SQL query fingerprinted by its shape:
-   - N+1: the same shape executed N times with different values;
-   - duplicates: the same query with the same values, twice;
-   - writes in a loop, to replace with a bulk insert;
-   - over-fetching: columns loaded that the `Output` never reads;
-   - an `EXPLAIN` once per new shape, translated into plain words ("full scan of `orders` for a filter on `status`");
-   - a transaction held open during a network call.
+2. **Dev instrumentation**, per HTTP request and the tasks it starts, with each SQL query of the application's code fingerprinted by its SQL and its line:
+   - N+1 (`PERF0001`): the same query run at least three times from the same line with different values;
+   - duplicates (`PERF0003`): the same query with the same values, twice, with no write to its table in between;
+   - writes in a loop (`PERF0004`): the same insert, update or delete run at least three times from the same line, to replace with `create_many` or a bulk update or delete; an update only when every row gets the same values;
+   - an `EXPLAIN` once per new query, translated into plain words (`PERF0005`, "full scan of `orders` for a filter on `status`"), at the `info` level: a candidate, as static findings are. PostgreSQL plans a small table with a full scan whatever its indexes, so the plan is read with `enable_seqscan` off: a full scan left means that no index serves the query. It runs on the request's transaction when it has one, in a savepoint undone at once;
+   - a transaction held open without a query (`PERF0006`, see [Lazy transaction per request](#lazy-transaction-per-request)).
+
+   Each finding is reported once per process; the summary of every request that repeats it names its code. Over-fetching, columns loaded that the `Output` never reads, waits for loading driven by the output: until a query can load fewer columns, it would be a warning without a fix.
 3. **Audit at scale**: `balise audit --scale 100000` fills a test database with realistic volume through factories, replays the scenarios, and compares:
    - execution plans, which often change with volume;
    - the number of queries as data grows: if it grows, it is a hidden N+1;

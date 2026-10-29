@@ -1946,7 +1946,12 @@ database.pool_wait = "5s"
 - `MAIL0002` A mail not sent yet
 - `MAIL0003` A mail given up
 - `MAIL0004` Mail not set up for production
+- `PERF0001` N+1 queries
 - `PERF0002` Event loop blocked
+- `PERF0003` Duplicate query
+- `PERF0004` Writes in a loop
+- `PERF0005` Full scan
+- `PERF0006` Transaction held open
 - `RT0001` A subscriber too slow
 - `RT0002` No channel at this path
 - `RT0003` A subscription withdrawn

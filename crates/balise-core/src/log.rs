@@ -83,6 +83,13 @@ pub fn install(logger: Logger) -> bool {
 pub(crate) fn write(event: Event) {
     #[cfg(feature = "dev")]
     crate::journal::event(&event);
+    // Its request's summary names it.
+    if event.level == Level::Warn
+        && event.request.is_none()
+        && let Some(code) = event.code
+    {
+        note(|notes| notes.warn(code.code()));
+    }
     match LOGGER.get() {
         Some(logger) => logger.write(&event),
         None => Logger::stdout(Format::Text, Level::Info).write(&event),
@@ -104,8 +111,45 @@ pub fn set_context(current: fn() -> Option<RequestContext>) {
     let _ = CONTEXT.set(current);
 }
 
-fn context() -> Option<RequestContext> {
+/// The request the current code runs for, if any.
+pub fn context() -> Option<RequestContext> {
     CONTEXT.get().and_then(|current| current())
+}
+
+/// What a request's summary says beyond its outcome, noted while its handler runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// Database queries, when the `orm` module counts them.
+    pub queries: Option<u32>,
+    /// The codes of the warnings raised for it, once each: `PERF0001`.
+    pub warnings: Vec<&'static str>,
+}
+
+impl Notes {
+    /// Notes a warning, once.
+    pub fn warn(&mut self, code: &'static str) {
+        if !self.warnings.contains(&code) {
+            self.warnings.push(code);
+        }
+    }
+}
+
+/// Runs a change on the notes of the current request, if any.
+pub type NoteFn = fn(&mut dyn FnMut(&mut Notes));
+
+static NOTES: OnceLock<NoteFn> = OnceLock::new();
+
+/// Sets how to reach the notes of the current request. The engine keeps them per request;
+/// the tasks a request starts have none.
+pub fn set_notes(notes: NoteFn) {
+    let _ = NOTES.set(notes);
+}
+
+/// Changes the notes of the request the current code runs for; nothing outside a request.
+pub fn note(mut change: impl FnMut(&mut Notes)) {
+    if let Some(notes) = NOTES.get() {
+        notes(&mut change);
+    }
 }
 
 /// Whether a field's value is never written: its name contains `password`, `token` or

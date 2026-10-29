@@ -1,0 +1,440 @@
+//! Dev instrumentation end to end: the N+1 of `mockup/outputs/3-n-plus-one/`, logged as the
+//! mock-up shows it, then each finding and what is not one: duplicates, writes in a loop,
+//! full scans in the plans of new queries, a transaction held open without a query. On
+//! SQLite, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a database the
+//! tests may empty.
+
+use std::sync::{Arc, Mutex};
+
+use balise::__private::orm::{Engine, test_database};
+use balise::__private::routes;
+use balise::prelude::*;
+use balise_core::config::{Config, Environment};
+use balise_core::event::Level;
+use balise_core::handler::Response;
+use balise_core::log::{self, Format, Logger, Sink};
+use balise_core::router::Router;
+use balise_engine::{Call, CallBody, Server};
+
+#[derive(Model)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    pub email: String,
+}
+
+/// The mock-up's model is owned by its user, and its index starts with it: here, an index
+/// that serves the dashboard's sort, which is not what the case is about. Rows with the same
+/// time are sorted by id: the index ends with it.
+#[derive(Model)]
+#[model(public)]
+#[index(created_at, id)]
+pub struct Order {
+    pub id: OrderId,
+    pub user: BelongsTo<User>,
+    pub quantity: u32,
+    pub status: String,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+
+mod orders {
+    use balise::prelude::*;
+
+    use crate::{NewOrder, Order, OrderId, User};
+
+    #[derive(Output)]
+    pub struct AdminOrderView {
+        pub id: OrderId,
+        pub email: String,
+    }
+
+    /// The line of the query the fix names, and of the read in the loop.
+    pub const QUERY_LINE: u32 = line!() + 8;
+    pub const LOOP_LINE: u32 = line!() + 11;
+
+    #[get("/admin/orders/latest")]
+    async fn latest(db: Db) -> Result<Vec<AdminOrderView>> {
+        let orders = Order::query()
+            .order_by(|o| o.created_at.desc())
+            .limit(20)
+            .all(db)
+            .await?;
+        let mut views = Vec::new();
+        for order in orders {
+            let customer = User::get(db, order.user.id()).await?;
+            views.push(AdminOrderView {
+                id: order.id,
+                email: customer.email,
+            });
+        }
+        Ok(views)
+    }
+
+    /// Two users read once each: not a loop.
+    #[get("/pair")]
+    async fn pair(db: Db) -> Result<NoContent> {
+        let users = User::query().limit(2).all(db).await?;
+        for user in &users {
+            User::get(db, user.id).await?;
+        }
+        Ok(NoContent)
+    }
+
+    pub const AGAIN_LINE: u32 = line!() + 6;
+
+    /// The same user read twice, then once more after a write to the table.
+    #[get("/again")]
+    async fn again(db: Db) -> Result<NoContent> {
+        let id = User::query().limit(1).all(db).await?.remove(0).id;
+        User::get(db, id).await?;
+        User::get(db, id).await?;
+        User::query()
+            .filter(|u| u.id.eq(id))
+            .update(db, |u| u.email.set("x@example.com".to_string()))
+            .await?;
+        User::get(db, id).await?;
+        Ok(NoContent)
+    }
+
+    pub const INSERT_LINE: u32 = line!() + 7;
+
+    /// One insert per row, then the same rows in one.
+    #[post("/bulk")]
+    async fn bulk(db: Db) -> Result<NoContent> {
+        let user = User::query().limit(1).all(db).await?.remove(0);
+        for _ in 0..3 {
+            Order::create(db, new_order(&user)).await?;
+        }
+        let rows: Vec<NewOrder> = (0..3).map(|_| new_order(&user)).collect();
+        Order::create_many(db, rows).await?;
+        Ok(NoContent)
+    }
+
+    fn new_order(user: &User) -> NewOrder {
+        NewOrder {
+            user: user.id.into(),
+            quantity: 1,
+            status: "paid".into(),
+        }
+    }
+
+    /// A filter on a column no index serves, then on one an index serves.
+    #[get("/paid")]
+    async fn paid(db: Db) -> Result<NoContent> {
+        Order::query()
+            .filter(|o| o.status.eq("paid".to_string()))
+            .limit(5)
+            .all(db)
+            .await?;
+        Order::query()
+            .order_by(|o| o.created_at.desc())
+            .limit(5)
+            .all(db)
+            .await?;
+        Ok(NoContent)
+    }
+
+    pub const WAIT_LINE: u32 = line!() + 6;
+
+    /// A write, a wait of another kind, then a write: the transaction waits in between.
+    #[post("/slow")]
+    async fn slow(db: Db) -> Result<NoContent> {
+        let user = User::query().limit(1).all(db).await?.remove(0);
+        Order::create(db, new_order(&user)).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        Order::create(db, new_order(&user)).await?;
+        Ok(NoContent)
+    }
+
+    /// The same wait before the first write: no transaction is open yet.
+    #[post("/slow-first")]
+    async fn slow_first(db: Db) -> Result<NoContent> {
+        let user = User::query().limit(1).all(db).await?.remove(0);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        Order::create(db, new_order(&user)).await?;
+        Ok(NoContent)
+    }
+}
+
+fn databases(test: &str) -> Vec<(Engine, String)> {
+    let path = std::env::temp_dir().join(format!("balise-perf-{test}.sqlite3"));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+    let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
+    match std::env::var("BALISE_TEST_POSTGRES") {
+        Ok(url) => targets.push((Engine::Postgres, url)),
+        Err(_) => {
+            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+        }
+    }
+    targets
+}
+
+/// One test at a time: they share the database of `Db`, and the logs.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// What the app logs, kept in memory, emptied for each test.
+fn logs() -> Arc<Mutex<Vec<String>>> {
+    static LINES: Mutex<Option<Arc<Mutex<Vec<String>>>>> = Mutex::new(None);
+    let mut lines = LINES.lock().unwrap();
+    let lines = lines.get_or_insert_with(|| {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        log::install(Logger {
+            format: Format::Text,
+            min_level: Level::Info,
+            color: false,
+            sink: Sink::Memory(lines.clone()),
+        });
+        lines
+    });
+    lines.lock().unwrap().clear();
+    lines.clone()
+}
+
+fn server() -> Arc<Server> {
+    let config = Config::defaults(Environment::Test);
+    let router = Router::build(routes(), &config.api_base()).unwrap();
+    Arc::new(Server::new(router, &config))
+}
+
+async fn call(server: &Arc<Server>, method: &str, path: &str) -> Response {
+    let call = Call {
+        method: method.to_string(),
+        path: format!("/api{path}"),
+        query: String::new(),
+        headers: vec![("content-type".to_string(), "application/json".to_string())],
+        body: CallBody::Bytes(b"{}".to_vec()),
+    };
+    let response = balise_engine::answer(server.clone(), call, false).await;
+    assert!(
+        response.status < 400,
+        "{method} {path}: {}",
+        response.status
+    );
+    response
+}
+
+/// Twenty orders, each of its own user.
+async fn twenty_orders(db: Db) {
+    Order::fake().create_many(db, 20).await.unwrap();
+}
+
+/// The mock-up's file, with what changes from a run to the next replaced, and the logs the
+/// same way: this file's name and lines, and SQLite's parameters, written `?1`.
+fn normalize(text: &str) -> String {
+    let here = "crates/balise/tests/perf.rs";
+    let text = text
+        .replace(
+            &format!("{here}:{}", orders::LOOP_LINE),
+            "src/orders/mod.rs:72",
+        )
+        .replace(&format!("on line {}", orders::QUERY_LINE), "on line 64")
+        .replace("?1", "$1");
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find("req_") {
+        out.push_str(&rest[..start]);
+        out.push_str("<req>");
+        rest = rest[start + 4..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    }
+    out.push_str(rest);
+    let durations = durations(&out);
+    durations
+        .lines()
+        .map(|line| match line.get(..8) {
+            Some(time)
+                if time.as_bytes().get(2) == Some(&b':')
+                    && time.as_bytes().get(5) == Some(&b':') =>
+            {
+                format!("<time>{}", &line[8..])
+            }
+            _ => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `52 ms`, `4.6 ms`, `312 µs`: `<ms>`.
+fn durations(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let next = [" ms", " µs"]
+            .iter()
+            .filter_map(|unit| rest.find(unit).map(|at| (at, unit.len())))
+            .min();
+        let Some((at, unit)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        let number = rest[..at]
+            .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .map_or(0, |i| i + 1);
+        if number == at {
+            out.push_str(&rest[..at + unit]);
+        } else {
+            out.push_str(&rest[..number]);
+            out.push_str("<ms>");
+        }
+        rest = &rest[at + unit..];
+    }
+}
+
+fn expected(file: &str) -> String {
+    let path = format!(
+        "{}/../../mockup/outputs/3-n-plus-one/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_n_plus_one_of_the_mockup() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("mockup") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        call(&app, "GET", "/admin/orders/latest").await;
+        call(&app, "GET", "/admin/orders/latest").await;
+
+        // Reported once, with the line of the loop and the fix; each request names it.
+        let logged = normalize(&lines.lock().unwrap().join("\n"));
+        let file = normalize(&expected("dev.txt"));
+        assert_eq!(logged, file, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_are_a_loop_from_three_and_a_duplicate_until_a_write() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("reads") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        call(&app, "GET", "/pair").await;
+        call(&app, "GET", "/again").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("PERF0001"), "{engine:?}\n{logged}");
+        // Under its budget, a request says how many queries it ran, and no more.
+        assert!(
+            logged.contains("(orders::pair returned 204 in ")
+                && logged.contains(" with 3 queries)"),
+            "{engine:?}\n{logged}"
+        );
+        let at = format!("at crates/balise/tests/perf.rs:{}", orders::AGAIN_LINE + 1);
+        assert!(
+            logged.contains("PERF0003  Duplicate query: the same query with the same values ran 2 times in one request")
+                && logged.contains(&at),
+            "{engine:?}\n{logged}"
+        );
+        assert!(
+            logged.contains(&format!(
+                "fix: Keep the value read on line {} and pass it to the code on line {}, instead of reading it again.",
+                orders::AGAIN_LINE,
+                orders::AGAIN_LINE + 1,
+            )),
+            "{engine:?}\n{logged}"
+        );
+        assert!(
+            logged.contains("(orders::again returned 204 in ")
+                && logged.contains("; warning PERF0003)"),
+            "{engine:?}\n{logged}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inserts_in_a_loop_are_one_insert_of_many() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("writes") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        call(&app, "POST", "/bulk").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        let at = format!("at crates/balise/tests/perf.rs:{}", orders::INSERT_LINE);
+        assert!(
+            logged
+                .contains("PERF0004  Writes in a loop: the same insert ran 3 times in one request")
+                && logged.contains(&at)
+                && logged.contains("`Order::create_many(db, rows)`"),
+            "{engine:?}\n{logged}"
+        );
+        // Once: `create_many` is one insert.
+        assert_eq!(logged.matches("PERF0004  ").count(), 1, "{logged}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_filter_no_index_serves_is_a_full_scan() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("plans") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        call(&app, "GET", "/paid").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(
+            logged.contains(
+                "PERF0005  Full scan of `orders` for a filter on `status`: no index serves it"
+            ),
+            "{engine:?}\n{logged}"
+        );
+        assert!(
+            logged.contains("fix: Add `#[index(status)]` to `Order` (crates/balise/tests/perf.rs:"),
+            "{engine:?}\n{logged}"
+        );
+        // Information, not a warning: the request does not name it; the sort has its index.
+        assert_eq!(
+            logged.matches("PERF0005  ").count(),
+            1,
+            "{engine:?}\n{logged}"
+        );
+        assert!(!logged.contains("warning"), "{engine:?}\n{logged}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_that_waits_without_a_query_is_reported() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("quiet") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        call(&app, "POST", "/slow-first").await;
+        call(&app, "POST", "/slow").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(
+            logged.contains("(orders::slow_first returned 204 in ")
+                && !logged.contains("slow_first, request"),
+            "{engine:?}\n{logged}"
+        );
+        assert!(
+            logged.contains("; warning PERF0006)"),
+            "{engine:?}\n{logged}"
+        );
+        if engine == Engine::Sqlite {
+            assert!(
+                logged.contains("PERF0006  The transaction of this request stayed open ")
+                    && logged.contains(&format!(
+                        " without a query, between lines {} and {} of crates/balise/tests/perf.rs",
+                        orders::WAIT_LINE,
+                        orders::WAIT_LINE + 2
+                    )),
+                "{logged}"
+            );
+        }
+    }
+}

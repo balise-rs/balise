@@ -27,7 +27,6 @@ pub fn run_test(name: &'static str, test: impl Future<Output = ()>) {
         color: false,
         sink: Sink::Captured,
     });
-    log::set_context(crate::current_request);
     fake::reseed(fake::seed_of(name));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

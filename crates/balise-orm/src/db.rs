@@ -209,6 +209,8 @@ impl Statement<'_> {
         let (sql, params) = match self {
             Statement::Fetch(sql, params) | Statement::Execute(sql, params) => (*sql, *params),
         };
+        // The request's summary counts what reaches the database.
+        balise_core::log::note(|notes| *notes.queries.get_or_insert(0) += 1);
         let result = match self {
             Statement::Fetch(..) => link.fetch(sql, params).await.map(Outcome::Rows),
             Statement::Execute(..) => link.execute(sql, params).await.map(Outcome::Count),
@@ -320,8 +322,7 @@ impl Db {
         }
     }
 
-    /// Runs a statement where it belongs: on the transaction of its scope, opened by a write
-    /// or a lock, or on a connection of a pool.
+    /// Runs a statement where it belongs, and in dev, keeps it for what the request did.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn statement(
         self,
@@ -330,18 +331,44 @@ impl Db {
         at: &'static Location<'static>,
     ) -> Result<Outcome, Error> {
         let database = current(self.database).ok_or_else(|| no_database(at))?;
+        #[cfg(feature = "dev")]
+        let started = std::time::Instant::now();
+        let outcome = self.placed(&database, access, &statement, at).await?;
+        #[cfg(feature = "dev")]
+        {
+            let (Statement::Fetch(sql, params) | Statement::Execute(sql, params)) = statement;
+            let elapsed = started.elapsed();
+            crate::instrument::ran(&database, self.scope, sql, params, at, elapsed).await;
+        }
+        Ok(outcome)
+    }
+
+    /// Runs a statement on the transaction of its scope, opened by a write or a lock, or on a
+    /// connection of a pool.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn placed(
+        self,
+        database: &Database,
+        access: Access,
+        statement: &Statement<'_>,
+        at: &'static Location<'static>,
+    ) -> Result<Outcome, Error> {
         if self.scope == 0 {
             if access == Access::Lock {
                 return Err(located(Error::coded(500, DB0023, &[]), at));
             }
-            return free(&database, access, &statement, at).await;
+            return free(database, access, statement, at).await;
         }
         let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
         let mut state = scope.state.lock().await;
         if state.transaction.is_none() && access != Access::Read {
-            state.transaction = Some(begin(&database, at).await?);
+            state.transaction = Some(begin(database, at).await?);
         }
-        match &state.transaction {
+        #[cfg(feature = "dev")]
+        if state.transaction.is_some() {
+            crate::instrument::resumed(&mut state.quiet, scope.what, Some(at));
+        }
+        let outcome = match &state.transaction {
             Some(transaction) => {
                 let link = transaction.link();
                 #[cfg(feature = "postgres")]
@@ -352,8 +379,13 @@ impl Db {
                 }
                 statement.on(link, at).await
             }
-            None => free(&database, access, &statement, at).await,
+            None => free(database, access, statement, at).await,
+        };
+        #[cfg(feature = "dev")]
+        if state.transaction.is_some() {
+            crate::instrument::paused(&mut state.quiet, at);
         }
+        outcome
     }
 
     /// Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
@@ -411,10 +443,14 @@ impl Db {
         }
         state.savepoints += 1;
         let name = format!("balise_{}", state.savepoints);
+        #[cfg(feature = "dev")]
+        crate::instrument::resumed(&mut state.quiet, scope.what, Some(at));
         let link = state.transaction.as_ref().expect("opened above").link();
         link.batch(&format!("SAVEPOINT {name}"))
             .await
             .map_err(|failure| failed(failure, link, at))?;
+        #[cfg(feature = "dev")]
+        crate::instrument::paused(&mut state.quiet, at);
         Ok(name)
     }
 
@@ -437,9 +473,16 @@ impl Db {
             false => format!("ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}"),
         };
         let link = transaction.link();
-        link.batch(&sql)
+        let result = link
+            .batch(&sql)
             .await
-            .map_err(|failure| failed(failure, link, at))
+            .map_err(|failure| failed(failure, link, at));
+        #[cfg(feature = "dev")]
+        {
+            crate::instrument::resumed(&mut state.quiet, scope.what, Some(at));
+            crate::instrument::paused(&mut state.quiet, at);
+        }
+        result
     }
 
     /// Runs `work` once the transaction of the request or task commits: a message to send, a

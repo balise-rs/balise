@@ -50,7 +50,7 @@ use balise_core::error_codes::{
 use balise_core::event::{Event, Level, RequestLine};
 use balise_core::handler::{self, Method};
 use balise_core::limits::RouteLimits;
-use balise_core::log::{self, RequestContext};
+use balise_core::log::{self, Notes, RequestContext};
 use balise_core::panic::Catch;
 use balise_core::registry::{self, Route};
 use balise_core::router::{HEALTH_PATHS, Match, Router};
@@ -71,6 +71,10 @@ use tokio::sync::watch;
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// At most one report per period for the same accept error, with the number of occurrences.
+/// The queries a request may run before its summary says so: one value for every route,
+/// until budgets come from each route's shape and `budgets.toml`.
+pub const QUERY_BUDGET: u32 = 10;
+
 const REPORT_PERIOD: Duration = Duration::from_secs(1);
 
 /// Builds the router from the registered routes, starts the runtime, runs the startup tasks
@@ -291,7 +295,6 @@ impl BodySource for HyperBody {
 /// [`shutdown`]). Each connection, and each request, runs in its own task: a client that
 /// disconnects does not cancel the handler.
 pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Future<Output = ()>) {
-    log::set_context(current_request);
     let mut throttle = Throttle {
         last_report: None,
         unreported: 0,
@@ -402,6 +405,9 @@ async fn respond(
 /// disconnects does not cancel the handler; a test awaits it where it calls.
 pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::Response {
     let started = Instant::now();
+    // Set once; whoever answers first, a server or a test.
+    log::set_context(current_request);
+    log::set_notes(note_request);
     let request_id = request_id();
     let method = call.method.clone();
     let path = call.path.clone();
@@ -411,7 +417,9 @@ pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::
     #[cfg(not(feature = "dev"))]
     let page = None;
     let details = server.error_details;
-    let handled = Catch(Box::pin(handle(server, call, request_id.clone())));
+    let notes = Arc::new(std::sync::Mutex::new(Notes::default()));
+    let handled = NOTES.scope(notes.clone(), handle(server, call, request_id.clone()));
+    let handled = Catch(Box::pin(handled));
     let handled = match spawned {
         true => tokio::spawn(handled).await,
         false => Ok(handled.await),
@@ -436,6 +444,18 @@ pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::
         status: response.status,
         duration_us: started.elapsed().as_micros() as u64,
         queries: None,
+        query_budget: None,
+        warnings: Vec::new(),
+    };
+    let notes = std::mem::take(&mut *notes.lock().unwrap_or_else(|e| e.into_inner()));
+    let line = RequestLine {
+        queries: notes.queries,
+        query_budget: notes
+            .queries
+            .filter(|queries| *queries > QUERY_BUDGET)
+            .map(|_| QUERY_BUDGET),
+        warnings: notes.warnings,
+        ..line
     };
     log_request(line, &request_id, route, &mut response, health_check, page);
     response
@@ -499,6 +519,16 @@ fn log_request(
 tokio::task_local! {
     /// The request the current task runs, for application logs.
     pub(crate) static REQUEST: (String, &'static Route);
+}
+
+tokio::task_local! {
+    /// What the summary of the request running says beyond its outcome. The tasks it starts
+    /// do not share them.
+    static NOTES: Arc<std::sync::Mutex<Notes>>;
+}
+
+pub(crate) fn note_request(change: &mut dyn FnMut(&mut Notes)) {
+    let _ = NOTES.try_with(|notes| change(&mut notes.lock().unwrap_or_else(|e| e.into_inner())));
 }
 
 pub(crate) fn current_request() -> Option<RequestContext> {

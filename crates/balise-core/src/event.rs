@@ -79,6 +79,10 @@ pub struct RequestLine {
     pub duration_us: u64,
     /// Database queries, when the `orm` module counts them.
     pub queries: Option<u32>,
+    /// The route's budget of queries, said when the request went past it.
+    pub query_budget: Option<u32>,
+    /// The codes of the warnings raised for it: `PERF0001`.
+    pub warnings: Vec<&'static str>,
 }
 
 impl Event {
@@ -238,8 +242,27 @@ impl Event {
         if let Some(cause) = &self.cause {
             let _ = write!(out, "\n{indent}cause: {cause}");
         }
+        let field = |name: &str| {
+            self.fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| value)
+        };
+        let query = field("query").is_some();
         for (name, value) in &self.fields {
             match value {
+                // A query's line carries how many times it ran and for how long:
+                // `query: SELECT … FROM users WHERE id = $1   × 20 · 38 ms in total`.
+                _ if query && (name == "repeated" || name == "total_ms") => {}
+                Value::String(sql) if name == "query" => {
+                    let _ = write!(out, "\n{indent}query: {sql}");
+                    if let Some(repeated) = field("repeated") {
+                        let _ = write!(out, "   × {}", text_of(repeated));
+                    }
+                    if let Some(total) = field("total_ms") {
+                        let _ = write!(out, " · {} ms in total", text_of(total));
+                    }
+                }
                 // One line per entry: `fields:`, then `  contact: VAL0006 must be an email`.
                 Value::Object(entries) => {
                     let _ = write!(out, "\n{indent}{name}:");
@@ -306,6 +329,16 @@ impl Event {
                 if let Some(queries) = line.queries {
                     field(&mut out, "queries", &number(u64::from(queries)));
                 }
+                if let Some(budget) = line.query_budget {
+                    field(&mut out, "query_budget", &number(u64::from(budget)));
+                }
+                if !line.warnings.is_empty() {
+                    let codes = line.warnings.clone();
+                    field(&mut out, "warnings", &move |out: &mut String| {
+                        let codes = codes.iter().map(|code| Value::String(code.to_string()));
+                        json::write_value(out, &Value::Array(codes.collect()))
+                    });
+                }
                 if let Some(code) = self.code {
                     field(&mut out, "code", &text(code.code()));
                 }
@@ -362,6 +395,17 @@ fn request_sentence(line: &RequestLine, event: &Event) -> String {
     if let Some(queries) = line.queries {
         let noun = if queries == 1 { "query" } else { "queries" };
         let _ = write!(outcome, " with {queries} {noun}");
+        if let Some(budget) = line.query_budget {
+            let _ = write!(outcome, ", budget {budget}");
+        }
+    }
+    if !line.warnings.is_empty() {
+        let noun = if line.warnings.len() == 1 {
+            "warning"
+        } else {
+            "warnings"
+        };
+        let _ = write!(outcome, "; {noun} {}", line.warnings.join(", "));
     }
     format!(
         "{} {} → request {request_id} ({outcome})",

@@ -148,6 +148,10 @@ says where.
 - A request's writes are one transaction, committed when the handler returns `Ok` and rolled
   back on an error. A task (`balise::spawn(async move |db: Db| …)`) has its own; never
   capture the request's `db` in it.
+- In dev, a request line ending with `; warning PERF0001` names a slow pattern of its
+  queries, shown in full above it once: a query in a loop, the same rows read twice, a write
+  per row, a transaction waiting without a query. Apply its fix, at its line. A `PERF0005`
+  full scan is information: add the index it names when the table will hold many rows.
 - The models are the source of the schema: never write `CREATE TABLE`, `ALTER TABLE`, or a
   migration of another tool. `balise dev` writes the draft migration
   (`migrations/draft/up.sql`) after each build, and applies it to the dev database, which

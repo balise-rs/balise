@@ -7,11 +7,13 @@
 use std::path::Path;
 
 use balise_core::error::Error;
-use balise_core::error_codes::{DB0003, DB0042};
-use balise_core::event::{Event, RequestLine};
+use balise_core::error_codes::{DB0003, DB0042, PERF0001};
+use balise_core::event::{Event, Level, RequestLine};
+use balise_core::json::{Number, Value};
 
 const REQUEST_ID_SERVER_ERROR: &str = "req_7f3a2c";
 const REQUEST_ID_NOT_FOUND: &str = "req_9b21e0";
+const REQUEST_ID_N_PLUS_ONE: &str = "req_4c8d11";
 
 fn server_error() -> Error {
     Error::coded(500, DB0003, &[("address", "db:5432")])
@@ -50,6 +52,8 @@ fn summary(
         status,
         duration_us,
         queries: Some(queries),
+        query_budget: None,
+        warnings: Vec::new(),
     };
     let mut event = Event::request(line, request_id);
     event.time_ms = time_ms;
@@ -93,6 +97,48 @@ fn not_found_events() -> Vec<Event> {
         REQUEST_ID_NOT_FOUND,
         Some(&not_found()),
     )]
+}
+
+fn n_plus_one_events() -> Vec<Event> {
+    let fix = "Load the users with the orders: add `.with(|o| o.user)` to the query on line 64, then read `order.user.loaded()` in the loop. 1 query instead of 20.";
+    let mut event = Event::coded(Level::Warn, PERF0001, &[("count", "20"), ("fix", fix)]);
+    event.time_ms = at(12, 5, 12, 330);
+    event.location = Some("src/orders/mod.rs:72".into());
+    event.handler = Some("orders::latest".into());
+    event.request_id = Some(REQUEST_ID_N_PLUS_ONE.into());
+    let query = "SELECT … FROM users WHERE (id = $1) ORDER BY id ASC LIMIT 1";
+    event.fields = vec![
+        ("query".into(), Value::String(query.into())),
+        ("repeated".into(), Value::Number(Number::Unsigned(20))),
+        ("total_ms".into(), Value::Number(Number::Unsigned(38))),
+    ];
+    // Past the budget, with the warning raised for it.
+    let over = |time_ms, duration_ms, request_id| {
+        let mut summary = summary(
+            time_ms,
+            ("GET", "/api/admin/orders/latest", 200, duration_ms, 21),
+            "orders::latest",
+            request_id,
+            None,
+        );
+        let line = summary.request.as_mut().unwrap();
+        line.query_budget = Some(10);
+        line.warnings = vec!["PERF0001"];
+        summary
+    };
+    vec![
+        event,
+        over(at(12, 5, 12, 331), 52, REQUEST_ID_N_PLUS_ONE),
+        over(at(12, 5, 19, 0), 47, "req_e3a90f"),
+    ]
+}
+
+#[test]
+fn n_plus_one_logs_match_the_mockup() {
+    let events = n_plus_one_events();
+    assert_eq!(text(&events), raw("3-n-plus-one/dev.txt"));
+    // The JSON lines of the first request: the file does not have the second.
+    assert_eq!(json(&events[..2]), raw("3-n-plus-one/prod.jsonl"));
 }
 
 #[test]

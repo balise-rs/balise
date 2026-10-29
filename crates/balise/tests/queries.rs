@@ -369,8 +369,9 @@ async fn pages_follow_their_cursor_to_the_end() {
             }
         }
         assert_eq!(seen.len(), data.orders.len());
+        // The id goes in the direction of the sort before it.
         let mut sorted = seen.clone();
-        sorted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_string().cmp(&b.1.to_string())));
+        sorted.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.to_string().cmp(&a.1.to_string())));
         assert_eq!(seen, sorted);
 
         // A page converts with `.map`, and an empty value sorts last.

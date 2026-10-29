@@ -46,12 +46,18 @@ pub(crate) struct Scope {
     pub state: tokio::sync::Mutex<State>,
     after_commit: Mutex<Vec<AfterCommit>>,
     queued: Mutex<Vec<Queued>>,
+    /// In dev, the queries it ran, for what they tell once it ends.
+    #[cfg(feature = "dev")]
+    records: Mutex<Vec<crate::instrument::Record>>,
 }
 
 pub(crate) struct State {
     pub transaction: Option<Transaction>,
     /// How many savepoints of `db.transaction` are open inside it.
     pub savepoints: u32,
+    /// In dev, since when its transaction runs no query.
+    #[cfg(feature = "dev")]
+    pub quiet: crate::instrument::Quiet,
 }
 
 /// An open transaction and its connection. Dropped before its end, it rolls back.
@@ -157,11 +163,23 @@ impl Scope {
             .unwrap_or_else(|e| e.into_inner())
             .push(insert);
     }
+
+    /// Keeps a query it ran, in dev.
+    #[cfg(feature = "dev")]
+    pub fn record(&self, record: crate::instrument::Record) {
+        self.records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(record);
+    }
 }
 
 impl Drop for Scope {
     /// A scope dropped before its end, by a timeout or a panic, still runs its queued inserts.
+    /// In dev, its queries are read for what they did, however it ended.
     fn drop(&mut self) {
+        #[cfg(feature = "dev")]
+        crate::instrument::findings(self.records.get_mut().unwrap_or_else(|e| e.into_inner()));
         let queued = std::mem::take(self.queued.get_mut().unwrap_or_else(|e| e.into_inner()));
         if !queued.is_empty()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
@@ -205,9 +223,13 @@ pub(crate) fn open(what: &'static str, database: u32) -> u64 {
         state: tokio::sync::Mutex::new(State {
             transaction: None,
             savepoints: 0,
+            #[cfg(feature = "dev")]
+            quiet: None,
         }),
         after_commit: Mutex::new(Vec::new()),
         queued: Mutex::new(Vec::new()),
+        #[cfg(feature = "dev")]
+        records: Mutex::new(Vec::new()),
     });
     let mut scopes = SCOPES.lock().unwrap_or_else(|e| e.into_inner());
     scopes.get_or_insert_with(HashMap::new).insert(id, scope);
@@ -251,7 +273,12 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
     let Some(scope) = close(id) else {
         return Ok(());
     };
-    let transaction = scope.state.lock().await.transaction.take();
+    let transaction = {
+        let mut state = scope.state.lock().await;
+        #[cfg(feature = "dev")]
+        crate::instrument::resumed(&mut state.quiet, scope.what, None);
+        state.transaction.take()
+    };
     let mut result = Ok(());
     let committed = match transaction {
         Some(transaction) => match transaction.end(ok).await {
@@ -291,6 +318,10 @@ pub(crate) fn report(error: Error, field: &str, at: &'static Location<'static>) 
 fn request(handler: ResponseFuture, answering: Answering) -> ResponseFuture {
     let database = inherited();
     Box::pin(async move {
+        // Its summary counts its queries, none so far.
+        balise_core::log::note(|notes| {
+            notes.queries.get_or_insert(0);
+        });
         let id = open("this request", database);
         let _guard = Guard(id);
         let response = CURRENT.scope(id, handler).await;

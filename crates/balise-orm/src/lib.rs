@@ -17,6 +17,8 @@ mod describe;
 #[cfg(feature = "fake")]
 mod factory;
 mod id;
+#[cfg(all(feature = "dev", any(feature = "postgres", feature = "sqlite")))]
+mod instrument;
 mod model;
 mod owner;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

@@ -89,8 +89,8 @@ async fn requests_are_logged_once_in_balise_format() {
          cause: invalid digit found in string
          fix: Read the original cause. If it comes from Balise or one of its dependencies, report it so it gets its own code.
          more: balise explain EXT0001
-<time>  GET /api/orders/7 → request <req> (logs::get returned 500 in <ms>)
-<time>  POST /api/reset → request <req> (logs::reset returned 422 in <ms>)
+<time>  GET /api/orders/7 → request <req> (logs::get returned 500 in <ms> with 0 queries)
+<time>  POST /api/reset → request <req> (logs::reset returned 422 in <ms> with 0 queries)
           VAL0001  Invalid fields: password
           in logs::reset
           fields:
@@ -128,9 +128,10 @@ fn normalize(text: &str) -> String {
             while let Some(start) = line.find("req_").filter(|_| !line.contains("req_<")) {
                 line.replace_range(start..start + 10, "<req>");
             }
-            // `in 312 µs)` or `in 4.6 ms)`.
+            // `in 312 µs)` or `in 4.6 ms with 0 queries)`.
             if let Some(start) = line.rfind(" in ")
-                && let Some(end) = line[start..].find(')')
+                && let Some(end) = line[start..].find([')', 'w'])
+                && let Some(end) = line[..start + end].trim_end().len().checked_sub(start)
                 && (line[..start + end].ends_with(" ms") || line[..start + end].ends_with(" µs"))
             {
                 line.replace_range(start + 4..start + end, "<ms>");

@@ -233,19 +233,24 @@ pub struct Sort {
     column: &'static str,
     pub(crate) index: usize,
     nullable: bool,
-    descending: bool,
+    pub(crate) descending: bool,
     /// Read backwards, for the page before a cursor: the other direction, empty values
     /// first.
     reversed: bool,
 }
 
 impl Sort {
-    /// As `ORDER BY` writes it, empty values last.
+    /// As `ORDER BY` writes it, empty values last. A column that cannot be empty says
+    /// nothing of them: SQLite reads an index in its order only for the order it is built in,
+    /// and `NULLS LAST` after `ASC` is not that order.
     pub(crate) fn sql(&self) -> String {
         let direction = match self.descending != self.reversed {
             true => "DESC",
             false => "ASC",
         };
+        if !self.nullable {
+            return format!("{} {direction}", ident(self.column));
+        }
         let nulls = if self.reversed { "FIRST" } else { "LAST" };
         format!("{} {direction} NULLS {nulls}", ident(self.column))
     }
@@ -839,7 +844,8 @@ impl<M: Model, B> Query<M, B> {
         }
     }
 
-    /// The sort keys, the id last.
+    /// The sort keys, the id last, in the direction of the key before it: an index on these
+    /// columns is read in one direction, without a sort.
     fn keys(&self) -> Vec<Sort> {
         let mut keys = self.sorts.clone();
         if !keys.iter().any(|sort| sort.index == 0) {
@@ -847,7 +853,7 @@ impl<M: Model, B> Query<M, B> {
                 column: M::COLUMNS[0],
                 index: 0,
                 nullable: false,
-                descending: false,
+                descending: keys.last().is_some_and(|sort| sort.descending),
                 reversed: false,
             });
         }

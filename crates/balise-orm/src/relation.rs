@@ -584,7 +584,11 @@ fn children_sql<T: Model>(
     let filter = sql.expr(&Expr::All(filters));
     let mut order: Vec<String> = sorts.iter().map(Sort::sql).collect();
     if !sorts.iter().any(|sort| sort.index == 0) {
-        order.push(format!("{} ASC", ident(T::COLUMNS[0])));
+        let direction = match sorts.last().is_some_and(|sort| sort.descending) {
+            true => "DESC",
+            false => "ASC",
+        };
+        order.push(format!("{} {direction}", ident(T::COLUMNS[0])));
     }
     let order = order.join(", ");
     let table = ident(T::TABLE);

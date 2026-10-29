@@ -111,7 +111,8 @@ Dev (terminal, colored):
 - The request ID of an event is on its `at` line, so it can be matched to its request when requests interleave.
 - Every `fix:` line is followed by `more: balise explain CODE`. JSON lines carry the `code` field instead.
 - Times are UTC in both renderings, so a dev line and a production line can be compared directly.
-- The query count appears only when the `orm` module counts queries; without it, the line ends with the duration.
+- The query count appears only when the `orm` module counts queries, in every build; without it, the line ends with the duration. A request past its budget of queries says it, `with 21 queries, budget 10`, as do `query_budget` in JSON.
+- The codes of the warnings raised for the request end the line, `; warning PERF0001`, and fill `warnings` in JSON. A `PERF` finding is shown in full once per process; the requests that repeat it only name it.
 - A request that no handler answers (`404`, `405`) reads `(no handler, 404 in 1 ms)`, with the code and fix below.
 - A `4xx` with field errors lists them under the request line, one per line (`contact: VAL0006 must be an email address`), and in a `fields` object in JSON, the same as in the response.
 - The path is logged without its query string, which can carry secrets (`?token=…`). Headers are never logged.
