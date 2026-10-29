@@ -196,10 +196,7 @@ Done !
 Done !
 
 ### 9.4 `balise audit` and audit at scale
-Replay scenarios, rank findings, fill tables to their declared sizes with uneven distributions, and measure before and after fixes.
-- More: [agent-experience.md](agent-experience.md#guided-optimization), [data.md](data.md#four-levels)
-- Also: the end-of-task hook becomes `balise audit --hook`, which includes `check`
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Done !
 
 ### 9.5 Noise control
 Implement `.accept()` with reasons and approval, reconsideration when sizes grow, the baseline, and `balise fix` for safe fixes.

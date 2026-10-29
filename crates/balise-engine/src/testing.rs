@@ -28,11 +28,15 @@ pub fn run_test(name: &'static str, test: impl Future<Output = ()>) {
         sink: Sink::Captured,
     });
     fake::reseed(fake::seed_of(name));
+    #[cfg(feature = "dev")]
+    let started = audit::start(name);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime for the test");
     let result = catch_unwind(AssertUnwindSafe(|| runtime.block_on(test)));
+    #[cfg(feature = "dev")]
+    audit::end(name, started, result.as_ref().err());
     if let Err(panic) = result {
         let short = name.split_once("::").map_or(name, |(_, rest)| rest);
         let seed = fake::run_seed();
@@ -86,4 +90,53 @@ pub async fn subscribe_test(
     }
     crate::subscriptions::subscribe(&server, &session, channel, headers).await;
     (session, frames)
+}
+
+/// What a test run of `balise audit` records of each test: its name, and how it ended.
+#[cfg(feature = "dev")]
+mod audit {
+    use std::time::Instant;
+
+    use balise_core::journal;
+    use balise_core::json::{Number, Value};
+
+    /// Starts the test's records, when the run is an audit's.
+    pub fn start(name: &'static str) -> Option<Instant> {
+        journal::audit().then(|| {
+            journal::testing(Some(name));
+            Instant::now()
+        })
+    }
+
+    /// `{"kind":"test","name":…,"passed":…,"duration_ms":…,"failure":…}`, the failure's first
+    /// line.
+    pub fn end(
+        name: &'static str,
+        started: Option<Instant>,
+        panic: Option<&Box<dyn std::any::Any + Send>>,
+    ) {
+        let Some(started) = started else {
+            return;
+        };
+        journal::testing(None);
+        let mut record = vec![
+            ("kind".to_string(), Value::String("test".into())),
+            ("name".to_string(), Value::String(name.into())),
+            ("passed".to_string(), Value::Bool(panic.is_none())),
+            (
+                "duration_ms".to_string(),
+                Value::Number(Number::Unsigned(started.elapsed().as_millis() as u64)),
+            ),
+        ];
+        if let Some(panic) = panic {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("the test panicked");
+            let first = message.lines().next().unwrap_or_default().trim();
+            record.push(("failure".to_string(), Value::String(first.to_string())));
+        }
+        journal::record(&Value::Object(record));
+    }
 }

@@ -373,10 +373,10 @@ pub mod __private {
         #[cfg(feature = "postgres")]
         pub use balise_orm::test_database_unopened;
         pub use balise_orm::{
-            __register_model, BelongsTo, Column, Condition, Db, FieldInfo, Free, HasMany,
-            HasOwners, Id, IndexInfo, Locked, Model, ModelInfo, NewRow, Owned, Owner, Ownership,
-            Parent, Public, Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped, Via, field,
-            owned, row_column,
+            __register_filler, __register_model, BelongsTo, Column, Condition, Db, FieldInfo, Free,
+            HasMany, HasOwners, Id, IndexInfo, Locked, Model, ModelInfo, NewRow, Owned, Owner,
+            Ownership, Parent, Public, Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped,
+            Via, field, owned, row_column,
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};

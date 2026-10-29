@@ -174,7 +174,7 @@ error CMP0033  The rows of `Order` belong to their owners: say whose before read
 ✗ 1 error · 0 new warnings · 2 known findings (balise audit)
 ```
 
-`balise check --hook`, after each edit, prints a short form on stderr with exit code 2: the number of errors and the first three, with "finish your change, then fix"; `balise check --json` gives the same data to tools and MCP. `balise check --ci` also checks formatting and the release build, and fails on warnings.
+`balise audit --hook`, at the end of a task, prints a short form on stderr with exit code 2: the number of problems and the first ten, each with its location and fix ([agent-experience.md](agent-experience.md#hooks)); `balise check --json` gives the same data to tools and MCP. `balise check --ci` also checks formatting and the release build, and fails on warnings.
 4. **Generated lints.** The generated `Cargo.toml` turns `deprecated` and `clippy::await_holding_lock` into errors. Its `clippy.toml` disallows `std::sync::Mutex` and `RefCell` (`CMP0024`), `println!`, `eprintln!` and `dbg!` (`CMP0025`), `std::thread::spawn` and `tokio::spawn` (`CMP0026`) in application code, each with the reason and its code, so plain `cargo clippy` explains them too; `balise check` also rejects `static mut`, which no lint reports where it is declared.
 
 ### Hallucination traps

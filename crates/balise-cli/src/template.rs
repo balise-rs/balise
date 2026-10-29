@@ -652,9 +652,9 @@ mod tests {
                 "`balise {name}` is allowed, and does not exist"
             );
         }
-        let check = crate::COMMANDS.iter().find(|c| c.name == "check").unwrap();
-        assert!(text.contains("\"command\": \"balise check --hook\""));
-        assert!(check.options.iter().any(|option| option.name == "--hook"));
+        let audit = crate::COMMANDS.iter().find(|c| c.name == "audit").unwrap();
+        assert!(text.contains("\"command\": \"balise audit --hook\""));
+        assert!(audit.options.iter().any(|option| option.name == "--hook"));
     }
 
     /// `.mcp.json` starts `balise mcp`, and Claude Code enables that server without asking.

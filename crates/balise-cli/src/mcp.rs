@@ -480,7 +480,7 @@ mod tests {
     }
 
     /// The tools are the commands for agents that say so, each with the schema of its
-    /// arguments and options; `check --hook` stays a command-line option.
+    /// arguments and options; `audit --hook` stays a command-line option.
     #[test]
     fn tools_are_the_commands_for_agents() {
         let [answer] = exchange(&[r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#])
@@ -506,6 +506,7 @@ mod tests {
                 "remove",
                 "seed",
                 "test",
+                "audit",
                 "why",
                 "logs",
                 "mails",

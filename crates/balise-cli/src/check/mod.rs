@@ -12,7 +12,7 @@ mod front;
 pub(crate) mod queries;
 mod raw_sql;
 pub mod render;
-mod source;
+pub(crate) mod source;
 
 use std::path::Path;
 use std::process::Command;

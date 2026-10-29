@@ -293,7 +293,11 @@ async fn template(config: &Config, files: &Files, engine: Engine) -> Result<Temp
     let migrations = Migrations::read(files.migrations)?;
     let models = Snapshot::of(engine, &tables(engine)?);
     apply::check_drift(&migrations, &models)?;
-    let name = format!("balise_test_{}", fingerprint(&migrations, engine));
+    let scale = scale();
+    let name = match scale {
+        Some(rows) => format!("balise_test_{}_{rows}", fingerprint(&migrations, engine)),
+        None => format!("balise_test_{}", fingerprint(&migrations, engine)),
+    };
     match engine {
         Engine::Postgres => {
             let server = match config.module(URL) {
@@ -307,7 +311,7 @@ async fn template(config: &Config, files: &Files, engine: Engine) -> Result<Temp
                 .batch(&format!("SELECT pg_advisory_lock({TEMPLATE_LOCK})"))
                 .await
                 .map_err(|cause| failed("the lock of the template", cause))?;
-            let built = postgres_template(&admin, &server, &name, &migrations).await;
+            let built = postgres_template(&admin, &server, &name, &migrations, scale).await;
             let _ = admin
                 .batch(&format!("SELECT pg_advisory_unlock({TEMPLATE_LOCK})"))
                 .await;
@@ -320,6 +324,11 @@ async fn template(config: &Config, files: &Files, engine: Engine) -> Result<Temp
             std::fs::create_dir_all(&dir).map_err(|e| failed("the test folder", e.to_string()))?;
             clean_folder(&folder, &name);
             let path = dir.join("template.sqlite3").display().to_string();
+            if let Some(rows) = scale
+                && std::path::Path::new(&path).is_file()
+            {
+                filled(Address::Sqlite(path.clone()), engine, rows, false).await?;
+            }
             if !std::path::Path::new(&path).is_file() {
                 // Built aside, then renamed: another run never sees it half done.
                 let building = format!("{}/building-{}.sqlite3", dir.display(), std::process::id());
@@ -329,6 +338,9 @@ async fn template(config: &Config, files: &Files, engine: Engine) -> Result<Temp
                 // Closed, so that its journal is written into the file.
                 drop(db);
                 result?;
+                if let Some(rows) = scale {
+                    filled(address, engine, rows, true).await?;
+                }
                 std::fs::rename(&building, &path)
                     .map_err(|e| failed("the template", e.to_string()))?;
                 for suffix in ["-wal", "-shm"] {
@@ -340,6 +352,34 @@ async fn template(config: &Config, files: &Files, engine: Engine) -> Result<Temp
     }
 }
 
+/// The rows of each table of the template that declares no size, for `balise audit --scale`.
+fn scale() -> Option<u64> {
+    std::env::var(balise_core::journal::AUDIT_SCALE)
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// Fills the template at `address` for an audit at scale, or counts what a run before put
+/// in it, and records what each table holds.
+async fn filled(address: Address, engine: Engine, rows: u64, fill: bool) -> Result<(), Event> {
+    let first = Connection::open(&address, engine).await?;
+    let db = db::add(crate::connections(address, first, POOL_SIZE, POOL_WAIT));
+    let filled = match fill {
+        true => crate::fill::fill(db, rows).await,
+        false => crate::fill::counted(db, rows).await,
+    };
+    // Its connections closed, so that the template can be copied.
+    drop(db::remove(db));
+    for record in filled? {
+        #[cfg(feature = "dev")]
+        balise_core::journal::record(&record);
+        #[cfg(not(feature = "dev"))]
+        let _ = record;
+    }
+    Ok(())
+}
+
 /// The key of the lock that one process holds while it builds a template.
 const TEMPLATE_LOCK: i64 = 0x6261_6c69_7365_7401;
 
@@ -348,6 +388,7 @@ async fn postgres_template(
     server: &str,
     name: &str,
     migrations: &Migrations,
+    scale: Option<u64>,
 ) -> Result<(), Event> {
     let rows = admin
         .rows(
@@ -389,7 +430,18 @@ async fn postgres_template(
         }
     }
     if ready {
-        return Ok(());
+        return match scale {
+            Some(rows) => {
+                filled(
+                    Address::Postgres(with_database(server, name)),
+                    Engine::Postgres,
+                    rows,
+                    false,
+                )
+                .await
+            }
+            None => Ok(()),
+        };
     }
     admin
         .batch(&format!("CREATE DATABASE {}", quoted(name)))
@@ -398,7 +450,12 @@ async fn postgres_template(
     let address = Address::Postgres(with_database(server, name));
     let migrated = async {
         let db = Connection::open(&address, Engine::Postgres).await?;
-        apply::apply_all(&db, migrations).await
+        apply::apply_all(&db, migrations).await?;
+        drop(db);
+        match scale {
+            Some(rows) => filled(address.clone(), Engine::Postgres, rows, true).await,
+            None => Ok(()),
+        }
     }
     .await;
     if let Err(event) = migrated {

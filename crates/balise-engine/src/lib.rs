@@ -495,8 +495,52 @@ pub async fn answer_measured(
         warnings: notes.warnings,
         ..line
     };
+    #[cfg(feature = "dev")]
+    if let (Some(measured), Some(route)) = (&measured, route)
+        && balise_core::journal::auditing()
+    {
+        audited(&line, &request_id, route, measured);
+    }
     log_request(line, &request_id, route, &mut response, health_check, page);
     (response, measured)
+}
+
+/// What a request of a test measured, for `balise audit`: `{"kind":"request",…}`.
+#[cfg(feature = "dev")]
+fn audited(line: &RequestLine, request_id: &str, route: &Route, measured: &Measured) {
+    use balise_core::json::{Number, Value};
+    let text = |text: &str| Value::String(text.to_string());
+    let count = |n: u64| Value::Number(Number::Unsigned(n));
+    let mut record = vec![
+        ("kind".to_string(), text("request")),
+        ("request_id".to_string(), text(request_id)),
+        ("handler".to_string(), text(&measured.handler)),
+        ("location".to_string(), text(&route.location())),
+        ("method".to_string(), text(&line.method)),
+        ("path".to_string(), text(&line.path)),
+        ("status".to_string(), count(u64::from(line.status))),
+        ("duration_us".to_string(), count(line.duration_us)),
+        (
+            "response_size".to_string(),
+            count(measured.response_size as u64),
+        ),
+        (
+            "response_budget".to_string(),
+            count(measured.limits.response_size as u64),
+        ),
+        (
+            "query_budget".to_string(),
+            count(u64::from(measured.limits.queries)),
+        ),
+        (
+            "warnings".to_string(),
+            Value::Array(line.warnings.iter().map(|code| text(code)).collect()),
+        ),
+    ];
+    if let Some(queries) = measured.queries {
+        record.push(("queries".to_string(), count(u64::from(queries))));
+    }
+    balise_core::journal::record(&Value::Object(record));
 }
 
 /// `/health` and `/ready`, for orchestrators.

@@ -6,7 +6,7 @@
 //! as it resumes (`PERF0006`).
 //!
 //! Each finding is reported once per process; the requests that repeat it name its code on
-//! their summary.
+//! their summary. The tests of `balise audit` report every one.
 
 use std::collections::HashSet;
 use std::panic::Location;
@@ -289,7 +289,12 @@ fn emit(mut event: Event) {
     event.emit();
 }
 
+/// Whether a finding is new to this process. During an audit, each one is: the audit counts
+/// the requests that repeat it.
 fn first_report(key: String) -> bool {
+    if balise_core::journal::auditing() {
+        return true;
+    }
     static REPORTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
     reported.get_or_insert_with(HashSet::new).insert(key)

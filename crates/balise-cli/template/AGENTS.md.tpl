@@ -25,7 +25,8 @@ under the same names: use the tools when you have them.
 
 1. After each coherent change, run `balise check` instead of `cargo check`: it also runs the
    project's lints{{#if front}}, and TypeScript on the front end{{/if}}, and gives each problem its code, where to fix
-   it and how. It runs again when you finish a task, and blocks on what is left.
+   it and how. When you finish a task, `balise audit` runs on its own, after `balise check`,
+   and blocks on what is left.
 2. An unclear error code, Balise's (`HTTP0003`), Rust's (`E0308`){{#if front}} or TypeScript's (`TS2339`){{/if}}:
    `balise explain <CODE>`.
    Every setting of `balise.toml`: `balise explain config`.
@@ -35,6 +36,13 @@ under the same names: use the tools when you have them.
    `balise dev status` waits for the rebuild the same way. `balise dev stop` stops it.
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
+5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
+   what their requests did, the most frequent first, each with its line and its fix: a
+   budget gone past, a query in a loop, a full scan; the routes no test calls; the errors
+   seen in `balise dev` since the last audit; and what changed since then, so that you see
+   whether a fix helped. Fix each warning.{{#if orm}} `balise audit --scale` runs the tests again on
+   tables filled to their declared size (`--rows 100000` for the others), and reports the
+   queries that grow with the rows.{{/if}}
 
 ## Layout
 

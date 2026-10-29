@@ -1,0 +1,254 @@
+//! `balise audit`: the project's tests are its scenarios. They run with the instrumentation
+//! of dev (the `dev` feature), each writing in a journal of the run what its requests did:
+//! the queries, the size of the response, the time, and the findings of the instrumentation
+//! (see `balise_core::journal`). With `--scale`, they run again on a template whose tables
+//! are filled, and the two runs are compared.
+
+pub mod escapes;
+pub mod report;
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use balise_core::error_codes::{CLI0013, DEV0010, DEV0020};
+use balise_core::journal::{AUDIT, AUDIT_SCALE};
+use balise_core::json::{self, Value};
+
+use crate::dev::docker::Compose;
+use crate::value::{array, get, number, text};
+use crate::{Context, Failure, project};
+
+/// Where the runs write, in the project.
+pub const DIR: &str = ".balise/dev/audit";
+/// The last report, which the next one is compared with.
+pub const LAST: &str = ".balise/dev/audit/last.json";
+
+/// How a test ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestRun {
+    pub name: String,
+    pub passed: bool,
+    /// The first line of its failure.
+    pub failure: Option<String>,
+}
+
+/// What a request of a test measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub test: String,
+    pub handler: String,
+    /// Where its handler is: `src/orders/mod.rs:12`.
+    pub location: String,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub duration_us: u64,
+    /// When the `orm` module counts them.
+    pub queries: Option<u64>,
+    pub query_budget: u64,
+    pub response_size: u64,
+    pub response_budget: u64,
+}
+
+/// A finding of the instrumentation, for a request of a test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub test: String,
+    pub code: String,
+    /// `warn` or `info`.
+    pub level: String,
+    pub message: String,
+    pub fix: String,
+    pub location: String,
+    pub handler: String,
+    /// The time its queries took, when it counts them.
+    pub total_ms: u64,
+}
+
+/// What a table of the template got, at scale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fill {
+    pub table: String,
+    pub rows: u64,
+    pub declared: Option<u64>,
+    pub target: u64,
+    /// Why it got no rows.
+    pub error: Option<String>,
+}
+
+/// What a test run wrote.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub tests: Vec<TestRun>,
+    pub requests: Vec<Request>,
+    pub findings: Vec<Finding>,
+    pub fills: Vec<Fill>,
+}
+
+impl Run {
+    /// Reads the journal of a run, one JSON record per line.
+    pub fn read(content: &str) -> Run {
+        let mut run = Run::default();
+        for line in content.lines() {
+            let Ok(record) = json::parse(line.as_bytes()) else {
+                continue;
+            };
+            let field = |key: &str| text(&record, key).unwrap_or_default().to_string();
+            let count = |key: &str| number(&record, key) as u64;
+            match text(&record, "kind").unwrap_or_default() {
+                "test" => run.tests.push(TestRun {
+                    name: field("name"),
+                    passed: matches!(get(&record, "passed"), Some(Value::Bool(true))),
+                    failure: text(&record, "failure").map(str::to_string),
+                }),
+                "request" => run.requests.push(Request {
+                    test: field("test"),
+                    handler: field("handler"),
+                    location: field("location"),
+                    method: field("method"),
+                    path: field("path"),
+                    status: count("status") as u16,
+                    duration_us: count("duration_us"),
+                    queries: get(&record, "queries").map(|_| count("queries")),
+                    query_budget: count("query_budget"),
+                    response_size: count("response_size"),
+                    response_budget: count("response_budget"),
+                }),
+                // Each test binary says what the template holds: once is enough.
+                "fill"
+                    if run
+                        .fills
+                        .iter()
+                        .any(|f| Some(f.table.as_str()) == text(&record, "table")) => {}
+                "fill" => run.fills.push(Fill {
+                    table: field("table"),
+                    rows: count("rows"),
+                    declared: get(&record, "declared").map(|_| count("declared")),
+                    target: count("target"),
+                    error: text(&record, "error").map(str::to_string),
+                }),
+                "event" => {
+                    let Some(event) = get(&record, "event") else {
+                        continue;
+                    };
+                    let test = field("test");
+                    let field = |key: &str| text(event, key).unwrap_or_default().to_string();
+                    if !field("code").starts_with("PERF") {
+                        continue;
+                    }
+                    run.findings.push(Finding {
+                        test,
+                        code: field("code"),
+                        level: field("level"),
+                        message: field("message"),
+                        fix: field("fix"),
+                        location: field("location"),
+                        handler: field("handler"),
+                        total_ms: number(event, "total_ms") as u64,
+                    });
+                }
+                _ => {}
+            }
+        }
+        run
+    }
+
+    /// The tests that failed, with their failure.
+    pub fn failed(&self) -> impl Iterator<Item = &TestRun> {
+        self.tests.iter().filter(|test| !test.passed)
+    }
+}
+
+/// Runs the tests of the project at `root` for an audit: on this machine with its Rust and
+/// SQLite, in the dev container otherwise, as `balise test`. With `scale`, on a template
+/// filled with that many rows in each table that declares no size.
+pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run, Failure> {
+    let name = match scale {
+        Some(_) => "scale.jsonl",
+        None => "tests.jsonl",
+    };
+    let file = format!("{DIR}/{name}");
+    let _ = std::fs::create_dir_all(root.join(DIR));
+    let _ = std::fs::remove_file(root.join(&file));
+    let scale = scale.map(|rows| rows.to_string()).unwrap_or_default();
+    let args = ["test", "--features", "dev", "--no-fail-fast"];
+    let postgres = project::uses_postgres(root);
+    let output = match !postgres && context.machine.installed("cargo") {
+        true => {
+            let output = Command::new("cargo")
+                .args(args)
+                .env(AUDIT, &file)
+                .env(AUDIT_SCALE, &scale)
+                .current_dir(root)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|error| {
+                    Failure::problem(
+                        DEV0010,
+                        &[("command", "test"), ("cause", &error.to_string())],
+                        &[],
+                    )
+                })?;
+            match output.status.success() {
+                true => Ok(()),
+                false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+            }
+        }
+        false => {
+            if !context.machine.installed("docker") {
+                return Err(Failure::problem(CLI0013, &[("command", "audit")], &[]));
+            }
+            let compose = Compose::new(root, context.machine, false)?;
+            if postgres {
+                compose.database_up()?;
+            }
+            let running = compose.running(context.machine)?;
+            let script = format!(
+                r#"exec env {AUDIT}="$1" {AUDIT_SCALE}="$2" cargo test --features dev --no-fail-fast"#
+            );
+            compose
+                .output_in(running, &script, &[&file, &scale])?
+                .map(|_| ())
+        }
+    };
+    let run = Run::read(&std::fs::read_to_string(root.join(&file)).unwrap_or_default());
+    // Tests that fail are what the audit reports; tests that do not build stop it.
+    if let Err(stderr) = output
+        && run.tests.is_empty()
+    {
+        return Err(Failure::problem(
+            DEV0020,
+            &[("errors", &errors(&stderr))],
+            &[],
+        ));
+    }
+    Ok(run)
+}
+
+/// The first errors of cargo's output, or its last line.
+fn errors(stderr: &str) -> String {
+    let found: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("error") && !line.starts_with("error: could not compile"))
+        .take(3)
+        .collect();
+    match found.is_empty() {
+        true => stderr.lines().last().unwrap_or_default().trim().to_string(),
+        false => found.join("; "),
+    }
+}
+
+/// The handlers of the app's routes, which the tests should call; none when the app cannot
+/// say.
+pub fn handlers(root: &Path, context: &mut Context) -> Option<Vec<String>> {
+    let routes = crate::app::ask(context, root, "audit", &["routes"]).ok()?;
+    let routes = routes.json("audit").ok()?;
+    Some(
+        array(&routes, "routes")
+            .iter()
+            .filter_map(|route| text(route, "handler"))
+            .map(str::to_string)
+            .collect(),
+    )
+}

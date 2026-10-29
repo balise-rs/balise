@@ -752,11 +752,11 @@ A non-optimal query is not always a slow one: the real risk is a query that take
    - an `EXPLAIN` once per new query, translated into plain words (`PERF0005`, "full scan of `orders` for a filter on `status`"), at the `info` level: a candidate, as static findings are. PostgreSQL plans a small table with a full scan whatever its indexes, so the plan is read with `enable_seqscan` off: a full scan left means that no index serves the query. It runs on the request's transaction when it has one, in a savepoint undone at once;
    - a transaction held open without a query (`PERF0006`, see [Lazy transaction per request](#lazy-transaction-per-request)).
 
-   Each finding is reported once per process; the summary of every request that repeats it names its code. Over-fetching, columns loaded that the `Output` never reads, waits for loading driven by the output: until a query can load fewer columns, it would be a warning without a fix.
-3. **Audit at scale**: `balise audit --scale 100000` fills a test database with realistic volume through factories, replays the scenarios, and compares:
-   - execution plans, which often change with volume;
-   - the number of queries as data grows: if it grows, it is a hidden N+1;
-   - offset pagination on distant pages, and costly `COUNT(*)` on large tables.
+   Each finding is reported once per process; the summary of every request that repeats it names its code. The tests of `balise audit` report every occurrence, which the audit counts. Over-fetching, columns loaded that the `Output` never reads, waits for loading driven by the output: until a query can load fewer columns, it would be a warning without a fix.
+3. **Audit at scale**: `balise audit --scale --rows 100000` fills the template of the test databases through the factories ([Data at scale](#data-at-scale)), runs the tests again on it, and compares them with the run on empty tables ([agent-experience.md](agent-experience.md#audit-report)):
+   - the number of queries of each request as data grows: if it grows, it is a hidden N+1 (`PERF0011`);
+   - the findings the instrumentation makes only on full tables: a loop over twenty rows where a test made one, a budget gone past;
+   - the time of each route, where a plan that changes with volume, a distant numbered page or a costly `COUNT(*)` shows; the plans themselves are still read with `enable_seqscan` off, as in dev.
 4. **Production, later**: lightweight tracking of query shapes per handler (frequency, duration), to spot what drifts under real traffic.
 
 ### Helping to fix
@@ -817,7 +817,13 @@ Fake values come from a seed, and each thread draws from its own generator. A te
 
 ### Data at scale
 
-The audit at scale ([Non-optimal queries](#non-optimal-queries)) fills each table to its declared size, with uneven distributions: a few shops with a huge number of orders, many with very few. Uniform data hides real problems. Rows are inserted in bulk (`COPY` on PostgreSQL) to stay fast.
+The audit at scale ([Non-optimal queries](#non-optimal-queries)) fills each table to its declared size, or to `--rows` for a table that declares none, with uneven distributions: a few shops with a huge number of orders, many with very few. Uniform data hides real problems.
+
+- The template of the test databases is filled once, after the migrations, then copied for each test as usual; it is kept for the next audit with the same migrations and `--rows`.
+- Each table is filled through its model's factory, parents first. A reference is drawn from the rows of its table, the first ones far more often: half of the draws fall in the first eighth. A reference to a table not filled yet, its own included, stays empty when it can; a table whose required parent has no rows stays empty, and the report says why. The tables of Balise's modules have no factory and stay empty.
+- Rows go in by statements of up to a thousand rows, a row whose unique key is taken left out, then the database reads its statistics again (`ANALYZE`), so that its plans are those of the volume. `COPY` on PostgreSQL is in the [log of alternatives](alternatives.md).
+- A table holds at most 1,000,000 rows: a copy for each test would take longer than the audit is worth. The report says each table's rows, and a declared size above it as capped.
+- The rows belong to the owners the filling created: a test's own user owns none of them, so a list scoped to it stays short. The tables are full all the same, which is what plans and unscoped reads need.
 
 ### Rules that hold together
 

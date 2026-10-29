@@ -8,6 +8,10 @@
 //! Each line is one record: `{"kind":"event","ms":…,"text":"…","event":{…}}`, the event as
 //! the JSON logs write it and as text; `{"kind":"route","ms":…,"request_id":…,…}`; or
 //! `{"kind":"mail","ms":…,"to":…,"subject":…,…}`, a mail captured instead of sent.
+//!
+//! `balise audit` runs the tests with the `dev` feature and [`AUDIT`] naming another file:
+//! the tests write their journal there, each record with the test it ran for, along with
+//! what each request measured and how each test ended.
 
 /// The journal's folder, in the project.
 pub const DIR: &str = ".balise/dev";
@@ -16,8 +20,14 @@ pub const FILE: &str = "journal.jsonl";
 pub const PREVIOUS: &str = "journal.1.jsonl";
 pub const MAX_SIZE: u64 = 4 * 1024 * 1024;
 
+/// The variable that names the file a test run of `balise audit` writes, from the project.
+pub const AUDIT: &str = "BALISE_AUDIT";
+/// The variable that asks the tests of `balise audit --scale` for a template filled with
+/// this many rows in each table that declares no size.
+pub const AUDIT_SCALE: &str = "BALISE_AUDIT_SCALE";
+
 #[cfg(feature = "dev")]
-pub use writer::{event, open, read, record, route};
+pub use writer::{audit, auditing, event, open, read, record, route, testing};
 
 #[cfg(feature = "dev")]
 mod writer {
@@ -32,21 +42,56 @@ mod writer {
     use crate::log::{REDACTED, is_secret};
 
     struct Journal {
-        dir: PathBuf,
+        path: PathBuf,
+        /// Whether it is a test run's for `balise audit`: never rotated, each record with
+        /// its test.
+        audit: bool,
         file: Option<File>,
         written: u64,
     }
 
     static JOURNAL: OnceLock<Mutex<Journal>> = OnceLock::new();
 
+    thread_local! {
+        /// The test running on this thread, during an audit.
+        static TEST: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    }
+
     /// Starts writing in the project at `root`. Until then, nothing is written.
     pub fn open(root: &Path) {
-        let dir = root.join(DIR);
         let _ = JOURNAL.set(Mutex::new(Journal {
-            dir,
+            path: root.join(DIR).join(FILE),
+            audit: false,
             file: None,
             written: 0,
         }));
+    }
+
+    /// In a test run of `balise audit`, starts writing in the file [`AUDIT`](super::AUDIT)
+    /// names; whether it does.
+    pub fn audit() -> bool {
+        let Some(path) = std::env::var_os(super::AUDIT) else {
+            return false;
+        };
+        let _ = JOURNAL.set(Mutex::new(Journal {
+            path: PathBuf::from(path),
+            audit: true,
+            file: None,
+            written: 0,
+        }));
+        auditing()
+    }
+
+    /// Whether the journal is a test run's for `balise audit`.
+    pub fn auditing() -> bool {
+        JOURNAL
+            .get()
+            .is_some_and(|journal| journal.lock().unwrap_or_else(|e| e.into_inner()).audit)
+    }
+
+    /// The test that runs on this thread from now, during an audit; `None` once it ends.
+    pub fn testing(name: Option<&'static str>) {
+        TEST.with(|test| test.set(name));
     }
 
     /// Records what a module keeps in the journal: `{"kind":"mail",…}`.
@@ -61,14 +106,14 @@ mod writer {
         let Some(journal) = JOURNAL.get() else {
             return Vec::new();
         };
-        let dir = journal
+        let path = journal
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .dir
+            .path
             .clone();
-        [PREVIOUS, FILE]
+        [path.with_file_name(PREVIOUS), path]
             .iter()
-            .filter_map(|name| std::fs::read(dir.join(name)).ok())
+            .filter_map(|path| std::fs::read(path).ok())
             .flat_map(|bytes| {
                 bytes
                     .split(|b| *b == b'\n')
@@ -154,24 +199,37 @@ mod writer {
     }
 
     /// Appends a line; past `MAX_SIZE`, the file becomes the previous one. The app and the
-    /// supervisor both write: each line is one write, appended.
+    /// supervisor both write: each line is one write, appended. During an audit, the line
+    /// says its test, and the file is never rotated: the test binaries of a run each append.
     fn append(line: &str) {
         let Some(journal) = JOURNAL.get() else {
             return;
         };
         let mut journal = journal.lock().unwrap_or_else(|e| e.into_inner());
         let journal = &mut *journal;
-        let path = journal.dir.join(FILE);
-        if journal.written > MAX_SIZE {
+        let path = journal.path.clone();
+        let mut line = line.to_string();
+        if journal.audit
+            && let Some(test) = TEST.with(|test| test.get())
+            && line.ends_with('}')
+        {
+            line.pop();
+            line.push_str(r#","test":"#);
+            write_string(&mut line, test);
+            line.push('}');
+        }
+        if !journal.audit && journal.written > MAX_SIZE {
             journal.written = 0;
             journal.file = None;
             // Another process may have rotated it already.
             if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_SIZE) {
-                let _ = std::fs::rename(&path, journal.dir.join(PREVIOUS));
+                let _ = std::fs::rename(&path, path.with_file_name(PREVIOUS));
             }
         }
         if journal.file.is_none() {
-            let _ = std::fs::create_dir_all(&journal.dir);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
             journal.file = OpenOptions::new()
                 .create(true)
                 .append(true)

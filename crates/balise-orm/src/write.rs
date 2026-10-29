@@ -376,7 +376,7 @@ pub(crate) fn columns<M: Model>(engine: Engine) -> String {
 }
 
 /// How many values one statement holds at most: SQLite allows 32766.
-const VALUES_PER_STATEMENT: usize = 32_000;
+pub(crate) const VALUES_PER_STATEMENT: usize = 32_000;
 
 /// Inserts rows, a statement per few thousand values, and reads them back.
 pub(crate) async fn insert<M: Model>(
@@ -397,7 +397,7 @@ pub(crate) async fn insert<M: Model>(
 }
 
 /// `INSERT INTO … VALUES (…), (…)`, with `RETURNING` the columns when `returning`.
-fn insert_sql<M: Model>(engine: Engine, rows: &[Vec<Stored>], returning: bool) -> Sql {
+pub(crate) fn insert_sql<M: Model>(engine: Engine, rows: &[Vec<Stored>], returning: bool) -> Sql {
     let mut sql = Sql::of::<M>(engine);
     let values: Vec<String> = rows
         .iter()

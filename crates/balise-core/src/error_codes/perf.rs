@@ -154,4 +154,19 @@ until it is approved, with `balise approve`, by whom `.balise/policy.toml` says.
 `balise explain budgets` says more.
 "#,
     }
+    PERF0011 {
+        title: "Queries that grow with the data",
+        message: "`{handler}` ran {small} queries with the rows of the tests, {large} with the tables filled: a query runs per row",
+        fix: "Read the rows the request needs in one query: `.with(…)` for the relations of the rows, `Model::get_many(db, ids)` for rows by id. The number of queries must not depend on the number of rows.",
+        explanation: r#"
+`balise audit --scale` runs the tests twice: on the few rows they create, then on tables
+filled to their declared size, `#[model(expected_rows = "1M")]`, or to the number of rows
+it is given. A request that runs more queries on the second run runs one per row it reads
+somewhere: an N+1 the few rows of the tests hide, which grows with production data until
+the request times out.
+
+Load the relations with the rows, `.with(|o| o.shop)`, or read the rows by id at once,
+`Shop::get_many(db, ids)`, before the loop.
+"#,
+    }
 }

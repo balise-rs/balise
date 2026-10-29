@@ -560,10 +560,10 @@ fn rust_codes_are_explained_by_rustc() {
     );
 }
 
-/// Runs `balise check --hook` with the hook's JSON on standard input; returns the exit code
+/// Runs `balise audit --hook` with the hook's JSON on standard input; returns the exit code
 /// and what it wrote for the agent.
 fn hook(root: &Path, input: &str) -> (u8, String) {
-    let args: Vec<String> = ["check", "--hook"].iter().map(|a| a.to_string()).collect();
+    let args: Vec<String> = ["audit", "--hook"].iter().map(|a| a.to_string()).collect();
     let mut input = input.as_bytes();
     let mut said = Vec::new();
     let mut context = Context {
@@ -581,7 +581,8 @@ fn hook(root: &Path, input: &str) -> (u8, String) {
 
 #[test]
 fn the_end_of_task_hook_blocks_once_on_what_is_left() {
-    let root = project("hook");
+    // On SQLite, the tests the audit runs need no container.
+    let root = project_with("hook", &["--no-example", "--db", "sqlite"]);
     add(
         &root,
         "use balise::prelude::*;\n\n#[get(\"/n\")]\nasync fn n() -> NoContent {\n    let n: u32 = \"a\";\n    NoContent\n}\n",

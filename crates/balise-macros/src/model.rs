@@ -678,6 +678,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         _ => quote!(let _ = (row, owner);),
     };
+    let filler = format_ident!("__BALISE_FILLER_{}", snake.to_uppercase());
     let fake_doc = format!(
         "A factory of `{name}`: a valid row of fake values, realistic for each field's name, written by `.create(db)`, which creates the rows it refers to unless they are given. `{name}::fake().set(|r| …).create(db)`. Dev and test builds only."
     );
@@ -724,6 +725,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #private::orm::Owner::trusted(row.id, "a row of a test or a dataset")
                 }
             }
+
+            #private::orm::__register_filler!(#filler, #name);
         }
     };
 

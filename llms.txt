@@ -1962,6 +1962,7 @@ database.pool_wait = "5s"
 - `DEV0017` The front end's packages were not installed
 - `DEV0018` The front end's dev server stopped
 - `DEV0019` A sensitive decision pending
+- `DEV0020` The tests do not build
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -2000,6 +2001,7 @@ database.pool_wait = "5s"
 - `PERF0008` A total counted on a large table
 - `PERF0009` Numbered pages on a large table
 - `PERF0010` A request over its budget
+- `PERF0011` Queries that grow with the data
 - `RT0001` A subscriber too slow
 - `RT0002` No channel at this path
 - `RT0003` A subscription withdrawn
@@ -2046,6 +2048,7 @@ database.pool_wait = "5s"
 - `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
+- `balise audit`: Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.

@@ -1,6 +1,8 @@
 //! `balise check`: compiles the project and reports its problems as Balise errors. Runs on
 //! this machine with its Rust, or in the dev container without it.
 
+use std::path::Path;
+
 use balise_core::error_codes::CLI0013;
 use balise_core::json::Value;
 
@@ -14,20 +16,13 @@ pub const COMMAND: Command = Command {
     name: "check",
     summary: "Compile and lint the project: each problem with its code, where to fix it and how.",
     arguments: "",
-    options: &[
-        Opt::flag(
-            "--ci",
-            "also check formatting and the release build, and fail on warnings",
-        ),
-        Opt::flag(
-            "--hook",
-            "run by an agent's hook at the end of a task: reads the hook's JSON, blocks on what is left",
-        )
-        .cli_only(),
-    ],
+    options: &[Opt::flag(
+        "--ci",
+        "also check formatting and the release build, and fail on warnings",
+    )],
     for_agents: true,
     tool: Some(&[]),
-    exclusive: &[&["--ci", "--hook"]],
+    exclusive: &[],
     writes: false,
     run,
 };
@@ -36,48 +31,52 @@ pub const COMMAND: Command = Command {
 const HOOK_SHOWN: usize = 10;
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
-    if parsed.has("--hook") && !hook_should_check(context) {
-        return Ok(silent(0));
-    }
     let root = project::require(&context.cwd, "check")?;
     let ci = parsed.has("--ci");
+    let (checked, note) = checked(&root, ci, context)?;
+    Ok(report(&checked, note, ci, Painter(context.color)))
+}
+
+/// Checks the project at `root`: on this machine with its Rust, or in the dev container;
+/// what was found, and a note on where it ran in the container.
+pub(crate) fn checked(
+    root: &Path,
+    ci: bool,
+    context: &mut Context,
+) -> Result<(Checked, Option<&'static str>), Failure> {
     let p = Painter(context.color);
-    let (checked, note) = if context.machine.installed("cargo") {
+    if context.machine.installed("cargo") {
         if context.interactive {
-            let name = project::package_name(&root).unwrap_or_default();
+            let name = project::package_name(root).unwrap_or_default();
             let _ = writeln!(context.output, "{}", p.dim(&format!("Checking {name}…")));
         }
-        let typescript = check::Runner::of(&root, context.machine);
-        let mut checked = check::run(&root, ci, &typescript)?;
+        let typescript = check::Runner::of(root, context.machine);
+        let mut checked = check::run(root, ci, &typescript)?;
         // The SQL written in the draft, once the app builds; errors come first.
         let mut note = None;
-        if project::has_orm(&root) && checked.errors() == 0 {
-            let (found, not_run) = check::draft::check(&root, context)?;
+        if project::has_orm(root) && checked.errors() == 0 {
+            let (found, not_run) = check::draft::check(root, context)?;
             checked.diagnostics.splice(0..0, found);
             note = not_run;
         }
-        (checked, note)
-    } else if !context.machine.installed("docker") {
-        return Err(Failure::problem(CLI0013, &[("command", "check")], &[]));
-    } else {
-        let compose = Compose::new(&root, context.machine, false)?;
-        let running = compose.running(context.machine)?;
-        let note = crate::dev::docker::note(running);
-        if context.interactive {
-            let _ = writeln!(context.output, "{}", p.dim(note));
-        }
-        (compose.check(running, ci)?, Some(note))
-    };
-    if parsed.has("--hook") {
-        return Ok(hook(&checked, &root, context));
+        return Ok((checked, note));
     }
-    Ok(report(&checked, note, ci, p))
+    if !context.machine.installed("docker") {
+        return Err(Failure::problem(CLI0013, &[("command", "check")], &[]));
+    }
+    let compose = Compose::new(root, context.machine, false)?;
+    let running = compose.running(context.machine)?;
+    let note = crate::dev::docker::note(running);
+    if context.interactive {
+        let _ = writeln!(context.output, "{}", p.dim(note));
+    }
+    Ok((compose.check(running, ci)?, Some(note)))
 }
 
 /// Whether the hook's event asks for a check: the end of a task, once. Claude Code says
 /// `stop_hook_active` when the agent continues because this hook blocked: it is let finish
 /// then, so that it never loops on what it cannot fix.
-fn hook_should_check(context: &mut Context) -> bool {
+pub(crate) fn hook_should_run(context: &mut Context) -> bool {
     let mut input = String::new();
     let _ = context.input.read_to_string(&mut input);
     let Ok(event) = balise_core::json::parse(input.as_bytes()) else {
@@ -91,24 +90,11 @@ fn hook_should_check(context: &mut Context) -> bool {
     matches!(name, "Stop" | "SubagentStop") && !again
 }
 
-/// What the agent reads on standard error, with exit code `2` so that its hook blocks: the
-/// problems in short, without the code around them.
-fn hook(checked: &Checked, root: &std::path::Path, context: &mut Context) -> Report {
-    // The user's decisions are said once each: the agent tells the user, then finishes.
-    let unseen = unseen(root, &checked.waiting);
+/// What a hook says of the problems `balise check` found, in short, without the code around
+/// them; `None` without any.
+pub(crate) fn hook_problems(checked: &Checked) -> Option<String> {
     if checked.diagnostics.is_empty() {
-        if unseen.is_empty() {
-            return silent(0);
-        }
-        let note = checked
-            .notes
-            .iter()
-            .find(|note| note.contains("`balise approve`"))
-            .cloned()
-            .unwrap_or_default();
-        let _ = writeln!(context.output, "balise check: {note}");
-        let _ = context.output.flush();
-        return silent(2);
+        return None;
     }
     let count = render::summary(checked.errors(), checked.warnings(), true, Painter(false));
     let count = count
@@ -132,21 +118,24 @@ fn hook(checked: &Checked, root: &std::path::Path, context: &mut Context) -> Rep
     if more > 0 {
         out.push_str(&format!("\n…and {more} more: run `balise check`.\n"));
     }
-    if !unseen.is_empty()
-        && let Some(note) = checked
-            .notes
-            .iter()
-            .find(|note| note.contains("`balise approve`"))
-    {
-        out.push_str(&format!("\n{note}\n"));
+    Some(out)
+}
+
+/// The note on the user's decisions, when one of them was never said to the agent: each is
+/// said once, the agent tells the user, then finishes.
+pub(crate) fn hook_decisions(checked: &Checked, root: &Path) -> Option<String> {
+    if unseen(root, &checked.waiting).is_empty() {
+        return None;
     }
-    let _ = write!(context.output, "{out}");
-    let _ = context.output.flush();
-    silent(2)
+    checked
+        .notes
+        .iter()
+        .find(|note| note.contains("`balise approve`"))
+        .cloned()
 }
 
 /// The ids of `waiting` the hook has not said yet, now recorded as said.
-fn unseen(root: &std::path::Path, waiting: &[String]) -> Vec<String> {
+fn unseen(root: &Path, waiting: &[String]) -> Vec<String> {
     let path = root.join(".balise/dev/decisions-said");
     let said = std::fs::read_to_string(&path).unwrap_or_default();
     let unseen: Vec<String> = waiting
@@ -162,7 +151,7 @@ fn unseen(root: &std::path::Path, waiting: &[String]) -> Vec<String> {
 }
 
 /// A result with nothing to print: a hook speaks on standard error, or not at all.
-fn silent(exit: u8) -> Report {
+pub(crate) fn silent(exit: u8) -> Report {
     Report {
         text: String::new(),
         data: Value::Null,

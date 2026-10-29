@@ -229,4 +229,14 @@ Every decision is recorded in `.balise/approvals.toml`, which `balise approvals`
 without `--breaking`, is nothing to decide.
 "#,
     }
+    DEV0020 {
+        title: "The tests do not build",
+        message: "`balise audit` cannot run the tests: they do not build. {errors}",
+        fix: "Run `balise check`, which gives each error with its fix, then `balise audit` again.",
+        explanation: r#"
+`balise audit` runs the project's tests with the instrumentation of dev, the `dev` feature,
+and reports what their requests did. The tests must build first: `balise check` compiles
+them too, and says where each error is and how to fix it.
+"#,
+    }
 }

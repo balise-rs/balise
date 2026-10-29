@@ -1628,6 +1628,10 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 fn a_budget_raised_waits_for_its_decision() {
     let root = new_project("budgets", &["--db", "sqlite"]);
     std::fs::create_dir_all(root.join("src/heavy")).unwrap();
+    // Twelve queries, each of its own: no loop for the instrumentation to report.
+    let counts: String = (1..=12)
+        .map(|n| format!("    Order::query().filter(|o| o.quantity.eq({n})).count(db).await?;\n"))
+        .collect();
     std::fs::write(
         root.join("src/heavy/mod.rs"),
         r#"use balise::prelude::*;
@@ -1636,10 +1640,7 @@ use crate::orders::model::Order;
 
 #[get("/heavy")]
 async fn heavy(db: Db) -> Result<NoContent> {
-    for _ in 0..12 {
-        Order::query().count(db).await?;
-    }
-    Ok(NoContent)
+{counts}    Ok(NoContent)
 }
 
 #[cfg(test)]
@@ -1651,7 +1652,8 @@ mod tests {
         app.get("/heavy").send().await.assert_status(204);
     }
 }
-"#,
+"#
+        .replace("{counts}", &counts),
     )
     .unwrap();
     let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
@@ -1689,11 +1691,11 @@ mod tests {
         [Value::String("heavy::heavy.queries".into())]
     );
     // The hook says it to the agent on standard error, once.
-    let (out, code) = balise(&root, &["check", "--hook"], false);
+    let (out, code) = balise(&root, &["audit", "--hook"], false);
     assert_eq!(code, 2, "{out}");
     let said = std::fs::read_to_string(root.join(".balise/dev/decisions-said")).unwrap();
     assert_eq!(said, "heavy::heavy.queries\n");
-    let (out, code) = balise(&root, &["check", "--hook"], false);
+    let (out, code) = balise(&root, &["audit", "--hook"], false);
     assert_eq!(code, 0, "said once: {out}");
     let (out, code) = balise(
         &root,
@@ -1756,5 +1758,174 @@ fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     match field(value, key) {
         Some(Value::Array(items)) => items,
         _ => &[],
+    }
+}
+
+/// `balise audit` runs the tests with the instrumentation of dev: what their requests did,
+/// the escape hatches of the code, and at scale, an N+1 the few rows of a test hide; then,
+/// once fixed, what changed. The end-of-task hook blocks on a warning of the audit.
+#[test]
+fn the_audit_reports_what_the_tests_did() {
+    let root = new_project("audit", &["--db", "sqlite"]);
+    std::fs::create_dir_all(root.join("src/recent")).unwrap();
+    let route = |body: &str| {
+        format!(
+            r#"use balise::prelude::*;
+
+use crate::orders::model::Order;
+
+#[get("/recent")]
+async fn recent(db: Db) -> Result<NoContent> {{
+    let orders = Order::query()
+        .order_by(|o| o.created_at.desc())
+        .limit(20)
+        .all(db)
+        .await?;
+{body}    Ok(NoContent)
+}}
+
+pub async fn export(db: Db) -> Result<usize> {{
+    let orders = Order::query().unbounded("the nightly export").all(db).await?;
+    Ok(orders.len())
+}}
+
+#[cfg(test)]
+mod tests {{
+    use balise::prelude::*;
+    use balise::test::*;
+
+    use crate::orders::model::Order;
+
+    #[balise::test]
+    async fn lists_recent_orders(app: TestApp, db: Db) -> Result<()> {{
+        Order::fake().create(db).await?;
+        app.get("/recent").send().await.assert_status(204);
+        Ok(())
+    }}
+}}
+"#
+        )
+    };
+    let n_plus_one = "    for order in &orders {\n        Order::query()\n            .filter(|o| o.quantity.eq(order.quantity))\n            .count(db)\n            .await?;\n    }\n";
+    std::fs::write(root.join("src/recent/mod.rs"), route(n_plus_one)).unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod recent;\n{main}")).unwrap();
+
+    // With one order, the loop runs once: nothing to report but what the route did.
+    let (out, code) = balise(&root, &["audit", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    let audit = json_of(&out);
+    let route_of = |audit: &Value, handler: &str| {
+        items(audit, "routes")
+            .iter()
+            .find(|r| field(r, "handler") == Some(&Value::String(handler.into())))
+            .cloned()
+    };
+    let recent = route_of(&audit, "recent::recent").expect("called by the test");
+    assert_eq!(whole(field(&recent, "queries")), Some(2));
+    let codes = |audit: &Value| -> Vec<String> {
+        items(audit, "findings")
+            .iter()
+            .filter_map(|f| match field(f, "code") {
+                Some(Value::String(code)) => Some(code.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(!codes(&audit).iter().any(|c| c == "PERF0001"), "{out}");
+    let escapes = items(&audit, "escapes");
+    assert!(
+        escapes.iter().any(|e| {
+            field(e, "kind") == Some(&Value::String("unbounded".into()))
+                && field(e, "location") == Some(&Value::String("src/recent/mod.rs:22".into()))
+                && field(e, "reason") == Some(&Value::String("the nightly export".into()))
+        }),
+        "{out}"
+    );
+
+    // On filled tables, the loop runs for each of the twenty orders it reads.
+    let (out, code) = balise(
+        &root,
+        &["audit", "--scale", "--rows", "60", "--json"],
+        false,
+    );
+    assert_eq!(code, 1, "{out}");
+    let audit = json_of(&out);
+    let grown = items(&audit, "findings")
+        .iter()
+        .find(|f| field(f, "code") == Some(&Value::String("PERF0011".into())))
+        .cloned()
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(
+        field(&grown, "message"),
+        Some(&Value::String(
+            "`recent::recent` ran 2 queries with the rows of the tests, 21 with the tables filled: a query runs per row".into()
+        ))
+    );
+    let scale = field(&audit, "scale").unwrap();
+    assert!(
+        items(scale, "tables").iter().any(|t| {
+            field(t, "table") == Some(&Value::String("orders".into()))
+                && whole(field(t, "rows")) == Some(60)
+        }),
+        "{out}"
+    );
+    let changes = field(&audit, "changes").unwrap();
+    assert!(items(changes, "fixed").is_empty(), "{out}");
+
+    // Fixed: the next audit says so, and how the route changed.
+    std::fs::write(
+        root.join("src/recent/mod.rs"),
+        route("    let _ = orders;\n"),
+    )
+    .unwrap();
+    let (out, code) = balise(
+        &root,
+        &["audit", "--scale", "--rows", "60", "--json"],
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    let audit = json_of(&out);
+    assert!(!codes(&audit).iter().any(|c| c == "PERF0011"), "{out}");
+    let changes = field(&audit, "changes").unwrap();
+    let fixed: Vec<&Value> = items(changes, "fixed").iter().collect();
+    assert!(
+        fixed.contains(&&Value::String(
+            "PERF0011 at src/recent/mod.rs:5 (recent::recent, at scale)".into()
+        )),
+        "{out}"
+    );
+    assert!(
+        items(changes, "routes").contains(&Value::String("recent::recent: 2 → 1 queries".into()))
+            || items(changes, "routes").iter().any(|r| match r {
+                Value::String(r) => r.starts_with("recent::recent: 2 → 1 queries, "),
+                _ => false,
+            }),
+        "{out}"
+    );
+    // The template filled before is used again: what it holds is said all the same.
+    let scale = field(&audit, "scale").unwrap();
+    assert!(!items(scale, "tables").is_empty(), "{out}");
+
+    // A loop the tests reach: the hook blocks on it, after a clean `balise check`.
+    let three = "        Order::fake().create_many(db, 3).await?;\n";
+    let text = route(n_plus_one).replace("        Order::fake().create(db).await?;\n", three);
+    std::fs::write(root.join("src/recent/mod.rs"), text).unwrap();
+    let (out, code) = balise(&root, &["audit", "--hook"], false);
+    assert_eq!(code, 2, "{out}");
+    let (out, code) = balise(&root, &["audit"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("warning PERF0001 at src/recent/mod.rs:15 in recent::recent: N+1 queries"),
+        "{out}"
+    );
+}
+
+/// A whole number of JSON.
+fn whole(value: Option<&Value>) -> Option<u64> {
+    match value? {
+        Value::Number(json::Number::Unsigned(n)) => Some(*n),
+        Value::Number(json::Number::Integer(n)) => u64::try_from(*n).ok(),
+        _ => None,
     }
 }

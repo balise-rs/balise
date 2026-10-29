@@ -76,6 +76,7 @@ Option A is the one implemented first.
 | 2026-10-20 | Rules inherited from a model | Data the model's derive registers, read by field name when an input is checked; contradictions stop the startup | A hidden function per field, called by the input's derive: checked at compile time, but each field of the input that is not the model's must say so | Agents (fields marked or forgotten), runtime (cost of reading the rules) | to test |
 | 2026-10-21 | Setting a factory's fields | `.set(\|o\| …)` on the row | A `NewOrder`-like literal with the factory's values as defaults | Agents (fields set, parents given) | to test |
 | 2026-10-21 | Rules and tests | Rules checked from the declaration (`CMP0046`, `RUN0011`) | A test generated per rule of each input: the boundary value accepted, the value past it refused with its code and field | Agents (rules broken in practice), mistakes the generated tests would catch | to test |
+| 2026-10-29 | Filling the template of an audit at scale | Statements of up to a thousand rows, on both engines | `COPY` on PostgreSQL | Runtime (time to fill a million rows) | to test |
 | 2026-10-21 | Fake values | Balise's own word lists and generator | The `fake` crate: more kinds of values and locales, at the cost of seeds that change with its versions | Agents (realism asked for), stability of seeds | to test |
 
 ### Agent experience
@@ -83,6 +84,7 @@ Option A is the one implemented first.
 | Recorded | Topic | Option A | Option B | Measured by | Status |
 | --- | --- | --- | --- | --- | --- |
 | 2026-10-10 | Hallucination traps | Hidden methods failing at compile time | Suggestions from `balise check` only | Agents | settled 2026-10-11 by review: A does not compile on stable; B, plus `on_unimplemented` for trait-bound cases ([decisions.md](decisions.md)) |
+| 2026-10-29 | Scenarios of `balise audit` | The project's tests, which call the routes with consistent data | Scenarios written apart, or recorded from `balise dev` | Agents (routes no test calls, findings missed) | to test |
 | 2026-10-13 | Source of `balise logs` and `trace` | A journal file written by the dev build | Recent events in the app's memory, served on a dev-only route | Agents (answers after a restart), dev overhead | settled 2026-10-13 by review: A ([decisions.md](decisions.md)) |
 | 2026-10-13 | Engine of `balise check` | `cargo clippy`, with the project's lints | `cargo check` (`--no-clippy`), lints only with `--ci` | Compile (check time per edit), errors caught | to test |
 | 2026-10-10 | Hook timing | `balise check` after each edit, or a light check (syntax of the edited file) | Once at the end of a task, `AGENTS.md` asking for a check after each coherent change | Agents (iterations, total time) | to test; B in place since 2026-10-13 |

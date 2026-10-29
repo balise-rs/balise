@@ -5,8 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "balise check --hook",
-            "timeout": 300
+            "command": "balise audit --hook",
+            "timeout": 900
           }
         ]
       }
@@ -33,6 +33,8 @@
       "Bash(balise seed:*)",
       "Bash(balise test)",
       "Bash(balise test:*)",
+      "Bash(balise audit)",
+      "Bash(balise audit:*)",
       "Bash(balise why:*)",
       "Bash(balise trace:*)",
       "Bash(balise logs)",

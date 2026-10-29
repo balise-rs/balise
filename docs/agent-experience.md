@@ -42,7 +42,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise approvals` | list past decisions, filtered by author and date |
 | `balise policy preset <preset>` | choose who decides sensitive decisions, for all types at once; needs a terminal |
 | `balise policy set <type> human\|agent` | change who decides one type of sensitive decision; needs a terminal |
-| `balise audit` | run tests or a scenario and report performance problems |
+| `balise audit` | run the tests with the instrumentation of dev and report what their requests did, ranked by impact; `--scale` runs them again on filled tables ([Audit report](#audit-report)) |
 | `balise explain <CODE>` | explain an error code, Balise's or Rust's (`E0308`, explained by rustc); `balise explain api` prints Balise's whole API, `balise explain config` lists every setting and its default, `balise explain budgets` how default budgets are chosen |
 | `balise search <name>` | find a name in Balise's API, or what to write instead of a name from another framework |
 | `balise introspect` | the project map: each route with its input, status and output, each model, and each page of the front end with the routes it calls, by resource; `--resource orders` for the details of one; served from the last build that succeeded while the code does not compile |
@@ -143,7 +143,7 @@ The tools are the commands for agents, under the same names, with their argument
 | `logs` (recent events, filterable by code, level and period) | no | yes |
 | `mails` (emails captured in dev, with their links) | no | yes |
 | `approvals` (the decisions taken) | no | yes |
-| `audit` | no | |
+| `audit` | no | yes |
 | `approve` (a sensitive decision, in `agent` mode) | yes | yes |
 | `migrate`, `rename`, `generate`, `remove`, `add`, `seed`, `test` | yes, after the client's confirmation | yes |
 
@@ -186,13 +186,13 @@ Docs are generated, never written by hand, so they cannot drift from the code.
 
 Agents run `cargo check` by habit, not `balise check`. `balise new` therefore installs a hook for Claude Code, so feedback does not depend on the agent remembering, and writes the working loop in `AGENTS.md`, which Cursor, Codex and other agents read; `CLAUDE.md` only imports it.
 
-The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise check --hook`: in this mode the CLI reads the hook's JSON on standard input, checks the project, and, when errors or warnings are left, writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The same file allows the read-only commands (`check`, `routes`, `why`, `trace`, `logs`, `explain`, `approvals`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, and `approve` and `migrate freeze --breaking`, which the policy holds whatever runs them; it denies editing `.balise/policy.toml` and `.balise/approvals.toml` and, with a front end, the generated client in `frontend/src/balise/`.
+The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise audit --hook`: in this mode the CLI reads the hook's JSON on standard input and checks the project as `balise check` does; when the check finds nothing, it runs the audit, the tests in audit mode without `--scale`. When problems are left, it writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The tests run at each end of task: the hook's timeout is 15 minutes. The same file allows the read-only commands (`check`, `audit`, `routes`, `why`, `trace`, `logs`, `explain`, `approvals`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, and `approve` and `migrate freeze --breaking`, which the policy holds whatever runs them; it denies editing `.balise/policy.toml` and `.balise/approvals.toml` and, with a front end, the generated client in `frontend/src/balise/`.
 
 Checks run at two levels:
 
 | When | What runs | Effect |
 | --- | --- | --- |
-| end of task (`check --hook`, later `audit --hook`) | `balise check`; with `audit`, also schema drift, tests, runtime errors seen in dev, sensitive decisions pending in `agent` mode | blocks once on what the agent can fix |
+| end of task (`audit --hook`) | `balise check`, with schema drift and the sensitive decisions pending in `agent` mode; once it finds nothing, the tests in audit mode and the runtime errors seen in dev | blocks once on what the agent can fix: an error or a warning of the check, a test that fails, a warning of the audit, an error seen in dev |
 | CI (`check --ci`) | everything, plus formatting, the release build and decisions pending in `human` mode | fails |
 
 No hook runs after each edit: even incremental, a compilation takes seconds, and the agent would wait at every file of a change; what can be checked in a few milliseconds (the syntax of the edited file) is not where agents make mistakes. `AGENTS.md` asks for `balise check` after each coherent change instead. Whether a check after each edit is worth it is measured in the [log of alternatives](alternatives.md).
@@ -258,7 +258,7 @@ Agents ship code that works, rarely code that performs. Balise makes optimizatio
 | --- | --- |
 | Compile time | checks in Balise macros (unbounded query, implicit relation loading), Clippy lints as errors |
 | Runtime, in dev | N+1 queries, slow queries with their plan, missing index, oversized response, missing pagination, task holding the event loop over 10 ms |
-| `balise audit` | replays the tests or a scenario and produces a report |
+| `balise audit` | runs the tests with the instrumentation of dev, and at scale, and produces a report |
 
 Each finding is a `PERF` event with its location and expected fix ([errors-and-logs.md](errors-and-logs.md)).
 
@@ -273,7 +273,20 @@ Each finding is a `PERF` event with its location and expected fix ([errors-and-l
 
 ### Audit report
 
-`balise audit` returns findings ranked by impact, each with code, route, location, measured value, budget and fix. It also brings back the runtime errors and `PERF` warnings seen in dev since the last audit, grouped by code and location with a count, so the end-of-task hook shows them without the agent looking for them. The same report is available through MCP.
+**The scenarios are the tests.** They already call the routes with consistent data and the right signed-in user; no other description of a scenario is written. `balise audit` runs them with `cargo test --features dev`: the instrumentation of dev watches each request (N+1, duplicates, writes in a loop, `EXPLAIN`, a transaction held open), and each test writes what its requests did in a journal of the run, `.balise/dev/audit/`: its route, its queries, the size of its response, its time, its findings with their line, and how each test ended. A project with few tests gets a thin audit, and the report says so: it lists the routes no test calls.
+
+The report, in the terminal, as JSON (`--json`) and through the `audit` MCP tool:
+
+- the tests that fail, with the first line of their failure; one that fails on a budget is said by its finding;
+- findings ranked by impact, each with its code, route, location, measured value, budget and fix: errors first (a budget gone past, `PERF0010`), then warnings (`PERF0001`, `PERF0003`, `PERF0004`, `PERF0006`), then information (`PERF0005`), each by the number of requests that showed it, then the time its queries took. During an audit, every occurrence of a finding is counted, not only the first of the process;
+- each route the tests call: its requests, its most queries, its largest response, its median time, as information. Latency is never a failure;
+- the runtime errors and `PERF` warnings seen in dev since the last audit, grouped by code and location with a count, so that the end-of-task hook shows them without the agent looking for them;
+- the escape hatches of the code, read in `src/` outside tests and datasets: `.unbounded(reason)`, `all_owners(reason)`, `raw_unscoped(reason)`, `.independent()` and raw SQL, each with its line and reason;
+- what changed since the last audit, kept in `.balise/dev/audit/last.json`: the findings fixed, the new ones, and each route whose queries changed, or whose time changed twice over (`orders::list: 21 → 2 queries, 38 ms → 6 ms`), so that the agent sees whether its fix helped.
+
+The audit fails, exit code `1`, on a test that fails or a budget gone past; warnings do not fail it, the hook blocks on them.
+
+**At scale**, `balise audit --scale` runs the tests a second time on a template whose tables are filled to their declared size, or to `--rows` (10,000 by default) for a table that declares none ([data.md](data.md#data-at-scale)). A test's requests are compared in order with the first run: a request that runs more queries on the filled tables runs one per row somewhere, an N+1 the few rows of a test hide (`PERF0011`). Findings that appear only on the filled tables are marked "at scale"; each route says its queries and time at scale. Tests fail there, since they count on the rows they create: the report counts them, and does not fail on them.
 
 ## Production feedback
 
@@ -303,5 +316,4 @@ The agent experience is observed on real runs, not assumed. The evaluation is qu
 
 ## Open questions
 
-- How `balise audit` builds a scenario when the project has few tests.
 - Which agents get pre-configured hooks beyond Claude Code and Cursor.

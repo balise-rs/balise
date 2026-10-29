@@ -8,6 +8,7 @@ mod api;
 mod app;
 pub mod args;
 mod ask;
+mod audit;
 pub mod check;
 mod client;
 mod commands;
@@ -75,6 +76,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::remove::COMMAND,
     &commands::seed::COMMAND,
     &commands::test::COMMAND,
+    &commands::audit::COMMAND,
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
     &commands::mails::COMMAND,

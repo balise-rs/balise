@@ -16,6 +16,8 @@ mod db;
 mod describe;
 #[cfg(feature = "fake")]
 mod factory;
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+mod fill;
 mod id;
 #[cfg(all(feature = "dev", any(feature = "postgres", feature = "sqlite")))]
 mod instrument;
@@ -49,6 +51,9 @@ pub mod sql;
 pub use db::{Db, Params, RawUnscoped, Row, row_column};
 #[cfg(feature = "fake")]
 pub use factory::{Fake, FakeModel};
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+#[doc(hidden)]
+pub use fill::{FILLERS, Filler, fill, fill_rows};
 pub use id::Id;
 pub use model::{
     FieldInfo, IndexInfo, LARGE_TABLE, MODELS, Model, ModelInfo, Owned, Ownership, field, models,
@@ -71,6 +76,29 @@ pub use write::{
 
 #[doc(hidden)]
 pub use linkme as __linkme;
+
+/// Registers the factory of a model for the audit at scale. Used by `#[derive(Model)]`.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+macro_rules! __register_filler {
+    ($name:ident, $model:ty) => {
+        #[$crate::__linkme::distributed_slice($crate::FILLERS)]
+        #[linkme(crate = $crate::__linkme)]
+        static $name: $crate::Filler = $crate::Filler {
+            table: <$model as $crate::Model>::TABLE,
+            rows: $crate::fill_rows::<$model>,
+        };
+    };
+}
+
+/// Without a database, nothing to fill.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(all(feature = "fake", any(feature = "postgres", feature = "sqlite"))))]
+macro_rules! __register_filler {
+    ($($tokens:tt)*) => {};
+}
 
 balise_core::__register_startup_check!(MODELS_CHECK, check);
 balise_core::__register_startup_task!(MIGRATIONS_TASK, |config, files| Box::pin(start(
