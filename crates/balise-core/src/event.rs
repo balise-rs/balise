@@ -81,6 +81,8 @@ pub struct RequestLine {
     pub queries: Option<u32>,
     /// The route's budget of queries, said when the request went past it.
     pub query_budget: Option<u32>,
+    /// The size of the response and the route's budget for it, when it went past it.
+    pub response_over: Option<(u64, u64)>,
     /// The codes of the warnings raised for it: `PERF0001`.
     pub warnings: Vec<&'static str>,
 }
@@ -332,6 +334,10 @@ impl Event {
                 if let Some(budget) = line.query_budget {
                     field(&mut out, "query_budget", &number(u64::from(budget)));
                 }
+                if let Some((size, budget)) = line.response_over {
+                    field(&mut out, "response_size", &number(size));
+                    field(&mut out, "response_budget", &number(budget));
+                }
                 if !line.warnings.is_empty() {
                     let codes = line.warnings.clone();
                     field(&mut out, "warnings", &move |out: &mut String| {
@@ -398,6 +404,14 @@ fn request_sentence(line: &RequestLine, event: &Event) -> String {
         if let Some(budget) = line.query_budget {
             let _ = write!(outcome, ", budget {budget}");
         }
+    }
+    if let Some((size, budget)) = line.response_over {
+        let _ = write!(
+            outcome,
+            ", a response of {}, budget {}",
+            crate::text::format_size(size as usize),
+            crate::text::format_size(budget as usize)
+        );
     }
     if !line.warnings.is_empty() {
         let noun = if line.warnings.len() == 1 {

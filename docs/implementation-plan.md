@@ -193,13 +193,7 @@ Done !
 Done !
 
 ### 9.3 Budgets
-Add `queries` and `response_size` to `budgets.toml` (which already holds `body_size` and `timeout`), budgets failing tests, and approval for increases.
-- More: [agent-experience.md](agent-experience.md#budgets)
-- Every test request checks its route's budget; no per-test assertion; raising a budget is a sensitive decision
-- Also: `balise approve` and `balise approvals`, with this first type of sensitive decision; `balise explain budgets` ([agent-experience.md](agent-experience.md#sensitive-decisions))
-- `balise migrate freeze --breaking` becomes a pending decision under the policy's `breaking_migration`; it is only recorded in the migration so far
-- Then the commands for agents that change the project become MCP tools together (`migrate`, `rename`): a sensitive decision is held by the policy, whatever the channel; only the commands that need a person stay out ([agent-experience.md](agent-experience.md#tools))
-- Also: its part of the generated `AGENTS.md` and `.claude/settings.json`; tests check that every command for agents and every rule is there ([agent-experience.md](agent-experience.md#hooks))
+Done !
 
 ### 9.4 `balise audit` and audit at scale
 Replay scenarios, rank findings, fill tables to their declared sizes with uneven distributions, and measure before and after fixes.

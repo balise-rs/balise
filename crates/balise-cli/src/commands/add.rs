@@ -11,7 +11,7 @@ use balise_core::error_codes::{
 };
 use balise_core::json::{Number, Value};
 
-use crate::args::{Opt, Parsed};
+use crate::args::{Arg, Opt, Parsed};
 use crate::dev::docker::Compose;
 use crate::registry::{self, Ecosystem, NotPicked, Release};
 use crate::style::Painter;
@@ -36,8 +36,17 @@ pub const COMMAND: Command = Command {
         ),
     ],
     for_agents: true,
-    tool: None,
+    tool: Some(&[
+        Arg::one_of(
+            "kind",
+            &["npm", "crate"],
+            true,
+            "an npm package or a Rust crate",
+        ),
+        Arg::required("package", "its name, and a version if needed: `chart.js@4`"),
+    ]),
     exclusive: &[],
+    writes: true,
     run,
 };
 

@@ -1275,6 +1275,7 @@ mod tests {
             files: &[],
             page: None,
             channel: false,
+            answers: || crate::handler::Answers::Item,
         };
         let description = RouteDescription {
             module: "app::orders",

@@ -21,6 +21,8 @@ impl<E: Output> Channel<E> {
 }
 
 impl<E> IntoResponse for Channel<E> {
+    const ANSWERS: balise_core::handler::Answers = balise_core::handler::Answers::Nothing;
+
     fn into_response(self, _: &Request) -> Response {
         Response {
             status: 200,

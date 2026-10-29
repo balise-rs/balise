@@ -4,7 +4,7 @@
 
 use balise_core::error_codes::{CLI0003, CLI0004, DB0002};
 
-use crate::args::Parsed;
+use crate::args::{Arg, Parsed};
 use crate::style::Painter;
 use crate::{Command, Context, Failure, Report, app, project};
 
@@ -14,8 +14,9 @@ pub const COMMAND: Command = Command {
     arguments: "<name>",
     options: &[],
     for_agents: true,
-    tool: None,
+    tool: Some(&[Arg::required("name", "the dataset of `src/seeds/`: `dev`")]),
     exclusive: &[],
+    writes: true,
     run,
 };
 

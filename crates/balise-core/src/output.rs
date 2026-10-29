@@ -5,11 +5,15 @@
 
 use std::fmt::Write as _;
 
-use crate::handler::{IntoResponse, Request, Response};
+use crate::handler::{Answers, IntoResponse, Request, Response};
 use crate::json;
 
 /// A struct that derives `Output`: returned by a handler, sent as JSON.
 pub trait Output {
+    /// Whether it is a list: a page of items.
+    #[doc(hidden)]
+    const LIST: bool = false;
+
     fn write_json(&self, out: &mut String);
 }
 
@@ -36,6 +40,11 @@ impl<T: Output> OutputValue for T {
 }
 
 impl<T: Output> IntoResponse for T {
+    const ANSWERS: Answers = match T::LIST {
+        true => Answers::List,
+        false => Answers::Item,
+    };
+
     fn into_response(self, _: &Request) -> Response {
         let mut body = String::new();
         Output::write_json(&self, &mut body);

@@ -131,4 +131,27 @@ show 20, and counts the whole list for the number of pages. A cursor starts wher
 before ended, at the same cost on every page: a list that grows is read with `.page()`.
 "#,
     }
+    PERF0010 {
+        title: "A request over its budget",
+        message: "`{handler}` {what}, its budget is {budget} ({origin})",
+        fix: "{fix}",
+        explanation: r#"
+Every route has a budget of database queries and of response size, deduced from its shape:
+10 queries to read, 20 to write; 256 KB for an item, 1 MB for a list, nothing without a
+body. Every request a test makes is checked against its route's budget, and fails past it:
+there is no assertion to write, the budget lives in `budgets.toml`.
+
+A request over its budget usually reads in a loop what one query could read: `.with()` for
+the relations of the rows, `get_many` for rows by id. A route that needs more raises its
+budget under its handler's name:
+
+    ["orders::export"]
+    queries = 40
+    response_size = "5MB"
+
+Lowering a budget is free. Raising one is a sensitive decision: `balise check` lists it
+until it is approved, with `balise approve`, by whom `.balise/policy.toml` says.
+`balise explain budgets` says more.
+"#,
+    }
 }

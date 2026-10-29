@@ -131,7 +131,7 @@ The agent is configured with one command, whatever the setup:
 
 ### Tools
 
-The tools are the commands for agents that only read, under the same names, with their arguments and options as parameters (`why(method: "GET", path: "/api/orders/5")`); options for a person or a hook (`check --hook`) are not parameters. Each one answers as its command: its failures are tool errors with the same code, fix and `more` line.
+The tools are the commands for agents, under the same names, with their arguments and options as parameters (`why(method: "GET", path: "/api/orders/5")`); options for a person or a hook (`check --hook`) are not parameters. A tool that changes the project says so (`readOnlyHint: false`), and a sensitive decision is held by the policy whatever the channel: a `migrate` frozen `--breaking` waits for its approval as it does from a terminal. Only what needs a person (`policy`, `approve` in a terminal) or never ends (`dev`), and `new`, stay out. Each one answers as its command: its failures are tool errors with the same code, fix and `more` line.
 
 | Tool | Writes | MVP |
 | --- | --- | --- |
@@ -142,10 +142,10 @@ The tools are the commands for agents that only read, under the same names, with
 | `routes`, `why`, `trace`, `config` (`config check`) | no | yes |
 | `logs` (recent events, filterable by code, level and period) | no | yes |
 | `mails` (emails captured in dev, with their links) | no | yes |
+| `approvals` (the decisions taken) | no | yes |
 | `audit` | no | |
 | `approve` (a sensitive decision, in `agent` mode) | yes | yes |
-| `generate` | yes, after confirmation | |
-| `migrate` | yes, after confirmation | |
+| `migrate`, `rename`, `generate`, `remove`, `add`, `seed`, `test` | yes, after the client's confirmation | yes |
 
 Each tool is served by what it really needs, so the agent keeps its tools when the code does not compile:
 
@@ -186,7 +186,7 @@ Docs are generated, never written by hand, so they cannot drift from the code.
 
 Agents run `cargo check` by habit, not `balise check`. `balise new` therefore installs a hook for Claude Code, so feedback does not depend on the agent remembering, and writes the working loop in `AGENTS.md`, which Cursor, Codex and other agents read; `CLAUDE.md` only imports it.
 
-The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise check --hook`: in this mode the CLI reads the hook's JSON on standard input, checks the project, and, when errors or warnings are left, writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The same file allows the read-only commands (`check`, `routes`, `why`, `trace`, `logs`, `explain`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, and denies editing `.balise/policy.toml` and, with a front end, the generated client in `frontend/src/balise/`.
+The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise check --hook`: in this mode the CLI reads the hook's JSON on standard input, checks the project, and, when errors or warnings are left, writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The same file allows the read-only commands (`check`, `routes`, `why`, `trace`, `logs`, `explain`, `approvals`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, and `approve` and `migrate freeze --breaking`, which the policy holds whatever runs them; it denies editing `.balise/policy.toml` and `.balise/approvals.toml` and, with a front end, the generated client in `frontend/src/balise/`.
 
 Checks run at two levels:
 
@@ -219,11 +219,13 @@ Some changes are decisions, not fixes: they trade a guarantee for something else
 - `strict`: `human` for everything; the policy of a project created without a terminal, until the user chooses;
 - `full-auto`: `agent` for everything; choosing it says once what it means for security.
 
-**In `human` mode**, the hook does not block. Each pending decision is shown once to the agent, which tells the user. The user runs `balise approve`, which lists what is pending, with its context, one by one or all at once.
+Two types are found so far: a budget of `budgets.toml` above its route's default, and a migration frozen with `--breaking`. Each pending decision has an id, `orders::list.queries` or `migration.0004_drop_note`; `balise check` reports it as `DEV0019`, and `balise approve` without an id lists them with who decides each.
 
-**In `agent` mode**, deciding stays a separate act: the `approve` MCP tool, or `balise approve --agent <id> --reason …`, without a terminal. Balise gives the context (measured values, possible alternatives). The end-of-task hook blocks with "decide with a reason, or change the code". The decision can be given to a reviewing agent, in a fresh context.
+**In `human` mode**, `balise check` says the pending decisions in a note, and the hook says each one once to the agent, which tells the user: it blocks that once, then lets the agent finish. The user runs `balise approve` in a terminal, which shows each decision with its context, one by one or all at once (`--all`).
 
-**Every decision is recorded** in `.balise/approvals.toml`: type, handler, reason, fingerprint, author (`human:<name>` or `agent`) and date. The fingerprint covers the normalized content, not the line: reformatting or moving code needs no new decision, a new value or a new reason does. `balise approvals --by agent --since …` reviews decisions afterwards. `balise check --ci` fails while a decision is pending.
+**In `agent` mode**, deciding stays a separate act: the `approve` MCP tool, or `balise approve <id> --reason …` without a terminal (`--agent` in one), the reason required. `balise check` reports the decision as a warning, so the end-of-task hook blocks with "decide with a reason, or change the code". The decision can be given to a reviewing agent, in a fresh context. An agent approving a type the policy gives to the user gets `CLI0021`.
+
+**Every decision is recorded** in `.balise/approvals.toml`, which only `balise approve` writes: id, type, value, reason, author (`human:<name>` or `agent`) and date. The value covers the content, not the line: moving a budget in its file needs no new decision. A budget approved at a value covers any value up to it, so lowering it stays free; a breaking migration is approved for its content. `balise approvals --by agent --since …` reviews decisions afterwards. `balise check --ci` fails while a decision is pending.
 
 These guard rails stop a shortcut, not a deliberate bypass: an agent could still edit files it should not. The real control is reviewing the diff.
 
@@ -262,12 +264,12 @@ Each finding is a `PERF` event with its location and expected fix ([errors-and-l
 
 ### Budgets
 
-- Every route has a default budget (maximum queries, maximum response size, maximum body size), deduced from its shape: return type (`Page<T>`, `T`, `Created<T>`, `NoContent`) and HTTP method. Defaults live in Balise, not in the project, so improving them reaches every project.
+- Every route has a default budget, deduced from its shape: its HTTP method and what its return type answers (an item, a list, no body). Queries: 10 to read, 20 to write. Response size: 256 KB for an item, 1 MB for a list, nothing without a body. Body size and timeout: the configuration's, plus its files. Defaults live in Balise, not in the project, so improving them reaches every project. `balise explain budgets` says them.
 - `budgets.toml` holds only overrides, one entry per handler (`orders::list`), so changing the API prefix does not touch them.
-- `balise routes` and the `introspect` MCP tool show each route's effective budget, and whether it is a default or an override.
+- `balise routes` and the `introspect` MCP tool show each route's effective budget, and whether it is a default or an override. In dev, the summary of a request says a budget it went past: `with 14 queries, budget 10`, `a response of 1.4 MB, budget 1 MB`.
 - `body_size` and `timeout` are the budgets enforced at runtime: a larger body answers `413` (`HTTP0011`), a longer request `503` (`HTTP0013`) or `408` (`HTTP0012`). `budgets.toml` is embedded in the binary, so a deployment cannot leave it behind; it is required, even with only comments, so that cargo notices every change. An entry naming no handler (`CFG0009`) or an unknown budget (`CFG0010`) stops the startup.
 - Only deterministic budgets fail tests. Latency varies between machines, so it is reported in the audit, never enforced: a flaky test teaches an agent to retry, not to fix.
-- Every request made in a test checks its route's budget automatically. There is no per-test assertion: budgets live only in `budgets.toml`. Lowering a value is free; raising one is a [sensitive decision](#sensitive-decisions), so an agent cannot raise the limit to make a test pass.
+- Every request made in a test checks its route's budget automatically, queries and response size, and fails past it (`PERF0010`). There is no per-test assertion: budgets live only in `budgets.toml`. Lowering a value is free; raising one is a [sensitive decision](#sensitive-decisions), so an agent cannot raise the limit to make a test pass. With the few rows of a test, a loop over three rows stays under a budget: the N+1 detection of dev finds it.
 
 ### Audit report
 

@@ -28,6 +28,7 @@ pub const COMMAND: Command = Command {
     for_agents: false,
     tool: None,
     exclusive: &[],
+    writes: false,
     run,
 };
 
@@ -193,7 +194,7 @@ fn describe((command, args): (&Command, &[Arg])) -> Value {
         (
             "annotations",
             object(vec![
-                ("readOnlyHint", Value::Bool(true)),
+                ("readOnlyHint", Value::Bool(!command.writes)),
                 ("openWorldHint", Value::Bool(false)),
             ]),
         ),
@@ -498,14 +499,33 @@ mod tests {
                 "search",
                 "routes",
                 "schema",
+                "migrate",
+                "rename",
+                "generate",
+                "add",
+                "remove",
+                "seed",
+                "test",
                 "why",
                 "logs",
                 "mails",
                 "trace",
                 "config",
-                "explain"
+                "explain",
+                "approve",
+                "approvals"
             ]
         );
+        // A tool that changes the project says so.
+        let read_only = |name: &str| {
+            let tool = tools
+                .iter()
+                .find(|tool| text(tool, "name") == Some(name))
+                .unwrap();
+            get(get(tool, "annotations").unwrap(), "readOnlyHint").cloned()
+        };
+        assert_eq!(read_only("migrate"), Some(Value::Bool(false)));
+        assert_eq!(read_only("approvals"), Some(Value::Bool(true)));
         for command in COMMANDS.iter().filter(|command| command.tool.is_some()) {
             assert!(
                 command.for_agents,

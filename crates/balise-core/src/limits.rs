@@ -6,6 +6,11 @@
 //! | body size | `limits.body_size` | the files' sizes, plus `limits.body_size` for the other fields | `body_size` |
 //! | timeout | `limits.timeout` | plus the files' sizes at [`UPLOAD_RATE`] | `timeout` |
 //! | page sizes | `pagination.*` | | `page(…)` on the route |
+//! | queries | by its shape: 10 to read, 20 to write | | `queries` |
+//! | response size | by its shape: 256 KB, 1 MB for a list, none without a body | | `response_size` |
+//!
+//! Queries and the response size are checked by tests, and said by the summary of a request
+//! that goes past them; the body size and the timeout are enforced.
 //!
 //! `budgets.toml` is embedded in the binary by `balise::run!()`; it holds one section per
 //! handler whose budgets differ from the defaults, and every problem in it stops the startup.
@@ -19,6 +24,7 @@ use crate::config::load::{coded_with_suggestion, line_of};
 use crate::config::{Config, UPLOAD_RATE};
 use crate::error_codes::{CFG0009, CFG0010, CFG0011};
 use crate::event::{Event, Level};
+use crate::handler::{Answers, Method};
 use crate::page::PageLimits;
 use crate::registry::Route;
 use crate::text::{format_size, parse_duration, parse_size};
@@ -34,6 +40,10 @@ pub struct Limits {
     pub timeout: Duration,
     /// For a route that reads `PageParams`.
     pub page: Option<PageLimits>,
+    /// How many database queries a request may run.
+    pub queries: u32,
+    /// The largest response body, in bytes.
+    pub response_size: usize,
 }
 
 impl Limits {
@@ -44,7 +54,39 @@ impl Limits {
             text_size: config.body_size,
             timeout: config.timeout,
             page: None,
+            queries: default_queries(Method::Get),
+            response_size: default_response_size(Answers::Item),
         }
+    }
+}
+
+/// The queries a route may run by default: a write reads and writes more than a read.
+/// Generous enough for the session, the guards and the relations a route loads; a loop over
+/// a page of rows goes past it.
+pub fn default_queries(method: Method) -> u32 {
+    match method {
+        Method::Get => 10,
+        _ => 20,
+    }
+}
+
+/// The largest response a route sends by default: a list is larger than one item.
+pub fn default_response_size(answers: Answers) -> usize {
+    match answers {
+        Answers::Item => 256 * 1024,
+        Answers::List => 1024 * 1024,
+        Answers::Nothing => 0,
+    }
+}
+
+/// What the default budgets of a route are named after: `a list`, `a write`.
+pub fn shape_of(method: Method, answers: Answers) -> &'static str {
+    match (method, answers) {
+        (_, Answers::Nothing) if method != Method::Get => "a write without a body",
+        (_, Answers::Nothing) => "a route without a body",
+        (Method::Get, Answers::List) => "a list",
+        (Method::Get, Answers::Item) => "a read",
+        _ => "a write",
     }
 }
 
@@ -65,6 +107,8 @@ pub enum Origin {
     Route,
     /// Its section of `budgets.toml`, at this line.
     Budgets(usize),
+    /// The default of its shape: `a list`.
+    Shape(&'static str),
 }
 
 impl Origin {
@@ -75,6 +119,7 @@ impl Origin {
             Origin::Files => "files".into(),
             Origin::Route => "route".into(),
             Origin::Budgets(line) => format!("budgets.toml:{line}"),
+            Origin::Shape(shape) => format!("default for {shape}"),
         }
     }
 }
@@ -85,6 +130,8 @@ pub struct Origins {
     pub body_size: Origin,
     pub timeout: Origin,
     pub page: Origin,
+    pub queries: Origin,
+    pub response_size: Origin,
 }
 
 /// The limits of every route.
@@ -93,6 +140,8 @@ pub struct RouteLimits {
     /// By the route's address: routes are statics.
     routes: HashMap<usize, (Limits, Origins)>,
     defaults: Limits,
+    /// What the defaults come from, for the limits of a route without `budgets.toml`.
+    config: Config,
 }
 
 impl RouteLimits {
@@ -118,6 +167,7 @@ impl RouteLimits {
             true => Ok(RouteLimits {
                 routes: resolved,
                 defaults: Limits::defaults(config),
+                config: config.clone(),
             }),
             false => Err(problems),
         }
@@ -128,6 +178,12 @@ impl RouteLimits {
         self.routes
             .get(&address(route))
             .map_or(self.defaults, |(limits, _)| *limits)
+    }
+
+    /// The limits of a route without its section of `budgets.toml`: what raising a budget
+    /// is measured against.
+    pub fn without_budgets(&self, route: &Route) -> Limits {
+        limits_of(route, &self.config, None).unwrap_or(self.defaults)
     }
 
     /// Where the limits of a route come from.
@@ -150,9 +206,12 @@ fn origins_of(route: &Route, budget: Option<&Budget>) -> Origins {
     let declared = route
         .page
         .is_some_and(|page| page.default.is_some() || page.max.is_some());
+    let shape = Origin::Shape(shape_of(route.method, (route.answers)()));
     Origins {
         body_size: budgeted(budget.is_some_and(|b| b.body_size.is_some()), files),
         timeout: budgeted(budget.is_some_and(|b| b.timeout.is_some()), files),
+        queries: budgeted(budget.is_some_and(|b| b.queries.is_some()), shape),
+        response_size: budgeted(budget.is_some_and(|b| b.response_size.is_some()), shape),
         page: match declared {
             true => Origin::Route,
             false => Origin::Config,
@@ -169,6 +228,8 @@ fn address(route: &Route) -> usize {
 struct Budget {
     body_size: Option<usize>,
     timeout: Option<Duration>,
+    queries: Option<u32>,
+    response_size: Option<usize>,
     /// Where the section starts, for messages.
     line: usize,
 }
@@ -214,6 +275,12 @@ fn limits_of(route: &Route, config: &Config, budget: Option<&Budget>) -> Result<
         text_size: config.body_size,
         timeout,
         page,
+        queries: budget
+            .and_then(|b| b.queries)
+            .unwrap_or(default_queries(route.method)),
+        response_size: budget
+            .and_then(|b| b.response_size)
+            .unwrap_or(default_response_size((route.answers)())),
     })
 }
 
@@ -284,9 +351,36 @@ fn read_budgets(text: &str, handlers: &[String]) -> (HashMap<String, Budget>, Ve
                         problems.push((offset, invalid(&problem, offset)));
                     }
                 },
+                "queries" => match value.get_ref() {
+                    DeValue::Integer(n) => {
+                        match u32::try_from(n.as_str().parse::<i64>().unwrap_or(-1)) {
+                            Ok(queries) => budget.queries = Some(queries),
+                            Err(_) => {
+                                let problem = format!(
+                                    "`queries` of `{handler}` must be a whole number such as 12"
+                                );
+                                problems.push((offset, invalid(&problem, offset)));
+                            }
+                        }
+                    }
+                    _ => {
+                        let problem =
+                            format!("`queries` of `{handler}` must be a whole number such as 12");
+                        problems.push((offset, invalid(&problem, offset)));
+                    }
+                },
+                "response_size" => match text_value.and_then(parse_size) {
+                    Some(size) => budget.response_size = Some(size),
+                    _ => {
+                        let problem = format!(
+                            "`response_size` of `{handler}` must be a size such as \"2MB\""
+                        );
+                        problems.push((offset, invalid(&problem, offset)));
+                    }
+                },
                 other => {
                     let problem = format!(
-                        "Unknown budget `{other}` for `{handler}`; expected `body_size` or `timeout`"
+                        "Unknown budget `{other}` for `{handler}`; expected `queries`, `response_size`, `body_size` or `timeout`"
                     );
                     problems.push((offset, invalid(&problem, offset)));
                 }
@@ -332,6 +426,7 @@ mod tests {
             files: &[],
             page: None,
             channel: false,
+            answers: || crate::handler::Answers::Item,
         },
         Route {
             method: Method::Post,
@@ -345,6 +440,7 @@ mod tests {
             files: &VIDEO,
             page: None,
             channel: false,
+            answers: || crate::handler::Answers::Item,
         },
         Route {
             method: Method::Get,
@@ -361,6 +457,7 @@ mod tests {
                 max: None,
             }),
             channel: false,
+            answers: || crate::handler::Answers::Item,
         },
     ];
 
@@ -394,13 +491,36 @@ mod tests {
     }
 
     #[test]
+    fn queries_and_response_size_follow_the_shape_of_the_route() {
+        let config = Config::default();
+        let budgets = "[\"exports::list\"]\nqueries = 3\nresponse_size = \"2MB\"\n";
+        let limits = RouteLimits::resolve(&ROUTES, &config, budgets).unwrap();
+        let import = limits.get(&ROUTES[0]);
+        assert_eq!((import.queries, import.response_size), (20, 256 * 1024));
+        assert_eq!(
+            limits.origins(&ROUTES[0]).queries.shown(),
+            "default for a write"
+        );
+        let export = limits.get(&ROUTES[2]);
+        assert_eq!((export.queries, export.response_size), (3, 2 * 1024 * 1024));
+        assert_eq!(limits.origins(&ROUTES[2]).queries.shown(), "budgets.toml:1");
+        assert_eq!(
+            messages("[\"exports::list\"]\nqueries = -1\nresponse_size = 12\n"),
+            [
+                "CFG0010 `queries` of `exports::list` must be a whole number such as 12 (budgets.toml:2)",
+                "CFG0010 `response_size` of `exports::list` must be a size such as \"2MB\" (budgets.toml:3)",
+            ]
+        );
+    }
+
+    #[test]
     fn every_problem_in_budgets_is_reported() {
         let budgets = "[\"imports::creat\"]\nbody_size = \"1MB\"\n\n[\"exports::list\"]\nbody_sise = \"1MB\"\ntimeout = 30\n\n[\"videos::upload\"]\nbody_size = \"10MB\"\n";
         assert_eq!(
             messages(budgets),
             [
                 "CFG0009 `[\"imports::creat\"]` names no handler (budgets.toml:1); did you mean `imports::create`?",
-                "CFG0010 Unknown budget `body_sise` for `exports::list`; expected `body_size` or `timeout` (budgets.toml:5)",
+                "CFG0010 Unknown budget `body_sise` for `exports::list`; expected `queries`, `response_size`, `body_size` or `timeout` (budgets.toml:5)",
                 "CFG0010 `timeout` of `exports::list` must be a duration such as \"2m\" (budgets.toml:6)",
                 "CFG0011 `body_size` of `videos::upload` is 10 MB, less than the 200 MB its `File` fields declare (budgets.toml:8)",
             ]

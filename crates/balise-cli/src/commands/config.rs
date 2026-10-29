@@ -19,6 +19,7 @@ pub const COMMAND: Command = Command {
     for_agents: true,
     tool: Some(&[Arg::fixed(&["check"])]),
     exclusive: &[],
+    writes: false,
     run,
 };
 

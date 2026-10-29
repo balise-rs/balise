@@ -11,6 +11,7 @@ mod ask;
 pub mod check;
 mod client;
 mod commands;
+mod decisions;
 pub mod dev;
 mod frontend;
 mod journal;
@@ -51,8 +52,10 @@ pub struct Command {
     /// test checks.
     pub for_agents: bool,
     /// Its positional arguments, for a command that is also an MCP tool of the same name.
-    /// Commands that change the project or need a person are not tools.
+    /// Commands that need a person, or never end (`dev`), are not tools.
     pub tool: Option<&'static [Arg]>,
+    /// Whether it changes the project: its tool is not read-only.
+    pub writes: bool,
     pub run: fn(&Parsed, &mut Context) -> Result<Report, Failure>,
 }
 
@@ -78,6 +81,8 @@ pub const COMMANDS: &[&Command] = &[
     &commands::trace::COMMAND,
     &commands::config::COMMAND,
     &commands::explain::COMMAND,
+    &commands::approve::COMMAND,
+    &commands::approvals::COMMAND,
     &commands::policy::COMMAND,
     &mcp::COMMAND,
 ];

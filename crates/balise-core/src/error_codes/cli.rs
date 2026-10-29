@@ -223,4 +223,24 @@ would leave the removal to guess where the lines end: it removes nothing, and sa
 the mark is.
 "#,
     }
+    CLI0021 {
+        title: "A decision for the user",
+        message: "The policy gives `{kind}` decisions to the user: `{id}` is theirs to approve",
+        fix: "Tell the user what you changed and why, and ask them to run `balise approve` in their terminal; or change the code so that there is nothing to decide.",
+        explanation: r#"
+`.balise/policy.toml` says who takes each type of sensitive decision. A type set to
+`human` is approved by the user in a terminal, with `balise approve`, which an agent
+cannot run for them. Only the user changes the policy, with `balise policy`.
+"#,
+    }
+    CLI0022 {
+        title: "No such pending decision",
+        message: "No pending decision `{id}`",
+        fix: "Run `balise approve` without arguments: it lists the pending decisions with their ids.",
+        explanation: r#"
+`balise approve` names each pending decision by an id: `orders::list.queries` for a
+budget, `migration.0004_drop_note` for a migration frozen with `--breaking`. A decision
+already approved, or no longer needed because the code changed, is not pending.
+"#,
+    }
 }

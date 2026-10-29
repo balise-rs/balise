@@ -71,6 +71,7 @@ pub const COMMAND: Command = Command {
     for_agents: false,
     tool: None,
     exclusive: &[&["--front", "--no-front"]],
+    writes: true,
     run,
 };
 

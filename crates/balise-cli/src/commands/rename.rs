@@ -8,7 +8,7 @@ use balise_core::json::Value;
 use balise_orm::diff::Decision;
 use balise_orm::migration;
 
-use crate::args::Parsed;
+use crate::args::{Arg, Parsed};
 use crate::commands::routes::as_text;
 use crate::migrations;
 use crate::style::Painter;
@@ -21,8 +21,12 @@ pub const COMMAND: Command = Command {
     arguments: "<table.field> <new_name>",
     options: &[],
     for_agents: true,
-    tool: None,
+    tool: Some(&[
+        Arg::required("field", "the field to rename, `table.field`: `shops.name`"),
+        Arg::required("new_name", "its new name: `title`"),
+    ]),
     exclusive: &[],
+    writes: true,
     run,
 };
 

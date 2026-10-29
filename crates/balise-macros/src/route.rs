@@ -426,6 +426,14 @@ fn expand(
             files: #files,
             page: #page,
             channel: #channel,
+            answers: {
+                fn answers() -> #private::Answers {
+                    #[allow(unused_imports)]
+                    use #private::{KnownAnswers as _, UnknownAnswers as _};
+                    (&#private::AnswersOf::<#output>::new()).answers()
+                }
+                answers
+            },
         });
     })
 }

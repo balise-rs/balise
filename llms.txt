@@ -1840,6 +1840,8 @@ database.pool_wait = "5s"
 - `CLI0018` No model name for this resource
 - `CLI0019` Where to write is gone
 - `CLI0020` A mark without its other half
+- `CLI0021` A decision for the user
+- `CLI0022` No such pending decision
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route
@@ -1959,6 +1961,7 @@ database.pool_wait = "5s"
 - `DEV0016` pnpm is not installed
 - `DEV0017` The front end's packages were not installed
 - `DEV0018` The front end's dev server stopped
+- `DEV0019` A sensitive decision pending
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -1996,6 +1999,7 @@ database.pool_wait = "5s"
 - `PERF0007` No index for a query
 - `PERF0008` A total counted on a large table
 - `PERF0009` Numbered pages on a large table
+- `PERF0010` A request over its budget
 - `RT0001` A subscriber too slow
 - `RT0002` No channel at this path
 - `RT0003` A subscription withdrawn
@@ -2047,6 +2051,8 @@ database.pool_wait = "5s"
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
-- `balise explain <CODE>`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting.
+- `balise explain <CODE>`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.
+- `balise approve [<id>]`: Approve the sensitive decisions pending (a budget raised, a breaking migration): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.
+- `balise approvals`: List the sensitive decisions taken, with who took them, when and why: `--by agent` to review the agent's.
 - `balise policy preset <preset> | set <type> human|agent`: Choose who takes sensitive decisions: `balise policy preset autonomous|strict|full-auto`, or one type at a time with `balise policy set <type> human|agent`. Needs a terminal.
 - `balise mcp`: Serve Balise's tools to an agent over MCP (stdio): the commands for agents, under the same names.

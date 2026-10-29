@@ -123,7 +123,10 @@ fn routes_and_why_answer_as_the_app_routes() {
         first.starts_with("GET     /api/orders       orders::list"),
         "{out}"
     );
-    assert!(first.ends_with("body 2 MB · 30 s · page 20/100"), "{out}");
+    assert!(
+        first.ends_with("body 2 MB · 30 s · page 20/100 · 10 queries · response 1 MB"),
+        "{out}"
+    );
     assert!(out.ends_with("5 routes under /api"), "{out}");
 
     let (out, _) = balise(&root, &["why", "GET", "/api/orders/5"], false);
@@ -1615,5 +1618,143 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     match value {
         Value::Object(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
         _ => None,
+    }
+}
+
+/// A test whose request goes past its route's budget fails; a budget raised in
+/// `budgets.toml` is a decision, said once to the agent while it waits for the user, and
+/// recorded once approved, by whom the policy says.
+#[test]
+fn a_budget_raised_waits_for_its_decision() {
+    let root = new_project("budgets", &["--db", "sqlite"]);
+    std::fs::create_dir_all(root.join("src/heavy")).unwrap();
+    std::fs::write(
+        root.join("src/heavy/mod.rs"),
+        r#"use balise::prelude::*;
+
+use crate::orders::model::Order;
+
+#[get("/heavy")]
+async fn heavy(db: Db) -> Result<NoContent> {
+    for _ in 0..12 {
+        Order::query().count(db).await?;
+    }
+    Ok(NoContent)
+}
+
+#[cfg(test)]
+mod tests {
+    use balise::test::*;
+
+    #[balise::test]
+    async fn heavy_reads(app: TestApp) {
+        app.get("/heavy").send().await.assert_status(204);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod heavy;\n{main}")).unwrap();
+
+    // `balise test` leaves cargo's output on the terminal: read here from cargo itself.
+    let output = std::process::Command::new("cargo")
+        .args(["test", "heavy"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{out}");
+    assert!(
+        out.contains(
+            "PERF0010  `heavy::heavy` ran 12 queries, its budget is 10 (default for a route without a body)"
+        ),
+        "{out}"
+    );
+
+    std::fs::write(
+        root.join("budgets.toml"),
+        "[\"heavy::heavy\"]\nqueries = 12\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // The project was made without a terminal: its policy gives every decision to the user.
+    let (out, code) = balise(&root, &["check", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    let checked = json_of(&out);
+    assert_eq!(
+        items(&checked, "waiting"),
+        [Value::String("heavy::heavy.queries".into())]
+    );
+    // The hook says it to the agent on standard error, once.
+    let (out, code) = balise(&root, &["check", "--hook"], false);
+    assert_eq!(code, 2, "{out}");
+    let said = std::fs::read_to_string(root.join(".balise/dev/decisions-said")).unwrap();
+    assert_eq!(said, "heavy::heavy.queries\n");
+    let (out, code) = balise(&root, &["check", "--hook"], false);
+    assert_eq!(code, 0, "said once: {out}");
+    let (out, code) = balise(
+        &root,
+        &["approve", "heavy::heavy.queries", "--reason", "x"],
+        false,
+    );
+    assert_ne!(code, 0);
+    assert!(out.contains("CLI0021"), "{out}");
+
+    // Given to the agent, the decision blocks until it is taken, with a reason.
+    let policy = std::fs::read_to_string(root.join(".balise/policy.toml")).unwrap();
+    let policy = policy.replace("budget = \"human\"", "budget = \"agent\"");
+    std::fs::write(root.join(".balise/policy.toml"), policy).unwrap();
+    let (out, _) = balise(&root, &["check", "--json"], false);
+    let checked = json_of(&out);
+    let codes: Vec<&str> = items(&checked, "diagnostics")
+        .iter()
+        .filter_map(|d| match field(d, "code") {
+            Some(Value::String(code)) => Some(code.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(codes.contains(&"DEV0019"), "{out}");
+    let (out, code) = balise(&root, &["approve"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("heavy::heavy.queries") && out.contains("the agent decides"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["approve", "heavy::heavy.queries"], false);
+    assert_ne!(code, 0);
+    assert!(out.contains("CLI0003"), "{out}");
+    let (out, code) = balise(
+        &root,
+        &[
+            "approve",
+            "heavy::heavy.queries",
+            "--reason",
+            "it counts each status",
+        ],
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("DEV0019") && !out.contains("balise approve"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["approvals", "--by", "agent"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("heavy::heavy.queries  budget · agent")
+            && out.contains("it counts each status"),
+        "{out}"
+    );
+}
+
+fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    match field(value, key) {
+        Some(Value::Array(items)) => items,
+        _ => &[],
     }
 }

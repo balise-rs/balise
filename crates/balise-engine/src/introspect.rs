@@ -8,7 +8,7 @@ use balise_core::describe;
 use balise_core::event::{Event, Level};
 use balise_core::handler::Method;
 use balise_core::json::{Number, Value, write_value};
-use balise_core::limits::{Limits, RouteLimits};
+use balise_core::limits::RouteLimits;
 use balise_core::registry::{self, Route};
 use balise_core::router::{HEALTH_PATHS, Router, Why};
 
@@ -22,7 +22,7 @@ pub fn routes(files: Files, build: Environment, variables: &[(String, String)]) 
     routes.sort_by_key(|route| (route.path, route.method));
     let routes = routes
         .into_iter()
-        .map(|route| describe(route, router.base(), &limits.get(route)))
+        .map(|route| describe(route, router.base(), &limits))
         .collect();
     print(&Value::Object(vec![
         ("base".into(), text(router.base())),
@@ -49,19 +49,9 @@ pub fn description(files: Files, build: Environment, variables: &[(String, Strin
     let routes = routes
         .into_iter()
         .map(|route| {
-            let Value::Object(mut fields) = describe(route, router.base(), &limits.get(route))
-            else {
+            let Value::Object(mut fields) = describe(route, router.base(), &limits) else {
                 unreachable!("a route is an object")
             };
-            let origins = limits.origins(route);
-            fields.push((
-                "origins".into(),
-                Value::Object(vec![
-                    ("body_size".into(), text(&origins.body_size.shown())),
-                    ("timeout".into(), text(&origins.timeout.shown())),
-                    ("page".into(), text(&origins.page.shown())),
-                ]),
-            ));
             if let Some(described) = describe::route(route, &mut types) {
                 fields.extend(described.to_fields());
             }
@@ -152,10 +142,7 @@ pub fn why(
     match router.why(Method::parse(&method), &path) {
         Why::Found { route, params } => {
             fields.push(("result".into(), text("found")));
-            fields.push((
-                "route".into(),
-                describe(route, router.base(), &limits.get(route)),
-            ));
+            fields.push(("route".into(), describe(route, router.base(), &limits)));
             fields.push((
                 "params".into(),
                 Value::Object(
@@ -232,7 +219,8 @@ fn load_router(
     Ok((router, limits))
 }
 
-fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
+fn describe(route: &Route, base: &str, routes: &RouteLimits) -> Value {
+    let limits = &routes.get(route);
     let count = |n: u64| Value::Number(Number::Unsigned(n));
     let page = match limits.page {
         Some(page) => Value::Object(vec![
@@ -252,7 +240,35 @@ fn describe(route: &Route, base: &str, limits: &Limits) -> Value {
             count(limits.timeout.as_millis() as u64),
         ),
         ("page".into(), page),
+        ("queries".into(), count(u64::from(limits.queries))),
+        ("response_size".into(), count(limits.response_size as u64)),
     ];
+    // Where each limit comes from, and what it would be without `budgets.toml`: a budget
+    // above that is a decision.
+    let origins = routes.origins(route);
+    fields.push((
+        "origins".into(),
+        Value::Object(vec![
+            ("body_size".into(), text(&origins.body_size.shown())),
+            ("timeout".into(), text(&origins.timeout.shown())),
+            ("page".into(), text(&origins.page.shown())),
+            ("queries".into(), text(&origins.queries.shown())),
+            ("response_size".into(), text(&origins.response_size.shown())),
+        ]),
+    ));
+    let defaults = routes.without_budgets(route);
+    fields.push((
+        "defaults".into(),
+        Value::Object(vec![
+            ("body_size".into(), count(defaults.body_size as u64)),
+            (
+                "timeout_ms".into(),
+                count(defaults.timeout.as_millis() as u64),
+            ),
+            ("queries".into(), count(u64::from(defaults.queries))),
+            ("response_size".into(), count(defaults.response_size as u64)),
+        ]),
+    ));
     // What runs before its handler, declared on its module.
     let guards: Vec<Value> = registry::guards_of(route.module)
         .iter()

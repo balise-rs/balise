@@ -49,7 +49,7 @@ use balise_core::error_codes::{
 };
 use balise_core::event::{Event, Level, RequestLine};
 use balise_core::handler::{self, Method};
-use balise_core::limits::RouteLimits;
+use balise_core::limits::{Limits, Origins, RouteLimits};
 use balise_core::log::{self, Notes, RequestContext};
 use balise_core::panic::Catch;
 use balise_core::registry::{self, Route};
@@ -71,10 +71,6 @@ use tokio::sync::watch;
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// At most one report per period for the same accept error, with the number of occurrences.
-/// The queries a request may run before its summary says so: one value for every route,
-/// until budgets come from each route's shape and `budgets.toml`.
-pub const QUERY_BUDGET: u32 = 10;
-
 const REPORT_PERIOD: Duration = Duration::from_secs(1);
 
 /// Builds the router from the registered routes, starts the runtime, runs the startup tasks
@@ -404,6 +400,28 @@ async fn respond(
 /// Answers a request, and logs it. `spawned`: in a task of its own, so that a client that
 /// disconnects does not cancel the handler; a test awaits it where it calls.
 pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::Response {
+    answer_measured(server, call, spawned).await.0
+}
+
+/// What a request measured against the budgets of its route, for a test, which fails past
+/// them. `None` without a route.
+#[derive(Debug, Clone)]
+pub struct Measured {
+    /// `orders::list`.
+    pub handler: String,
+    /// When the `orm` module counts them.
+    pub queries: Option<u32>,
+    pub response_size: usize,
+    pub limits: Limits,
+    pub origins: Origins,
+}
+
+/// Answers a request as [`answer`] does, with what it measured.
+pub async fn answer_measured(
+    server: Arc<Server>,
+    call: Call,
+    spawned: bool,
+) -> (handler::Response, Option<Measured>) {
     let started = Instant::now();
     // Set once; whoever answers first, a server or a test.
     log::set_context(current_request);
@@ -418,7 +436,10 @@ pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::
     let page = None;
     let details = server.error_details;
     let notes = Arc::new(std::sync::Mutex::new(Notes::default()));
-    let handled = NOTES.scope(notes.clone(), handle(server, call, request_id.clone()));
+    let handled = NOTES.scope(
+        notes.clone(),
+        handle(server.clone(), call, request_id.clone()),
+    );
     let handled = Catch(Box::pin(handled));
     let handled = match spawned {
         true => tokio::spawn(handled).await,
@@ -445,20 +466,37 @@ pub async fn answer(server: Arc<Server>, call: Call, spawned: bool) -> handler::
         duration_us: started.elapsed().as_micros() as u64,
         queries: None,
         query_budget: None,
+        response_over: None,
         warnings: Vec::new(),
     };
     let notes = std::mem::take(&mut *notes.lock().unwrap_or_else(|e| e.into_inner()));
+    // Against the budgets of its route: its summary says what went past them.
+    let measured = route.map(|route| Measured {
+        handler: route.handler_name(),
+        queries: notes.queries,
+        // An error's body is Balise's, not what the route answers.
+        response_size: match response.status {
+            ..400 => response.body.len(),
+            _ => 0,
+        },
+        limits: server.limits.get(route),
+        origins: server.limits.origins(route),
+    });
     let line = RequestLine {
         queries: notes.queries,
-        query_budget: notes
-            .queries
-            .filter(|queries| *queries > QUERY_BUDGET)
-            .map(|_| QUERY_BUDGET),
+        query_budget: measured.as_ref().and_then(|measured| {
+            let budget = measured.limits.queries;
+            measured.queries.filter(|q| *q > budget).map(|_| budget)
+        }),
+        response_over: measured
+            .as_ref()
+            .filter(|m| m.response_size > m.limits.response_size)
+            .map(|m| (m.response_size as u64, m.limits.response_size as u64)),
         warnings: notes.warnings,
         ..line
     };
     log_request(line, &request_id, route, &mut response, health_check, page);
-    response
+    (response, measured)
 }
 
 /// `/health` and `/ready`, for orchestrators.

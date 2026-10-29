@@ -204,6 +204,8 @@ The orchestrator must wait longer than `shutdown.timeout` before it kills the pr
 | --- | --- |
 | Request timeout | 30 s; routes with files: plus their declared size at 1 MB/s; per route: `timeout` in `budgets.toml` |
 | Body size limit | 2 MB; routes with files: computed from the declared file sizes; per route: `body_size` in `budgets.toml` |
+| Queries, checked by tests | 10 to read, 20 to write; per route: `queries` in `budgets.toml` |
+| Response size, checked by tests | 256 KB, 1 MB for a list, none without a body; per route: `response_size` in `budgets.toml` |
 | Page size | 20 items, 100 at most; per route: `page(default = …, max = …)` on its attribute |
 | Database query timeout | 10 s |
 | Shutdown timeout | 10 s (`shutdown.timeout`) |

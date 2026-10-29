@@ -174,6 +174,54 @@ pub fn respond<T: IntoResponse>(value: T, request: &Request) -> Response {
     note = "more: balise explain CMP0007"
 )]
 pub trait IntoResponse {
+    /// What it answers, which sets the default budgets of its route.
+    const ANSWERS: Answers = Answers::Item;
+
     /// The request gives errors their request ID and how much detail they show.
     fn into_response(self, request: &Request) -> Response;
 }
+
+/// What a route answers: one item, a list, or no body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answers {
+    Item,
+    List,
+    Nothing,
+}
+
+/// What `T` answers, read by the route macro without requiring `T: IntoResponse`: a type that
+/// is no response is reported once, where the handler returns it, and answers an item here.
+#[doc(hidden)]
+pub struct AnswersOf<T>(std::marker::PhantomData<T>);
+
+impl<T> AnswersOf<T> {
+    pub const fn new() -> AnswersOf<T> {
+        AnswersOf(std::marker::PhantomData)
+    }
+}
+
+impl<T> Default for AnswersOf<T> {
+    fn default() -> AnswersOf<T> {
+        AnswersOf::new()
+    }
+}
+
+#[doc(hidden)]
+pub trait KnownAnswers {
+    fn answers(&self) -> Answers;
+}
+
+impl<T: IntoResponse> KnownAnswers for AnswersOf<T> {
+    fn answers(&self) -> Answers {
+        T::ANSWERS
+    }
+}
+
+#[doc(hidden)]
+pub trait UnknownAnswers {
+    fn answers(&self) -> Answers {
+        Answers::Item
+    }
+}
+
+impl<T> UnknownAnswers for &AnswersOf<T> {}

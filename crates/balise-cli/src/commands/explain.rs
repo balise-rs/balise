@@ -1,4 +1,5 @@
-//! `balise explain <CODE>`: the explanation of an error code, or of a topic: `api`, `config`.
+//! `balise explain <CODE>`: the explanation of an error code, or of a topic: `api`, `config`,
+//! `budgets`.
 
 use balise_core::error_codes::{self, CLI0004};
 use balise_core::json::Value;
@@ -8,15 +9,16 @@ use crate::{Command, Context, Failure, Report, missing};
 
 pub const COMMAND: Command = Command {
     name: "explain",
-    summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting.",
+    summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.",
     arguments: "<CODE>",
     options: &[],
     for_agents: true,
     tool: Some(&[Arg::required(
         "code",
-        "an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`); `api` for Balise's whole API, `config` for every setting",
+        "an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`); `api` for Balise's whole API, `config` for every setting, `budgets` for the budgets of routes",
     )]),
     exclusive: &[],
+    writes: false,
     run,
 };
 
@@ -33,6 +35,17 @@ fn run(parsed: &Parsed, _: &mut Context) -> Result<Report, Failure> {
     }
     if code.eq_ignore_ascii_case("api") {
         return Ok(api());
+    }
+    if code.eq_ignore_ascii_case("budgets") {
+        let text = budgets();
+        return Ok(Report {
+            data: Value::Object(vec![
+                ("topic".into(), Value::String("budgets".into())),
+                ("explanation".into(), Value::String(text.clone())),
+            ]),
+            text,
+            exit: 0,
+        });
     }
     let code = code.to_ascii_uppercase();
     if crate::check::is_rustc_code(&code) {
@@ -69,6 +82,52 @@ fn run(parsed: &Parsed, _: &mut Context) -> Result<Report, Failure> {
         ]),
         exit: 0,
     })
+}
+
+/// `balise explain budgets`, with the defaults of this version.
+fn budgets() -> String {
+    use balise_core::handler::{Answers, Method};
+    use balise_core::limits::{default_queries, default_response_size};
+    use balise_core::text::{format_duration, format_size};
+    let config = balise_core::config::Config::default();
+    let size = |answers| format_size(default_response_size(answers));
+    format!(
+        r#"Budgets: what each route may cost
+
+Every route has a budget, deduced from its shape: its HTTP method and what it returns.
+
+- `queries`: {read} to read (GET), {write} to write; checked by every test.
+- `response_size`: {item} for an item, {list} for a list, none without a body
+  (`NoContent`, `Redirect`); checked by every test, on responses that succeed.
+- `body_size`: `limits.body_size` ({body}), plus the `File` fields of its body; enforced at
+  run time, a larger body answers 413.
+- `timeout`: `limits.timeout` ({timeout}), plus the time its files take to upload; enforced at
+  run time, a longer request answers 503.
+
+Every request a test makes is checked against its route's budget, and fails past it
+(`PERF0010`): there is no assertion to write. In dev, the summary of a request says when it
+went past one: `with 14 queries, budget 10`. `balise routes` shows each route's budgets.
+
+`budgets.toml`, next to `Cargo.toml`, holds the routes that differ, one section per handler:
+
+    ["orders::export"]
+    queries = 40
+    response_size = "5MB"
+    body_size = "20MB"
+    timeout = "2m"
+
+Lowering a budget is free. Raising one above its default is a sensitive decision: it waits
+in `balise check` (`DEV0019`) until it is approved by whom `.balise/policy.toml` says, the
+user with `balise approve` in a terminal, or the agent with
+`balise approve orders::export.queries --reason "…"`. Before raising one, read fewer rows:
+`.with(…)` for the relations of the rows, `get_many` for rows by id, a page for a list."#,
+        read = default_queries(Method::Get),
+        write = default_queries(Method::Post),
+        item = size(Answers::Item),
+        list = size(Answers::List),
+        body = format_size(config.body_size),
+        timeout = format_duration(config.timeout),
+    )
 }
 
 /// A Rust error code, explained by the compiler. Balise may add its own words to some later.

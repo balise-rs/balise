@@ -76,6 +76,31 @@ impl Arg {
         }
     }
 
+    /// An argument the tool may leave out, with every one after it.
+    pub const fn optional(name: &'static str, help: &'static str) -> Arg {
+        Arg {
+            name,
+            help,
+            values: &[],
+            required: false,
+        }
+    }
+
+    /// An argument that takes one of `values`.
+    pub const fn one_of(
+        name: &'static str,
+        values: &'static [&'static str],
+        required: bool,
+        help: &'static str,
+    ) -> Arg {
+        Arg {
+            name,
+            help,
+            values,
+            required,
+        }
+    }
+
     /// The subcommand a tool always runs: `config` runs `config check`.
     pub const fn fixed(value: &'static [&'static str]) -> Arg {
         Arg {

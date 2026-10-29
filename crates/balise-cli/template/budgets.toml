@@ -1,7 +1,11 @@
-# Budgets of handlers that differ from the defaults, one section per handler:
+# Budgets of handlers that differ from the defaults, one section per handler. Every route
+# has a budget deduced from its shape: `balise explain budgets`, and `balise routes` for each.
 #
-#   ["imports::create"]
-#   body_size = "20MB"
-#   timeout = "2m"
+#   ["orders::export"]
+#   queries = 40            # checked by every test request
+#   response_size = "5MB"   # checked by every test request
+#   body_size = "20MB"      # enforced: a larger body answers 413
+#   timeout = "2m"          # enforced: a longer request answers 503
 #
-# Lowering a value is free. Raising one is a sensitive decision.
+# Lowering a value is free. Raising one above its default is a sensitive decision:
+# `balise check` lists it until `balise approve` records it.

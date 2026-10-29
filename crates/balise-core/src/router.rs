@@ -340,6 +340,7 @@ mod tests {
                 files: &[],
                 page: None,
                 channel: false,
+                answers: || crate::handler::Answers::Item,
             }),*];
             Box::leak(routes.into_boxed_slice())
         }};

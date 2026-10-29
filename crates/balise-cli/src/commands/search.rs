@@ -22,6 +22,7 @@ pub const COMMAND: Command = Command {
         "a name of Balise or of another framework (`Body`, `Json`, `spawn`), or a word of what to do (`page`, `file`)",
     )]),
     exclusive: &[],
+    writes: false,
     run,
 };
 

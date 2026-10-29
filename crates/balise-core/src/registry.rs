@@ -11,7 +11,7 @@ use crate::config::load::Files;
 use crate::config::{Config, Setting};
 use crate::event::Event;
 use crate::file::FileSpec;
-use crate::handler::{HandlerFn, Method, Request, Response, ResponseFuture};
+use crate::handler::{Answers, HandlerFn, Method, Request, Response, ResponseFuture};
 use crate::input::FieldRules;
 use crate::json::Value;
 use crate::page::PageDeclared;
@@ -42,6 +42,8 @@ pub struct Route {
     pub page: Option<PageDeclared>,
     /// Whether it is a channel, `#[channel]`: subscribed to, never answered as a request.
     pub channel: bool,
+    /// What it answers, from its return type: what its default budgets depend on.
+    pub answers: fn() -> Answers,
 }
 
 impl Route {

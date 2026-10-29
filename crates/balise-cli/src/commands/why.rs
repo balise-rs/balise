@@ -23,6 +23,7 @@ pub const COMMAND: Command = Command {
         ),
     ]),
     exclusive: &[],
+    writes: false,
     run,
 };
 

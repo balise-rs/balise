@@ -23,6 +23,7 @@ pub const COMMAND: Command = Command {
         "the request's id, from its response or the logs: `req_7f3a2c`",
     )]),
     exclusive: &[],
+    writes: false,
     run,
 };
 

@@ -6,7 +6,7 @@
 use balise_core::error_codes::CLI0013;
 use balise_core::json::Value;
 
-use crate::args::Parsed;
+use crate::args::{Arg, Parsed};
 use crate::dev::docker::Compose;
 use crate::style::Painter;
 use crate::{Command, Context, Failure, Report, project};
@@ -17,8 +17,12 @@ pub const COMMAND: Command = Command {
     arguments: "[<cargo test arguments>]",
     options: &[],
     for_agents: true,
-    tool: None,
+    tool: Some(&[Arg::optional(
+        "filter",
+        "the tests whose name holds this text: `orders`; left out, every test",
+    )]),
     exclusive: &[],
+    writes: false,
     run,
 };
 

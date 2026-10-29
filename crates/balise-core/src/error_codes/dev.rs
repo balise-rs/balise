@@ -210,4 +210,23 @@ to: an error in its configuration, a port already taken, a missing package. Unti
 again, the page answers `HTTP0016`; the API still runs.
 "#,
     }
+    DEV0019 {
+        title: "A sensitive decision pending",
+        message: "{what}: a sensitive decision, pending",
+        fix: "{fix}",
+        explanation: r#"
+Some changes are decisions, not fixes: raising a budget of `budgets.toml`, freezing a
+migration with `--breaking`. Each one waits, in `balise check`, until it is approved by
+whom `.balise/policy.toml` says:
+
+- `human`: the user runs `balise approve` in a terminal, which shows each decision with its
+  context;
+- `agent`: the agent approves it with a reason, `balise approve <id> --agent --reason "…"`
+  or the `approve` tool, or changes the code instead.
+
+Every decision is recorded in `.balise/approvals.toml`, which `balise approvals` lists.
+`balise check --ci` fails while one is pending. A budget lowered, or a migration frozen
+without `--breaking`, is nothing to decide.
+"#,
+    }
 }

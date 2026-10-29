@@ -10,7 +10,7 @@ use balise_core::error_codes::{CLI0003, CLI0004, CLI0016, CLI0017, CLI0018, CLI0
 use balise_core::json::Value;
 use balise_ts::{Framework, camel};
 
-use crate::args::{Opt, Parsed};
+use crate::args::{Arg, Opt, Parsed};
 use crate::commands::remove::{relative, resources, sources};
 use crate::dev::docker::Compose;
 use crate::style::Painter;
@@ -27,8 +27,12 @@ pub const COMMAND: Command = Command {
         "its model, when the plural is not formed with `s`: `--model Person` for `people`",
     )],
     for_agents: true,
-    tool: None,
+    tool: Some(&[
+        Arg::fixed(&["resource"]),
+        Arg::required("name", "the resource, in the singular: `invoice`"),
+    ]),
     exclusive: &[],
+    writes: true,
     run,
 };
 

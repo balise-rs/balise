@@ -6,7 +6,7 @@ use balise_core::error_codes::{CLI0002, CLI0004, CLI0005, DB0002, DB0007, DB0008
 use balise_core::json::Value;
 use balise_orm::diff::Decision;
 
-use crate::args::{Opt, Parsed};
+use crate::args::{Arg, Opt, Parsed};
 use crate::migrations::{self, Rewrite};
 use crate::style::Painter;
 use crate::{Command, Context, Failure, Report, app, project};
@@ -38,8 +38,14 @@ pub const COMMAND: Command = Command {
         ),
     ],
     for_agents: true,
-    tool: None,
+    tool: Some(&[Arg::one_of(
+        "action",
+        &["freeze"],
+        false,
+        "`freeze` to make the draft the next migration; left out, write the draft",
+    )]),
     exclusive: &[],
+    writes: true,
     run,
 };
 
@@ -132,7 +138,18 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     // A fresh read: the draft was just written.
     let found = migrations::read(&root)?;
     let name = migrations::freeze(&root, &found, &rewrite, parsed.has("--breaking"))?;
-    Ok(report(&rewrite, Some(&name), p))
+    let mut report = report(&rewrite, Some(&name), p);
+    // A breaking migration is a decision, whatever runs this command.
+    if parsed.has("--breaking") {
+        let who = match crate::decisions::who(&root, "breaking_migration") {
+            "agent" => format!("decide it with `balise approve migration.{name} --reason \"…\"`"),
+            _ => "the user approves it with `balise approve`".to_string(),
+        };
+        report.text.push_str(&format!(
+            "\nA breaking migration is a sensitive decision, pending until it is approved: {who}."
+        ));
+    }
+    Ok(report)
 }
 
 /// `DB0007`: what is left to write in a migration.

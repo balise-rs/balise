@@ -262,6 +262,7 @@ mod tests {
         files: &[],
         page: None,
         channel: false,
+        answers: || crate::handler::Answers::Item,
     }];
 
     fn cache() -> StateFuture {

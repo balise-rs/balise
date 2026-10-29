@@ -18,6 +18,7 @@ pub const COMMAND: Command = Command {
     for_agents: true,
     tool: Some(&[]),
     exclusive: &[],
+    writes: false,
     run,
 };
 
@@ -98,7 +99,8 @@ pub fn method(route: &Value) -> &str {
     }
 }
 
-/// The limits of a route, on one line: body size, timeout, page sizes.
+/// The limits of a route, on one line: body size, timeout, page sizes, then the budgets
+/// tests check, with where an override comes from.
 pub fn limits(route: &Value) -> String {
     let mut parts = vec![
         format!("body {}", format_size(number(route, "body_size"))),
@@ -109,6 +111,27 @@ pub fn limits(route: &Value) -> String {
             "page {}/{}",
             number(page, "default"),
             number(page, "max")
+        ));
+    }
+    // Budgets that `budgets.toml` sets say so; a default goes without saying.
+    let from = |name: &str| {
+        get(route, "origins")
+            .and_then(|origins| get(origins, name))
+            .and_then(as_text)
+            .filter(|origin| origin.starts_with("budgets.toml"))
+            .map(|origin| format!(" ({origin})"))
+            .unwrap_or_default()
+    };
+    if get(route, "queries").is_some() {
+        parts.push(format!(
+            "{} queries{}",
+            number(route, "queries"),
+            from("queries")
+        ));
+        parts.push(format!(
+            "response {}{}",
+            format_size(number(route, "response_size")),
+            from("response_size")
         ));
     }
     parts.join(" · ")

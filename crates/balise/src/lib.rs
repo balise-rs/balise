@@ -321,8 +321,8 @@ pub mod __private {
     pub use balise_core::extract::{FieldError, FieldErrors, FromParam, PathValue};
     pub use balise_core::file::FileSpec;
     pub use balise_core::handler::{
-        FromRequest, IntoResponse, Method, Request, Response, ResponseFuture, extract, guarded,
-        respond,
+        Answers, AnswersOf, FromRequest, IntoResponse, KnownAnswers, Method, Request, Response,
+        ResponseFuture, UnknownAnswers, extract, guarded, respond,
     };
     pub use balise_core::input::{
         FieldRules, Fields, FileField, Input, InputField, InputValue, ModelRules, Problem, Rule,

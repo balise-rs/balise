@@ -27,6 +27,7 @@
       "Bash(balise migrate --drop:*)",
       "Bash(balise migrate --sql)",
       "Bash(balise migrate freeze)",
+      "Bash(balise migrate freeze --breaking)",
       "Bash(balise rename:*)",
       "Bash(balise generate resource:*)",
       "Bash(balise seed:*)",
@@ -39,6 +40,10 @@
 {{#if mail}}      "Bash(balise mails)",
       "Bash(balise mails:*)",
 {{/if}}
+      "Bash(balise approve)",
+      "Bash(balise approve:*)",
+      "Bash(balise approvals)",
+      "Bash(balise approvals:*)",
       "Bash(balise explain:*)",
       "Bash(balise dev status)",
       "Bash(balise config check)",
@@ -53,7 +58,9 @@
       "Edit(frontend/src/balise/**)",
       "Write(frontend/src/balise/**)",
 {{/if}}      "Edit(.balise/policy.toml)",
-      "Write(.balise/policy.toml)"
+      "Write(.balise/policy.toml)",
+      "Edit(.balise/approvals.toml)",
+      "Write(.balise/approvals.toml)"
     ]
   }
 }

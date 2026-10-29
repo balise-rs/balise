@@ -164,6 +164,8 @@ impl<T> Page<T> {
 }
 
 impl<T: crate::output::OutputValue> crate::output::Output for Page<T> {
+    const LIST: bool = true;
+
     fn write_json(&self, out: &mut String) {
         use crate::output::write_field;
         out.push('{');
@@ -209,6 +211,8 @@ impl<T> NumberedPage<T> {
 }
 
 impl<T: crate::output::OutputValue> crate::output::Output for NumberedPage<T> {
+    const LIST: bool = true;
+
     fn write_json(&self, out: &mut String) {
         use crate::output::write_field;
         out.push('{');

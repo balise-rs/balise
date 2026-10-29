@@ -36,6 +36,7 @@ pub const COMMAND: Command = Command {
     for_agents: true,
     tool: None,
     exclusive: &[&["--native", "--inside", "--detach"]],
+    writes: true,
     run,
 };
 

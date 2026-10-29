@@ -51,6 +51,7 @@ pub const COMMAND: Command = Command {
     for_agents: true,
     tool: Some(&[]),
     exclusive: &[],
+    writes: false,
     run,
 };
 

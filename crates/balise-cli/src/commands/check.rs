@@ -28,6 +28,7 @@ pub const COMMAND: Command = Command {
     for_agents: true,
     tool: Some(&[]),
     exclusive: &[&["--ci", "--hook"]],
+    writes: false,
     run,
 };
 
@@ -68,7 +69,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         (compose.check(running, ci)?, Some(note))
     };
     if parsed.has("--hook") {
-        return Ok(hook(&checked, context));
+        return Ok(hook(&checked, &root, context));
     }
     Ok(report(&checked, note, ci, p))
 }
@@ -92,9 +93,22 @@ fn hook_should_check(context: &mut Context) -> bool {
 
 /// What the agent reads on standard error, with exit code `2` so that its hook blocks: the
 /// problems in short, without the code around them.
-fn hook(checked: &Checked, context: &mut Context) -> Report {
+fn hook(checked: &Checked, root: &std::path::Path, context: &mut Context) -> Report {
+    // The user's decisions are said once each: the agent tells the user, then finishes.
+    let unseen = unseen(root, &checked.waiting);
     if checked.diagnostics.is_empty() {
-        return silent(0);
+        if unseen.is_empty() {
+            return silent(0);
+        }
+        let note = checked
+            .notes
+            .iter()
+            .find(|note| note.contains("`balise approve`"))
+            .cloned()
+            .unwrap_or_default();
+        let _ = writeln!(context.output, "balise check: {note}");
+        let _ = context.output.flush();
+        return silent(2);
     }
     let count = render::summary(checked.errors(), checked.warnings(), true, Painter(false));
     let count = count
@@ -118,9 +132,33 @@ fn hook(checked: &Checked, context: &mut Context) -> Report {
     if more > 0 {
         out.push_str(&format!("\n…and {more} more: run `balise check`.\n"));
     }
+    if !unseen.is_empty()
+        && let Some(note) = checked
+            .notes
+            .iter()
+            .find(|note| note.contains("`balise approve`"))
+    {
+        out.push_str(&format!("\n{note}\n"));
+    }
     let _ = write!(context.output, "{out}");
     let _ = context.output.flush();
     silent(2)
+}
+
+/// The ids of `waiting` the hook has not said yet, now recorded as said.
+fn unseen(root: &std::path::Path, waiting: &[String]) -> Vec<String> {
+    let path = root.join(".balise/dev/decisions-said");
+    let said = std::fs::read_to_string(&path).unwrap_or_default();
+    let unseen: Vec<String> = waiting
+        .iter()
+        .filter(|id| !said.lines().any(|line| line == id.as_str()))
+        .cloned()
+        .collect();
+    if !unseen.is_empty() {
+        let _ = std::fs::create_dir_all(root.join(".balise/dev"));
+        let _ = std::fs::write(&path, format!("{said}{}\n", unseen.join("\n")));
+    }
+    unseen
 }
 
 /// A result with nothing to print: a hook speaks on standard error, or not at all.

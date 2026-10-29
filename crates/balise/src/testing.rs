@@ -430,7 +430,7 @@ impl TestRequest<'_> {
             headers: self.headers,
             body: CallBody::Bytes(self.body),
         };
-        let answer = balise_engine::answer(app.server.clone(), call, false);
+        let answer = balise_engine::answer_measured(app.server.clone(), call, false);
         let answer = balise_core::state::with_store(app.states.clone(), answer);
         #[cfg(feature = "mail")]
         let answer = balise_mail::testing::capturing(app.mails.clone(), answer);
@@ -441,6 +441,10 @@ impl TestRequest<'_> {
         };
         #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
         let response = answer.await;
+        let (response, measured) = response;
+        if let Some(measured) = measured {
+            over_budget(&measured);
+        }
         app.keep_cookies(&response.headers);
         TestResponse {
             status: response.status,
@@ -448,6 +452,60 @@ impl TestRequest<'_> {
             body: response.body,
         }
     }
+}
+
+/// Fails the test when the request went past a budget of its route: `PERF0010`.
+fn over_budget(measured: &balise_engine::Measured) {
+    use balise_core::error_codes::PERF0010;
+    use balise_core::text::format_size;
+    let handler = &measured.handler;
+    let mut over = Vec::new();
+    if let Some(queries) = measured.queries
+        && queries > measured.limits.queries
+    {
+        let fix = format!(
+            "Read the rows in fewer queries: `.with(…)` for the relations of the rows, `Model::get_many(db, ids)` for rows by id. If the route needs more, raise `queries` under `[\"{handler}\"]` in `budgets.toml`: a sensitive decision, approved with `balise approve`."
+        );
+        over.push((
+            format!("ran {queries} queries"),
+            measured.limits.queries.to_string(),
+            measured.origins.queries.shown(),
+            fix,
+        ));
+    }
+    if measured.response_size > measured.limits.response_size {
+        let fix = format!(
+            "Send less: a page of the list (`Page<T>`), or fewer fields in the `Output`. If the route needs more, raise `response_size` under `[\"{handler}\"]` in `budgets.toml`: a sensitive decision, approved with `balise approve`."
+        );
+        over.push((
+            format!("answered {}", format_size(measured.response_size)),
+            format_size(measured.limits.response_size),
+            measured.origins.response_size.shown(),
+            fix,
+        ));
+    }
+    if over.is_empty() {
+        return;
+    }
+    let text: Vec<String> = over
+        .into_iter()
+        .map(|(what, budget, origin, fix)| {
+            let args = [
+                ("handler", handler.as_str()),
+                ("what", what.as_str()),
+                ("budget", budget.as_str()),
+                ("origin", origin.as_str()),
+            ];
+            format!(
+                "{}  {}\n  fix: {}\n  more: balise explain {}",
+                PERF0010.code(),
+                PERF0010.format_message(&args),
+                PERF0010.format_fix(&[("fix", &fix)]),
+                PERF0010.code()
+            )
+        })
+        .collect();
+    panic!("{}", text.join("\n"));
 }
 
 /// The body of a form: each part between boundaries.

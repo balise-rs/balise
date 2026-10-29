@@ -56,7 +56,7 @@ build.rs          builds the app again when a migration changes
   src/pages/      the pages, one folder per resource
   src/App.tsx     the routes of the pages
 {{/if}}balise.toml       configuration; secrets come from environment variables, never from here
-budgets.toml      per-handler limits (`body_size`, `timeout`)
+budgets.toml      per-handler budgets (`queries`, `response_size`, `body_size`, `timeout`)
 ```
 
 A new resource starts with `balise generate resource <name>`, its name in the plural
@@ -288,6 +288,16 @@ says where.
 - No `std::thread::spawn`, `tokio::spawn` or `spawn_blocking`: use `balise::spawn` and
   `balise::blocking`.
 - Never edit `.balise/policy.toml`: it says what the user decides, and only they change it.
+  Never edit `.balise/approvals.toml` either: `balise approve` writes it.
+- Every route has a budget of queries and of response size, deduced from its shape; a test
+  whose request goes past it fails (`PERF0010`). Read fewer rows first: `.with(…)`,
+  `get_many`, a page. A route that needs more raises it in `budgets.toml`
+  (`balise explain budgets`): raising a budget is a sensitive decision, as is
+  `balise migrate freeze --breaking`. `balise check` lists each one pending; `balise approve`
+  lists them with who decides. When `.balise/policy.toml` gives it to you, decide it with
+  `balise approve <id> --reason "…"`, why it is right, or change the code instead; when it
+  gives it to the user, tell them what you changed and why, and ask them to run
+  `balise approve`. `balise approvals` lists the decisions taken.
 - Add a dependency only with `balise add crate <name>`{{#if front}} or `balise add npm <package>`{{/if}}, never with
   `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is
   not made to look like a popular one, takes the newest version 7 days old, and refuses

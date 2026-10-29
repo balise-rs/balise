@@ -53,6 +53,7 @@ fn summary(
         duration_us,
         queries: Some(queries),
         query_budget: None,
+        response_over: None,
         warnings: Vec::new(),
     };
     let mut event = Event::request(line, request_id);

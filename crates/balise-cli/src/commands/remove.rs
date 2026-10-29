@@ -8,7 +8,7 @@ use balise_core::error_codes::{CLI0003, CLI0004, CLI0014, CLI0015, CLI0020};
 use balise_core::json::Value;
 use balise_orm::diff::Decision;
 
-use crate::args::Parsed;
+use crate::args::{Arg, Parsed};
 use crate::commands::routes::as_text;
 use crate::style::Painter;
 use crate::value::{array, get};
@@ -20,8 +20,12 @@ pub const COMMAND: Command = Command {
     arguments: "resource <name>",
     options: &[],
     for_agents: true,
-    tool: None,
+    tool: Some(&[
+        Arg::fixed(&["resource"]),
+        Arg::required("name", "the resource: `invoice`"),
+    ]),
     exclusive: &[],
+    writes: true,
     run,
 };
 

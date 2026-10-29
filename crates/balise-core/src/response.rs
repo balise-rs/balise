@@ -1,7 +1,7 @@
 //! What a handler can return, besides an `Output`: the status comes from the type.
 
 use crate::error::Error;
-use crate::handler::{IntoResponse, Request, Response};
+use crate::handler::{Answers, IntoResponse, Request, Response};
 use crate::output::{Output, OutputValue};
 
 /// `201 Created`, with the created resource: `Ok(Created(order.into()))`.
@@ -40,6 +40,8 @@ impl<T: Output> IntoResponse for Created<T> {
 }
 
 impl IntoResponse for NoContent {
+    const ANSWERS: Answers = Answers::Nothing;
+
     fn into_response(self, _: &Request) -> Response {
         Response {
             status: 204,
@@ -51,6 +53,8 @@ impl IntoResponse for NoContent {
 }
 
 impl IntoResponse for Redirect {
+    const ANSWERS: Answers = Answers::Nothing;
+
     fn into_response(self, _: &Request) -> Response {
         Response {
             status: 303,
@@ -62,12 +66,16 @@ impl IntoResponse for Redirect {
 }
 
 impl<T: Output> IntoResponse for Vec<T> {
+    const ANSWERS: Answers = Answers::List;
+
     fn into_response(self, _: &Request) -> Response {
         json(200, &self)
     }
 }
 
 impl<T: IntoResponse> IntoResponse for Result<T, Error> {
+    const ANSWERS: Answers = T::ANSWERS;
+
     fn into_response(self, request: &Request) -> Response {
         match self {
             Ok(value) => value.into_response(request),

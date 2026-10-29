@@ -17,7 +17,7 @@ mod source;
 use std::path::Path;
 use std::process::Command;
 
-use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011, DEV0015};
+use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011, DEV0015, DEV0019};
 use balise_core::json::{self, Number, Value};
 
 use crate::{Failure, client, project};
@@ -31,6 +31,9 @@ pub struct Checked {
     /// Queries that read a whole table without a declared size: neither errors nor
     /// warnings, counted in a note, listed in the JSON.
     pub candidates: Vec<Diagnostic>,
+    /// The decisions pending that the user takes, by id: told to the agent, never a failure
+    /// but with `--ci`.
+    pub waiting: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -66,6 +69,10 @@ impl Checked {
                 "candidates".into(),
                 Value::Array(self.candidates.iter().map(Diagnostic::to_value).collect()),
             ),
+            (
+                "waiting".into(),
+                Value::Array(self.waiting.iter().cloned().map(Value::String).collect()),
+            ),
             ("errors".into(), count(self.errors())),
             ("warnings".into(), count(self.warnings())),
             (
@@ -85,6 +92,11 @@ impl Checked {
             .iter()
             .map(Diagnostic::from_value)
             .collect::<Option<_>>()?;
+        let waiting = diagnostic::array(value, "waiting")
+            .iter()
+            .filter_map(crate::commands::routes::as_text)
+            .map(str::to_string)
+            .collect();
         let notes = diagnostic::array(value, "notes")
             .iter()
             .filter_map(crate::commands::routes::as_text)
@@ -93,6 +105,7 @@ impl Checked {
         Some(Checked {
             diagnostics,
             candidates,
+            waiting,
             notes,
         })
     }
@@ -138,6 +151,50 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         if !candidates.is_empty() {
             notes.push(candidates_note(candidates.len()));
         }
+    }
+    // The sensitive decisions pending: the budgets need the routes the app gives.
+    let routes = match builds {
+        true => crate::app::ask_here(root, "check", &["routes"])
+            .and_then(|answer| answer.json("check"))
+            .ok(),
+        false => None,
+    };
+    let mut waiting = Vec::new();
+    for pending in crate::decisions::pending(root, routes.as_ref()) {
+        let who = crate::decisions::who(root, pending.kind);
+        if who == "human" && !ci {
+            waiting.push(pending.id.clone());
+            continue;
+        }
+        let fix = match who {
+            "agent" => format!(
+                "Decide it: `balise approve {} --reason \"…\"` with why it is right, or change the code so that there is nothing to decide.",
+                pending.id
+            ),
+            _ => "Ask the user to run `balise approve` in their terminal, or change the code so that there is nothing to decide.".to_string(),
+        };
+        let severity = match ci {
+            true => Severity::Error,
+            false => Severity::Warning,
+        };
+        let mut diagnostic = Diagnostic::coded(
+            severity,
+            DEV0019,
+            &[("what", &pending.what)],
+            &[("fix", &fix)],
+        );
+        let (file, line) = pending
+            .location
+            .rsplit_once(':')
+            .and_then(|(file, line)| Some((file.to_string(), line.parse().ok()?)))
+            .unwrap_or((pending.location.clone(), 1));
+        diagnostic.file = Some(file);
+        diagnostic.line = line;
+        diagnostic.column = 1;
+        diagnostics.push(diagnostic);
+    }
+    if !waiting.is_empty() {
+        notes.push(waiting_note(&waiting));
     }
     // The front end, against the app's description: its client, then what calls the API
     // by hand, against the description of the last build when this one fails, and
@@ -207,8 +264,24 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     Ok(Checked {
         diagnostics: unique,
         candidates,
+        waiting,
         notes,
     })
+}
+
+/// The note of the decisions the user takes.
+fn waiting_note(ids: &[String]) -> String {
+    let decisions = match ids.len() {
+        1 => "1 sensitive decision waits".to_string(),
+        n => format!("{n} sensitive decisions wait"),
+    };
+    format!(
+        "{decisions} for the user ({}): tell them what you changed and why, and ask them to run `balise approve`.",
+        ids.iter()
+            .map(|id| format!("`{id}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// The last note: queries that read a whole table of no declared size.
