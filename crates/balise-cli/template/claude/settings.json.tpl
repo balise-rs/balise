@@ -35,6 +35,8 @@
       "Bash(balise test:*)",
       "Bash(balise audit)",
       "Bash(balise audit:*)",
+      "Bash(balise fix)",
+      "Bash(balise fix:*)",
       "Bash(balise why:*)",
       "Bash(balise trace:*)",
       "Bash(balise logs)",
@@ -62,7 +64,9 @@
 {{/if}}      "Edit(.balise/policy.toml)",
       "Write(.balise/policy.toml)",
       "Edit(.balise/approvals.toml)",
-      "Write(.balise/approvals.toml)"
+      "Write(.balise/approvals.toml)",
+      "Edit(perf-baseline.toml)",
+      "Write(perf-baseline.toml)"
     ]
   }
 }

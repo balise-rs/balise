@@ -9,11 +9,13 @@ mod app;
 pub mod args;
 mod ask;
 mod audit;
+mod baseline;
 pub mod check;
 mod client;
 mod commands;
 mod decisions;
 pub mod dev;
+mod fix;
 mod frontend;
 mod journal;
 pub mod mcp;
@@ -77,6 +79,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::seed::COMMAND,
     &commands::test::COMMAND,
     &commands::audit::COMMAND,
+    &commands::fix::COMMAND,
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
     &commands::mails::COMMAND,

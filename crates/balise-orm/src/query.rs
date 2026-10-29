@@ -589,6 +589,8 @@ pub struct Query<M, B> {
     offset: Option<u64>,
     /// Read in the other order: the page before a cursor.
     backward: bool,
+    /// The findings `.accept(…)` accepts.
+    accepted: Vec<&'static str>,
     state: State<M, B>,
 }
 
@@ -604,6 +606,7 @@ impl<M: Model> Query<M, Unbounded> {
             loaders: Vec::new(),
             offset: None,
             backward: false,
+            accepted: Vec::new(),
             state: PhantomData,
         }
     }
@@ -631,8 +634,28 @@ impl<M: Model, B> Query<M, B> {
             loaders: self.loaders,
             offset: self.offset,
             backward: self.backward,
+            accepted: self.accepted,
             state: PhantomData,
         }
+    }
+
+    /// Accepts a finding about this query, with why it is right:
+    /// `.accept(PERF0007, "a name search on a table capped at 10k rows")`. Dev and
+    /// `balise check` no longer report it here. A sensitive decision: `balise check` lists it
+    /// until `balise approve` records it, and it comes back when the table's declared size
+    /// grows tenfold.
+    #[doc(alias("allow", "ignore", "suppress", "silence"))]
+    pub fn accept(mut self, finding: crate::accept::Acceptable, reason: &'static str) -> Self {
+        let _ = reason;
+        if !self.accepted.contains(&finding.code()) {
+            self.accepted.push(finding.code());
+        }
+        self
+    }
+
+    /// Says to the instrumentation of dev what the query accepts, before it runs at `at`.
+    fn accepting(&self, at: &'static Location<'static>) {
+        crate::accept::register(at, M::TABLE, &self.accepted);
     }
 
     /// Loads a relation with the rows: `.with(|o| o.shop)`, `.with(|s| s.orders.limit(20))`,
@@ -724,6 +747,7 @@ impl<M: Model, B> Query<M, B> {
     #[track_caller]
     pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
+        self.accepting(at);
         let sql = self.count_sql(db.engine());
         count(db, sql, at)
     }
@@ -775,6 +799,7 @@ impl<M: Model, B> Query<M, B> {
         page: PageParams,
     ) -> impl Future<Output = Result<NumberedPage<M>, Error>> + Send {
         let at = Location::caller();
+        self.accepting(at);
         let total = self.count_sql(db.engine());
         let mut query = self;
         async move {
@@ -808,6 +833,7 @@ impl<M: Model, B> Query<M, B> {
         change: impl FnOnce(&M::Columns) -> A,
     ) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
+        self.accepting(at);
         let changes = change(&M::columns()).changes();
         async move {
             self.everything_said("update", at)?;
@@ -824,6 +850,7 @@ impl<M: Model, B> Query<M, B> {
     #[track_caller]
     pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
+        self.accepting(at);
         async move {
             self.everything_said("delete", at)?;
             let mut sql = Sql::of::<M>(db.engine());
@@ -888,6 +915,7 @@ impl<M: Model, B> Query<M, B> {
         after: Option<Expr>,
         at: &'static Location<'static>,
     ) -> Result<(Vec<M>, Vec<Vec<Stored>>), Error> {
+        self.accepting(at);
         let keys = self.reading_keys();
         let mut sql = Sql::of::<M>(db.engine());
         let filter = self.where_clause(&mut sql, after);
@@ -1012,6 +1040,7 @@ impl<M: Model> GetPage<M> {
         if page.page().is_some() {
             return Err(other_mode(false));
         }
+        query.accepting(at);
         let sorts = query.keys();
         let cursor = match page.cursor() {
             Some(cursor) => Some(cursor::read(cursor, M::TABLE, &sorts)?),

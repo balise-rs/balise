@@ -985,12 +985,18 @@ users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
 
 ### query
 
-module, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
 their closures receive.
 Rarely named in a handler: the methods return them.
+
+### query::Acceptable::code
+
+`pub fn code(self) -> &'static str` · method of `query::Acceptable`
+
+Its code: `PERF0007`.
 
 ### query::Column::eq
 
@@ -1188,6 +1194,16 @@ The ids of its rows, in its order.
 
 `fn values(self) -> Vec<Stored>` · method of `query::Params`
 
+### query::Query::accept
+
+`pub fn accept(mut self, finding: crate::accept::Acceptable, reason: &'static str) -> Self` · method of `query::Query`
+
+Accepts a finding about this query, with why it is right:
+`.accept(PERF0007, "a name search on a table capped at 10k rows")`. Dev and
+`balise check` no longer report it here. A sensitive decision: `balise check` lists it
+until `balise approve` records it, and it comes back when the table's declared size
+grows tenfold.
+
 ### query::Query::with
 
 `pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self` · method of `query::Query`
@@ -1367,6 +1383,13 @@ At most `n` rows for each, the first in its order.
 `pub fn unbounded(self, reason: &'static str) -> ToMany<F, T, Bounded, S>` · method of `query::ToMany`
 
 Every row of each, deliberately: the reason says why, and the audit lists it.
+
+### query::ToMany::accept
+
+`pub fn accept(mut self, finding: crate::accept::Acceptable, reason: &'static str) -> Self` · method of `query::ToMany`
+
+Accepts a finding about the query of this relation, with why it is right:
+`.accept(PERF0005, "a few orders a shop")`. A sensitive decision, as on a query.
 
 ### query::ToMany::with
 
@@ -2049,13 +2072,14 @@ database.pool_wait = "5s"
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise audit`: Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit.
+- `balise fix [<code>]`: Apply the safe fixes of the findings of `balise check` and of the last `balise audit`: the index a query needs added to its model, the draft migration written again (`PERF0005`, `PERF0007`); an estimated total on a large table (`PERF0008`). `balise fix PERF0007` applies those of one code, its information too.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
 - `balise explain <CODE>`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.
-- `balise approve [<id>]`: Approve the sensitive decisions pending (a budget raised, a breaking migration): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.
+- `balise approve [<id>]`: Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.
 - `balise approvals`: List the sensitive decisions taken, with who took them, when and why: `--by agent` to review the agent's.
 - `balise policy preset <preset> | set <type> human|agent`: Choose who takes sensitive decisions: `balise policy preset autonomous|strict|full-auto`, or one type at a time with `balise policy set <type> human|agent`. Needs a terminal.
 - `balise mcp`: Serve Balise's tools to an agent over MCP (stdio): the commands for agents, under the same names.

@@ -548,7 +548,7 @@ A number of rows, with `k`, `M` or `G` for thousands, millions or billions; a te
 - the findings about its queries, static (`PERF0007`) or measured in dev (`PERF0005`): on a large table, a warning; on a table declared smaller, nothing, since reading it whole costs nothing; without a declaration, a candidate, information only;
 - pagination advice, on a large table: `.with_total()` on PostgreSQL suggests `.with_estimated_total()` (`PERF0008`), and `.page_numbered()` is a warning about distant pages (`PERF0009`);
 - the audit at scale: `balise audit --scale` fills each table to its declared size instead of one global number;
-- accepted findings: an `.accept()` is reconsidered when the declared or measured size grows tenfold.
+- accepted findings: an `.accept()` is reconsidered when the declared size grows tenfold; the size measured in production will count too.
 
 When the audit or production statistics measure a size far from the declared one, Balise suggests updating the declaration. Production findings are also brought back into the dev loop: `balise audit --from-prod` imports production query statistics, so they surface where the agent works instead of in logs nobody reads.
 
@@ -763,7 +763,7 @@ A non-optimal query is not always a slow one: the real risk is a query that take
 
 - Every finding points to the line in application code that ran the query, not to the framework: terminal methods such as `.page()` capture their call site (`#[track_caller]`).
 - Every finding is a `PERF` event with a concrete fix: "add `#[index(status)]` on `Order` (orders/model.rs:3)", or "add `.with(|o| o.items)` on line 42".
-- Safe fixes can be applied directly: `balise fix PERF0012` adds the index to the model and generates the migration.
+- Safe fixes, those with one right answer that change no behavior, are applied by `balise fix`: the index a query needs (`PERF0005`, `PERF0007`), added above the model's `struct`, then the draft migration written again; a total counted on a large table (`PERF0008`), written `.with_estimated_total()`. It reads the findings of `balise check` and of the last `balise audit`: without a code, the warnings; `balise fix PERF0007`, every finding of that code, its information too. An N+1 (`.with()` or `get_many`?) and numbered pages (a new return type) are not safe: the agent applies their fix.
 - The audit measures before and after, so the agent sees whether its fix helped.
 
 ### Keeping the signal clean
@@ -780,10 +780,12 @@ A `LIKE '%…%'` is sometimes the right choice, an index on everything slows wri
       .accept(PERF0007, "name search on a table capped at 10k rows")
   ```
 
-  The reason is required. Like raising a budget, adding an `accept` is a [sensitive decision](agent-experience.md#sensitive-decisions), so an agent cannot silence a finding unnoticed.
-- **An accepted finding comes back when its context changes.** Balise records the table size at the time it was accepted; if the audit later measures ten times more rows, the finding is reported again.
-- **Baseline for existing projects.** `balise check --baseline` records current findings in `perf-baseline.toml`. Only new findings are reported; the baseline shrinks as findings are fixed.
-- **Ranked output.** `balise check` shows errors first, then new warnings, then one summary line for the rest ("97 known findings, see `balise audit`").
+  - The findings about a query can be accepted, on the query or on a relation (`.with(|s| s.orders.accept(PERF0005, "…"))`): `PERF0001`, `PERF0003`, `PERF0005`, measured in dev, and `PERF0007` to `PERF0009`, read by `balise check`. They are constants of the prelude, so a typo or another code does not compile; a budget has `budgets.toml`, and the others are not about one query.
+  - The query keeps its type, so it can still be built with `if`. Dev no longer reports these findings for the queries of its table at that line, nor `balise check` for its chain, and `balise audit` lists each acceptance with its reason among the escape hatches.
+  - The reason is required. Like raising a budget, adding an `accept` is a [sensitive decision](agent-experience.md#sensitive-decisions), so an agent cannot silence a finding unnoticed. Its id is its function and its code, `products::search.PERF0007` (`#2` for a second one in the same function): moving the code needs no new decision.
+- **An accepted finding comes back when its context changes.** The approval records the table's declared size; once the declaration is ten times larger, the decision is pending again, "accepted at 10k rows, now declared at 1M rows". An acceptance approved without a declared size comes back with the first one. Sizes measured in production will count too.
+- **Baseline for existing projects.** `balise check --baseline` records the `PERF` warnings of `balise check` and of `balise audit` in `perf-baseline.toml`, versioned. Each is known by its code, its function or handler and its file, not its line. A known finding is counted on the last line of `check` and `audit` instead of shown; the audit lists them apart, and the end-of-task hook does not block on them. Each leaves the file once `check` or `audit` no longer finds it; nothing but `--baseline` adds one. Recording one silences it, so `--baseline` needs a terminal (`CLI0009`), like the policy, and the generated `.claude/settings.json` denies editing the file.
+- **Ranked output.** `balise check` shows errors first, then warnings, then one summary line with the rest: `✗ 1 error · 0 warnings · 97 known findings (`balise audit`)`.
 
 ## Drivers
 

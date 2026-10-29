@@ -1,9 +1,11 @@
 //! Sensitive decisions: what trades a guarantee for something else, decided by the user or
 //! the agent as `.balise/policy.toml` says, and recorded in `.balise/approvals.toml`.
 //!
-//! Two types are found so far: a budget of `budgets.toml` above the default of its route,
-//! and a migration frozen with `--breaking`. A decision is pending until an approval covers
-//! it: for a budget, one of at least the same value; for a migration, one of its content.
+//! Three types are found so far: a budget of `budgets.toml` above the default of its route,
+//! a migration frozen with `--breaking`, and a finding a query accepts. A decision is
+//! pending until an approval covers it: for a budget, one of at least the same value; for a
+//! migration, one of its content; for an accepted finding, one given while its table's
+//! declared size was more than a tenth of what it is now.
 
 use std::path::Path;
 use std::time::Duration;
@@ -11,6 +13,7 @@ use std::time::Duration;
 use balise_core::json::{Number, Value};
 use balise_core::text::{format_duration, format_size};
 
+use crate::check::queries::Accepted;
 use crate::value::{array, get};
 
 /// Where decisions are recorded.
@@ -62,8 +65,8 @@ const BUDGETS: &[(&str, &str, Shown)] = &[
 ];
 
 /// The decisions of the project at `root` that no approval covers: its budgets, from the
-/// routes the app gives (`routes`), and its migrations.
-pub fn pending(root: &Path, routes: Option<&Value>) -> Vec<Pending> {
+/// routes the app gives (`routes`), its migrations, and the findings its queries accept.
+pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Vec<Pending> {
     let approvals = approvals(root);
     let covered = |id: &str, value: u64, exact: bool| {
         approvals.iter().any(|approval| {
@@ -104,6 +107,41 @@ pub fn pending(root: &Path, routes: Option<&Value>) -> Vec<Pending> {
             });
         }
     }
+    for (id, accepted) in accept_ids(accepted) {
+        let rows = accepted.rows.unwrap_or(0);
+        // Approved at a size, it holds until the table is declared ten times larger.
+        let before = approvals
+            .iter()
+            .filter(|approval| approval.id == id)
+            .map(|approval| approval.value)
+            .max();
+        if before.is_some_and(|before| rows < before.saturating_mul(10) || rows == before) {
+            continue;
+        }
+        let table = accepted
+            .table
+            .as_deref()
+            .map(|table| format!(" on `{table}`"))
+            .unwrap_or_default();
+        let mut what = format!(
+            "`.accept({})`{table} in `{}`: \"{}\"",
+            accepted.code, accepted.function, accepted.reason
+        );
+        if let Some(before) = before {
+            what.push_str(&format!(
+                ", accepted at {}, now declared at {}",
+                size(before),
+                size(rows)
+            ));
+        }
+        found.push(Pending {
+            id,
+            kind: "accept",
+            what,
+            value: rows,
+            location: accepted.location.clone(),
+        });
+    }
     for (name, text) in breaking_migrations(root) {
         let id = format!("migration.{name}");
         let value = fingerprint(&text);
@@ -119,6 +157,33 @@ pub fn pending(root: &Path, routes: Option<&Value>) -> Vec<Pending> {
         });
     }
     found
+}
+
+/// Each accepted finding with its id, `orders::search.PERF0007`: its function and its code,
+/// so that moving it needs no new decision; `#2` for a second one in the same function.
+fn accept_ids(accepted: &[Accepted]) -> Vec<(String, &Accepted)> {
+    let mut ids: Vec<(String, &Accepted)> = Vec::new();
+    for accepted in accepted {
+        let base = format!("{}.{}", accepted.function, accepted.code);
+        let same = ids
+            .iter()
+            .filter(|(id, _)| *id == base || id.starts_with(&format!("{base}#")))
+            .count();
+        let id = match same {
+            0 => base,
+            n => format!("{base}#{}", n + 1),
+        };
+        ids.push((id, accepted));
+    }
+    ids
+}
+
+/// A declared size: `10k rows`, `no size`.
+fn size(rows: u64) -> String {
+    match rows {
+        0 => "no size".to_string(),
+        rows => format!("{} rows", crate::check::queries::rows_text(rows)),
+    }
 }
 
 /// The frozen migrations marked breaking, with their SQL.
@@ -276,7 +341,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let routes = route(14, "budgets.toml:2");
-        let found = pending(&root, Some(&routes));
+        let found = pending(&root, Some(&routes), &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "orders::list.queries");
         assert_eq!(
@@ -284,8 +349,8 @@ mod tests {
             "`queries` of `orders::list` raised to 14, above its default of 10"
         );
         // A lower budget, or one from the defaults, is nothing to decide.
-        assert!(pending(&root, Some(&route(8, "budgets.toml:2"))).is_empty());
-        assert!(pending(&root, Some(&route(14, "default for a list"))).is_empty());
+        assert!(pending(&root, Some(&route(8, "budgets.toml:2")), &[]).is_empty());
+        assert!(pending(&root, Some(&route(14, "default for a list")), &[]).is_empty());
 
         let approval = Approval {
             id: "orders::list.queries".into(),
@@ -297,9 +362,12 @@ mod tests {
         };
         record(&root, &approval).unwrap();
         assert_eq!(approvals(&root), [approval]);
-        assert!(pending(&root, Some(&routes)).is_empty());
-        assert!(pending(&root, Some(&route(12, "budgets.toml:2"))).is_empty());
-        assert_eq!(pending(&root, Some(&route(15, "budgets.toml:2"))).len(), 1);
+        assert!(pending(&root, Some(&routes), &[]).is_empty());
+        assert!(pending(&root, Some(&route(12, "budgets.toml:2")), &[]).is_empty());
+        assert_eq!(
+            pending(&root, Some(&route(15, "budgets.toml:2")), &[]).len(),
+            1
+        );
     }
 
     #[test]
@@ -313,12 +381,67 @@ mod tests {
             "-- breaking: drop column `orders.note`\nALTER TABLE orders DROP COLUMN note;\n",
         )
         .unwrap();
-        let found = pending(&root, None);
+        let found = pending(&root, None, &[]);
         let [pending_one] = found.as_slice() else {
             panic!("{found:?}")
         };
         assert_eq!(pending_one.kind, "breaking_migration");
         assert_eq!(pending_one.id, "migration.0002_drop_note");
         assert_eq!(who(&root, "breaking_migration"), "human");
+    }
+
+    fn accepted(rows: Option<u64>) -> Accepted {
+        Accepted {
+            code: "PERF0007".into(),
+            reason: "a name search on a small table".into(),
+            location: "src/products/mod.rs:12".into(),
+            function: "products::search".into(),
+            table: Some("products".into()),
+            rows,
+        }
+    }
+
+    #[test]
+    fn an_accepted_finding_comes_back_when_its_table_grows_tenfold() {
+        let root = std::env::temp_dir().join("balise-decisions-accept");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let found = pending(&root, None, &[accepted(Some(10_000))]);
+        let [one] = found.as_slice() else {
+            panic!("{found:?}")
+        };
+        assert_eq!(one.id, "products::search.PERF0007");
+        assert_eq!(one.kind, "accept");
+        assert_eq!(
+            one.what,
+            "`.accept(PERF0007)` on `products` in `products::search`: \"a name search on a small table\""
+        );
+        // Two in one function: each its own id.
+        let two = pending(&root, None, &[accepted(None), accepted(None)]);
+        assert_eq!(two[1].id, "products::search.PERF0007#2");
+
+        record(
+            &root,
+            &Approval {
+                id: one.id.clone(),
+                kind: "accept".into(),
+                value: 10_000,
+                reason: "small".into(),
+                author: "agent".into(),
+                date: "2026-10-29".into(),
+            },
+        )
+        .unwrap();
+        assert!(pending(&root, None, &[accepted(Some(10_000))]).is_empty());
+        assert!(pending(&root, None, &[accepted(Some(99_000))]).is_empty());
+        let back = pending(&root, None, &[accepted(Some(100_000))]);
+        assert_eq!(back.len(), 1);
+        assert!(
+            back[0]
+                .what
+                .ends_with(", accepted at 10k rows, now declared at 100k rows"),
+            "{}",
+            back[0].what
+        );
     }
 }

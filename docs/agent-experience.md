@@ -40,6 +40,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise logs` | recent events of the app in dev and of `balise dev`, with the errors its pages threw in the browser, filtered by level, code, request and period |
 | `balise approve` | review and decide pending sensitive decisions ([Sensitive decisions](#sensitive-decisions)) |
 | `balise approvals` | list past decisions, filtered by author and date |
+| `balise fix [<code>]` | apply the safe fixes of the findings: an index a query needs, with the migration; an estimated total on a large table |
 | `balise policy preset <preset>` | choose who decides sensitive decisions, for all types at once; needs a terminal |
 | `balise policy set <type> human\|agent` | change who decides one type of sensitive decision; needs a terminal |
 | `balise audit` | run the tests with the instrumentation of dev and report what their requests did, ranked by impact; `--scale` runs them again on filled tables ([Audit report](#audit-report)) |
@@ -144,6 +145,7 @@ The tools are the commands for agents, under the same names, with their argument
 | `mails` (emails captured in dev, with their links) | no | yes |
 | `approvals` (the decisions taken) | no | yes |
 | `audit` | no | yes |
+| `fix` | yes | yes |
 | `approve` (a sensitive decision, in `agent` mode) | yes | yes |
 | `migrate`, `rename`, `generate`, `remove`, `add`, `seed`, `test` | yes, after the client's confirmation | yes |
 
@@ -186,7 +188,7 @@ Docs are generated, never written by hand, so they cannot drift from the code.
 
 Agents run `cargo check` by habit, not `balise check`. `balise new` therefore installs a hook for Claude Code, so feedback does not depend on the agent remembering, and writes the working loop in `AGENTS.md`, which Cursor, Codex and other agents read; `CLAUDE.md` only imports it.
 
-The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise audit --hook`: in this mode the CLI reads the hook's JSON on standard input and checks the project as `balise check` does; when the check finds nothing, it runs the audit, the tests in audit mode without `--scale`. When problems are left, it writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The tests run at each end of task: the hook's timeout is 15 minutes. The same file allows the read-only commands (`check`, `audit`, `routes`, `why`, `trace`, `logs`, `explain`, `approvals`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, and `approve` and `migrate freeze --breaking`, which the policy holds whatever runs them; it denies editing `.balise/policy.toml` and `.balise/approvals.toml` and, with a front end, the generated client in `frontend/src/balise/`.
+The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise audit --hook`: in this mode the CLI reads the hook's JSON on standard input and checks the project as `balise check` does; when the check finds nothing, it runs the audit, the tests in audit mode without `--scale`. When problems are left, it writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The tests run at each end of task: the hook's timeout is 15 minutes. The same file allows the read-only commands (`check`, `audit`, `routes`, `why`, `trace`, `logs`, `explain`, `approvals`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, `fix`, which applies safe fixes only, and `approve` and `migrate freeze --breaking`, which the policy holds whatever runs them; it denies editing `.balise/policy.toml`, `.balise/approvals.toml` and `perf-baseline.toml` and, with a front end, the generated client in `frontend/src/balise/`.
 
 Checks run at two levels:
 
@@ -219,7 +221,7 @@ Some changes are decisions, not fixes: they trade a guarantee for something else
 - `strict`: `human` for everything; the policy of a project created without a terminal, until the user chooses;
 - `full-auto`: `agent` for everything; choosing it says once what it means for security.
 
-Two types are found so far: a budget of `budgets.toml` above its route's default, and a migration frozen with `--breaking`. Each pending decision has an id, `orders::list.queries` or `migration.0004_drop_note`; `balise check` reports it as `DEV0019`, and `balise approve` without an id lists them with who decides each.
+Three types are found so far: a budget of `budgets.toml` above its route's default, a migration frozen with `--breaking`, and a finding a query accepts, `.accept(PERF0007, reason)`, which comes back when its table's declared size grows tenfold ([data.md](data.md#keeping-the-signal-clean)). Each pending decision has an id, `orders::list.queries` or `migration.0004_drop_note`; `balise check` reports it as `DEV0019`, and `balise approve` without an id lists them with who decides each.
 
 **In `human` mode**, `balise check` says the pending decisions in a note, and the hook says each one once to the agent, which tells the user: it blocks that once, then lets the agent finish. The user runs `balise approve` in a terminal, which shows each decision with its context, one by one or all at once (`--all`).
 

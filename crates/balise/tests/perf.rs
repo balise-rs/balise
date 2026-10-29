@@ -152,6 +152,30 @@ mod orders {
         Ok(NoContent)
     }
 
+    /// The loop of `latest` and a full scan, each accepted with its reason.
+    #[get("/accepted")]
+    async fn accepted(db: Db) -> Result<NoContent> {
+        let orders = Order::query()
+            .order_by(|o| o.created_at.desc())
+            .limit(20)
+            .all(db)
+            .await?;
+        for order in &orders {
+            User::query()
+                .filter(|u| u.id.eq(order.user.id()))
+                .accept(PERF0001, "the users of a page of an admin screen")
+                .one(db)
+                .await?;
+        }
+        Order::query()
+            .filter(|o| o.quantity.eq(3))
+            .accept(PERF0005, "a few orders of three")
+            .limit(5)
+            .all(db)
+            .await?;
+        Ok(NoContent)
+    }
+
     pub const WAIT_LINE: u32 = line!() + 6;
 
     /// A write, a wait of another kind, then a write: the transaction waits in between.
@@ -513,4 +537,24 @@ async fn a_task_cannot_use_the_requests_db() {
     let _lines = logs();
     test_database(engine, &url).await.unwrap();
     call(&server(), "POST", "/captured").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accepted_finding_is_not_reported() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("accepted") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        call(&app, "GET", "/accepted").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(
+            logged.contains("(orders::accepted returned 204 in "),
+            "{engine:?}\n{logged}"
+        );
+        assert!(!logged.contains("PERF0001"), "{engine:?}\n{logged}");
+        assert!(!logged.contains("PERF0005"), "{engine:?}\n{logged}");
+    }
 }

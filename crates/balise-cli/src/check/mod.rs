@@ -9,7 +9,7 @@ mod diagnostic;
 pub mod draft;
 mod enrich;
 mod front;
-pub(crate) mod queries;
+pub mod queries;
 mod raw_sql;
 pub mod render;
 pub(crate) mod source;
@@ -20,6 +20,7 @@ use std::process::Command;
 use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011, DEV0015, DEV0019};
 use balise_core::json::{self, Number, Value};
 
+use crate::baseline::Source;
 use crate::{Failure, client, project};
 
 pub use diagnostic::{Diagnostic, Severity, is_rustc_code};
@@ -35,6 +36,8 @@ pub struct Checked {
     /// but with `--ci`.
     pub waiting: Vec<String>,
     pub notes: Vec<String>,
+    /// The `PERF` warnings `perf-baseline.toml` knows: counted on the last line.
+    pub known: usize,
 }
 
 impl Checked {
@@ -75,6 +78,7 @@ impl Checked {
             ),
             ("errors".into(), count(self.errors())),
             ("warnings".into(), count(self.warnings())),
+            ("known".into(), count(self.known)),
             (
                 "notes".into(),
                 Value::Array(self.notes.iter().cloned().map(Value::String).collect()),
@@ -107,6 +111,7 @@ impl Checked {
             candidates,
             waiting,
             notes,
+            known: crate::value::number(value, "known"),
         })
     }
 }
@@ -131,6 +136,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     }
     // The queries of the code, against the schema the app gives once it builds.
     let mut candidates = Vec::new();
+    let mut accepted = Vec::new();
     let mut notes = Vec::new();
     if project::has_orm(root) {
         let schema = match builds {
@@ -148,6 +154,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         let found = queries::check(root, schema.as_ref());
         diagnostics.extend(found.diagnostics);
         candidates = found.candidates;
+        accepted = found.accepted;
         if !candidates.is_empty() {
             notes.push(candidates_note(candidates.len()));
         }
@@ -160,7 +167,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         false => None,
     };
     let mut waiting = Vec::new();
-    for pending in crate::decisions::pending(root, routes.as_ref()) {
+    for pending in crate::decisions::pending(root, routes.as_ref(), &accepted) {
         let who = crate::decisions::who(root, pending.kind);
         if who == "human" && !ci {
             waiting.push(pending.id.clone());
@@ -261,11 +268,33 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
             b.line,
         ))
     });
+    // The `PERF` warnings of the baseline are known: counted, not shown. Once the app
+    // builds, every query is read, and those not found any more leave it.
+    let keys: Vec<String> = unique.iter().filter_map(baseline_key).collect();
+    let mut known_flags = crate::baseline::known(root, Source::Check, &keys, builds).into_iter();
+    let mut known = 0;
+    unique.retain(|d| {
+        let is_known = baseline_key(d).is_some() && known_flags.next() == Some(true);
+        known += usize::from(is_known);
+        !is_known
+    });
     Ok(Checked {
         diagnostics: unique,
         candidates,
         waiting,
         notes,
+        known,
+    })
+}
+
+/// What the baseline knows a `PERF` warning by.
+pub fn baseline_key(d: &Diagnostic) -> Option<String> {
+    (d.severity == Severity::Warning && d.code.starts_with("PERF")).then(|| {
+        crate::baseline::key(
+            &d.code,
+            d.function.as_deref().unwrap_or_default(),
+            d.file.as_deref().unwrap_or_default(),
+        )
     })
 }
 
@@ -543,6 +572,7 @@ fn formatting(root: &Path) -> Result<Vec<Diagnostic>, Failure> {
                 label: None,
                 fix: Some("Run `cargo fmt`.".into()),
                 more: None,
+                edit: None,
             }
         })
         .collect())

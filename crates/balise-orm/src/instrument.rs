@@ -260,6 +260,9 @@ fn same_values_but_the_id(same: &[&Record]) -> bool {
 /// Emits a finding the first time; afterwards, only its request's summary names it.
 fn report(mut event: Event, query: &str, same: &[&Record]) {
     let code = event.code.map_or("", |code| code.code());
+    if same.iter().any(|r| accepted(r.at, &r.table, code)) {
+        return;
+    }
     let key = format!("{code} {} {query}", event.location.as_deref().unwrap_or(""));
     if !first_report(key) {
         log::note(|notes| notes.warn(code));
@@ -287,6 +290,29 @@ fn emit(mut event: Event) {
         event.handler = Some(context.handler);
     }
     event.emit();
+}
+
+/// The findings the queries of a table accept at a line: `(file, line, table, code)`.
+static ACCEPTED: Mutex<Vec<(&'static str, u32, &'static str, &'static str)>> =
+    Mutex::new(Vec::new());
+
+/// The findings `.accept(…)` accepts for the queries of `table` run at `at`.
+pub(crate) fn accept(at: &'static Location<'static>, table: &'static str, codes: &[&'static str]) {
+    let mut accepted = ACCEPTED.lock().unwrap_or_else(|e| e.into_inner());
+    for code in codes {
+        let key = (at.file(), at.line(), table, *code);
+        if !accepted.contains(&key) {
+            accepted.push(key);
+        }
+    }
+}
+
+/// Whether a query on `table` run at `at` accepts `code`.
+fn accepted(at: &Location<'static>, table: &str, code: &str) -> bool {
+    let accepted = ACCEPTED.lock().unwrap_or_else(|e| e.into_inner());
+    accepted.iter().any(|(file, line, t, c)| {
+        *file == at.file() && *line == at.line() && *t == table && *c == code
+    })
 }
 
 /// Whether a finding is new to this process. During an audit, each one is: the audit counts
@@ -386,6 +412,9 @@ async fn postgres_plan(
 
 fn report_scans(sql: &str, plan: Plan, at: &'static Location<'static>) {
     for scan in plan.scans {
+        if accepted(at, &scan.table, PERF0005.code()) {
+            continue;
+        }
         if let Some(event) = full_scan(sql, &scan, plan.sorted) {
             let mut event = event;
             event.location = Some(located(at));
@@ -566,11 +595,30 @@ fn full_scan(sql: &str, scan: &Scan, sorted: bool) -> Option<Event> {
             model.name
         ));
     }
-    Some(Event::coded(
+    let mut event = Event::coded(
         level,
         PERF0005,
         &[("table", table), ("reason", &reason), ("fix", &fix)],
-    ))
+    );
+    // What `balise fix` adds to the model.
+    if !names.is_empty() {
+        let text = |text: &str| Value::String(text.to_string());
+        event.fields.push((
+            "index".into(),
+            Value::Object(vec![
+                ("model".into(), text(model.name)),
+                (
+                    "location".into(),
+                    text(&format!("{}:{}", model.file, model.line)),
+                ),
+                (
+                    "fields".into(),
+                    Value::Array(names.iter().map(|name| text(name)).collect()),
+                ),
+            ]),
+        ));
+    }
+    Some(event)
 }
 
 /// Whether `column` is searched inside text in `part`: `strpos(name, $1)`, `instr(name, ?1)`.

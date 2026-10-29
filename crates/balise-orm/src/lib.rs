@@ -3,6 +3,7 @@
 //! when it starts and applies the migrations; each request and each task writes in a
 //! transaction of its own.
 
+pub mod accept;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod apply;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

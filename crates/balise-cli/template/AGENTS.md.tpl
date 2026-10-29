@@ -40,7 +40,8 @@ under the same names: use the tools when you have them.
    what their requests did, the most frequent first, each with its line and its fix: a
    budget gone past, a query in a loop, a full scan; the routes no test calls; the errors
    seen in `balise dev` since the last audit; and what changed since then, so that you see
-   whether a fix helped. Fix each warning.{{#if orm}} `balise audit --scale` runs the tests again on
+   whether a fix helped. Fix each warning{{#if orm}}: `balise fix` applies the fixes that are
+   safe, an index a query needs with its migration, an estimated total on a large table{{/if}}.{{#if orm}} `balise audit --scale` runs the tests again on
    tables filled to their declared size (`--rows 100000` for the others), and reports the
    queries that grow with the rows.{{/if}}
 
@@ -296,12 +297,15 @@ says where.
 - No `std::thread::spawn`, `tokio::spawn` or `spawn_blocking`: use `balise::spawn` and
   `balise::blocking`.
 - Never edit `.balise/policy.toml`: it says what the user decides, and only they change it.
-  Never edit `.balise/approvals.toml` either: `balise approve` writes it.
+  Never edit `.balise/approvals.toml` either: `balise approve` writes it{{#if orm}}, nor
+  `perf-baseline.toml`, the findings the user recorded as known{{/if}}.
 - Every route has a budget of queries and of response size, deduced from its shape; a test
   whose request goes past it fails (`PERF0010`). Read fewer rows first: `.with(…)`,
   `get_many`, a page. A route that needs more raises it in `budgets.toml`
   (`balise explain budgets`): raising a budget is a sensitive decision, as is
-  `balise migrate freeze --breaking`. `balise check` lists each one pending; `balise approve`
+  `balise migrate freeze --breaking`{{#if orm}}, and accepting a finding on a query that is right
+  as it is, `.accept(PERF0007, "why it is right")` (`PERF0001`, `PERF0003`, `PERF0005`,
+  `PERF0007` to `PERF0009`), which comes back when its table's declared size grows tenfold{{/if}}. `balise check` lists each one pending; `balise approve`
   lists them with who decides. When `.balise/policy.toml` gives it to you, decide it with
   `balise approve <id> --reason "…"`, why it is right, or change the code instead; when it
   gives it to the user, tell them what you changed and why, and ask them to run

@@ -22,7 +22,7 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Expr, ExprMethodCall, FnArg, Lit, Member, Pat, Type};
 
-use super::diagnostic::{Diagnostic, Line, Severity};
+use super::diagnostic::{Diagnostic, Edit, Line, Severity};
 use super::raw_sql::{self, Unknown};
 use super::source;
 use crate::value::{array, get};
@@ -171,11 +171,28 @@ impl Table {
     }
 }
 
-/// What the queries of the project's code tell: its findings, and its candidates.
+/// What the queries of the project's code tell: its findings, its candidates, and the
+/// findings it accepts.
 #[derive(Default)]
 pub struct Found {
     pub diagnostics: Vec<Diagnostic>,
     pub candidates: Vec<Diagnostic>,
+    pub accepted: Vec<Accepted>,
+}
+
+/// A finding a query accepts: `.accept(PERF0007, "reason")`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    pub code: String,
+    pub reason: String,
+    /// `src/orders/mod.rs:12`.
+    pub location: String,
+    /// `orders::search`.
+    pub function: String,
+    /// The table of the query, when the schema says it.
+    pub table: Option<String>,
+    /// The rows its model declares.
+    pub rows: Option<u64>,
 }
 
 /// Reads every Rust file of `src/`. Without a schema, only what needs none: the tasks.
@@ -258,6 +275,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 self.raw(schema, &raw);
             }
         }
+        if call.method == "accept"
+            && let Some(code) = call.args.first().and_then(accepted_code)
+        {
+            self.accepted(call, code);
+        }
         syn::visit::visit_expr_method_call(self, call);
     }
 }
@@ -337,7 +359,57 @@ impl Reader<'_> {
         }
     }
 
-    /// `PERF0007`, `PERF0008`, `PERF0009` for a chain of the builder.
+    /// A finding accepted on a query, or on a relation `.with(|s| s.orders.accept(…))`, with
+    /// the table of its rows.
+    fn accepted(&mut self, call: &ExprMethodCall, code: String) {
+        let reason = match call.args.iter().nth(1) {
+            Some(Expr::Lit(literal)) => match &literal.lit {
+                Lit::Str(text) => text.value(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        let mut receiver = call.receiver.as_ref();
+        while let Expr::MethodCall(inner) = receiver {
+            receiver = inner.receiver.as_ref();
+        }
+        let table = self.schema.and_then(|schema| match receiver {
+            // `Order::query()`, `Order::owned_by(…)`: the table of the model.
+            Expr::Call(root) => match root.func.as_ref() {
+                Expr::Path(path) => {
+                    let segments: Vec<String> = path
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
+                    let [.., model, _] = &segments[..] else {
+                        return None;
+                    };
+                    schema.model(model)
+                }
+                _ => None,
+            },
+            // `s.orders`: the table of the relation, named as its field.
+            Expr::Field(field) => match &field.member {
+                Member::Named(name) => schema.table(&name.to_string()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let line = call.method.span().start().line;
+        self.found.accepted.push(Accepted {
+            code,
+            reason,
+            location: format!("{}:{line}", self.file),
+            function: source::function_at(self.root, self.file, line)
+                .unwrap_or_else(|| source::module_path(self.file)),
+            table: table.map(|t| t.name.clone()),
+            rows: table.and_then(|t| t.expected_rows),
+        });
+    }
+
+    /// `PERF0007`, `PERF0008`, `PERF0009` for a chain of the builder, but those it accepts.
     fn chain(&mut self, schema: &Schema, chain: &Chain) {
         let Some(table) = schema.model(&chain.model) else {
             return;
@@ -353,14 +425,22 @@ impl Reader<'_> {
                 )
             })
         };
+        let accepts = |code: &ErrorCode| chain.accepted.iter().any(|c| c == code.code());
         if chain.with_total
             && schema.postgres
+            && !accepts(PERF0008)
             && let Some(diagnostic) = large(PERF0008)
         {
-            let diagnostic = self.located(diagnostic, chain.span, chain.width);
+            let mut diagnostic = self.located(diagnostic, chain.span, chain.width);
+            diagnostic.edit = Some(Edit::Rename {
+                location: format!("{}:{}", self.file, chain.with_total_line),
+                from: "with_total".into(),
+                to: "with_estimated_total".into(),
+            });
             self.found.diagnostics.push(diagnostic);
         }
         if chain.numbered
+            && !accepts(PERF0009)
             && let Some(diagnostic) = large(PERF0009)
         {
             let diagnostic = self.located(diagnostic, chain.span, chain.width);
@@ -379,7 +459,9 @@ impl Reader<'_> {
             true => chain.sorted.iter().filter_map(column).collect(),
             false => Vec::new(),
         };
-        if let Some(missing) = missing_index(table, &equal, &compared, &searched, &sorted) {
+        if !accepts(PERF0007)
+            && let Some(missing) = missing_index(table, &equal, &compared, &searched, &sorted)
+        {
             self.index(table, missing, chain.span, chain.width);
         }
     }
@@ -485,6 +567,14 @@ impl Reader<'_> {
             return;
         };
         let field = |column: &String| table.field_of(column).to_string();
+        let edit = match &missing {
+            Missing::Filter(columns) | Missing::Sort { index: columns, .. } => Some(Edit::Index {
+                model: table.model.clone(),
+                location: table.location.clone(),
+                fields: columns.iter().map(field).collect(),
+            }),
+            Missing::Search(_) => None,
+        };
         let (reason, mut fix) = match &missing {
             Missing::Filter(columns) => (
                 format!("for a filter on {}", quoted(columns)),
@@ -521,7 +611,8 @@ impl Reader<'_> {
             &[("table", &table.name), ("reason", &reason)],
             &[("fix", &fix)],
         );
-        let diagnostic = self.located(diagnostic, span, width);
+        let mut diagnostic = self.located(diagnostic, span, width);
+        diagnostic.edit = edit;
         match level {
             Level::Warn => self.found.diagnostics.push(diagnostic),
             _ => self.found.candidates.push(diagnostic),
@@ -582,7 +673,11 @@ struct Chain {
     /// Whether it reads some rows only: a limit, a page, `first`.
     limited: bool,
     with_total: bool,
+    /// The line of `.with_total()`.
+    with_total_line: usize,
     numbered: bool,
+    /// The codes of its `.accept(…)`.
+    accepted: Vec<String>,
     span: Span,
     width: usize,
 }
@@ -650,7 +745,9 @@ impl Chain {
             sorted: Vec::new(),
             limited: false,
             with_total: false,
+            with_total_line: 0,
             numbered: false,
+            accepted: Vec::new(),
             span: root.span(),
             width: model.len() + 2 + function.len(),
         };
@@ -677,12 +774,27 @@ impl Chain {
                     chain.limited = true;
                     chain.numbered |= method == "page_numbered";
                 }
-                "with_total" => chain.with_total = true,
+                "with_total" => {
+                    chain.with_total = true;
+                    chain.with_total_line = call.method.span().start().line;
+                }
+                "accept" => chain
+                    .accepted
+                    .extend(call.args.first().and_then(accepted_code)),
                 _ => {}
             }
         }
         Some(chain)
     }
+}
+
+/// `PERF0007` in `.accept(PERF0007, …)`, or `balise::PERF0007`.
+fn accepted_code(expr: &Expr) -> Option<String> {
+    let Expr::Path(path) = expr else {
+        return None;
+    };
+    let name = path.path.segments.last()?.ident.to_string();
+    name.starts_with("PERF").then_some(name)
 }
 
 /// The fields a closure of the builder reads, `|o| o.status.eq(…)`, by what it does with them.
@@ -990,7 +1102,74 @@ async fn list(db: Db, page: PageParams) -> Result<Page<Order>> {
             .collect();
         assert_eq!(codes, [("PERF0008", 5)]);
         assert!(found.diagnostics[0].message.contains("declared at 2M rows"));
+        assert_eq!(
+            found.diagnostics[0].edit,
+            Some(Edit::Rename {
+                location: "src/main.rs:5".into(),
+                from: "with_total".into(),
+                to: "with_estimated_total".into(),
+            })
+        );
         assert!(found.candidates.is_empty());
+    }
+
+    #[test]
+    fn an_accepted_finding_is_not_reported_and_waits_for_its_decision() {
+        let root = std::env::temp_dir().join("balise-check-accepted");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/main.rs"),
+            r#"
+async fn recent(db: Db) -> Result<Vec<Order>> {
+    Order::all_owners("admin")
+        .query()
+        .filter(|o| o.created_at.gt(since))
+        .accept(PERF0007, "an admin screen read once a day")
+        .limit(20)
+        .all(db)
+        .await?;
+    Order::all_owners("admin")
+        .query()
+        .filter(|o| o.created_at.gt(since))
+        .limit(20)
+        .all(db)
+        .await
+}
+"#,
+        )
+        .unwrap();
+        let mut table = orders();
+        table.expected_rows = Some(2_000_000);
+        let schema = Schema {
+            postgres: true,
+            tables: vec![table],
+        };
+        let found = check(&root, Some(&schema));
+        let codes: Vec<(&str, usize)> = found
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.line))
+            .collect();
+        assert_eq!(codes, [("PERF0007", 10)]);
+        assert_eq!(
+            found.diagnostics[0].edit,
+            Some(Edit::Index {
+                model: "Order".into(),
+                location: "src/orders/model.rs:7".into(),
+                fields: vec!["created_at".into()],
+            })
+        );
+        assert_eq!(
+            found.accepted,
+            [Accepted {
+                code: "PERF0007".into(),
+                reason: "an admin screen read once a day".into(),
+                location: "src/main.rs:6".into(),
+                function: "recent".into(),
+                table: Some("orders".into()),
+                rows: Some(2_000_000),
+            }]
+        );
     }
 
     #[test]

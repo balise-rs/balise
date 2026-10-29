@@ -156,7 +156,7 @@ The agent meets most errors at compile time. Balise improves them at four levels
    - a private field or type used from another module (E0616, E0603): the `pub` to add, and where;
    - every diagnostic gets the same rendering as runtime errors; the ones Balise recognizes get a `CMP` code, the others keep rustc's (`E0308`), which agents know, or their lint's name (`unused_variables`). `balise explain E0308` shows rustc's explanation, so one command explains every code, and Balise can add its own words to some;
    - the location is where the fix goes, which is not always where rustc points: a query without an owner is reported at `Order::query()`, not at `.page()`;
-   - paths inside Balise or the registry are dropped, and the output ends with one summary line: errors and warnings, then, with `balise audit`, new warnings and known findings;
+   - paths inside Balise or the registry are dropped, and the output ends with one summary line: errors and warnings, then the findings of the baseline, known and not shown ([data.md](data.md#keeping-the-signal-clean));
    - without Rust on the machine, it runs in the dev container (the running one, or a temporary one) and says so, since it is slower.
 
 ```
@@ -171,7 +171,7 @@ error CMP0033  The rows of `Order` belong to their owners: say whose before read
            `Order::all_owners("reason")` for an admin screen or a job.
       more: balise explain CMP0033
 
-✗ 1 error · 0 new warnings · 2 known findings (balise audit)
+✗ 1 error · 0 warnings · 2 known findings (`balise audit`)
 ```
 
 `balise audit --hook`, at the end of a task, prints a short form on stderr with exit code 2: the number of problems and the first ten, each with its location and fix ([agent-experience.md](agent-experience.md#hooks)); `balise check --json` gives the same data to tools and MCP. `balise check --ci` also checks formatting and the release build, and fails on warnings.

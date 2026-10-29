@@ -15,7 +15,7 @@ use crate::{Command, Context, Failure, Report, app, ask, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "approve",
-    summary: "Approve the sensitive decisions pending (a budget raised, a breaking migration): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.",
+    summary: "Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.",
     arguments: "[<id>]",
     options: &[
         Opt::flag(
@@ -92,10 +92,19 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     }
 }
 
-/// The decisions pending, the budgets read from the routes the app gives.
+/// The decisions pending: the budgets read from the routes the app gives, the findings
+/// accepted from the code, against the sizes of its schema.
 fn pending(context: &mut Context, root: &Path) -> Result<Vec<Pending>, Failure> {
     let routes = app::ask(context, root, "approve", &["routes"])?.json("approve")?;
-    Ok(decisions::pending(root, Some(&routes)))
+    let accepted = match project::has_orm(root) {
+        true => {
+            let schema = app::ask(context, root, "approve", &["schema"])?.json("approve")?;
+            let schema = crate::check::queries::Schema::read(&schema);
+            crate::check::queries::check(root, Some(&schema)).accepted
+        }
+        false => Vec::new(),
+    };
+    Ok(decisions::pending(root, Some(&routes), &accepted))
 }
 
 fn as_agent(root: &Path, decision: &Pending, reason: Option<&str>) -> Result<Approval, Failure> {

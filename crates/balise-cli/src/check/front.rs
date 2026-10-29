@@ -228,6 +228,7 @@ fn parse(root: &Path, out: &str) -> Vec<Diagnostic> {
             label: None,
             fix: None,
             more: Some(format!("balise explain {code}")),
+            edit: None,
         };
         if let Some((file, at)) = place.and_then(|place| place.rsplit_once('(')) {
             let mut numbers = at.split(',').map(|n| n.parse::<usize>().unwrap_or(1));

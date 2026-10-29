@@ -452,7 +452,7 @@ async fn dev(db: Db) -> Result<()> {
  
 1. Before writing code, look up the project and the API with the MCP tools `introspect` and `search`, or the commands of the same name.
 2. After each change, run `balise check`.
-3. After each feature, run `balise audit` and fix every warning.
+3. After each feature, run `balise audit` and fix every warning: `balise fix` applies the safe fixes (an index, an estimated total). A finding that is right as it is gets `.accept(PERF0007, "why")` on its query, a sensitive decision ([data.md](data.md#keeping-the-signal-clean)).
 4. If an error code is unclear, run `balise explain <CODE>`.
 ## Debugging
  

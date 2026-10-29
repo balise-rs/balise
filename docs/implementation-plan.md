@@ -199,8 +199,7 @@ Done !
 Done !
 
 ### 9.5 Noise control
-Implement `.accept()` with reasons and approval, reconsideration when sizes grow, the baseline, and `balise fix` for safe fixes.
-- More: [data.md](data.md#keeping-the-signal-clean)
+Done !
 
 ## 10. Production
 

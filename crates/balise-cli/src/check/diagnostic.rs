@@ -7,6 +7,7 @@ use balise_core::error_codes::ErrorCode;
 use balise_core::json::{Number, Value};
 
 use super::{enrich, source};
+pub use crate::fix::Edit;
 pub use crate::value::{array, get, number, text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,8 @@ pub struct Diagnostic {
     pub fix: Option<String>,
     /// `balise explain CMP0006`.
     pub more: Option<String>,
+    /// Its safe fix, which `balise fix` applies.
+    pub edit: Option<Edit>,
 }
 
 impl Diagnostic {
@@ -74,6 +77,7 @@ impl Diagnostic {
             label: None,
             fix: Some(code.format_fix(fix_args)),
             more: Some(format!("balise explain {}", code.code())),
+            edit: None,
         }
     }
 
@@ -134,6 +138,7 @@ impl Diagnostic {
             more: rustc_code
                 .filter(|code| is_rustc_code(code))
                 .map(|code| format!("balise explain {code}")),
+            edit: None,
         };
         // Balise's macros and traits write `CMP0006: message`, then `fix:` and `more:`.
         let (first, rest) = full.split_once('\n').unwrap_or((full, ""));
@@ -180,7 +185,7 @@ impl Diagnostic {
                 ])
             })
             .collect();
-        Value::Object(vec![
+        let mut fields = vec![
             ("code".into(), Value::String(self.code.clone())),
             ("column".into(), count(self.column)),
             ("file".into(), optional(&self.file)),
@@ -195,7 +200,11 @@ impl Diagnostic {
                 Value::String(self.severity.name().into()),
             ),
             ("snippet".into(), Value::Array(snippet)),
-        ])
+        ];
+        if let Some(edit) = &self.edit {
+            fields.push(("edit".into(), edit.to_value()));
+        }
+        Value::Object(fields)
     }
 
     /// Reads [`to_value`](Self::to_value)'s data back: `balise check` relays the dev
@@ -225,6 +234,7 @@ impl Diagnostic {
             label: optional("label"),
             fix: optional("fix"),
             more: optional("more"),
+            edit: crate::value::get(value, "edit").and_then(Edit::from_value),
         })
     }
 }

@@ -26,6 +26,9 @@ pub mod prelude {
     pub use balise_mail::{Mail, Mailer};
     #[cfg(feature = "orm")]
     pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
+    // The findings a query may accept: `.accept(PERF0007, "reason")`.
+    #[cfg(feature = "orm")]
+    pub use balise_orm::accept::{PERF0001, PERF0003, PERF0005, PERF0007, PERF0008, PERF0009};
     pub use balise_realtime::{Channel, Channels};
     // How a model reads and writes its rows: `Shop::get(db, id)`,
     // `Order::owned_by(owner).query()`, `Order::create(db, NewOrder { … })`.
@@ -72,6 +75,7 @@ pub mod auth {
 /// Rarely named in a handler: the methods return them.
 #[cfg(feature = "orm")]
 pub mod query {
+    pub use balise_orm::accept::Acceptable;
     pub use balise_orm::{
         Assignments, Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
         GetPage, HasOwners, Independent, IsBounded, Key, Load, Locked, NewRow, Number, One,

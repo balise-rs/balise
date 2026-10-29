@@ -424,6 +424,8 @@ pub struct ToMany<F, T, B, S> {
     sorts: Vec<Sort>,
     limit: Option<u64>,
     nested: Nested<T>,
+    /// The findings `.accept(…)` accepts.
+    accepted: Vec<&'static str>,
     state: PhantomData<fn() -> (B, S)>,
 }
 
@@ -437,6 +439,7 @@ impl<F: Model, T: Model, B, S> ToMany<F, T, B, S> {
             sorts: Vec::new(),
             limit: None,
             nested: Vec::new(),
+            accepted: Vec::new(),
             state: PhantomData,
         }
     }
@@ -458,6 +461,7 @@ impl<F: Model, T: Model, B, S> ToMany<F, T, B, S> {
             sorts: self.sorts,
             limit: self.limit,
             nested: self.nested,
+            accepted: self.accepted,
             state: PhantomData,
         }
     }
@@ -481,6 +485,17 @@ impl<F: Model, T: Model, B, S> ToMany<F, T, B, S> {
     pub fn unbounded(self, reason: &'static str) -> ToMany<F, T, Bounded, S> {
         let _ = reason;
         self.with_state()
+    }
+
+    /// Accepts a finding about the query of this relation, with why it is right:
+    /// `.accept(PERF0005, "a few orders a shop")`. A sensitive decision, as on a query.
+    #[doc(alias("allow", "ignore", "suppress", "silence"))]
+    pub fn accept(mut self, finding: crate::accept::Acceptable, reason: &'static str) -> Self {
+        let _ = reason;
+        if !self.accepted.contains(&finding.code()) {
+            self.accepted.push(finding.code());
+        }
+        self
     }
 
     /// Loads the rows' own relations too: `.with(|s| s.orders.limit(20).with(|o| o.lines…))`.
@@ -535,8 +550,10 @@ impl<F: Model, T: Model, B: 'static, S: 'static> Loader<F> for ToMany<F, T, B, S
                 sorts,
                 limit,
                 nested,
+                accepted,
                 ..
             } = *self;
+            crate::accept::register(at, T::TABLE, &accepted);
             let ids: Vec<Stored> = rows.iter().map(|row| row.row_id().store()).collect();
             let mut parents = Vec::new();
             let mut children = Vec::new();

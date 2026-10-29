@@ -3,10 +3,12 @@
 
 use std::path::Path;
 
-use balise_core::error_codes::CLI0013;
+use balise_core::error_codes::{CLI0009, CLI0012, CLI0013};
 use balise_core::json::Value;
 
 use crate::args::{Opt, Parsed};
+use crate::audit::report::Severity;
+use crate::baseline::{Known, Source};
 use crate::check::{self, Checked, render};
 use crate::dev::docker::Compose;
 use crate::style::Painter;
@@ -16,13 +18,20 @@ pub const COMMAND: Command = Command {
     name: "check",
     summary: "Compile and lint the project: each problem with its code, where to fix it and how.",
     arguments: "",
-    options: &[Opt::flag(
-        "--ci",
-        "also check formatting and the release build, and fail on warnings",
-    )],
+    options: &[
+        Opt::flag(
+            "--ci",
+            "also check formatting and the release build, and fail on warnings",
+        ),
+        Opt::flag(
+            "--baseline",
+            "in a terminal: record the `PERF` warnings of the check and the audit as known, in `perf-baseline.toml`",
+        )
+        .cli_only(),
+    ],
     for_agents: true,
     tool: Some(&[]),
-    exclusive: &[],
+    exclusive: &[&["--ci", "--baseline"]],
     writes: false,
     run,
 };
@@ -32,9 +41,79 @@ const HOOK_SHOWN: usize = 10;
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let root = project::require(&context.cwd, "check")?;
+    if parsed.has("--baseline") {
+        return baseline(&root, context);
+    }
     let ci = parsed.has("--ci");
     let (checked, note) = checked(&root, ci, context)?;
     Ok(report(&checked, note, ci, Painter(context.color)))
+}
+
+/// `--baseline`: the `PERF` warnings of the check and of the audit, recorded as known. The
+/// user's to run, in a terminal: an agent would silence what it was asked to fix.
+fn baseline(root: &Path, context: &mut Context) -> Result<Report, Failure> {
+    if !context.interactive {
+        return Err(Failure::problem(
+            CLI0009,
+            &[("command", "check --baseline")],
+            &[("example", "balise check --baseline")],
+        ));
+    }
+    // What is known is said again, then recorded anew.
+    let _ = std::fs::remove_file(root.join(crate::baseline::FILE));
+    let (checked, note) = checked(root, false, context)?;
+    let p = Painter(context.color);
+    if checked.errors() > 0 {
+        let mut report = report(&checked, note, false, p);
+        report.text.push_str(
+            "\n\nNo baseline recorded: fix the errors first, so that every query is read.",
+        );
+        return Ok(report);
+    }
+    let _ = writeln!(context.output, "{}", p.dim("Running the tests…"));
+    let audit = crate::commands::audit::audited(root, context, None, false)?;
+    let mut known: Vec<Known> = Vec::new();
+    let mut add = |key: String, source: Source| {
+        if !known.iter().any(|k| k.key == key && k.source == source) {
+            known.push(Known { key, source });
+        }
+    };
+    for key in checked.diagnostics.iter().filter_map(check::baseline_key) {
+        add(key, Source::Check);
+    }
+    for item in audit
+        .items
+        .iter()
+        .filter(|item| item.severity == Severity::Warning)
+    {
+        add(item.baseline_key(), Source::Audit);
+    }
+    crate::baseline::write(root, &known).map_err(|error| {
+        Failure::problem(
+            CLI0012,
+            &[
+                (
+                    "path",
+                    &root.join(crate::baseline::FILE).display().to_string(),
+                ),
+                ("cause", &error.to_string()),
+            ],
+            &[],
+        )
+    })?;
+    let text = format!(
+        "{} recorded in `{}`: `balise check` and `balise audit` count them on their last line, and each leaves the file once fixed.",
+        match known.len() {
+            1 => "1 known finding".to_string(),
+            n => format!("{n} known findings"),
+        },
+        crate::baseline::FILE
+    );
+    let data = Value::Object(vec![(
+        "known".into(),
+        Value::Array(known.iter().map(|k| Value::String(k.key.clone())).collect()),
+    )]);
+    Ok(Report::new(p.success(&text), data))
 }
 
 /// Checks the project at `root`: on this machine with its Rust, or in the dev container;
@@ -96,7 +175,13 @@ pub(crate) fn hook_problems(checked: &Checked) -> Option<String> {
     if checked.diagnostics.is_empty() {
         return None;
     }
-    let count = render::summary(checked.errors(), checked.warnings(), true, Painter(false));
+    let count = render::summary(
+        checked.errors(),
+        checked.warnings(),
+        0,
+        true,
+        Painter(false),
+    );
     let count = count
         .trim_start_matches("✗ ")
         .replace(" (`--ci` fails on warnings)", "");
@@ -168,7 +253,13 @@ fn report(checked: &Checked, note: Option<&str>, ci: bool, p: Painter) -> Report
     for note in checked.notes.iter().map(String::as_str).chain(note) {
         parts.push(format!("note: {note}"));
     }
-    parts.push(render::summary(checked.errors(), checked.warnings(), ci, p));
+    parts.push(render::summary(
+        checked.errors(),
+        checked.warnings(),
+        checked.known,
+        ci,
+        p,
+    ));
     let mut data = checked.to_value();
     if let (Value::Object(fields), Some(note)) = (&mut data, note) {
         fields.push(("note".into(), Value::String(note.into())));

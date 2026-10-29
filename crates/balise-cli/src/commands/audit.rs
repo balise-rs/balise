@@ -10,8 +10,9 @@ use balise_core::error_codes::CLI0004;
 use balise_core::json;
 
 use crate::args::{Opt, Parsed};
-use crate::audit::report::{self, Audit, Inputs};
+use crate::audit::report::{self, Audit, Inputs, Item, Severity};
 use crate::audit::{self, escapes};
+use crate::baseline::{self, Source};
 use crate::commands::check;
 use crate::style::Painter;
 use crate::{Command, Context, Failure, Report, journal, project};
@@ -84,7 +85,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 
 /// Runs the tests, at scale too with `scale`, and builds the report, with the routes no
 /// test calls when `routes`; it becomes the last one.
-fn audited(
+pub(crate) fn audited(
     root: &Path,
     context: &mut Context,
     scale: Option<u64>,
@@ -112,6 +113,12 @@ fn audited(
         .as_ref()
         .map_or(0, |last| crate::value::number(last, "ms") as u64);
     let records = journal::read(root).unwrap_or_default();
+    let baseline: Vec<String> = baseline::read(root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|known| known.source == Source::Audit)
+        .map(|known| known.key)
+        .collect();
     let audit = report::build(
         &run,
         Inputs {
@@ -120,8 +127,18 @@ fn audited(
             seen: report::seen(&records, since),
             escapes: escapes::find(root),
             last: last.as_ref(),
+            baseline,
         },
     );
+    // A known finding fixed leaves the baseline.
+    let warnings: Vec<String> = audit
+        .items
+        .iter()
+        .chain(&audit.known)
+        .filter(|item| item.severity == Severity::Warning)
+        .map(Item::baseline_key)
+        .collect();
+    baseline::known(root, Source::Audit, &warnings, true);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);

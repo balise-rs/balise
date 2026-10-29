@@ -1929,3 +1929,102 @@ fn whole(value: Option<&Value>) -> Option<u64> {
         _ => None,
     }
 }
+
+/// A finding on a large table: `balise fix` adds the index it needs, with the migration;
+/// one accepted waits for its decision; the user's baseline knows the others, until fixed.
+#[test]
+fn findings_are_fixed_accepted_or_known() {
+    let root = new_project("findings", &["--db", "sqlite"]);
+    let model = root.join("src/orders/model.rs");
+    let text = std::fs::read_to_string(&model).unwrap();
+    let text = text.replace(
+        "#[model(public)]",
+        "#[model(public, expected_rows = \"1M\")]",
+    );
+    std::fs::write(&model, text).unwrap();
+    std::fs::create_dir_all(root.join("src/lookups")).unwrap();
+    let route = |extra: &str| {
+        format!(
+            r#"use balise::prelude::*;
+
+use crate::orders::model::Order;
+
+#[get("/lookups")]
+async fn lookups(db: Db) -> Result<NoContent> {{
+    Order::query().filter(|o| o.quantity.eq(3)).limit(5).all(db).await?;
+    Order::query()
+        .filter(|o| o.note.is_null())
+        .accept(PERF0007, "orders without a note, read once a day")
+        .limit(5)
+        .all(db)
+        .await?;
+{extra}    Ok(NoContent)
+}}
+"#
+        )
+    };
+    std::fs::write(root.join("src/lookups/mod.rs"), route("")).unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod lookups;\n{main}")).unwrap();
+
+    let found = |out: &str| -> Vec<(String, u64)> {
+        items(&json_of(out), "diagnostics")
+            .iter()
+            .filter(|d| field(d, "file") == Some(&Value::String("src/lookups/mod.rs".into())))
+            .filter_map(|d| match field(d, "code") {
+                Some(Value::String(code)) => Some((code.clone(), whole(field(d, "line"))?)),
+                _ => None,
+            })
+            .collect()
+    };
+    // The query without an index is a warning; the one accepted is not, and waits.
+    let (out, code) = balise(&root, &["check", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(found(&out), [("PERF0007".to_string(), 7)], "{out}");
+    assert!(
+        items(&json_of(&out), "waiting")
+            .contains(&Value::String("lookups::lookups.PERF0007".into())),
+        "{out}"
+    );
+
+    // Fixed: the index on the model, and in the draft migration.
+    let (out, code) = balise(&root, &["fix", "PERF0007"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("`#[index(quantity)]` added to `Order`"),
+        "{out}"
+    );
+    assert!(
+        std::fs::read_to_string(&model)
+            .unwrap()
+            .contains("#[index(quantity)]\npub struct Order")
+    );
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("quantity"), "{draft}");
+    let (out, code) = balise(&root, &["check", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(found(&out).is_empty(), "{out}");
+
+    // Known: recorded by the user, in a terminal only.
+    let contact = "    Order::query().filter(|o| o.contact.eq(\"a@b.c\".to_string())).limit(5).all(db).await?;\n";
+    std::fs::write(root.join("src/lookups/mod.rs"), route(contact)).unwrap();
+    let (out, code) = balise(&root, &["check", "--baseline"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("CLI0009"), "{out}");
+    let (out, code) = balise(&root, &["check", "--baseline"], true);
+    assert_eq!(code, 0, "{out}");
+    let baseline = std::fs::read_to_string(root.join("perf-baseline.toml")).unwrap();
+    assert!(
+        baseline.contains("key = \"PERF0007 lookups::lookups src/lookups/mod.rs\""),
+        "{baseline}"
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("0 warnings · 1 known finding"), "{out}");
+    // Fixed, it leaves the baseline.
+    std::fs::write(root.join("src/lookups/mod.rs"), route("")).unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    let baseline = std::fs::read_to_string(root.join("perf-baseline.toml")).unwrap();
+    assert!(!baseline.contains("lookups::lookups"), "{baseline}");
+}

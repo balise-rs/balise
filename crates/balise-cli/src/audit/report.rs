@@ -11,6 +11,7 @@ use balise_core::text::{format_duration, format_size};
 
 use super::escapes::Escape;
 use super::{Request, Run, TestRun};
+use crate::fix::Edit;
 use crate::style::Painter;
 use crate::value::{array, get, number, text};
 
@@ -52,9 +53,20 @@ pub struct Item {
     pub test: String,
     /// Found only on the tables filled by `--scale`.
     pub scale: bool,
+    /// Its safe fix, which `balise fix` applies.
+    pub edit: Option<Edit>,
 }
 
 impl Item {
+    /// What `perf-baseline.toml` knows it by: no line, so that it stays known as code moves.
+    pub fn baseline_key(&self) -> String {
+        let key = crate::baseline::key(&self.code, &self.handler, &self.location);
+        match self.scale {
+            true => format!("{key} at scale"),
+            false => key,
+        }
+    }
+
     /// What the next audit knows it by.
     pub fn key(&self) -> String {
         let scale = if self.scale { " at scale" } else { "" };
@@ -113,6 +125,8 @@ pub struct Audit {
     pub tests: usize,
     pub failures: Vec<TestRun>,
     pub items: Vec<Item>,
+    /// The warnings `perf-baseline.toml` knows: listed apart, never blocking.
+    pub known: Vec<Item>,
     pub routes: Vec<RouteStat>,
     /// The handlers no test calls; `None` when the app could not say its routes.
     pub untested: Option<Vec<String>>,
@@ -132,6 +146,8 @@ pub struct Inputs<'a> {
     pub escapes: Vec<Escape>,
     /// The last report, as [`last`] writes it.
     pub last: Option<&'a Value>,
+    /// The keys of the audit's findings `perf-baseline.toml` knows.
+    pub baseline: Vec<String>,
 }
 
 /// Builds the report of `run`.
@@ -152,6 +168,9 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
             failed: scaled.failed().count(),
         });
     }
+    let (known, mut items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|item| {
+        item.severity == Severity::Warning && inputs.baseline.contains(&item.baseline_key())
+    });
     items.sort_by_key(|item| {
         (
             item.severity,
@@ -172,6 +191,7 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
         tests: run.tests.len(),
         failures: run.failed().cloned().collect(),
         items,
+        known,
         routes,
         untested,
         scale,
@@ -224,6 +244,7 @@ fn items_of(run: &Run, scale: bool) -> Vec<Item> {
             time_ms,
             test: request.test.clone(),
             scale,
+            edit: None,
         });
     }
     for finding in &run.findings {
@@ -241,6 +262,7 @@ fn items_of(run: &Run, scale: bool) -> Vec<Item> {
             time_ms: finding.total_ms,
             test: finding.test.clone(),
             scale,
+            edit: finding.edit.clone(),
         };
         match items.iter_mut().find(|i| i.key() == item.key()) {
             Some(known) => {
@@ -353,6 +375,7 @@ fn grown(run: &Run, scaled: &Run) -> Vec<Item> {
             time_ms: 0,
             test,
             scale: true,
+            edit: None,
         })
         .collect()
 }
@@ -541,10 +564,16 @@ pub fn last(audit: &Audit, ms: u64) -> Value {
                     .items
                     .iter()
                     .map(|item| {
-                        Value::Object(vec![
+                        let mut fields = vec![
                             ("key".into(), text(&item.key())),
                             ("shown".into(), text(&shown(item))),
-                        ])
+                            ("code".into(), text(&item.code)),
+                            ("severity".into(), text(item.severity.name())),
+                        ];
+                        if let Some(edit) = &item.edit {
+                            fields.push(("edit".into(), edit.to_value()));
+                        }
+                        Value::Object(fields)
                     })
                     .collect(),
             ),
@@ -666,6 +695,21 @@ impl Audit {
                 "escapes".into(),
                 Value::Array(self.escapes.iter().map(Escape::to_value).collect()),
             ),
+            (
+                "known".into(),
+                Value::Array(
+                    self.known
+                        .iter()
+                        .map(|item| {
+                            Value::Object(vec![
+                                ("code".into(), text(&item.code)),
+                                ("handler".into(), text(&item.handler)),
+                                ("location".into(), text(&item.location)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
         ];
         if let Some(untested) = &self.untested {
             fields.push((
@@ -731,6 +775,17 @@ impl Audit {
             let mut lines = vec![p.bold("Findings, errors first, then the most frequent:")];
             for item in &self.items {
                 lines.push(self.item(item, p));
+            }
+            parts.push(lines.join("\n"));
+        }
+        if !self.known.is_empty() {
+            let mut lines =
+                vec![p.bold(&format!("Known findings, in `{}`:", crate::baseline::FILE))];
+            for item in &self.known {
+                lines.push(p.dim(&format!(
+                    "  {} at {} in {}",
+                    item.code, item.location, item.handler
+                )));
             }
             parts.push(lines.join("\n"));
         }
@@ -880,7 +935,7 @@ impl Audit {
             0 => format!("{} pass", plural(self.tests, "test")),
             failed => format!("{failed} of {} fail", plural(self.tests, "test")),
         };
-        let counts = format!(
+        let mut counts = format!(
             "{tests} · {} · {} · {}",
             plural(self.count(Severity::Error), "error"),
             plural(self.count(Severity::Warning), "warning"),
@@ -890,6 +945,9 @@ impl Audit {
                 "information"
             )
         );
+        if !self.known.is_empty() {
+            counts.push_str(&format!(" · {}", plural(self.known.len(), "known finding")));
+        }
         match self.failed() {
             true => p.error(&format!("✗ {counts}")),
             false => p.success(&format!("✓ {counts}")),
@@ -1032,6 +1090,7 @@ mod tests {
             seen: Vec::new(),
             escapes: Vec::new(),
             last: None,
+            baseline: Vec::new(),
         }
     }
 
@@ -1123,6 +1182,26 @@ mod tests {
             "{hook}"
         );
         assert!(!hook.contains("PERF0005"), "{hook}");
+    }
+
+    #[test]
+    fn a_known_warning_is_apart_and_does_not_block() {
+        let audit = build(
+            &Run::read(RUN),
+            Inputs {
+                baseline: vec!["PERF0001 orders::list src/orders/mod.rs".into()],
+                ..inputs()
+            },
+        );
+        assert_eq!(audit.count(Severity::Warning), 0);
+        assert_eq!(audit.known.len(), 1);
+        assert!(
+            audit
+                .summary(Painter(false))
+                .ends_with(" · 0 warnings · 1 information · 1 known finding")
+        );
+        let hook = audit.hook(10).unwrap();
+        assert!(!hook.contains("PERF0001"), "{hook}");
     }
 
     #[test]

@@ -83,12 +83,18 @@ pub fn diagnostic(d: &Diagnostic, p: Painter) -> String {
 }
 
 /// The last line: `✗ 2 errors · 1 warning`.
-pub fn summary(errors: usize, warnings: usize, ci: bool, p: Painter) -> String {
-    let counts = format!(
+pub fn summary(errors: usize, warnings: usize, known: usize, ci: bool, p: Painter) -> String {
+    let mut counts = format!(
         "{} · {}",
         plural(errors, "error"),
         plural(warnings, "warning")
     );
+    if known > 0 {
+        counts.push_str(&format!(
+            " · {} (`balise audit`)",
+            plural(known, "known finding")
+        ));
+    }
     let failed = errors > 0 || (ci && warnings > 0);
     match (failed, ci && warnings > 0) {
         (false, _) => p.success(&format!("✓ {counts}")),
@@ -128,6 +134,7 @@ mod tests {
             label: Some("expected `u32`, found `&str`".into()),
             fix: Some("Use a number.".into()),
             more: Some("balise explain E0308".into()),
+            edit: None,
         };
         assert_eq!(
             diagnostic(&d, Painter(false)),
@@ -141,16 +148,20 @@ mod tests {
       more: balise explain E0308"
         );
         assert_eq!(
-            summary(1, 2, false, Painter(false)),
+            summary(1, 2, 0, false, Painter(false)),
             "✗ 1 error · 2 warnings"
         );
         assert_eq!(
-            summary(0, 1, true, Painter(false)),
+            summary(0, 1, 0, true, Painter(false)),
             "✗ 0 errors · 1 warning (`--ci` fails on warnings)"
         );
         assert_eq!(
-            summary(0, 0, false, Painter(false)),
+            summary(0, 0, 0, false, Painter(false)),
             "✓ 0 errors · 0 warnings"
+        );
+        assert_eq!(
+            summary(1, 0, 97, false, Painter(false)),
+            "✗ 1 error · 0 warnings · 97 known findings (`balise audit`)"
         );
     }
 }

@@ -63,6 +63,8 @@ pub struct Finding {
     pub handler: String,
     /// The time its queries took, when it counts them.
     pub total_ms: u64,
+    /// Its safe fix: the index a full scan needs.
+    pub edit: Option<crate::fix::Edit>,
 }
 
 /// What a table of the template got, at scale.
@@ -145,6 +147,7 @@ impl Run {
                         location: field("location"),
                         handler: field("handler"),
                         total_ms: number(event, "total_ms") as u64,
+                        edit: get(event, "index").and_then(crate::fix::Edit::from_value),
                     });
                 }
                 _ => {}

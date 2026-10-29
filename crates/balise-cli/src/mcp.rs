@@ -507,6 +507,7 @@ mod tests {
                 "seed",
                 "test",
                 "audit",
+                "fix",
                 "why",
                 "logs",
                 "mails",

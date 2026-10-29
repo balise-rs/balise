@@ -1,7 +1,8 @@
 //! The escape hatches of the project's code, which `balise audit` lists so that each stays
 //! an exception: a query that reads every row (`.unbounded(reason)`), the rows of every
 //! owner (`all_owners(reason)`), raw SQL past the owners (`raw_unscoped(reason)`), writes
-//! kept when the request fails (`.independent()`), and raw SQL (`db.sql`, `db.execute`).
+//! kept when the request fails (`.independent()`), raw SQL (`db.sql`, `db.execute`), and a
+//! finding a query accepts (`.accept(PERF0007, reason)`).
 //! The code of tests and datasets is left out: it never runs in production.
 
 use std::path::Path;
@@ -15,11 +16,11 @@ use crate::check::source;
 /// One use of an escape hatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Escape {
-    /// `unbounded`, `all_owners`, `raw_unscoped`, `independent`, `raw_sql`.
+    /// `unbounded`, `all_owners`, `raw_unscoped`, `independent`, `raw_sql`, `accept`.
     pub kind: &'static str,
     /// `src/orders/mod.rs:12`.
     pub location: String,
-    /// The reason it gives; for raw SQL, the SQL.
+    /// The reason it gives; for raw SQL, the SQL; for a finding accepted, its code first.
     pub reason: Option<String>,
 }
 
@@ -96,6 +97,22 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                     _ => "raw_unscoped",
                 };
                 self.push(kind, call.method.span(), first);
+            }
+            "accept" => {
+                let code = match call.args.first() {
+                    Some(Expr::Path(path)) => {
+                        path.path.segments.last().map(|s| s.ident.to_string())
+                    }
+                    _ => None,
+                };
+                if let Some(code) = code.filter(|code| code.starts_with("PERF")) {
+                    let reason = call.args.iter().nth(1).and_then(text).unwrap_or_default();
+                    self.push(
+                        "accept",
+                        call.method.span(),
+                        Some(format!("{code}: {reason}")),
+                    );
+                }
             }
             "independent" if call.args.is_empty() => {
                 self.push("independent", call.method.span(), None);
@@ -175,6 +192,7 @@ async fn export(db: Db) -> Result<()> {
     db.independent().create(NewAttempt { at }).await?;
     let rows = db.raw_unscoped("totals of every user").sql::<Total>("SELECT 1", ()).await?;
     db.execute("UPDATE shops SET visits = 0", ()).await?;
+    Shop::query().filter(|s| s.name.contains(term)).accept(PERF0007, "a few shops").limit(5).all(db).await?;
     Ok(())
 }
 "#,
@@ -199,6 +217,7 @@ async fn export(db: Db) -> Result<()> {
                 ("independent", at(8), None),
                 ("raw_unscoped", at(9), some("totals of every user")),
                 ("raw_sql", at(10), some("UPDATE shops SET visits = 0")),
+                ("accept", at(11), some("PERF0007: a few shops")),
             ]
         );
     }
