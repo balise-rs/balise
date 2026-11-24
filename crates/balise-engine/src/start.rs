@@ -11,7 +11,8 @@ use balise_core::registry;
 /// Starts the application. `build` is the environment the binary was built for.
 ///
 /// Without arguments, it loads the configuration and serves. `config check [--env NAME]`
-/// checks the configuration with the strictest rules and exits. A dev build also answers
+/// checks the configuration with the strictest rules and exits. The optional modules add
+/// their commands, in every build: `migrate`. A dev build also answers
 /// `routes`, `why <METHOD> <path>`, `describe`, `seed <name>` and the commands of its
 /// optional modules (`schema`), for the CLI.
 pub fn start(files: Files, build: Environment) -> ! {
@@ -25,6 +26,9 @@ pub fn start(files: Files, build: Environment) -> ! {
     {
         [] => serve(files, build, &variables),
         ["config", "check", rest @ ..] => std::process::exit(check(files, build, &variables, rest)),
+        [name] if registry::binary_commands().iter().any(|c| c.name == *name) => {
+            std::process::exit(binary_command(files, build, &variables, name))
+        }
         #[cfg(feature = "dev")]
         ["routes"] => std::process::exit(crate::introspect::routes(files, build, &variables)),
         #[cfg(feature = "dev")]
@@ -74,6 +78,48 @@ fn serve(files: Files, build: Environment, variables: &[(String, String)]) -> ! 
         warning.emit();
     }
     crate::run(config, limits, files)
+}
+
+/// A command of an optional module, `migrate`: the configuration loaded as to serve, the
+/// events logged as the app logs them. Returns the exit code.
+#[allow(clippy::result_large_err)] // once per run: the size costs nothing
+fn binary_command(
+    files: Files,
+    build: Environment,
+    variables: &[(String, String)],
+    name: &str,
+) -> i32 {
+    let Some(command) = registry::binary_commands().iter().find(|c| c.name == name) else {
+        return 2;
+    };
+    let environment = match load::environment(build, variables) {
+        Ok(environment) => environment,
+        Err(event) => fail(&[*event], build),
+    };
+    let config = match load::load(&files, environment, build, variables, Mode::Start) {
+        Ok(loaded) => loaded.config,
+        Err(errors) => fail(&errors, environment),
+    };
+    log::install(Logger::stdout(config.log_format, config.log_level));
+    let ran = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Event::new(Level::Error, "The runtime cannot start").with_cause(error))
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                for check in registry::startup_checks() {
+                    check()?;
+                }
+                (command.run)(&config, &files).await
+            })
+        });
+    match ran {
+        Ok(()) => 0,
+        Err(event) => {
+            event.emit();
+            1
+        }
+    }
 }
 
 /// Reports what stops the startup, in the format of the environment, and exits.

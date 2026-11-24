@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use balise_core::config::Config;
 use balise_core::error_codes::{DB0003, DB0015, DB0016, DB0017};
+#[cfg(feature = "postgres")]
+use balise_core::error_codes::{DB0044, DB0045, DB0046};
 use balise_core::event::{Event, Level};
 
 use balise_core::shape::Stored;
@@ -180,9 +182,28 @@ impl Connection {
         match address {
             #[cfg(feature = "postgres")]
             Address::Postgres(url) => {
-                let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+                let fatal = |code, args: &[(&str, &str)]| {
+                    OpenFailure::Fatal(Event::coded(Level::Error, code, args))
+                };
+                // Checked by the setting: an unknown mode never reaches here.
+                let tls =
+                    crate::tls::of(url).map_err(|cause| fatal(DB0046, &[("cause", &cause)]))?;
+                let connector = crate::tls::Connector::new(&tls)
+                    .map_err(|cause| fatal(DB0046, &[("cause", &cause)]))?;
+                let (client, connection) = tokio_postgres::connect(&tls.url, connector)
                     .await
-                    .map_err(|error| OpenFailure::Unreachable(connect_cause(&error)))?;
+                    .map_err(|error| {
+                        let shown = address.shown();
+                        match crate::tls::refused(&error) {
+                            Some(crate::tls::Refused::Certificate(cause)) => {
+                                fatal(DB0044, &[("address", &shown), ("cause", &cause)])
+                            }
+                            Some(crate::tls::Refused::NoTls) => {
+                                fatal(DB0045, &[("address", &shown)])
+                            }
+                            None => OpenFailure::Unreachable(connect_cause(&error)),
+                        }
+                    })?;
                 tokio::spawn(async move {
                     if let Err(error) = connection.await {
                         Event::new(Level::Error, "The connection to the database closed")

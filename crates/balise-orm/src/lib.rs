@@ -34,6 +34,7 @@ mod scope;
 mod settings;
 #[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
 pub mod testing;
+mod tls;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod violation;
 mod write;
@@ -70,7 +71,7 @@ pub use relation::{
     ScopeChosen, Scoped, ToMany, ToOne, Unscoped, Via,
 };
 pub use schema::{Engine, Table, check, tables, to_value};
-pub use settings::{ENGINE, URL};
+pub use settings::{ENGINE, MIGRATIONS, URL};
 pub use write::{
     Assignments, Independent, Key, Locked, NewRow, NotLocked, Number, Set, Writable, Write,
 };
@@ -105,6 +106,13 @@ balise_core::__register_startup_check!(MODELS_CHECK, check);
 balise_core::__register_startup_task!(MIGRATIONS_TASK, |config, files| Box::pin(start(
     config, files
 )));
+balise_core::__register_binary_command!(
+    MIGRATE_COMMAND,
+    balise_core::registry::BinaryCommand {
+        name: "migrate",
+        run: |config, files| Box::pin(migrate(config, files)),
+    }
+);
 balise_core::__register_app_command!(
     SCHEMA_COMMAND,
     balise_core::registry::AppCommand {
@@ -132,7 +140,8 @@ balise_core::__register_app_command!(
 );
 
 /// At startup: connects to the database and applies the migrations embedded in the binary,
-/// once the models are known to be those of the last one.
+/// once the models are known to be those of the last one. With `database.migrations =
+/// "separate"`, outside dev, only checks that the database applied them.
 #[allow(clippy::result_large_err)]
 async fn start(
     config: &balise_core::config::Config,
@@ -141,13 +150,11 @@ async fn start(
     let engine = Engine::of(config)?;
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     {
-        let migrations = apply::Migrations::read(files.migrations)?;
-        let models = snapshot::Snapshot::of(engine, &tables(engine)?);
-        apply::check_drift(&migrations, &models)?;
-        bridge::install();
-        let address = database::Address::of(config, engine)?;
-        let db = database::Connection::open(&address, engine).await?;
-        apply::migrate(&db, &migrations, cfg!(feature = "dev")).await?;
+        let (migrations, address, db) = connect(config, files, engine).await?;
+        match settings::migrations_apart(config) && !cfg!(feature = "dev") {
+            true => apply::check_applied(&db, &migrations).await?,
+            false => apply::migrate(&db, &migrations, cfg!(feature = "dev")).await?,
+        }
         // The connection of the migrations is the first of the app's.
         db::set(connections(
             address,
@@ -166,6 +173,54 @@ async fn start(
             &[("engine", engine.name())],
         ))
     }
+}
+
+/// `./app migrate`: applies the migrations embedded in the binary, whatever
+/// `database.migrations` says, then exits; the step of a deploy that migrates apart.
+#[allow(clippy::result_large_err)]
+async fn migrate(
+    config: &balise_core::config::Config,
+    files: &balise_core::config::Files,
+) -> Result<(), balise_core::event::Event> {
+    let engine = Engine::of(config)?;
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    {
+        let (migrations, _, db) = connect(config, files, engine).await?;
+        apply::migrate(&db, &migrations, cfg!(feature = "dev")).await?;
+        balise_core::event::Event::new(
+            balise_core::event::Level::Info,
+            "The database has applied every migration of this version",
+        )
+        .emit();
+        Ok(())
+    }
+    #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+    {
+        let _ = files;
+        Err(balise_core::event::Event::coded(
+            balise_core::event::Level::Error,
+            balise_core::error_codes::DB0015,
+            &[("engine", engine.name())],
+        ))
+    }
+}
+
+/// The migrations embedded, checked against the models, and the first connection.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[allow(clippy::result_large_err)]
+async fn connect(
+    config: &balise_core::config::Config,
+    files: &balise_core::config::Files,
+    engine: Engine,
+) -> Result<(apply::Migrations, database::Address, database::Connection), balise_core::event::Event>
+{
+    let migrations = apply::Migrations::read(files.migrations)?;
+    let models = snapshot::Snapshot::of(engine, &tables(engine)?);
+    apply::check_drift(&migrations, &models)?;
+    bridge::install();
+    let address = database::Address::of(config, engine)?;
+    let db = database::Connection::open(&address, engine).await?;
+    Ok((migrations, address, db))
 }
 
 /// For tests: connects to `url`, creates the tables of the models there, empty, and makes it

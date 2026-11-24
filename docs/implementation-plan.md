@@ -207,8 +207,7 @@ Done !
 Done !
 
 ### 10.2 The database in production
-Add the setting that refuses to start when a migration is pending, for teams that migrate in a separate step, and TLS to the database. Migrations are applied at startup under an advisory lock since 6.2, and a release build refuses a draft.
-- More: [environments.md](environments.md#running-in-production), [data.md](data.md#applying-migrations)
+Done !
 
 ### 10.3 Findings summary and `./app report`
 Aggregate findings by fingerprint in a bounded summary written to a fixed file, and export it with table sizes and context.

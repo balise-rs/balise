@@ -82,11 +82,13 @@ Balise cannot know which one is meant to win.
     CFG0008 {
         title: "Unknown command",
         message: "Unknown command `{command}`",
-        fix: "Run the app without arguments to serve, or with `config check [--env dev|test|prod]` to check its configuration.",
+        fix: "Run the app without arguments to serve, with `config check [--env dev|test|prod]` to check its configuration, and, with the `orm` module, with `migrate` to apply its migrations.",
         explanation: r#"
 The app's binary serves without arguments. Its command is `config check`, which reads the
 configuration of an environment with the strictest rules and exits: `0` when it is valid,
-`1` otherwise. Run it in CI with `--env prod` before deploying.
+`1` otherwise. Run it in CI with `--env prod` before deploying. With the `orm` module,
+`migrate` applies the migrations the binary embeds and exits, for a step of the deploy that
+migrates apart (`database.migrations = "separate"`).
 
 A dev build also answers `routes` and `why <METHOD> <path>`, for `balise routes` and
 `balise why`.

@@ -169,7 +169,8 @@ The app applies the migrations when it starts, before it serves:
 - Each database records what it applied: `balise_migrations` holds the name and checksum of each frozen migration, `balise_schema` the schema it is at. A frozen migration changed after it was applied (`DB0012`), or a history that is not the project's (`DB0013`), stops the startup outside dev.
 - Each migration runs in one transaction with its record, under a PostgreSQL advisory lock, so several instances starting together do not race. It is announced first, with the rows of the tables it alters ("Applying the migration `0002_add_shops_city` (1,240 rows in `shops`)").
 - A database ahead of the version that starts (a newer one applied a migration this one does not know) is left as it is: during a rolling deploy, the previous version still starts.
-- The URL is a secret setting of the `orm` module, `url` in `[database]`, read from `DATABASE_URL` (or `DATABASE_URL_FILE`). SQLite needs none: the file `database.sqlite3` in the storage folder by default. The connection is tried again for a few seconds before `DB0003`.
+- The URL is a secret setting of the `orm` module, `url` in `[database]`, read from `DATABASE_URL` (or `DATABASE_URL_FILE`). SQLite needs none: the file `database.sqlite3` in the storage folder by default. The connection is tried again for a few seconds before `DB0003`; a refusal of TLS is not ([TLS to PostgreSQL](#tls-to-postgresql)).
+- With `database.migrations = "separate"`, for teams that migrate in a step of the deploy, the app applies nothing: `./app migrate`, the binary of the version about to start, applies the migrations under the same lock and exits with `0` or `1`. The app then checks, without writing, that its database applied every frozen migration, and stops otherwise (`DB0043`); the history is checked as above, and a database ahead of the version starts. A dev build ignores the setting: the dev database follows the draft.
 - The connection of the migrations becomes the first of the app's. PostgreSQL keeps `pool_size` connections at most (10), opened when needed; a request that finds none free waits `pool_wait` (5 s), then fails with `DB0019` (`503`). SQLite, in WAL mode, keeps one connection that writes and `pool_size` that read ([Lazy transaction per request](#lazy-transaction-per-request)).
 
 ### Compatible and breaking changes
@@ -179,7 +180,24 @@ Migrations applied at startup are safe during a rolling deploy as long as they k
 - **compatible**: a table, a nullable column, an index;
 - **breaking**: a drop, a rename, a new `NOT NULL`.
 
-A breaking change is split over two versions (add, then remove in the next one), or frozen with `--breaking`, a [sensitive decision](agent-experience.md#sensitive-decisions), reported as "deploy with downtime". It is decided at `balise migrate freeze`: in a draft, which only reaches the dev database, a breaking change is harmless. For teams that migrate in a separate step, a setting makes startup fail when a migration is pending.
+A breaking change is split over two versions (add, then remove in the next one), or frozen with `--breaking`, a [sensitive decision](agent-experience.md#sensitive-decisions), reported as "deploy with downtime". It is decided at `balise migrate freeze`: in a draft, which only reaches the dev database, a breaking change is harmless. For teams that migrate in a separate step, `database.migrations = "separate"` makes startup fail when a migration is pending ([Applying migrations](#applying-migrations)).
+
+### TLS to PostgreSQL
+
+The URL says how the connection uses TLS, with the parameters of libpq that hosts already write in their `DATABASE_URL`:
+
+| `sslmode` | Encrypted | Certificate checked |
+| --- | --- | --- |
+| `disable` | no | no |
+| `prefer`, the default | when the server offers it | no |
+| `require` | always (`DB0045` otherwise) | no |
+| `verify-ca` | always | its authority (`DB0044`) |
+| `verify-full` | always | its authority and the URL's host (`DB0044`) |
+
+- `prefer` by default, as libpq: every host's URL and every database of a private network (compose, a Docker network) work as they are. On a network others share, `verify-full`.
+- The authorities trusted are Mozilla's, built in, so they work in an image `FROM scratch`; `sslrootcert=/path/ca.pem` replaces them with those of the file, for a database signed by its own (AWS RDS, Azure, Cloud SQL). A file that cannot be read is `DB0046`.
+- An unknown `sslmode` is refused by the setting, at startup and by `config check`.
+- rustls makes the handshake, with `ring`, as for mail. Client certificates (`sslcert`, `sslkey`) and channel binding (`SCRAM-SHA-256-PLUS`) wait for a need.
 
 ### Never interactive
 
@@ -789,7 +807,7 @@ A `LIKE '%…%'` is sometimes the right choice, an index on everything slows wri
 
 ## Drivers
 
-Delegated and invisible: tokio-postgres for PostgreSQL, and rusqlite for SQLite (compiled with SQLite itself), each behind a feature of the module; a connection pool written in Balise comes with queries; sqlx-core and an existing pool (deadpool-postgres) are compared later, in the log of alternatives ([alternatives.md](alternatives.md)). SQLite calls run on the blocking pool so they never hold the event loop. The database URL is a secret: `DATABASE_URL`, or a file through `DATABASE_URL_FILE`. What a driver logs through the `log` crate becomes Balise's events from warnings up; a driver's error is kept without its detail, which can quote the values of a row. A driver is rewritten only if a measurement justifies it.
+Delegated and invisible: tokio-postgres for PostgreSQL, with TLS by rustls through an adapter of Balise, and rusqlite for SQLite (compiled with SQLite itself), each behind a feature of the module; a connection pool written in Balise comes with queries; sqlx-core and an existing pool (deadpool-postgres) are compared later, in the log of alternatives ([alternatives.md](alternatives.md)). SQLite calls run on the blocking pool so they never hold the event loop. The database URL is a secret: `DATABASE_URL`, or a file through `DATABASE_URL_FILE`. What a driver logs through the `log` crate becomes Balise's events from warnings up; a driver's error is kept without its detail, which can quote the values of a row. A driver is rewritten only if a measurement justifies it.
 
 ## Test data
 

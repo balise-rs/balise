@@ -38,6 +38,10 @@ log = "0.4.34"
 # Database drivers, each behind the feature of its engine: Balise's types only cross them.
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"] }
+# TLS to PostgreSQL: rustls with ring, and the roots of Mozilla, built in.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1.0.9"
 serde_json = "1.0.151"
 # Passwords, hashed with Argon2id, with salts from the system's random source.
 argon2 = "0.6.0"

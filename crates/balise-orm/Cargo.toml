@@ -9,7 +9,7 @@ publish = true
 
 [features]
 # The driver of each engine; models, schema and migrations work without one.
-postgres = ["dep:tokio-postgres", "dep:tokio", "dep:log", "dep:bytes"]
+postgres = ["dep:tokio-postgres", "dep:tokio", "dep:log", "dep:bytes", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots"]
 sqlite = ["dep:rusqlite", "dep:tokio", "dep:log"]
 # Dev builds bring the dev database forward to the draft migration, or rebuild it.
 dev = ["balise-core/dev"]
@@ -25,6 +25,9 @@ log = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-postgres = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests cover the drivers, and the dev database brought forward: PostgreSQL when

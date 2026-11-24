@@ -125,6 +125,7 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
         made,
         port: config.port,
         secrets: secrets(&root),
+        migrate_apart: config.module(balise_orm::MIGRATIONS) == Some("separate"),
     };
     Ok(Report::new(built.render(p), built.to_value()))
 }
@@ -231,6 +232,8 @@ struct Built {
     made: Made,
     port: u16,
     secrets: Vec<&'static str>,
+    /// `database.migrations = "separate"`: a step of the deploy runs `migrate` first.
+    migrate_apart: bool,
 }
 
 enum Made {
@@ -253,7 +256,12 @@ impl Built {
             size.map(|size| format!(", {}", megabytes(size)))
                 .unwrap_or_default()
         };
-        let mut lines = match &self.made {
+        let secrets: String = self
+            .secrets
+            .iter()
+            .map(|secret| format!(" -e {secret}"))
+            .collect();
+        let (mut lines, migrate) = match &self.made {
             Made::Image {
                 tags,
                 size: bytes,
@@ -264,12 +272,7 @@ impl Built {
                     .map(|tag| format!("`{tag}`"))
                     .collect::<Vec<_>>()
                     .join(" and ");
-                let secrets: String = self
-                    .secrets
-                    .iter()
-                    .map(|secret| format!(" -e {secret}"))
-                    .collect();
-                vec![
+                let lines = vec![
                     p.success(&format!(
                         "✓ Built {names}{}: the binary alone, static, run by a user without rights.",
                         size(bytes)
@@ -279,23 +282,33 @@ impl Built {
                         port = self.port,
                         image = tags[0],
                     ),
-                ]
+                ];
+                (
+                    lines,
+                    format!("docker run --rm{secrets} {} migrate", tags[0]),
+                )
             }
             Made::Binary {
                 binary,
                 size: bytes,
-            } => vec![
-                p.success(&format!(
-                    "✓ Built `{binary}`{}: static, for Linux on {}.",
-                    size(bytes),
-                    std::env::consts::ARCH
-                )),
-                format!(
-                    "  Run it: ./{binary}, on port {}. It keeps its files in `storage/` of the folder it runs from, or where `BALISE_STORAGE_DIR` says.",
-                    self.port
-                ),
-            ],
+            } => (
+                vec![
+                    p.success(&format!(
+                        "✓ Built `{binary}`{}: static, for Linux on {}.",
+                        size(bytes),
+                        std::env::consts::ARCH
+                    )),
+                    format!(
+                        "  Run it: ./{binary}, on port {}. It keeps its files in `storage/` of the folder it runs from, or where `BALISE_STORAGE_DIR` says.",
+                        self.port
+                    ),
+                ],
+                format!("./{binary} migrate"),
+            ),
         };
+        if self.migrate_apart {
+            lines.push(format!("  Migrate first, at each deploy: {migrate}"));
+        }
         if !self.secrets.is_empty() {
             lines.push(format!(
                 "  Secrets, from the environment: {}.",
@@ -386,11 +399,13 @@ mod tests {
             },
             port: 3000,
             secrets: vec!["DATABASE_URL", "SMTP_URL"],
+            migrate_apart: true,
         };
         assert_eq!(
             image.render(Painter(false)),
             "✓ Built `shop:latest` and `shop:3f2a1c9`, 11.5 MB: the binary alone, static, run by a user without rights.\n  \
              Run it: docker run --rm -p 3000:3000 -e DATABASE_URL -e SMTP_URL -v shop-storage:/app/storage shop:latest\n  \
+             Migrate first, at each deploy: docker run --rm -e DATABASE_URL -e SMTP_URL shop:latest migrate\n  \
              Secrets, from the environment: DATABASE_URL, SMTP_URL."
         );
         let binary = Built {
@@ -400,6 +415,7 @@ mod tests {
             },
             port: 3000,
             secrets: Vec::new(),
+            migrate_apart: false,
         };
         assert_eq!(
             binary.render(Painter(false)),

@@ -56,6 +56,7 @@ Sources, from highest to lowest priority:
 | `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |
 | `database.pool_wait` (`orm` module) | `5s` | `BALISE_DATABASE_POOL_WAIT` |
+| `database.migrations` (`orm` module) | `at_startup`, or `separate` | `BALISE_DATABASE_MIGRATIONS` |
 
 Error details in responses are not a setting: they follow the environment (on in dev and test), so they cannot be turned on in production by mistake.
 
@@ -119,7 +120,8 @@ What the binary provides for orchestrators (Docker, systemd, Kubernetes):
 - JSON logs on stdout;
 - the crash report of a panic that stopped the previous run, published at startup, from `storage.dir`;
 - a summary of findings for agents in `balise-findings.json`, and `./app report` to export it with the database's real sizes ([errors-and-logs.md](errors-and-logs.md#production-findings));
-- migrations applied at startup under a PostgreSQL advisory lock, so several instances starting together do not race. Only frozen migrations reach production, and only compatible changes are applied during a rolling deploy; a breaking change is split over two versions or approved as a deploy with downtime ([data.md](data.md#compatible-and-breaking-changes)). A setting makes startup fail instead when a migration is pending, for teams that migrate in a separate step.
+- migrations applied at startup under a PostgreSQL advisory lock, so several instances starting together do not race. Only frozen migrations reach production, and only compatible changes are applied during a rolling deploy; a breaking change is split over two versions or approved as a deploy with downtime ([data.md](data.md#compatible-and-breaking-changes)). For teams that migrate in a separate step, `database.migrations = "separate"`: the step runs `./app migrate` (`docker run --rm -e DATABASE_URL <image> migrate`), with the binary of the version about to start, and the app then refuses to start while a migration is pending (`DB0043`); `balise build` says the command;
+- TLS to PostgreSQL as libpq reads it from `DATABASE_URL` ([data.md](data.md#tls-to-postgresql)).
 
 The orchestrator restarts the process after a crash; Balise does not supervise itself in production.
 

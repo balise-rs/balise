@@ -11,7 +11,7 @@
 #![allow(clippy::result_large_err)]
 
 use balise_core::config::Migration;
-use balise_core::error_codes::{DB0004, DB0007, DB0009, DB0011, DB0012, DB0013, DB0014};
+use balise_core::error_codes::{DB0004, DB0007, DB0009, DB0011, DB0012, DB0013, DB0014, DB0043};
 use balise_core::event::{Event, Level};
 use balise_core::json;
 
@@ -173,43 +173,18 @@ async fn migrate_locked(db: &Connection, migrations: &Migrations, dev: bool) -> 
     }
 
     // The history the database applied is the start of the project's.
-    let mut diverged = None;
-    for (i, (name, sum)) in recorded.applied.iter().enumerate() {
-        match migrations.frozen.get(i) {
-            Some(m) if m.name == name && m.checksum == *sum => {}
-            Some(m) if m.name == name => {
-                diverged = Some(Event::coded(Level::Error, DB0012, &[("name", name)]));
-                break;
-            }
-            Some(m) => {
-                diverged = Some(Event::coded(
-                    Level::Error,
-                    DB0013,
-                    &[("applied", name), ("expected", m.name)],
-                ));
-                break;
-            }
-            None if dev => {
-                diverged = Some(Event::new(
-                    Level::Info,
-                    format!("the database applied `{name}`, which the project does not have"),
-                ));
-                break;
-            }
-            None => {
-                // A newer version migrated it, and this one still runs during the deploy.
-                Event::new(
-                    Level::Info,
-                    format!(
-                        "The database is ahead of this version: it applied `{name}` and {} more",
-                        recorded.applied.len() - i - 1
-                    ),
-                )
-                .emit();
-                return Ok(());
-            }
+    let diverged = match history(&recorded.applied, migrations) {
+        History::Start => None,
+        History::Diverged(event) => Some(event),
+        History::Ahead(name) if dev => Some(Event::new(
+            Level::Info,
+            format!("the database applied `{name}`, which the project does not have"),
+        )),
+        History::Ahead(_) => {
+            ahead(&recorded.applied, migrations).emit();
+            return Ok(());
         }
-    }
+    };
     if let Some(event) = diverged {
         if !dev {
             return Err(event);
@@ -278,6 +253,98 @@ async fn migrate_locked(db: &Connection, migrations: &Migrations, dev: bool) -> 
     match forward(db, draft, &recorded.schema, &parsed.decisions, &record).await? {
         Some(reason) => rebuild(db, migrations, &recorded.schema, &reason).await,
         None => Ok(()),
+    }
+}
+
+/// How the history a database applied stands to the project's migrations.
+#[allow(clippy::large_enum_variant)] // at startup only, as above
+enum History {
+    /// It is their start: those left are pending.
+    Start,
+    /// A migration changed after it was applied (`DB0012`), or another one (`DB0013`).
+    Diverged(Event),
+    /// It applied one more: a newer version migrated it. The first the project lacks.
+    Ahead(String),
+}
+
+fn history(applied: &[(String, String)], migrations: &Migrations) -> History {
+    for (i, (name, sum)) in applied.iter().enumerate() {
+        match migrations.frozen.get(i) {
+            Some(m) if m.name == name && m.checksum == *sum => {}
+            Some(m) if m.name == name => {
+                return History::Diverged(Event::coded(Level::Error, DB0012, &[("name", name)]));
+            }
+            Some(m) => {
+                return History::Diverged(Event::coded(
+                    Level::Error,
+                    DB0013,
+                    &[("applied", name), ("expected", m.name)],
+                ));
+            }
+            None => return History::Ahead(name.clone()),
+        }
+    }
+    History::Start
+}
+
+/// A newer version migrated the database, and this one still runs during the deploy.
+fn ahead(applied: &[(String, String)], migrations: &Migrations) -> Event {
+    let known = migrations.frozen.len();
+    Event::new(
+        Level::Info,
+        format!(
+            "The database is ahead of this version: it applied `{}` and {} more",
+            applied[known].0,
+            applied.len() - known - 1
+        ),
+    )
+}
+
+/// With `database.migrations = "separate"`: checks, without writing, that the database
+/// applied every frozen migration, as `./app migrate` leaves it (`DB0043` otherwise).
+pub async fn check_applied(db: &Connection, migrations: &Migrations) -> Result<(), Event> {
+    let engine = db.engine();
+    let exists = match engine {
+        Engine::Postgres => "SELECT 1 WHERE to_regclass('balise_migrations') IS NOT NULL",
+        Engine::Sqlite => {
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'balise_migrations'"
+        }
+    };
+    let found = db.rows(exists).await.map_err(|cause| {
+        Event::coded(
+            Level::Error,
+            DB0014,
+            &[("name", "balise_migrations"), ("cause", &cause)],
+        )
+    })?;
+    let applied = match found.is_empty() {
+        true => Vec::new(),
+        false => recorded(db, engine).await?.applied,
+    };
+    match history(&applied, migrations) {
+        History::Start => {}
+        History::Diverged(event) => return Err(event),
+        History::Ahead(_) => {
+            ahead(&applied, migrations).emit();
+            return Ok(());
+        }
+    }
+    let pending: Vec<String> = migrations.frozen[applied.len()..]
+        .iter()
+        .map(|m| format!("`{}`", m.name))
+        .collect();
+    match pending.as_slice() {
+        [] => Ok(()),
+        [one] => Err(Event::coded(
+            Level::Error,
+            DB0043,
+            &[("pending", &format!("the migration {one}"))],
+        )),
+        many => Err(Event::coded(
+            Level::Error,
+            DB0043,
+            &[("pending", &format!("the migrations {}", many.join(", ")))],
+        )),
     }
 }
 

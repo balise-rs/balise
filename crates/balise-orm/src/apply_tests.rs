@@ -178,6 +178,58 @@ async fn production_applies_frozen_migrations_as_written() {
 }
 
 #[tokio::test]
+async fn migrations_applied_apart_are_checked_at_startup() {
+    let _postgres = POSTGRES.lock().await;
+    for db in databases("apart").await {
+        let engine = db.engine();
+        let empty = Snapshot::empty(engine);
+        let v1 = shops(engine, &[("name", false)]);
+        let v2 = shops(engine, &[("name", false), ("city", true)]);
+        let first = made("0001_create_shops", &empty, &v1, &[], &[]);
+        let second = made("0002_add_shops_city", &v1, &v2, &[], &[]);
+
+        // A new database: everything is pending, and nothing was written.
+        let error = check_applied(&db, &migrations(&[first, second]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Some(DB0043), "{engine:?}");
+        assert!(
+            error
+                .message
+                .contains("the migrations `0001_create_shops`, `0002_add_shops_city`"),
+            "{}",
+            error.message
+        );
+        assert!(db.rows("SELECT 1 FROM shops").await.is_err(), "{engine:?}");
+
+        // `./app migrate` of the previous version, then of this one.
+        migrate(&db, &migrations(&[first]), false).await.unwrap();
+        let error = check_applied(&db, &migrations(&[first, second]))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("the migration `0002_add_shops_city`"),
+            "{}",
+            error.message
+        );
+        migrate(&db, &migrations(&[first, second]), false)
+            .await
+            .unwrap();
+        check_applied(&db, &migrations(&[first, second]))
+            .await
+            .unwrap();
+        // The previous version still starts during the deploy.
+        check_applied(&db, &migrations(&[first])).await.unwrap();
+        // A history of its own still stops it.
+        let other = made("0001_create_shops_again", &empty, &v1, &[], &[]);
+        let error = check_applied(&db, &migrations(&[other])).await.unwrap_err();
+        assert_eq!(error.code, Some(DB0013), "{engine:?}");
+    }
+}
+
+#[tokio::test]
 async fn the_dev_database_moves_forward_with_its_rows() {
     let _postgres = POSTGRES.lock().await;
     for db in databases("forward").await {

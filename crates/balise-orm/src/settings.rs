@@ -21,6 +21,10 @@ pub const POOL_SIZE: &str = "database.pool_size";
 /// How long a request waits for a free connection before failing.
 pub const POOL_WAIT: &str = "database.pool_wait";
 
+/// When the migrations are applied: `at_startup`, by the app, or `separate`, by `./app
+/// migrate` in a step of the deploy, the app refusing to start while one is pending.
+pub const MIGRATIONS: &str = "database.migrations";
+
 /// The defaults of the pool: enough for a small server, short enough to fail before a
 /// client gives up.
 const DEFAULT_POOL_SIZE: u32 = 10;
@@ -32,6 +36,11 @@ pub fn pool_size(config: &Config) -> u32 {
         .module(POOL_SIZE)
         .and_then(|size| size.parse().ok())
         .unwrap_or(DEFAULT_POOL_SIZE)
+}
+
+/// Whether a step of the deploy applies the migrations, rather than the app at startup.
+pub fn migrations_apart(config: &Config) -> bool {
+    config.module(MIGRATIONS) == Some("separate")
 }
 
 /// The pool's wait in `config`.
@@ -66,10 +75,10 @@ balise_core::__register_setting!(
     Setting {
         key: URL,
         kind: Kind::Secret,
-        expected: "a URL: `postgres://user:password@host:5432/name`, or `sqlite://path/to/file.db`",
+        expected: "a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`",
         also: &["DATABASE_URL"],
         apply: |config, raw| match raw.text() {
-            Some(url) if url.contains("://") => {
+            Some(url) if url.contains("://") && crate::tls::of(url).is_ok() => {
                 config.set_module(URL, url.to_string());
                 true
             }
@@ -116,6 +125,30 @@ balise_core::__register_setting!(
             Some(match wait.subsec_millis() {
                 0 => format!("{}s", wait.as_secs()),
                 _ => format!("{}ms", wait.as_millis()),
+            })
+        },
+    }
+);
+
+balise_core::__register_setting!(
+    MIGRATIONS_SETTING,
+    Setting {
+        key: MIGRATIONS,
+        // What the database holds: a wrong value never falls back to a default.
+        kind: Kind::Critical,
+        expected: "`at_startup` or `separate`",
+        also: &[],
+        apply: |config, raw| match raw.text() {
+            Some(when @ ("at_startup" | "separate")) => {
+                config.set_module(MIGRATIONS, when.to_string());
+                true
+            }
+            _ => false,
+        },
+        value: |config| {
+            Some(match migrations_apart(config) {
+                true => "separate".to_string(),
+                false => "at_startup".to_string(),
             })
         },
     }

@@ -324,6 +324,23 @@ pub fn app_commands() -> &'static [AppCommand] {
     &APP_COMMANDS
 }
 
+/// A command of the app's binary added by an optional module, in every build: `migrate`, for
+/// a step of the deploy. It runs in the runtime, logs as the app does, and its error stops it
+/// with the exit code `1`.
+pub struct BinaryCommand {
+    pub name: &'static str,
+    pub run: StartupTask,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static BINARY_COMMANDS: [BinaryCommand];
+
+/// The binary's commands of the optional modules built in.
+pub fn binary_commands() -> &'static [BinaryCommand] {
+    &BINARY_COMMANDS
+}
+
 /// A dataset of the dev database: `#[balise::seed] async fn dev(db: Db) -> Result<()>`, in
 /// `src/seeds/`. Dev and test builds only, by the declaration of the module.
 pub struct Seed {
@@ -446,6 +463,16 @@ macro_rules! __register_app_command {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::APP_COMMANDS)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::AppCommand = $command;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_binary_command {
+    ($name:ident, $command:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::BINARY_COMMANDS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::BinaryCommand = $command;
     };
 }
 

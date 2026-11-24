@@ -609,4 +609,66 @@ On a model owned by its users, a row of another user is missing too: its existen
 revealed.
 "#,
     }
+    DB0043 {
+        title: "A migration is pending",
+        message: "The database has not applied {pending}, which this version needs",
+        fix: "Apply the migrations first, with this version's binary: `./app migrate` (`docker run --rm -e DATABASE_URL <image> migrate`), then start it again.",
+        explanation: r#"
+With `database.migrations = "separate"`, the app applies no migration when it starts: a
+step of the deploy does it, before the new version starts, with the binary of that version:
+
+    ./app migrate
+    docker run --rm -e DATABASE_URL shop:latest migrate
+
+The app then checks that its database applied every migration it embeds, and stops
+otherwise: its queries would use tables or columns that do not exist yet. A database ahead
+of the version, during a rolling deploy, is accepted. Without the setting, the default
+(`at_startup`), the app applies them itself, under a lock that keeps instances apart.
+"#,
+    }
+    DB0044 {
+        title: "The database's certificate is not trusted",
+        message: "The certificate of the database at {address} is not trusted: {cause}",
+        fix: "Give the authority that signed it with `sslrootcert=/path/ca.pem` in DATABASE_URL, and check that the URL's host is a name of the certificate; `sslmode=verify-ca` checks the authority only.",
+        explanation: r#"
+With `sslmode=verify-ca` or `verify-full` in DATABASE_URL, the app connects only to a
+database whose certificate is signed by an authority it trusts: Mozilla's, built in, or those
+of the file `sslrootcert` names. `verify-full` also checks that the certificate is the
+host's, as the URL names it.
+
+Managed databases often sign with an authority of their own (AWS RDS, Azure, Google Cloud
+SQL): download its bundle, put it beside the app (a mounted file in a container), and name it:
+
+    DATABASE_URL=postgres://user:password@db.example.com/shop?sslmode=verify-full&sslrootcert=/run/secrets/rds-ca.pem
+
+`sslmode=require` encrypts without checking who answers, as libpq does: only on a network
+where no one can stand between the app and its database.
+"#,
+    }
+    DB0045 {
+        title: "The database does not speak TLS",
+        message: "The database at {address} does not accept TLS, which DATABASE_URL requires",
+        fix: "Enable TLS on the database server (`ssl = on`), or, on a private network only, connect with `sslmode=prefer` or `sslmode=disable`.",
+        explanation: r#"
+`sslmode=require`, `verify-ca` and `verify-full` refuse a connection in clear: the server
+answered that it does not speak TLS. Either turn it on on the server, with a certificate
+(`ssl = on`, `ssl_cert_file`, `ssl_key_file` in postgresql.conf), or, when the app and its
+database share a private network, leave `sslmode` out: `prefer`, the default, uses TLS when
+the server offers it.
+"#,
+    }
+    DB0046 {
+        title: "The database's authority cannot be read",
+        message: "The authority of `sslrootcert` cannot be read: {cause}",
+        fix: "Check the path in `sslrootcert`: a PEM file of certificates, readable by the app, inside its container when it runs in one.",
+        explanation: r#"
+`sslrootcert` in DATABASE_URL names a PEM file, the certificates of the authorities that sign
+the database's certificate, which the app trusts instead of Mozilla's:
+
+    DATABASE_URL=postgres://user:password@db.example.com/shop?sslmode=verify-full&sslrootcert=/run/secrets/ca.pem
+
+The path is read on the machine, or in the container, where the app runs: in an image, mount
+the file there (a secret, or a volume).
+"#,
+    }
 }

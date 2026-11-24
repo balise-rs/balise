@@ -135,9 +135,12 @@ dependencies = [
  "linkme",
  "log",
  "rusqlite",
+ "rustls",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]

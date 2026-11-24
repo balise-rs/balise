@@ -1815,13 +1815,15 @@ log.level = "info"
 build.output = "image"
   `image` or `binary`; variable BALISE_BUILD_OUTPUT
 database.url = (not set)
-  a URL: `postgres://user:password@host:5432/name`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
+  a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
 database.engine = (not set)
   `postgres` or `sqlite`; variable BALISE_DATABASE_ENGINE
 database.pool_size = 10
   a number of connections from 1 to 1000; variable BALISE_DATABASE_POOL_SIZE
 database.pool_wait = "5s"
   a duration such as `5s` or `500ms`; variable BALISE_DATABASE_POOL_WAIT
+database.migrations = "at_startup"
+  `at_startup` or `separate`; variable BALISE_DATABASE_MIGRATIONS
 
 ## Error codes
 
@@ -1958,6 +1960,10 @@ database.pool_wait = "5s"
 - `DB0036` Raw SQL whose parameters do not match
 - `DB0037` Raw SQL on a table with owners
 - `DB0042` Row not found
+- `DB0043` A migration is pending
+- `DB0044` The database's certificate is not trusted
+- `DB0045` The database does not speak TLS
+- `DB0046` The database's authority cannot be read
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` A package that runs a script when installed

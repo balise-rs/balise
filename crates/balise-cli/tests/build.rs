@@ -132,10 +132,29 @@ fn the_production_image_holds_the_app_and_its_front_end() {
     assert!(out.starts_with("✓ Built `target/balise/built`"), "{out}");
     let runs = cwd.join("runs");
     std::fs::create_dir_all(&runs).unwrap();
+    let binary = root.join("target/balise/built");
+    // Migrations applied apart: refused while one is pending, until `migrate` applies it.
+    let apart = |args: &[&str]| {
+        Command::new(&binary)
+            .args(args)
+            .current_dir(&runs)
+            .env("BALISE_DATABASE_MIGRATIONS", "separate")
+            .output()
+            .unwrap()
+    };
+    let refused = apart(&[]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("DB0043"),
+        "{refused:?}"
+    );
+    let migrated = apart(&["migrate"]);
+    assert!(migrated.status.success(), "{migrated:?}");
     let port = free_port();
-    let mut app = Command::new(root.join("target/balise/built"))
+    let mut app = Command::new(&binary)
         .current_dir(&runs)
         .env("BALISE_PORT", port.to_string())
+        .env("BALISE_DATABASE_MIGRATIONS", "separate")
         .spawn()
         .unwrap();
     let ready = get(port, "/ready", "");
