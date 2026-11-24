@@ -204,11 +204,7 @@ Done !
 ## 10. Production
 
 ### 10.1 `balise build` and production image
-Build the binary with embedded assets and the multi-stage Dockerfile.
-- More: [environments.md](environments.md#production-build)
-- To decide: musl with mimalloc or glibc distroless ([alternatives.md](alternatives.md))
-- To handle: `/tmp`, CA certificates and a non-root user in the image ([environments.md](environments.md#open-questions))
-- Also: install the launcher without Rust: an install script (macOS, Linux, Windows), Homebrew, `cargo binstall`, from binaries published for each platform ([environments.md](environments.md#on-the-host))
+Done !
 
 ### 10.2 The database in production
 Add the setting that refuses to start when a migration is pending, for teams that migrate in a separate step, and TLS to the database. Migrations are applied at startup under an advisory lock since 6.2, and a release build refuses a draft.

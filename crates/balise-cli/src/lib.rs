@@ -80,6 +80,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::test::COMMAND,
     &commands::audit::COMMAND,
     &commands::fix::COMMAND,
+    &commands::build::COMMAND,
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
     &commands::mails::COMMAND,

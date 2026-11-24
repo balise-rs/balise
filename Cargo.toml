@@ -30,6 +30,9 @@ hyper = { version = "1.11", features = ["server", "http1"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "http1"] }
 linkme = "0.3.37"
+# The allocator of production binaries, static on musl, whose own allocator is slow when
+# many threads allocate.
+mimalloc = { version = "0.1.52", default-features = false }
 # The drivers' own logs, bridged into Balise's events.
 log = "0.4.34"
 # Database drivers, each behind the feature of its engine: Balise's types only cross them.

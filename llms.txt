@@ -1812,6 +1812,8 @@ log.format = "text" in dev; "json" in test, prod
   `text` or `json`; variable BALISE_LOG_FORMAT
 log.level = "info"
   `trace`, `debug`, `info`, `warn` or `error`; variable BALISE_LOG_LEVEL
+build.output = "image"
+  `image` or `binary`; variable BALISE_BUILD_OUTPUT
 database.url = (not set)
   a URL: `postgres://user:password@host:5432/name`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
 database.engine = (not set)
@@ -1865,6 +1867,8 @@ database.pool_wait = "5s"
 - `CLI0020` A mark without its other half
 - `CLI0021` A decision for the user
 - `CLI0022` No such pending decision
+- `CLI0023` Docker is needed to build
+- `CLI0024` The production build failed
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route
@@ -2073,6 +2077,7 @@ database.pool_wait = "5s"
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise audit`: Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit.
 - `balise fix [<code>]`: Apply the safe fixes of the findings of `balise check` and of the last `balise audit`: the index a query needs added to its model, the draft migration written again (`PERF0005`, `PERF0007`); an estimated total on a large table (`PERF0008`). `balise fix PERF0007` applies those of one code, its information too.
+- `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights; or that binary only, written to `target/balise/`. Refuses a project with errors or a draft migration.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.

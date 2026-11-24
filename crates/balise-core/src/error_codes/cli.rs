@@ -243,4 +243,26 @@ budget, `migration.0004_drop_note` for a migration frozen with `--breaking`. A d
 already approved, or no longer needed because the code changed, is not pending.
 "#,
     }
+    CLI0023 {
+        title: "Docker is needed to build",
+        message: "`balise build` builds the production image with Docker, which {cause}",
+        fix: "Install Docker (https://docs.docker.com/get-docker/), or start it, then run `balise build` again.",
+        explanation: r#"
+`balise build` builds the project in the stages of its `Dockerfile`: the front end with
+Node, then the binary with the Rust of `rust-toolchain.toml`, static, with the front end
+inside. Nothing but Docker is needed on this machine, and every machine builds the same
+binary. The image holds the binary alone; the binary is also copied to `target/balise/`.
+"#,
+    }
+    CLI0024 {
+        title: "The production build failed",
+        message: "The production image could not be built: {errors}",
+        fix: "Fix what the build says: `balise check --ci` checks the release build on this machine, then run `balise build` again.",
+        explanation: r#"
+`balise build` checks the project first, as `balise check` does, so a build that fails
+after it usually fails for a reason of the release build or of the image: a `#[cfg]` that
+leaves out code a release build needs, a file the build reads that `.dockerignore` leaves
+out, a front end whose `pnpm build` fails, or the network, to download packages.
+"#,
+    }
 }

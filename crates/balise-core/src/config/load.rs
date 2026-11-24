@@ -33,6 +33,20 @@ pub struct Files {
     /// The migrations of `migrations/`, frozen ones in order, then the draft, for the module
     /// that applies them.
     pub migrations: &'static [Migration],
+    /// The front end's production build, `frontend/dist/`, in a release build; none
+    /// otherwise.
+    pub assets: &'static [Asset],
+}
+
+/// A file of the front end's production build, as `balise::run!()` embeds it.
+#[derive(Debug)]
+pub struct Asset {
+    /// Its path in `frontend/dist/`: `assets/index-BXl3Hk2a.js`.
+    pub path: &'static str,
+    pub body: &'static [u8],
+    /// Compressed when it was built, when it is worth it: `index.js.gz` beside `index.js`.
+    pub gzip: Option<&'static [u8]>,
+    pub brotli: Option<&'static [u8]>,
 }
 
 /// A migration as `balise::run!()` embeds it.
@@ -573,6 +587,7 @@ mod tests {
     fn files(text: &'static str) -> Files {
         Files {
             migrations: &[],
+            assets: &[],
             config: text,
             budgets: "",
             crate_name: "app",

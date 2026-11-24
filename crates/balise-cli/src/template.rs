@@ -379,11 +379,20 @@ mod tests {
         assert!(image.contains(&format!("FROM rust:{}-slim AS dev", rust_version())));
         assert!(image.contains("cargo install balise-cli --version \"=${BALISE_VERSION}\""));
         assert!(file(None, "compose.yaml").contains("BALISE_VERSION: ${BALISE_VERSION"));
-        assert!(file(None, ".dockerignore").contains("!rust-toolchain.toml"));
+        // The production image, last: the binary alone, without Node for an API alone.
+        let prod = &image[image.find("AS prod").unwrap()..];
+        assert!(prod.contains("ENTRYPOINT [\"/app/shop\"]"), "{prod}");
+        assert!(prod.contains("USER 65532:65532"));
+        assert!(!image.contains("--from=balise"));
+        assert!(!image.contains("node"));
+        let ignored = file(None, ".dockerignore");
+        assert!(ignored.lines().any(|line| line == ".env"), "{ignored}");
+        assert!(ignored.lines().any(|line| line == "/target/"), "{ignored}");
 
         let image = file(Some("/src/balise"), "Dockerfile");
         assert!(!image.contains("BALISE_VERSION"));
         assert!(image.contains("--path /src/balise/crates/balise-cli"));
+        assert!(image.contains("COPY --from=balise crates /src/balise/crates"));
         let compose = file(Some("/src/balise"), "compose.yaml");
         assert!(compose.contains("- /src/balise:/src/balise:ro"));
         assert!(!compose.contains("BALISE_VERSION"));
@@ -504,6 +513,9 @@ mod tests {
             image.contains(&format!("COPY --from=node:{NODE}-slim")),
             "{image}"
         );
+        // Built in a stage of its own, then embedded in the binary.
+        assert!(image.contains(&format!("FROM node:{NODE}-slim AS front")));
+        assert!(image.contains("COPY --from=front /app/frontend/dist frontend/dist"));
         assert!(
             image.contains(&format!("--ignore-scripts pnpm@{PNPM}")),
             "{image}"

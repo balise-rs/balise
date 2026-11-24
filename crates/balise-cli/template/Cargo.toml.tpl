@@ -32,7 +32,3 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
-
-# Production backtraces keep their files and lines.
-[profile.release]
-debug = "line-tables-only"

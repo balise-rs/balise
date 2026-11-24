@@ -219,10 +219,10 @@ Two transports, one model. What they share is everything but the wire: the hub t
 - changing the front end never recompiles Rust.
 ## Production assets
  
-- `balise build` runs the front end's production build and embeds the result in the binary.
-- File names are content-hashed and served with long-lived cache headers; `index.html` is never cached.
-- Unknown `GET` paths outside `/api` return `index.html`, so client-side routing works.
-- Compression (gzip, brotli) is applied at build time, not per request.
+- `balise build` runs the front end's production build in a stage of the `Dockerfile`, and `balise::run!()` embeds `frontend/dist/` in a release build; dev and test builds embed nothing, the dev server serves the page.
+- Compression (gzip, brotli) is applied at build time, not per request: each file worth it gets its `.gz` and `.br` beside it, made by Node's own zlib, nothing installed from npm. The variant the browser accepts is sent, brotli first.
+- A file whose name holds the hash of its content (`index-BXl3Hk2a.js`, as Vite writes it) is cached for a year, `immutable`; any other, `index.html` first, is `no-cache`: asked again each time, answered `304` when its `ETag` did not change.
+- Unknown `GET` paths outside the API base return `index.html`, so client-side routing works; a missing file with an extension (`/logo.png`) is a `404`, as any other method.
 ## Authentication for SPAs
  
 Provided by the `auth` module.

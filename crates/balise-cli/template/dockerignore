@@ -1,3 +1,10 @@
-# The image only needs rust-toolchain.toml: the code is mounted when the container runs.
-*
-!rust-toolchain.toml
+# What the images never need: what is built or installed here, and what belongs to this
+# machine, its secrets first. `dev` only reads rust-toolchain.toml; `prod` builds the code.
+/target/
+/frontend/node_modules/
+/frontend/dist/
+/storage/
+/.balise/dev/
+/.git/
+.env
+.env.*

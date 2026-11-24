@@ -13,7 +13,6 @@ use std::sync::OnceLock;
 use balise_core::error::Error;
 use balise_core::error_codes::HTTP0016;
 use balise_core::event::Level;
-use balise_core::router::HEALTH_PATHS;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -32,16 +31,6 @@ const PORT: &str = "BALISE_DEV_FRONT_PORT";
 pub fn port() -> Option<u16> {
     static PORT_GIVEN: OnceLock<Option<u16>> = OnceLock::new();
     *PORT_GIVEN.get_or_init(|| std::env::var(PORT).ok()?.parse().ok())
-}
-
-/// Whether a request is the front end's: outside the API base, and not a health check.
-/// With the API at the root, every path is the API's.
-pub fn serves(base: &str, path: &str) -> bool {
-    let api = !base.is_empty()
-        && path
-            .strip_prefix(base)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    !base.is_empty() && !api && !HEALTH_PATHS.contains(&path)
 }
 
 /// Passes `request` to the dev server on `port`, and gives its answer; `HTTP0016` when it
@@ -146,22 +135,4 @@ async fn get(port: u16, path: &str) -> Option<String> {
     }
     let body = response.into_body().collect().await.ok()?.to_bytes();
     String::from_utf8(body.to_vec()).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_front_end_has_what_is_outside_the_api() {
-        assert!(serves("/api", "/"));
-        assert!(serves("/api", "/orders/1"));
-        assert!(serves("/api", "/apiary"));
-        assert!(serves("/api", "/src/main.tsx"));
-        assert!(!serves("/api", "/api"));
-        assert!(!serves("/api", "/api/orders"));
-        assert!(!serves("/api", "/health"));
-        assert!(!serves("/api", "/ready"));
-        assert!(!serves("", "/"));
-    }
 }

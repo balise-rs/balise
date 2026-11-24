@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment};
 use balise_core::error_codes::CLI0010;
+use balise_core::event::Event;
 
 use crate::Failure;
 
@@ -56,7 +57,7 @@ pub fn uses_postgres(root: &Path) -> bool {
 
 /// Whether the project enables a feature of `balise`: `orm` in
 /// `balise = { version = "…", features = ["orm"] }`.
-fn has_feature(root: &Path, feature: &str) -> bool {
+pub fn has_feature(root: &Path, feature: &str) -> bool {
     let Ok(manifest) = std::fs::read_to_string(root.join("Cargo.toml")) else {
         return false;
     };
@@ -88,20 +89,23 @@ pub fn target_dir(root: &Path) -> PathBuf {
 /// The project's dev configuration, read as the app reads it with these environment
 /// variables. Balise's defaults when it cannot be read: the app reports why when it starts.
 pub fn config(root: &Path, variables: &[(String, String)]) -> Config {
+    loaded(root, variables).unwrap_or_else(|_| Config::defaults(Environment::Dev))
+}
+
+/// [`config`], or why it cannot be read, for a command that needs one of its values.
+pub fn loaded(root: &Path, variables: &[(String, String)]) -> Result<Config, Vec<Event>> {
     let read = |name: &str| -> &'static str {
         let text = std::fs::read_to_string(root.join(name)).unwrap_or_default();
         Box::leak(text.into_boxed_str())
     };
     let files = Files {
         migrations: &[],
+        assets: &[],
         config: read("balise.toml"),
         budgets: read("budgets.toml"),
         crate_name: "app",
         root: "",
     };
     let dev = Environment::Dev;
-    match load::load(&files, dev, dev, variables, Mode::Start) {
-        Ok(loaded) => loaded.config,
-        Err(_) => Config::defaults(dev),
-    }
+    load::load(&files, dev, dev, variables, Mode::Start).map(|loaded| loaded.config)
 }

@@ -41,6 +41,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise approve` | review and decide pending sensitive decisions ([Sensitive decisions](#sensitive-decisions)) |
 | `balise approvals` | list past decisions, filtered by author and date |
 | `balise fix [<code>]` | apply the safe fixes of the findings: an index a query needs, with the migration; an estimated total on a large table |
+| `balise build` | for production, with Docker, as `build.output` says: the image, the binary alone, static, with the front end inside; or that binary only, in `target/balise/`. Refuses a project with errors or a draft migration |
 | `balise policy preset <preset>` | choose who decides sensitive decisions, for all types at once; needs a terminal |
 | `balise policy set <type> human\|agent` | change who decides one type of sensitive decision; needs a terminal |
 | `balise audit` | run the tests with the instrumentation of dev and report what their requests did, ranked by impact; `--scale` runs them again on filled tables ([Audit report](#audit-report)) |
@@ -146,6 +147,7 @@ The tools are the commands for agents, under the same names, with their argument
 | `approvals` (the decisions taken) | no | yes |
 | `audit` | no | yes |
 | `fix` | yes | yes |
+| `build` | yes: an image, and `target/balise/` | yes |
 | `approve` (a sensitive decision, in `agent` mode) | yes | yes |
 | `migrate`, `rename`, `generate`, `remove`, `add`, `seed`, `test` | yes, after the client's confirmation | yes |
 

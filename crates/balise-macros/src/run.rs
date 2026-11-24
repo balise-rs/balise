@@ -7,6 +7,10 @@
 //!
 //! The migrations of `migrations/` are embedded too. A new one is noticed through the
 //! project's `build.rs`, which names the folder, required as soon as the folder exists.
+//!
+//! In a release build, the front end's production build, `frontend/dist/`, is embedded with
+//! the variants compressed beside its files. A new build of the front end is noticed through
+//! its `index.html`, which names the files of the build and changes with them.
 
 use std::path::{Path, PathBuf};
 
@@ -80,6 +84,7 @@ fn files_in(root: &Path) -> syn::Result<(TokenStream, bool)> {
     check_syntax(&budgets, "budgets.toml")?;
     let budgets = budgets.display().to_string();
     let (migrations, draft) = migrations(root)?;
+    let assets = assets(&root.join("frontend").join("dist"));
     let path = config.display().to_string();
     let files = quote! {
         ::balise::__private::Files {
@@ -88,6 +93,14 @@ fn files_in(root: &Path) -> syn::Result<(TokenStream, bool)> {
             crate_name: ::core::env!("CARGO_CRATE_NAME"),
             root: ::core::env!("CARGO_MANIFEST_DIR"),
             migrations: &[#(#migrations),*],
+            assets: {
+                // Dev and test builds serve the front end from its dev server.
+                #[cfg(not(debug_assertions))]
+                const ASSETS: &[::balise::__private::Asset] = &[#(#assets),*];
+                #[cfg(debug_assertions)]
+                const ASSETS: &[::balise::__private::Asset] = &[];
+                ASSETS
+            },
         }
     };
     Ok((files, draft))
@@ -132,6 +145,61 @@ fn migrations(root: &Path) -> syn::Result<(Vec<TokenStream>, bool)> {
         });
     }
     Ok((migrations, draft))
+}
+
+/// The files of the front end's production build at `dist`, by path; none without it. A
+/// file's `.gz` and `.br` beside it are its variants, not files of their own.
+fn assets(dist: &Path) -> Vec<TokenStream> {
+    let mut files = Vec::new();
+    collect(dist, &mut files);
+    files.sort();
+    let variant = |file: &Path, extension: &str| {
+        let mut name = file.as_os_str().to_owned();
+        name.push(format!(".{extension}"));
+        let path = PathBuf::from(name);
+        match path.is_file() {
+            true => {
+                let path = path.display().to_string();
+                quote!(::core::option::Option::Some(::core::include_bytes!(#path)))
+            }
+            false => quote!(::core::option::Option::None),
+        }
+    };
+    files
+        .iter()
+        .filter(|file| {
+            let compressed = file
+                .extension()
+                .is_some_and(|extension| extension == "gz" || extension == "br");
+            !(compressed && file.with_extension("").is_file())
+        })
+        .filter_map(|file| {
+            let path = file.strip_prefix(dist).ok()?.to_str()?.replace('\\', "/");
+            let (gzip, brotli) = (variant(file, "gz"), variant(file, "br"));
+            let file = file.display().to_string();
+            Some(quote! {
+                ::balise::__private::Asset {
+                    path: #path,
+                    body: ::core::include_bytes!(#file),
+                    gzip: #gzip,
+                    brotli: #brotli,
+                }
+            })
+        })
+        .collect()
+}
+
+/// The files under `dir`, in its folders too.
+fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
+        match path.is_dir() {
+            true => collect(&path, files),
+            false => files.push(path),
+        }
+    }
 }
 
 /// Reads a file and checks that it is TOML.
@@ -338,6 +406,33 @@ mod tests {
         let first = tokens.find("0001_create_shops").unwrap();
         assert!(first < tokens.find("\"draft\"").unwrap(), "{tokens}");
         assert!(tokens.contains("CMP0031"), "{tokens}");
+    }
+
+    #[test]
+    fn the_front_end_build_is_embedded_in_a_release_build() {
+        let root = project(
+            "assets",
+            &[
+                ("balise.toml", ""),
+                ("budgets.toml", ""),
+                ("frontend/dist/index.html", "<html>"),
+                ("frontend/dist/assets/index-BXl3Hk2a.js", "let a;"),
+                ("frontend/dist/assets/index-BXl3Hk2a.js.gz", ""),
+                ("frontend/dist/archive.gz", ""),
+            ],
+        );
+        let tokens = expand_in(&root).unwrap().to_string();
+        for path in [
+            "\"archive.gz\"",
+            "\"assets/index-BXl3Hk2a.js\"",
+            "\"index.html\"",
+        ] {
+            assert!(tokens.contains(&format!("path : {path}")), "{tokens}");
+        }
+        // The variant is the script's, not a file of its own.
+        assert!(!tokens.contains("path : \"assets/index-BXl3Hk2a.js.gz\""));
+        assert!(tokens.contains("index-BXl3Hk2a.js.gz\")"), "{tokens}");
+        assert!(tokens.contains("cfg (not (debug_assertions))"), "{tokens}");
     }
 
     #[test]

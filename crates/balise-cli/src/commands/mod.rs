@@ -4,6 +4,7 @@ pub mod add;
 pub mod approvals;
 pub mod approve;
 pub mod audit;
+pub mod build;
 pub mod check;
 pub mod config;
 pub mod dev;

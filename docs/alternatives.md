@@ -102,7 +102,9 @@ Option A is the one implemented first.
 | --- | --- | --- | --- | --- | --- |
 | 2026-10-10 | Dev environment | Docker | Native | Compile (incremental loop), especially on macOS | to test |
 | 2026-10-10 | Codegen backend in dev | LLVM | Cranelift (nightly) | Compile | to test |
-| 2026-10-10 | Production binary | musl with mimalloc | glibc in a distroless image | Runtime, image size | to test |
+| 2026-10-10 | Production binary | musl with mimalloc | glibc in a distroless image | Runtime, image size | to test; A in place since 2026-11-24 |
+| 2026-11-24 | Where `balise build`'s output is chosen | `build.output` in `balise.toml` | `[package.metadata.balise]` in `Cargo.toml`, the convention of cargo's tools | One file for Balise's settings, `balise explain config`, a variable | A in place since 2026-11-24 |
+| 2026-11-24 | Dependencies in the production build | Caches of BuildKit (`RUN --mount=type=cache`) for `target/` and the registry | cargo-chef: a layer of compiled dependencies, made from a recipe of the manifests | Build time in CI, where caches of BuildKit are not kept between runners unless exported | to test; A in place since 2026-11-24 |
 | 2026-10-10 | Production findings | In-memory summary by fingerprint, written periodically | No summary: report built from collected logs only | Runtime (overhead on requests), completeness of reports | to test |
 | 2026-10-24 | Descriptions out of builds without `dev` | What the macros write for them goes inside a macro of the facade that drops it unparsed | Always compiled, called through a function that is a stub without `dev`, and dropped by the linker | Compile (release build time) | settled 2026-10-24 by review: A, as factories ([decisions.md](decisions.md)) |
 | 2026-10-12 | `config check` | A command of the app's binary: needs a build, one validation path | Validation in the `balise` CLI from `balise.toml` and the enabled features: no build | CI time, risk of the two paths diverging | to test |

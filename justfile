@@ -20,6 +20,10 @@ test-postgres *args:
 test-frontend *args:
     TEST_BALISE_FRONTEND=1 cargo test -p balise-ts -p balise-cli -- {{args}}
 
+# `balise build` on a new project, and the image it builds run. Needs Docker and the network
+test-build *args:
+    TEST_BALISE_DOCKER=1 cargo test -p balise-cli --test build -- {{args}}
+
 # The names of the most downloaded npm packages and crates, which `balise add` compares
 # names with. Needs curl and the network
 popular:

@@ -182,7 +182,7 @@ Full error and log format: [errors-and-logs.md](errors-and-logs.md).
 Delegated dependencies do the work below the facade, so an agent debugging a routing or network problem will be tempted to investigate them. Balise makes its own path shorter than that one:
  
 - No error, log, or crash report names a delegated crate. Network and connection errors carry `HTTP` or `EXT` codes with their own explanation.
-- Backtraces show the application's frames, from the one that panicked, and fold every run of other frames into one line (`… 14 frames outside the application`). Balise reads them from the standard library's text form; in production, frames have file and line only when the release profile keeps line tables.
+- Backtraces show the application's frames, from the one that panicked, and fold every run of other frames into one line (`… 14 frames outside the application`). Balise reads them from the standard library's text form. A new project's release profile keeps no line tables: in production, the panic keeps its location and each frame its function, without its line, for a binary five times smaller. Dev builds keep them. A release build that keeps them names some frames without their path (`explode`): those are the application's by their file, in the project.
 - `balise why <METHOD> <path>` explains a `404` or `405`: the routes that almost match and why they don't.
 - `balise trace <request_id>` (also an MCP tool) shows what happened to a request in dev: routing decision, extracted parameters and limits, then its events; queries come with the ORM. It reads the dev journal ([environments.md](environments.md#dev-with-docker)).
 - The generated `AGENTS.md` tells agents to debug through these tools and never inside dependencies.

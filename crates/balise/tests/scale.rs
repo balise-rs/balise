@@ -147,6 +147,7 @@ fn files(engine: Engine) -> Files {
         crate_name: "scale",
         root: env!("CARGO_MANIFEST_DIR"),
         migrations: Box::leak(Box::new([migration])),
+        assets: &[],
     }
 }
 

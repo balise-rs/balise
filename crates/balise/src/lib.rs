@@ -307,6 +307,12 @@ macro_rules! __log_error {
     ($($args:tt)+) => { $crate::__log!(Error, [] $($args)+) };
 }
 
+/// The allocator of the static binaries `balise build` makes: musl's own is slow when many
+/// threads allocate, as a server's do.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Used by the code that Balise's macros generate. Not part of the API: never use it directly.
 #[doc(hidden)]
 pub mod __private {
@@ -315,7 +321,7 @@ pub mod __private {
     pub use crate::{__dev as dev, __fakes as fakes, __run_test as run_test};
     pub use balise_core::__register_state;
     pub use balise_core::config::Files;
-    pub use balise_core::config::Migration;
+    pub use balise_core::config::{Asset, Migration};
     #[cfg(feature = "dev")]
     pub use balise_core::describe;
     pub use balise_core::enums::{self, Enum};

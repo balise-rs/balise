@@ -1,6 +1,7 @@
-# The dev stage of this project, built and run by `balise dev`: Rust at the version of
-# rust-toolchain.toml, and the Balise CLI{{#if published}} of the project's version{{/if}}.
-# The code is not in the image: it is mounted when the container runs. Not for production.
+# The images of this project. `dev`, built and run by `balise dev`: Rust at the version of
+# rust-toolchain.toml, and the Balise CLI{{#if published}} of the project's version{{/if}}; the code is not in it, it is
+# mounted when the container runs. The last stage, `prod`, built by `balise build`: the
+# app's binary alone, in an image.
 FROM rust:{{rust}}-slim AS dev
 {{#if published}}
 # The Balise CLI of the project's version, given by `balise dev`.
@@ -38,3 +39,78 @@ RUN mkdir -p target "$CARGO_HOME/registry" "$CARGO_HOME/git" \
     && chmod 1777 target "$CARGO_HOME/registry" "$CARGO_HOME/git"
 
 CMD ["balise-cli", "dev", "--inside"]
+{{#if front}}
+# The front end's production build, embedded in the binary: exactly the packages of
+# pnpm-lock.yaml, built, then each file compressed beside it, gzip and brotli, by Node's own
+# zlib, when it is worth it. Nothing of npm goes further.
+FROM node:{{node}}-slim AS front
+RUN npm install --global --no-fund --no-audit --ignore-scripts pnpm@{{pnpm}}
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY frontend/ ./
+RUN pnpm build
+RUN node --input-type=module <<'SCRIPT'
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+
+const compressible = /\.(html|js|mjs|css|json|map|svg|txt|xml|webmanifest|wasm)$/;
+const quality = { [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY };
+for (const entry of readdirSync("dist", { recursive: true, withFileTypes: true })) {
+  const path = join(entry.parentPath, entry.name);
+  if (!entry.isFile() || !compressible.test(path)) continue;
+  const body = readFileSync(path);
+  if (body.length < 1024) continue;
+  for (const [extension, compressed] of [
+    ["gz", gzipSync(body, { level: 9 })],
+    ["br", brotliCompressSync(body, { params: quality })],
+  ]) {
+    if (compressed.length < body.length) writeFileSync(`${path}.${extension}`, compressed);
+  }
+}
+SCRIPT
+{{/if}}
+# The binary: static (musl), for the architecture of the machine that builds it{{#if front}}, with the
+# front end inside{{/if}}. Dependencies stay compiled between builds, in a cache of BuildKit.
+FROM rust:{{rust}}-slim AS build
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends musl-tools \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install && rustup target add "$(uname -m)-unknown-linux-musl"
+{{#if local}}# The local checkout of Balise (`--balise-path`), which `balise build` gives as the build
+# context `balise`.
+COPY --from=balise Cargo.toml Cargo.lock {{balise_path}}/
+COPY --from=balise crates {{balise_path}}/crates
+COPY --from=balise bench {{balise_path}}/bench
+COPY --from=balise tools {{balise_path}}/tools
+{{/if}}COPY . .
+{{#if front}}COPY --from=front /app/frontend/dist frontend/dist
+{{/if}}RUN --mount=type=cache,id={{name}}-target,target=/app/target \
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    target="$(uname -m)-unknown-linux-musl" \
+    && cargo build --release --locked --target "$target" \
+    && cp "target/$target/release/{{name}}" /{{name}}
+# What the image needs besides: a `/tmp`, and `storage/` for the user the app runs as.
+RUN mkdir -p /image/tmp /image/storage && chmod 1777 /image/tmp
+
+# The binary alone, written to `target/balise/` by `balise build` when `build.output` is
+# `binary`.
+FROM scratch AS binary
+COPY --from=build /{{name}} /{{name}}
+
+# The production image: the binary, run by a user without rights, with the certificates of
+# the system for outgoing TLS. `storage/` holds the uploads, the crash report and a SQLite
+# database: mount a volume on /app/storage to keep them. Secrets come from environment
+# variables.
+FROM scratch AS prod
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /image/tmp /tmp
+COPY --from=build --chown=65532:65532 /image/storage /app/storage
+COPY --from=build /{{name}} /app/{{name}}
+WORKDIR /app
+USER 65532:65532
+ENTRYPOINT ["/app/{{name}}"]

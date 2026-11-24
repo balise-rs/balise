@@ -508,6 +508,7 @@ mod tests {
                 "test",
                 "audit",
                 "fix",
+                "build",
                 "why",
                 "logs",
                 "mails",

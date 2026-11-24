@@ -3,6 +3,7 @@
 //! hyper and Tokio are used here and nowhere else. Nothing from them crosses this crate's
 //! boundary into the facade: errors leave as Balise events with their codes.
 
+mod assets;
 mod csrf;
 #[cfg(feature = "dev")]
 mod front;
@@ -39,6 +40,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use balise_core::body::{BodySource, Progress, RequestBody};
+use balise_core::config::Asset;
 use balise_core::config::load::Files;
 use balise_core::config::{Config, RealtimeConfig};
 use balise_core::error::Error;
@@ -91,7 +93,7 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
     }
     balise_core::file::set_storage(&config.storage_dir);
     let server = match Router::build(registry::routes(), &config.api_base()) {
-        Ok(router) => Arc::new(Server::with_limits(router, &config, limits)),
+        Ok(router) => Arc::new(Server::with_limits(router, &config, limits).serving(files.assets)),
         Err(event) => fail(event),
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -236,6 +238,8 @@ pub struct Server {
     ready: AtomicBool,
     /// Set once the shutdown starts: subscriptions, which never end by themselves, close.
     stopping: watch::Sender<bool>,
+    /// The front end's build, in production.
+    assets: assets::Assets,
 }
 
 impl Server {
@@ -260,7 +264,14 @@ impl Server {
             trusted_origins: config.security.trusted_origins.clone(),
             ready: AtomicBool::new(false),
             stopping: watch::Sender::new(false),
+            assets: assets::Assets::default(),
         }
+    }
+
+    /// The same, serving the front end's build outside the API base.
+    pub fn serving(mut self, assets: &'static [Asset]) -> Server {
+        self.assets = assets::Assets::new(assets);
+        self
     }
 }
 
@@ -372,9 +383,18 @@ async fn respond(
     }
     #[cfg(feature = "dev")]
     if let Some(port) = front::port()
-        && front::serves(server.router.base(), request.uri().path())
+        && assets::serves(server.router.base(), request.uri().path())
     {
         return Ok(front::forward(port, server.router.base(), request).await);
+    }
+    if !server.assets.is_empty()
+        && assets::serves(server.router.base(), request.uri().path())
+        && let Some(response) =
+            server
+                .assets
+                .answer(request.method(), request.uri().path(), request.headers())
+    {
+        return Ok(response);
     }
     if let Some(channels) = subscriptions::asked(&server, &request) {
         return Ok(sse::open(server, channels, &request).await);

@@ -44,6 +44,10 @@ under the same names: use the tools when you have them.
    safe, an index a query needs with its migration, an estimated total on a large table{{/if}}.{{#if orm}} `balise audit --scale` runs the tests again on
    tables filled to their declared size (`--rows 100000` for the others), and reports the
    queries that grow with the rows.{{/if}}
+6. When the user asks for a release, `balise build` builds the production image with
+   Docker: the binary alone{{#if front}}, the front end inside{{/if}}; with `build.output = "binary"` in
+   `balise.toml`, that binary only, in `target/balise/`. It refuses a project with errors{{#if orm}}, and the draft migration: freeze it first, `balise
+   migrate freeze`{{/if}}.
 
 ## Layout
 

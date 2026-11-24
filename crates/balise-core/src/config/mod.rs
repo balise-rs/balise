@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::event::Level;
 use crate::log::Format;
 
-pub use load::{Files, Loaded, Migration, Mode};
+pub use load::{Asset, Files, Loaded, Migration, Mode};
 
 /// The application's configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,8 +42,28 @@ pub struct Config {
     pub log_format: Format,
     /// Events below this level are not written.
     pub log_level: Level,
+    /// What `balise build` makes. Read by the CLI; the app never uses it.
+    pub build_output: BuildOutput,
     /// The settings of optional modules, by key, as their setting wrote them: `database`.
     pub modules: Vec<(&'static str, String)>,
+}
+
+/// What `balise build` makes, both with Docker: the production image, or the binary alone,
+/// for a machine that runs it without Docker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildOutput {
+    Image,
+    Binary,
+}
+
+impl BuildOutput {
+    /// As `balise.toml` writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            BuildOutput::Image => "image",
+            BuildOutput::Binary => "binary",
+        }
+    }
 }
 
 /// Where the API is served.
@@ -152,6 +172,7 @@ impl Config {
                 Environment::Test | Environment::Prod => Format::Json,
             },
             log_level: Level::Info,
+            build_output: BuildOutput::Image,
             modules: Vec::new(),
         }
     }
@@ -506,6 +527,21 @@ pub const SETTINGS: &[Setting] = &[
             true
         },
         value: |config| Some(config.log_level.name().to_string()),
+    },
+    Setting {
+        key: "build.output",
+        kind: Kind::Safe,
+        expected: "`image` or `binary`",
+        also: &[],
+        apply: |config, raw| {
+            config.build_output = match raw.text() {
+                Some("image") => BuildOutput::Image,
+                Some("binary") => BuildOutput::Binary,
+                _ => return false,
+            };
+            true
+        },
+        value: |config| Some(config.build_output.name().to_string()),
     },
 ];
 

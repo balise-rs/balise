@@ -51,6 +51,7 @@ Sources, from highest to lowest priority:
 | `pagination.max_per_page` | `100` | `BALISE_PAGINATION_MAX_PER_PAGE` |
 | `log.format` | `text` in dev, `json` in test and prod | `BALISE_LOG_FORMAT` |
 | `log.level` | `info` | `BALISE_LOG_LEVEL` |
+| `build.output` (read by `balise build`) | `image`, or `binary` | `BALISE_BUILD_OUTPUT` |
 | `database.engine` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE_ENGINE` |
 | `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |
@@ -60,7 +61,7 @@ Error details in responses are not a setting: they follow the environment (on in
 
 ## On the host
 
-The only thing to install is the `balise` launcher, once per machine; it fetches the CLI of each project's Balise version by itself ([agent-experience.md](agent-experience.md#a-launcher-and-a-cli-per-version)). For now it is installed with `cargo install balise`, which needs Rust. Later, an install script, Homebrew and `cargo binstall` will fetch a prebuilt static binary, and Rust will not be needed on the host.
+The only thing to install is the `balise` launcher, once per machine; it fetches the CLI of each project's Balise version by itself ([agent-experience.md](agent-experience.md#a-launcher-and-a-cli-per-version)). It is installed with `cargo install balise`, which needs Rust. Prebuilt binaries, with an install script, Homebrew or `cargo binstall`, wait for a real need of a host without Rust.
 
 ## Dev with Docker
 
@@ -96,10 +97,17 @@ Practical points:
 
 ## Production build
 
-`balise build` produces one binary that contains the server, the application, and the front-end assets.
+`balise build` produces what goes to production, as `build.output` says: the production image (`image`, the default), whose one file is a binary that contains the server, the application, and the front-end assets, or that binary alone (`binary`), for a machine that runs it without Docker. It builds with Docker only, from the project's `Dockerfile`, so a machine without Rust or Node builds the same binary as any other.
 
-- Static binary (musl target) with mimalloc as the global allocator, because musl's allocator collapses under a multi-threaded runtime.
-- Generated multi-stage `Dockerfile`: a dependency-caching stage (cargo-chef), a build stage, and a minimal final image (`scratch` or distroless) containing only the binary. A few MB.
+- It refuses first what would fail in the middle of the build: errors that `balise check` finds, and a draft migration, which a release build never embeds (`CMP0031`). Without Docker, or when it does not answer, `CLI0023`; a build that fails, `CLI0024`, with its first errors.
+- The `Dockerfile` has a stage per step, `prod` last, so that `docker build .` gives the production image: `front` installs exactly what `pnpm-lock.yaml` records, runs `pnpm build`, and compresses each file beside it, gzip and brotli, with Node's own zlib ([web.md](web.md#production-assets)); `build` compiles the binary, static, for the target `<arch>-unknown-linux-musl` of the machine that builds, with musl-tools for the crates written in C; `binary` holds the binary alone; `prod` copies it into the image.
+- Dependencies stay compiled between builds in caches of BuildKit (`RUN --mount=type=cache`), one for `target/` per project, one for cargo's registry: a change of code recompiles the app only.
+- mimalloc is the global allocator on musl, because musl's allocator collapses under a multi-threaded runtime; elsewhere, the system's.
+- The final image is `FROM scratch`: the binary in `/app`, the CA certificates of the build stage for outgoing TLS, a `/tmp`, and `/app/storage`, writable by the user the app runs as, `65532`, without rights. `storage/` holds the uploads, the crash report and a SQLite database: a volume is mounted there. Secrets come from environment variables. The image has no shell: orchestrators check `/ready`, not a `HEALTHCHECK`.
+- The image is tagged `<name>:latest` and `<name>:<commit>`. The binary alone is written to `target/balise/<name>` by Docker's own export (`--output type=local`): it runs on any Linux of the same architecture, and keeps its files in `storage/` of the folder it runs from. The result says how to run either, with the port, the volume of the image, and the secrets the modules read (`DATABASE_URL`, `SMTP_URL`).
+- The release profile keeps no debug information: the binary is five times smaller, and a panic still says where it was raised and through which of the application's functions ([engine.md](engine.md#panics-and-supervision)).
+- `.dockerignore` keeps out what is built or installed here and what belongs to this machine: `target/`, `node_modules/`, `frontend/dist/`, `storage/`, `.balise/dev/`, `.git/`, and `.env`, so that no secret of the dev environment reaches an image.
+- With a local checkout of Balise (`--balise-path`), `balise build` gives it to Docker as the build context `balise`.
 - rustls uses the `ring` crypto provider, which avoids a C toolchain when cross-compiling.
 
 ## Running in production
@@ -120,8 +128,6 @@ Optional, for small deployments without a reverse proxy: built-in TLS with autom
 ## Open questions
 
 From the review of the mock-up by agents (2026-10-11):
-
-- **The `FROM scratch` image** has no writable folder for `storage.dir` (uploads are streamed to `<storage.dir>/.uploads`, then stored there), no CA certificates (SMTP, outgoing HTTPS), and runs as root. A distroless static image, or `scratch` with these added and a non-root user.
 
 - Scope of a future `balise deploy` command (which targets).
 - Metrics format in production (Prometheus endpoint, OpenTelemetry, or both).

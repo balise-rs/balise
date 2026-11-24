@@ -51,6 +51,7 @@ fn files(engine: Engine) -> Files {
         crate_name: "test_databases",
         root: env!("CARGO_MANIFEST_DIR"),
         migrations: Box::leak(Box::new([migration])),
+        assets: &[],
     }
 }
 
