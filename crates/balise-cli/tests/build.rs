@@ -150,6 +150,21 @@ fn the_production_image_holds_the_app_and_its_front_end() {
     );
     let migrated = apart(&["migrate"]);
     assert!(migrated.status.success(), "{migrated:?}");
+    // What an agent needs of production: JSON on stdout, alone.
+    let report = apart(&["report"]);
+    assert!(report.status.success(), "{report:?}");
+    let json = String::from_utf8_lossy(&report.stdout);
+    let parsed = balise_core::json::parse(json.trim().as_bytes());
+    assert!(parsed.is_ok(), "{json}");
+    for part in [
+        r#""environment":"prod""#,
+        r#""name":"built""#,
+        r#""findings":[]"#,
+        r#""engine":"sqlite""#,
+        r#""name":"orders""#,
+    ] {
+        assert!(json.contains(part), "{part} in {json}");
+    }
     let port = free_port();
     let mut app = Command::new(&binary)
         .current_dir(&runs)

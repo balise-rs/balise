@@ -699,7 +699,7 @@ pub(crate) async fn run(db: &Connection, name: &str, sql: &str) -> Result<(), Ev
 }
 
 /// A text as an SQL literal.
-fn literal(text: &str) -> String {
+pub(crate) fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 

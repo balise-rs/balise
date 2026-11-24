@@ -88,7 +88,9 @@ COPY --from=balise bench {{balise_path}}/bench
 COPY --from=balise tools {{balise_path}}/tools
 {{/if}}COPY . .
 {{#if front}}COPY --from=front /app/frontend/dist frontend/dist
-{{/if}}RUN --mount=type=cache,id={{name}}-target,target=/app/target \
+{{/if}}# The commit built, which `./app report` says: given by `balise build`.
+ARG BALISE_COMMIT
+RUN --mount=type=cache,id={{name}}-target,target=/app/target \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     target="$(uname -m)-unknown-linux-musl" \

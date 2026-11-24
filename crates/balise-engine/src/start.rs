@@ -4,15 +4,17 @@ use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment, Kind, settings};
 use balise_core::error_codes::CFG0008;
 use balise_core::event::{Event, Level};
+use balise_core::json::Value;
 use balise_core::limits::RouteLimits;
-use balise_core::log::{self, Format, Logger};
+use balise_core::log::{self, Format, Logger, Sink};
 use balise_core::registry;
 
 /// Starts the application. `build` is the environment the binary was built for.
 ///
 /// Without arguments, it loads the configuration and serves. `config check [--env NAME]`
-/// checks the configuration with the strictest rules and exits. The optional modules add
-/// their commands, in every build: `migrate`. A dev build also answers
+/// checks the configuration with the strictest rules and exits. `report` writes what an
+/// agent needs of production. The optional modules add their commands, in every build:
+/// `migrate`. A dev build also answers
 /// `routes`, `why <METHOD> <path>`, `describe`, `seed <name>` and the commands of its
 /// optional modules (`schema`), for the CLI.
 pub fn start(files: Files, build: Environment) -> ! {
@@ -26,6 +28,7 @@ pub fn start(files: Files, build: Environment) -> ! {
     {
         [] => serve(files, build, &variables),
         ["config", "check", rest @ ..] => std::process::exit(check(files, build, &variables, rest)),
+        ["report"] => std::process::exit(report(files, build, &variables)),
         [name] if registry::binary_commands().iter().any(|c| c.name == *name) => {
             std::process::exit(binary_command(files, build, &variables, name))
         }
@@ -192,8 +195,37 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
 /// Each setting's value in `config`, and where it comes from: a variable, `balise.toml`, or
 /// the default. A secret's value is never shown.
 fn values(config: &Config, environment: Environment, variables: &[(String, String)]) -> String {
+    let rows: Vec<(String, String)> = origins(config, environment, variables)
+        .into_iter()
+        .map(|(key, value, origin)| {
+            let shown = match value {
+                None => "(not set)".to_string(),
+                Some(value) if value == "***" || value.parse::<i64>().is_ok() => value,
+                Some(value) => format!("\"{value}\""),
+            };
+            (format!("{key} = {shown}"), origin)
+        })
+        .collect();
+    let width = rows
+        .iter()
+        .map(|(row, _)| row.chars().count())
+        .max()
+        .unwrap_or(0);
+    rows.iter()
+        .map(|(row, origin)| format!("  {row:<width$}  {origin}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Each setting, its value (`***` for a secret) and where it comes from: `balise.toml`, a
+/// variable, or the default.
+fn origins(
+    config: &Config,
+    environment: Environment,
+    variables: &[(String, String)],
+) -> Vec<(&'static str, Option<String>, String)> {
     let defaults = Config::defaults(environment);
-    let rows: Vec<(String, String)> = settings()
+    settings()
         .iter()
         .map(|setting| {
             let value = (setting.value)(config);
@@ -207,24 +239,124 @@ fn values(config: &Config, environment: Environment, variables: &[(String, Strin
                 None if value != (setting.value)(&defaults) => "balise.toml".to_string(),
                 None => "default".to_string(),
             };
-            let shown = match (&value, matches!(setting.kind, Kind::Secret)) {
-                (None, _) => "(not set)".to_string(),
-                (Some(_), true) => "***".to_string(),
-                (Some(value), false) if value.parse::<i64>().is_ok() => value.clone(),
-                (Some(value), false) => format!("\"{value}\""),
+            let value = match matches!(setting.kind, Kind::Secret) {
+                true => value.map(|_| "***".to_string()),
+                false => value,
             };
-            (format!("{} = {shown}", setting.key), origin)
+            (setting.key, value, origin)
+        })
+        .collect()
+}
+
+/// `report`: what an agent needs of production, as one JSON object on stdout, the events of
+/// the command on stderr. The modules add their parts: the ORM's findings, of every instance,
+/// and its database. Returns the exit code: `1` when a part could not be read, the others
+/// still given.
+#[allow(clippy::result_large_err)] // once per run: the size costs nothing
+fn report(files: Files, build: Environment, variables: &[(String, String)]) -> i32 {
+    let stderr = |format| Logger {
+        sink: Sink::Stderr,
+        color: false,
+        ..Logger::stdout(format, Level::Info)
+    };
+    let environment = match load::environment(build, variables) {
+        Ok(environment) => environment,
+        Err(event) => {
+            log::install(stderr(Config::defaults(build).log_format));
+            event.emit();
+            return 1;
+        }
+    };
+    let config = match load::load(&files, environment, build, variables, Mode::Start) {
+        Ok(loaded) => loaded.config,
+        Err(errors) => {
+            log::install(stderr(Config::defaults(environment).log_format));
+            for event in errors {
+                event.emit();
+            }
+            return 1;
+        }
+    };
+    log::install(stderr(config.log_format));
+    let text = |text: &str| Value::String(text.to_string());
+    let settings = origins(&config, environment, variables)
+        .into_iter()
+        .map(|(key, value, origin)| {
+            Value::Object(vec![
+                ("key".to_string(), text(key)),
+                ("value".to_string(), value.map_or(Value::Null, |v| text(&v))),
+                ("origin".to_string(), text(&origin)),
+            ])
         })
         .collect();
-    let width = rows
-        .iter()
-        .map(|(row, _)| row.chars().count())
-        .max()
-        .unwrap_or(0);
-    rows.iter()
-        .map(|(row, origin)| format!("  {row:<width$}  {origin}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut fields = vec![
+        (
+            "generated_at".to_string(),
+            text(&balise_core::time::DateTime::now().to_string()),
+        ),
+        ("environment".to_string(), text(environment.name())),
+        (
+            "app".to_string(),
+            Value::Object(vec![
+                ("name".to_string(), text(files.crate_name)),
+                ("version".to_string(), text(files.version)),
+                ("commit".to_string(), files.commit.map_or(Value::Null, text)),
+            ]),
+        ),
+        (
+            "balise".to_string(),
+            Value::Object(vec![(
+                "version".to_string(),
+                text(env!("CARGO_PKG_VERSION")),
+            )]),
+        ),
+        ("config".to_string(), Value::Array(settings)),
+    ];
+    let mut failed = false;
+    let parts = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Event::new(Level::Error, "The runtime cannot start").with_cause(error))
+        .map(|runtime| {
+            runtime.block_on(async {
+                let mut parts = Vec::new();
+                for section in registry::report_sections() {
+                    parts.push(section(&config, &files).await);
+                }
+                parts
+            })
+        });
+    match parts {
+        Ok(parts) => {
+            for part in parts {
+                match part {
+                    Ok(part) => fields.extend(part),
+                    Err(event) => {
+                        failed = true;
+                        fields.push(("error".to_string(), text(&event.message)));
+                        event.emit();
+                    }
+                }
+            }
+        }
+        Err(event) => {
+            failed = true;
+            event.emit();
+        }
+    }
+    if !fields.iter().any(|(name, _)| name == "findings") && !failed {
+        fields.push((
+            "findings".to_string(),
+            Value::Object(vec![(
+                "note".to_string(),
+                text("Findings are kept in the database, with the `orm` module; without it, its errors are in the logs only"),
+            )]),
+        ));
+    }
+    let mut out = String::new();
+    balise_core::json::write_value(&mut out, &Value::Object(fields));
+    println!("{out}");
+    i32::from(failed)
 }
 
 /// Colors for a person at a terminal, never with `NO_COLOR`.

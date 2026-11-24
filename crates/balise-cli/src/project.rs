@@ -104,6 +104,8 @@ pub fn loaded(root: &Path, variables: &[(String, String)]) -> Result<Config, Vec
         config: read("balise.toml"),
         budgets: read("budgets.toml"),
         crate_name: "app",
+        version: "0.1.0",
+        commit: None,
         root: "",
     };
     let dev = Environment::Dev;

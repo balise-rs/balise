@@ -30,6 +30,11 @@ pub struct Files {
     pub crate_name: &'static str,
     /// The folder of its `Cargo.toml`, removed from the paths of backtraces.
     pub root: &'static str,
+    /// The application's version, from its `Cargo.toml`: `0.1.0`.
+    pub version: &'static str,
+    /// The commit it was built from, when the build said it (`BALISE_COMMIT`, which `balise
+    /// build` gives).
+    pub commit: Option<&'static str>,
     /// The migrations of `migrations/`, frozen ones in order, then the draft, for the module
     /// that applies them.
     pub migrations: &'static [Migration],
@@ -591,6 +596,8 @@ mod tests {
             config: text,
             budgets: "",
             crate_name: "app",
+            version: "0.1.0",
+            commit: None,
             root: "/app",
         }
     }

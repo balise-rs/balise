@@ -78,11 +78,12 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
             ))
         );
     }
+    let commit = commit(&root);
     let tags = match output {
-        BuildOutput::Image => tags(&root, &name),
+        BuildOutput::Image => tags(&name, commit.as_deref()),
         BuildOutput::Binary => Vec::new(),
     };
-    let args = build_args(output, &tags, checkout(&root).as_deref());
+    let args = build_args(output, &tags, commit.as_deref(), checkout(&root).as_deref());
     let mut docker = Process::new("docker");
     docker.args(&args).current_dir(&root).stdin(Stdio::null());
     // A person watches the build go; an agent reads the errors only.
@@ -130,27 +131,37 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
     Ok(Report::new(built.render(p), built.to_value()))
 }
 
-/// The image's names: `shop:latest`, and the commit's, `shop:3f2a1c9`, when there is one.
-fn tags(root: &Path, name: &str) -> Vec<String> {
-    let mut tags = vec![format!("{name}:latest")];
-    let commit = Process::new("git")
+/// The commit the project is at, when it is a repository: `3f2a1c9`.
+fn commit(root: &Path) -> Option<String> {
+    Process::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .current_dir(root)
         .stderr(Stdio::null())
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
-    if let Some(commit) = commit.filter(|commit| !commit.is_empty()) {
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|commit| !commit.is_empty())
+}
+
+/// The image's names: `shop:latest`, and the commit's, `shop:3f2a1c9`, when there is one.
+fn tags(name: &str, commit: Option<&str>) -> Vec<String> {
+    let mut tags = vec![format!("{name}:latest")];
+    if let Some(commit) = commit {
         tags.push(format!("{name}:{commit}"));
     }
     tags
 }
 
 /// The arguments of `docker build`: the stage `prod`, tagged, or the stage `binary`, written
-/// to `target/balise/`; with the local checkout of Balise as the context `balise` when the
-/// project depends on one.
-fn build_args(output: BuildOutput, tags: &[String], checkout: Option<&Path>) -> Vec<String> {
+/// to `target/balise/`; the commit, which the binary embeds; and the local checkout of Balise
+/// as the context `balise` when the project depends on one.
+fn build_args(
+    output: BuildOutput,
+    tags: &[String],
+    commit: Option<&str>,
+    checkout: Option<&Path>,
+) -> Vec<String> {
     let mut args = vec!["build".to_string(), "--target".into()];
     match output {
         BuildOutput::Image => {
@@ -163,6 +174,9 @@ fn build_args(output: BuildOutput, tags: &[String], checkout: Option<&Path>) -> 
             args.extend(["binary".to_string(), "--output".into()]);
             args.push(format!("type=local,dest={OUT}"));
         }
+    }
+    if let Some(commit) = commit {
+        args.extend(["--build-arg".to_string(), format!("BALISE_COMMIT={commit}")]);
     }
     if let Some(checkout) = checkout {
         args.extend([
@@ -374,11 +388,18 @@ mod tests {
         assert_eq!(checkout.as_deref(), Some(Path::new("/src/balise")));
         let tags = vec!["shop:latest".to_string(), "shop:3f2a1c9".to_string()];
         assert_eq!(
-            build_args(BuildOutput::Image, &tags, checkout.as_deref()).join(" "),
-            "build --target prod --tag shop:latest --tag shop:3f2a1c9 --build-context balise=/src/balise ."
+            build_args(
+                BuildOutput::Image,
+                &tags,
+                Some("3f2a1c9"),
+                checkout.as_deref()
+            )
+            .join(" "),
+            "build --target prod --tag shop:latest --tag shop:3f2a1c9 --build-arg BALISE_COMMIT=3f2a1c9 --build-context balise=/src/balise ."
         );
+        assert_eq!(tags, super::tags("shop", Some("3f2a1c9")));
         assert_eq!(
-            build_args(BuildOutput::Binary, &[], None).join(" "),
+            build_args(BuildOutput::Binary, &[], None, None).join(" "),
             "build --target binary --output type=local,dest=target/balise ."
         );
         std::fs::write(

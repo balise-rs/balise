@@ -50,6 +50,7 @@ use balise_core::error_codes::{
     HTTP0012, HTTP0013, RUN0001, SEC0001,
 };
 use balise_core::event::{Event, Level, RequestLine};
+use balise_core::findings;
 use balise_core::handler::{self, Method};
 use balise_core::limits::{Limits, Origins, RouteLimits};
 use balise_core::log::{self, Notes, RequestContext};
@@ -119,13 +120,60 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
         }
         #[cfg(feature = "dev")]
         seeds::new_database().await;
+        let store = count_findings(&config);
         match bind(&config.address()).await {
             Ok(listener) => serve(listener, server, shutdown::signal()).await,
             Err(event) => fail(event),
         }
+        // What the last minute counted.
+        if let Some(store) = store {
+            save_findings(store).await;
+        }
     });
     // Tasks still running past the shutdown timeout stop here.
     std::process::exit(0)
+}
+
+/// In production, with a module that keeps them: findings are counted, and go to its store
+/// every minute.
+fn count_findings(config: &Config) -> Option<&'static registry::FindingsStore> {
+    let store = registry::findings_store()
+        .filter(|_| config.environment == balise_core::config::Environment::Prod)?;
+    findings::enable();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(findings::EVERY);
+        every.tick().await;
+        loop {
+            every.tick().await;
+            save_findings(store).await;
+        }
+    });
+    Some(store)
+}
+
+/// Whether the last save failed: said once, until one succeeds.
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+
+/// Gives the store what was counted; what it refuses is counted again for the next time.
+async fn save_findings(store: &'static registry::FindingsStore) {
+    let counted = findings::take();
+    if counted.is_empty() {
+        return;
+    }
+    match store(counted.clone()).await {
+        Ok(()) => UNSAVED.store(false, Ordering::Relaxed),
+        Err(cause) => {
+            findings::restore(counted);
+            if !UNSAVED.swap(true, Ordering::Relaxed) {
+                Event::new(
+                    Level::Info,
+                    "The findings could not be saved: they are kept for the next attempt",
+                )
+                .with_cause(cause)
+                .emit();
+            }
+        }
+    }
 }
 
 /// Opens the listening socket, or the event explaining why it could not.

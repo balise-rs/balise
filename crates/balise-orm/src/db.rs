@@ -781,6 +781,35 @@ async fn free(
     }
 }
 
+/// Runs the statements `sql` writes for the engine, in one transaction, on the app's database
+/// outside any request: the store of findings. Rolled back on a failure, so that the
+/// connection goes back to the pool clean.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn write_batch(sql: impl Fn(Engine) -> String) -> Result<(), String> {
+    let database = current(0).ok_or("the database is not connected")?;
+    let busy = |_| "no connection was free".to_string();
+    let run = async |link: Link<'_>| {
+        let sql = format!("BEGIN;\n{}COMMIT;", sql(link.engine()));
+        let ran = link.batch(&sql).await.map_err(|failure| failure.cause);
+        if ran.is_err() {
+            let _ = link.batch("ROLLBACK;").await;
+        }
+        ran
+    };
+    match &*database {
+        #[cfg(feature = "postgres")]
+        Database::Postgres(pool) => {
+            let lease = pool.get().await.map_err(busy)?;
+            run(Link::Postgres(&lease)).await
+        }
+        #[cfg(feature = "sqlite")]
+        Database::Sqlite { writer, .. } => {
+            let lease = writer.get().await.map_err(busy)?;
+            run(Link::Sqlite(&lease)).await
+        }
+    }
+}
+
 /// Opens a transaction on a connection of its own: the writer on SQLite.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn begin(database: &Database, at: &'static Location<'static>) -> Result<Transaction, Error> {

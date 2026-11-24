@@ -22,6 +22,8 @@ pub enum Format {
 #[derive(Debug, Clone)]
 pub enum Sink {
     Stdout,
+    /// For a command whose answer is on stdout: `report`.
+    Stderr,
     /// Kept in memory, for tests that read what was logged.
     Memory(Arc<Mutex<Vec<String>>>),
     /// The output of the test running, which the test harness shows when it fails.
@@ -65,6 +67,9 @@ impl Logger {
             Sink::Stdout => {
                 let _ = writeln!(std::io::stdout().lock(), "{line}");
             }
+            Sink::Stderr => {
+                let _ = writeln!(std::io::stderr().lock(), "{line}");
+            }
             Sink::Memory(lines) => lines.lock().unwrap_or_else(|e| e.into_inner()).push(line),
             // `println!` is what the test harness captures; a write to stdout is not.
             Sink::Captured => println!("{line}"),
@@ -83,6 +88,7 @@ pub fn install(logger: Logger) -> bool {
 pub(crate) fn write(event: Event) {
     #[cfg(feature = "dev")]
     crate::journal::event(&event);
+    crate::findings::record(&event);
     // Its request's summary names it.
     if event.level == Level::Warn
         && event.request.is_none()

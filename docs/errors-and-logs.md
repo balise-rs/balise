@@ -207,24 +207,35 @@ Production warnings are rarely read. Instead of hoping someone does, the product
 
 ### The summary
 
-- In memory, the binary aggregates the events useful to an agent (errors, `PERF` warnings, panics) **by fingerprint**: code, location in application code, and query shape.
-- Each fingerprint keeps its number of occurrences, first and last time seen, and one example.
+- In memory, a production server counts the events useful to an agent **by fingerprint**: events with a code from warnings up (errors, panics, `PERF` warnings such as a blocked event loop), and requests over their budget, as `PERF0010` at their handler. A request's summary line is not counted apart: it repeats the events of its handler. Information, 4xx answers included, is not a finding.
+- A fingerprint is the code, the place in application code (`src/orders/mod.rs:31`, or the handler when the event has no location), and the shape of its query when the event names one.
+- Each fingerprint keeps its number of occurrences, first and last time seen, and one example: the last occurrence as the JSON log wrote it, so the summary never says more than the logs ([Sensitive data](#sensitive-data)).
 - **No duplicates**, since a fingerprint appears once.
-- **Bounded without rotation**: beyond a few hundred fingerprints, the oldest and least frequent are removed, never everything at once. Arriving at the wrong moment never shows an empty file hiding a pile of errors.
-- **Fixed location**: the summary is written periodically to `balise-findings.json`, a stable name, so it survives restarts.
+- **Bounded without rotation**: 300 fingerprints. Past it, the one seen the fewest times, the oldest of them, makes room: a burst of one-off errors replaces itself, the frequent ones stay. Arriving at the wrong moment never shows an empty summary hiding a pile of errors.
+- **In the database, with the `orm` module**: every minute, and once at shutdown, each instance adds what it counted to the table `balise_findings`, created by its first write. Every instance of every version adds to the same table, so the summary survives restarts and redeploys, whatever the instances' disks. A write that fails, the database down for instance, leaves the counts to the next one: the errors of an outage are kept once it ends. Only what a process counted while the database was down is lost if it dies then; its logs still have it.
+- **Without the `orm` module**, an app has no summary: nothing it has is shared or durable, and its errors are in its logs.
+- Dev and test builds count nothing: dev has its journal, tests their own assertions.
 
-The cost is a counter incremented on relevant events only. It is measured in the [log of alternatives](alternatives.md).
+The cost is a lock taken on warnings and errors only. It is measured in the [log of alternatives](alternatives.md).
 
 ### The report
 
-`./app report`, a small subcommand of the production binary (run with `docker exec` for instance), produces a dated report with:
+`./app report`, a command of the binary in every build, writes one JSON object on stdout, and its own events on stderr. It runs where the app's environment is, nothing else is needed: the user runs it when the agent asks, and gives the file to the agent.
 
-- the summary of findings;
-- the real size of each table, unused indexes and likely missing ones;
-- the most expensive queries, when `pg_stat_statements` is enabled;
-- the Balise version, the application commit, the database engine and version, and a summary of the configuration without secrets.
+```
+docker exec shop /app/shop report > report.json
+docker run --rm -e DATABASE_URL shop:latest report > report.json
+kubectl exec deploy/shop -- /app/shop report > report.json
+```
 
-The report holds fingerprints and query shapes only, never query values, and the logging redaction rules apply ([Sensitive data](#sensitive-data)).
+It holds:
+
+- the date, the environment, the app's name, version and commit (given by `balise build`; `null` for a binary built otherwise), and Balise's version;
+- every setting, its value and where it comes from, secrets as `***`;
+- the findings of every instance, the most frequent first;
+- the database, with the `orm` module: its engine and version; each model's table with its real rows beside its `expected_rows`, and on PostgreSQL its size and its scans; the indexes never used since the statistics were reset (PostgreSQL), and those likely missing: a table of at least 100,000 rows read mostly by scanning it whole; the 10 most expensive queries when `pg_stat_statements` is enabled, as it normalizes them (values replaced by `$1`), or how to enable it. SQLite keeps no statistics of indexes or queries, which the report says.
+
+A part the database refuses, for lack of permission for instance, says why, and the others are kept; the exit code is then `1`.
 
 ### Back in the dev loop
 

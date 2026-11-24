@@ -92,6 +92,8 @@ fn files_in(root: &Path) -> syn::Result<(TokenStream, bool)> {
             budgets: ::core::include_str!(#budgets),
             crate_name: ::core::env!("CARGO_CRATE_NAME"),
             root: ::core::env!("CARGO_MANIFEST_DIR"),
+            version: ::core::env!("CARGO_PKG_VERSION"),
+            commit: ::core::option_env!("BALISE_COMMIT"),
             migrations: &[#(#migrations),*],
             assets: {
                 // Dev and test builds serve the front end from its dev server.

@@ -154,6 +154,16 @@ impl Copy {
     }
 }
 
+/// Runs statements on the database of `config`, outside the app's connections: what a test
+/// prepares or reads beside them.
+pub async fn batch(config: &Config, sql: &str) -> Result<(), Event> {
+    let engine = Engine::of(config)?;
+    let db = Connection::open(&Address::of(config, engine)?, engine).await?;
+    db.batch(sql)
+        .await
+        .map_err(|cause| Event::new(Level::Error, "The statements failed").with_cause(cause))
+}
+
 /// Runs the draft migration on a database of the frozen ones, without rows, then rolls it
 /// back: what its data steps and its SQL written by hand name is checked as the engine reads
 /// it. A part that fails is `DB0014`, at its line of `migrations/draft/up.sql`.

@@ -28,6 +28,8 @@ mod owner;
 mod pool;
 mod query;
 mod relation;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod report;
 mod schema;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod scope;
@@ -113,6 +115,10 @@ balise_core::__register_binary_command!(
         run: |config, files| Box::pin(migrate(config, files)),
     }
 );
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+balise_core::__register_findings_store!(FINDINGS_STORE, report::store);
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+balise_core::__register_report_section!(REPORT_SECTION, report::section);
 balise_core::__register_app_command!(
     SCHEMA_COMMAND,
     balise_core::registry::AppCommand {

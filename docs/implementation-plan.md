@@ -210,8 +210,7 @@ Done !
 Done !
 
 ### 10.3 Findings summary and `./app report`
-Aggregate findings by fingerprint in a bounded summary written to a fixed file, and export it with table sizes and context.
-- More: [errors-and-logs.md](errors-and-logs.md#production-findings)
+Done !
 
 ### 10.4 `balise audit --from-prod`
 Import reports, track handled findings in the repository, and remind the agent at key moments.

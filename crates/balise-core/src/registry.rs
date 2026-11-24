@@ -341,6 +341,38 @@ pub fn binary_commands() -> &'static [BinaryCommand] {
     &BINARY_COMMANDS
 }
 
+/// Where production findings are kept, by an optional module: the ORM's table. Called every
+/// minute with what was counted since; on an error, the cause, and they are counted again for
+/// the next time.
+pub type FindingsStore =
+    fn(Vec<crate::findings::Finding>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static FINDINGS_STORES: [FindingsStore];
+
+/// The store of findings of the module built in that has one.
+pub fn findings_store() -> Option<&'static FindingsStore> {
+    FINDINGS_STORES.first()
+}
+
+/// Parts of `./app report` by an optional module, by name: the ORM's `findings` and
+/// `database`.
+pub type ReportSection = for<'a> fn(&'a Config, &'a Files) -> ReportParts<'a>;
+
+/// What a [`ReportSection`] answers.
+pub type ReportParts<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<(String, Value)>, Event>> + Send + 'a>>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static REPORT_SECTIONS: [ReportSection];
+
+/// The parts of the report of the optional modules built in.
+pub fn report_sections() -> &'static [ReportSection] {
+    &REPORT_SECTIONS
+}
+
 /// A dataset of the dev database: `#[balise::seed] async fn dev(db: Db) -> Result<()>`, in
 /// `src/seeds/`. Dev and test builds only, by the declaration of the module.
 pub struct Seed {
@@ -463,6 +495,26 @@ macro_rules! __register_app_command {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::APP_COMMANDS)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::AppCommand = $command;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_findings_store {
+    ($name:ident, $store:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::FINDINGS_STORES)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::FindingsStore = $store;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_report_section {
+    ($name:ident, $section:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::REPORT_SECTIONS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::ReportSection = $section;
     };
 }
 
