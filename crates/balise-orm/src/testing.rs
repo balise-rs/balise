@@ -3,9 +3,13 @@
 //! tests running beside it write.
 //!
 //! On PostgreSQL, the template and the copies are databases of the server of `DATABASE_URL`,
-//! named `balise_test_…`: the tests never touch the database the URL names. On SQLite, they
-//! are files of the temporary folder. A copy is dropped when its test ends; what a run that
-//! was stopped left is dropped by a later one.
+//! named `balise_test_…`: the tests never touch the database the URL names. The server makes
+//! one copy of a template at a time, so a copy is kept when its test ends: emptied back to
+//! the template, it waits, named `…_idle_…`, for the next test of this run or of a later one,
+//! which claims it by renaming it. A test that changed the tables, or left a connection open,
+//! has its copy dropped instead, as has each test when the template holds rows. On SQLite,
+//! the copies are files of the temporary folder, dropped when their test ends. What a run
+//! that was stopped left is dropped by a later one.
 
 // At the start of a test only: the size of an `Event` costs nothing there.
 #![allow(clippy::result_large_err)]
@@ -42,15 +46,36 @@ pub struct TestDatabase {
 }
 
 enum Copy {
-    Postgres { server: String, name: String },
-    Sqlite { path: String },
+    Postgres {
+        server: String,
+        name: String,
+        template: String,
+        reset: Option<Reset>,
+    },
+    Sqlite {
+        path: String,
+    },
 }
 
 /// The template of a run.
 #[derive(Clone)]
 enum Template {
-    Postgres { server: String, name: String },
-    Sqlite { path: String },
+    Postgres {
+        server: String,
+        name: String,
+        reset: Option<Reset>,
+    },
+    Sqlite {
+        path: String,
+    },
+}
+
+/// How a used copy is brought back to its template, which holds no rows: what its tables
+/// must be, and the statements that empty them.
+#[derive(Clone)]
+struct Reset {
+    shape: String,
+    sql: String,
 }
 
 /// The template of each engine, built once per run.
@@ -71,9 +96,14 @@ impl TestDatabase {
             .clone();
         let number = COPIES.fetch_add(1, Ordering::Relaxed);
         let (address, copy) = match template {
-            Template::Postgres { server, name } => {
+            Template::Postgres {
+                server,
+                name,
+                reset,
+            } => {
                 let copy = format!("{name}_{}_{number}", std::process::id());
                 let admin = Connection::open(&Address::Postgres(server.clone()), engine).await?;
+                let claimed = reset.is_some() && claim(&admin, &name, &copy, number).await;
                 let create = format!(
                     "CREATE DATABASE {} TEMPLATE {}",
                     quoted(&copy),
@@ -81,14 +111,16 @@ impl TestDatabase {
                 );
                 // The template is busy for a moment while another copy is made.
                 let mut tries = 0;
-                loop {
-                    match admin.batch(&create).await {
-                        Ok(()) => break,
-                        Err(_) if tries < 50 => {
-                            tries += 1;
-                            tokio::time::sleep(Duration::from_millis(20)).await;
+                if !claimed {
+                    loop {
+                        match admin.batch(&create).await {
+                            Ok(()) => break,
+                            Err(_) if tries < 50 => {
+                                tries += 1;
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                            Err(cause) => return Err(failed("the copy of the template", cause)),
                         }
-                        Err(cause) => return Err(failed("the copy of the template", cause)),
                     }
                 }
                 let _ = admin
@@ -100,7 +132,12 @@ impl TestDatabase {
                     .await;
                 (
                     Address::Postgres(with_database(&server, &copy)),
-                    Copy::Postgres { server, name: copy },
+                    Copy::Postgres {
+                        server,
+                        name: copy,
+                        template: name,
+                        reset,
+                    },
                 )
             }
             Template::Sqlite { path } => {
@@ -119,17 +156,186 @@ impl TestDatabase {
         self.db
     }
 
-    /// Drops the database: its connections first.
+    /// Closes its connections, then keeps the database for another test, emptied, or drops
+    /// it.
     pub async fn close(self) {
         drop(db::remove(self.db));
+        if let Copy::Postgres {
+            server,
+            name,
+            template,
+            reset: Some(reset),
+        } = &self.copy
+            && kept(server, name, template, reset).await
+        {
+            return;
+        }
         self.copy.drop().await;
     }
+}
+
+/// Claims, as `copy`, a database a test before emptied: renaming it is what claims it, for
+/// one test only, whatever the processes beside. Each test starts from another one, so
+/// that tests starting together rarely try the same.
+async fn claim(admin: &Connection, template: &str, copy: &str, number: u64) -> bool {
+    let idle = format!("{template}_idle_");
+    let Ok(rows) = admin
+        .rows(&format!(
+            "SELECT datname FROM pg_database WHERE starts_with(datname, {})",
+            literal(&idle)
+        ))
+        .await
+    else {
+        return false;
+    };
+    let names: Vec<String> = rows
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .collect();
+    let start = number as usize % names.len().max(1);
+    for name in names[start..].iter().chain(&names[..start]) {
+        let rename = format!("ALTER DATABASE {} RENAME TO {}", quoted(name), quoted(copy));
+        if admin.batch(&rename).await.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Empties the copy `name` back to its template and renames it `…_idle_…`, for the next
+/// test; false when a connection of the test still uses it or the test changed its tables.
+async fn kept(server: &str, name: &str, template: &str, reset: &Reset) -> bool {
+    let address = Address::Postgres(with_database(server, name));
+    let Ok(db) = Connection::open(&address, Engine::Postgres).await else {
+        return false;
+    };
+    // Its connections close as their tasks end.
+    let mut alone = false;
+    for _ in 0..25 {
+        match db.rows(OTHER_SESSIONS).await {
+            Ok(rows) if rows.is_empty() => {
+                alone = true;
+                break;
+            }
+            Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) => return false,
+        }
+    }
+    if !alone || shape(&db).await.as_deref() != Some(reset.shape.as_str()) {
+        return false;
+    }
+    if db.batch(&reset.sql).await.is_err() {
+        return false;
+    }
+    drop(db);
+    let Ok(admin) =
+        Connection::open(&Address::Postgres(server.to_string()), Engine::Postgres).await
+    else {
+        return false;
+    };
+    let number = COPIES.fetch_add(1, Ordering::Relaxed);
+    let idle = format!("{template}_idle_{}_{number}", std::process::id());
+    let rename = format!(
+        "COMMENT ON DATABASE {} IS {}; ALTER DATABASE {} RENAME TO {}",
+        quoted(name),
+        literal(&format!("balise test idle {}", now())),
+        quoted(name),
+        quoted(&idle)
+    );
+    // Renamed once its last connection, the one that emptied it, is gone.
+    for _ in 0..25 {
+        if admin.batch(&rename).await.is_ok() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// The sessions of a copy other than the one asking: the test's, still closing.
+const OTHER_SESSIONS: &str = "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() \
+     AND pid <> pg_backend_pid() AND backend_type = 'client backend'";
+
+/// The schemas the tables of a project are in: all but PostgreSQL's own.
+const USER_SCHEMAS: &str = "NOT IN ('pg_catalog', 'information_schema', 'pg_toast')";
+
+/// What the tables of the database are: their relations and columns, hashed.
+async fn shape(db: &Connection) -> Option<String> {
+    let rows = db
+        .rows(&format!(
+            "SELECT md5(coalesce(string_agg(concat_ws(':', n.nspname, c.relname, c.relkind, \
+             a.attname, a.atttypid, a.atttypmod, a.attnotnull), ',' ORDER BY n.nspname, \
+             c.relname, a.attnum), '')) FROM pg_class c JOIN pg_namespace n ON n.oid = \
+             c.relnamespace LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 \
+             AND NOT a.attisdropped WHERE n.nspname {USER_SCHEMAS}"
+        ))
+        .await
+        .ok()?;
+    rows.into_iter().next()?.into_iter().next()?
+}
+
+/// How a copy of the template at `address` is emptied, or `None` when the template holds
+/// rows: what a migration inserts. The tables of migrations, which a copy keeps, aside.
+async fn reset_of(address: &Address) -> Result<Option<Reset>, Event> {
+    let db = Connection::open(address, Engine::Postgres).await?;
+    let failed = |cause| failed("the tables of the template", cause);
+    let first = |rows: Vec<Vec<Option<String>>>| -> Vec<String> {
+        rows.into_iter()
+            .filter_map(|row| row.into_iter().next().flatten())
+            .collect()
+    };
+    let tables = first(
+        db.rows(&format!(
+            "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname \
+             {USER_SCHEMAS} AND tablename NOT IN ('balise_migrations', 'balise_schema') \
+             ORDER BY 1"
+        ))
+        .await
+        .map_err(failed)?,
+    );
+    let mut sql = String::from("BEGIN; SET LOCAL lock_timeout = '1s';");
+    if !tables.is_empty() {
+        let any: Vec<String> = tables
+            .iter()
+            .map(|table| format!("(SELECT 1 FROM {table} LIMIT 1)"))
+            .collect();
+        let rows = db.rows(&any.join(" UNION ALL ")).await.map_err(failed)?;
+        if !rows.is_empty() {
+            return Ok(None);
+        }
+        sql.push_str(&format!(" TRUNCATE {};", tables.join(", ")));
+    }
+    // A sequence of SQL written by hand goes back to where the template has it.
+    let sequences = db
+        .rows(&format!(
+            "SELECT format('%I.%I', schemaname, sequencename), last_value::text FROM \
+             pg_sequences WHERE schemaname {USER_SCHEMAS} ORDER BY 1"
+        ))
+        .await
+        .map_err(failed)?;
+    for row in sequences {
+        match (
+            row.first().cloned().flatten(),
+            row.get(1).cloned().flatten(),
+        ) {
+            (Some(sequence), Some(last)) => {
+                sql.push_str(&format!(" SELECT setval({}, {last});", literal(&sequence)))
+            }
+            (Some(sequence), None) => sql.push_str(&format!(" ALTER SEQUENCE {sequence} RESTART;")),
+            _ => {}
+        }
+    }
+    sql.push_str(" COMMIT;");
+    let Some(shape) = shape(&db).await else {
+        return Err(failed("the shape of its tables".into()));
+    };
+    Ok(Some(Reset { shape, sql }))
 }
 
 impl Copy {
     async fn drop(self) {
         match self {
-            Copy::Postgres { server, name } => {
+            Copy::Postgres { server, name, .. } => {
                 let Ok(admin) =
                     Connection::open(&Address::Postgres(server), Engine::Postgres).await
                 else {
@@ -194,7 +400,12 @@ pub async fn check_draft(config: &Config, files: &Files) -> Result<(), Event> {
                 .await;
             (
                 Address::Postgres(with_database(&server, &name)),
-                Copy::Postgres { server, name },
+                Copy::Postgres {
+                    server,
+                    name,
+                    template: String::new(),
+                    reset: None,
+                },
             )
         }
         Engine::Sqlite => {
@@ -325,8 +536,12 @@ async fn template(config: &Config, files: &Files, engine: Engine) -> Result<Temp
             let _ = admin
                 .batch(&format!("SELECT pg_advisory_unlock({TEMPLATE_LOCK})"))
                 .await;
-            built?;
-            Ok(Template::Postgres { server, name })
+            let reset = built?;
+            Ok(Template::Postgres {
+                server,
+                name,
+                reset,
+            })
         }
         Engine::Sqlite => {
             let folder = std::env::temp_dir().join("balise-test");
@@ -399,7 +614,7 @@ async fn postgres_template(
     name: &str,
     migrations: &Migrations,
     scale: Option<u64>,
-) -> Result<(), Event> {
+) -> Result<Option<Reset>, Event> {
     let rows = admin
         .rows(
             "SELECT datname, shobj_description(oid, 'pg_database') FROM pg_database WHERE datname LIKE 'balise\\_test\\_%'",
@@ -429,9 +644,11 @@ async fn postgres_template(
             }
             continue;
         }
-        let left = match age("copy") {
-            Some(age) => age > LEFT_COPY,
-            None => age("template").is_some_and(|age| age > LEFT_TEMPLATE),
+        // The emptied copies of this template wait for the next tests.
+        let left = match (age("copy"), age("idle")) {
+            (Some(age), _) => age > LEFT_COPY,
+            (None, Some(age)) => !database.starts_with(&format!("{name}_idle_")) && age > LEFT_COPY,
+            (None, None) => age("template").is_some_and(|age| age > LEFT_TEMPLATE),
         };
         if left {
             let _ = admin
@@ -439,44 +656,43 @@ async fn postgres_template(
                 .await;
         }
     }
+    let address = Address::Postgres(with_database(server, name));
     if ready {
         return match scale {
-            Some(rows) => {
-                filled(
-                    Address::Postgres(with_database(server, name)),
-                    Engine::Postgres,
-                    rows,
-                    false,
-                )
+            Some(rows) => filled(address, Engine::Postgres, rows, false)
                 .await
-            }
-            None => Ok(()),
+                .map(|()| None),
+            None => reset_of(&address).await,
         };
     }
     admin
         .batch(&format!("CREATE DATABASE {}", quoted(name)))
         .await
         .map_err(|cause| failed("the template", cause))?;
-    let address = Address::Postgres(with_database(server, name));
     let migrated = async {
         let db = Connection::open(&address, Engine::Postgres).await?;
         apply::apply_all(&db, migrations).await?;
         drop(db);
         match scale {
-            Some(rows) => filled(address.clone(), Engine::Postgres, rows, true).await,
-            None => Ok(()),
+            Some(rows) => filled(address.clone(), Engine::Postgres, rows, true)
+                .await
+                .map(|()| None),
+            None => reset_of(&address).await,
         }
     }
     .await;
-    if let Err(event) = migrated {
-        let _ = admin
-            .batch(&format!(
-                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                quoted(name)
-            ))
-            .await;
-        return Err(event);
-    }
+    let reset = match migrated {
+        Ok(reset) => reset,
+        Err(event) => {
+            let _ = admin
+                .batch(&format!(
+                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                    quoted(name)
+                ))
+                .await;
+            return Err(event);
+        }
+    };
     // Its connection is gone once no session uses it: then it can be copied.
     admin
         .batch(&format!(
@@ -485,7 +701,8 @@ async fn postgres_template(
             literal(&format!("balise test template {}", now()))
         ))
         .await
-        .map_err(|cause| failed("the template", cause))
+        .map_err(|cause| failed("the template", cause))?;
+    Ok(reset)
 }
 
 /// Drops the copies of stopped runs, and the templates of other migrations, from the folder

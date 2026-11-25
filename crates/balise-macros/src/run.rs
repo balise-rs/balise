@@ -5,8 +5,10 @@
 //! deployment. Both are required: cargo only notices a file that `include_str!` already
 //! reads, so an optional file created later would be ignored until the next change of code.
 //!
-//! The migrations of `migrations/` are embedded too. A new one is noticed through the
-//! project's `build.rs`, which names the folder, required as soon as the folder exists.
+//! The migrations of `migrations/` are embedded too, except in dev builds, which read them
+//! when the app starts: the draft that `balise dev` rewrites after a build needs no other
+//! one. A new one is noticed through the project's `build.rs`, which names the folder,
+//! required as soon as the folder exists.
 //!
 //! In a release build, the front end's production build, `frontend/dist/`, is embedded with
 //! the variants compressed beside its files. A new build of the front end is noticed through
@@ -94,7 +96,9 @@ fn files_in(root: &Path) -> syn::Result<(TokenStream, bool)> {
             root: ::core::env!("CARGO_MANIFEST_DIR"),
             version: ::core::env!("CARGO_PKG_VERSION"),
             commit: ::core::option_env!("BALISE_COMMIT"),
-            migrations: &[#(#migrations),*],
+            migrations: ::balise::__private::migrations!(
+                ::core::env!("CARGO_MANIFEST_DIR"); #(#migrations),*
+            ),
             assets: {
                 // Dev and test builds serve the front end from its dev server.
                 #[cfg(not(debug_assertions))]

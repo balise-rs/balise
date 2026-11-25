@@ -1,0 +1,5 @@
+# The checkout is the build context `balise` of a project made with `--balise-path`: what
+# its build never reads stays out.
+**/node_modules/
+/target/
+/.git/

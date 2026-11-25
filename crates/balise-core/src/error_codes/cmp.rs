@@ -422,7 +422,8 @@ migration appears beside them. A build script that names the folder makes it not
         println!("cargo::rerun-if-changed=migrations");
     }
 
-`balise new` writes it in projects with a database.
+`balise new` writes it in projects with a database, with one more case: a dev build, which
+reads `migrations/` when the app starts, does not watch the folder.
 "#,
     }
     CMP0031 {

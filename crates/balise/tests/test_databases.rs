@@ -113,7 +113,7 @@ async fn each_test_has_a_database_of_its_own() {
         assert_eq!(count(second.db()).await, (1, 0));
         assert_eq!(count(third.db()).await, (0, 0));
 
-        // A closed database is gone.
+        // A closed database is gone, or emptied for the next test.
         first.close().await;
         second.close().await;
         third.close().await;
@@ -121,6 +121,54 @@ async fn each_test_has_a_database_of_its_own() {
         assert_eq!(count(fourth.db()).await, (0, 0));
         fourth.close().await;
     }
+}
+
+#[derive(Row)]
+struct Count {
+    n: i64,
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_database_whose_tables_a_test_changed_is_not_kept() {
+    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
+        return;
+    };
+    let (config, files) = (
+        config(Engine::Postgres, Some(&url)),
+        files(Engine::Postgres),
+    );
+    let changed = TestDatabase::open(&config, &files).await.unwrap();
+    changed
+        .db()
+        .execute("CREATE TABLE extra (a integer)", ())
+        .await
+        .unwrap();
+    changed.close().await;
+    // Taken by this test or another one beside it, none has the table.
+    let databases: Vec<TestDatabase> = four(&config, &files).await;
+    for database in databases {
+        let count = database
+            .db()
+            .sql::<Count>(
+                "SELECT COUNT(*) AS n FROM pg_tables WHERE tablename = 'extra'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert_eq!(count[0].n, 0);
+        database.close().await;
+    }
+}
+
+/// Four databases open at once: more than the tests beside leave emptied.
+async fn four(config: &Config, files: &Files) -> Vec<TestDatabase> {
+    let (a, b, c, d) = tokio::join!(
+        TestDatabase::open(config, files),
+        TestDatabase::open(config, files),
+        TestDatabase::open(config, files),
+        TestDatabase::open(config, files)
+    );
+    vec![a.unwrap(), b.unwrap(), c.unwrap(), d.unwrap()]
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -198,6 +198,62 @@ macro_rules! __dev {
     ($($tokens:tt)*) => {};
 }
 
+/// The migrations of the project's files: embedded, or in dev builds read from `migrations/`
+/// when the app starts, so that the draft `balise dev` rewrites needs no new build.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "dev")]
+macro_rules! __migrations {
+    // Tokens, not expressions: the embedded files are never read.
+    ($root:expr; $($embedded:tt)*) => {
+        $crate::__private::migrations_in($root)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "dev"))]
+macro_rules! __migrations {
+    ($root:expr; $($embedded:expr),*) => {
+        &[$($embedded),*]
+    };
+}
+
+/// The migrations of `migrations/` at `root`, read once: frozen ones in order, then the
+/// draft. Only complete ones, as `balise::run!()` embeds them.
+#[doc(hidden)]
+#[cfg(feature = "dev")]
+pub fn migrations_in(root: &str) -> &'static [balise_core::config::Migration] {
+    static READ: std::sync::OnceLock<Vec<balise_core::config::Migration>> =
+        std::sync::OnceLock::new();
+    READ.get_or_init(|| {
+        let dir = std::path::Path::new(root).join("migrations");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort_by_key(|name| (name == "draft", name.clone()));
+        let leaked = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let sql = std::fs::read_to_string(dir.join(&name).join("up.sql")).ok()?;
+                let schema = std::fs::read_to_string(dir.join(&name).join("schema.json")).ok()?;
+                Some(balise_core::config::Migration {
+                    name: leaked(name),
+                    sql: leaked(sql),
+                    schema: leaked(schema),
+                })
+            })
+            .collect()
+    })
+}
+
 /// What `#[balise::test]` runs; without Balise's test tooling, the error it gives
 /// (`CMP0043`).
 #[doc(hidden)]
@@ -316,9 +372,13 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// Used by the code that Balise's macros generate. Not part of the API: never use it directly.
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "dev")]
+    pub use crate::migrations_in;
     #[cfg(feature = "test")]
     pub use crate::testing as test;
-    pub use crate::{__dev as dev, __fakes as fakes, __run_test as run_test};
+    pub use crate::{
+        __dev as dev, __fakes as fakes, __migrations as migrations, __run_test as run_test,
+    };
     pub use balise_core::__register_state;
     pub use balise_core::config::Files;
     pub use balise_core::config::{Asset, Migration};

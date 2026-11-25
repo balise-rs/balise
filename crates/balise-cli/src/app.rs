@@ -2,8 +2,8 @@
 //! of the code as it is: `./app routes`, `./app why GET /orders/5`, `./app config check`.
 //! Built and run on this machine with its Rust, or in the dev container without it.
 
-use std::path::Path;
-use std::process::{Command, Output};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 
 use balise_core::error_codes::{CLI0013, DEV0009, DEV0010};
 use balise_core::json::Value;
@@ -100,23 +100,75 @@ pub fn ask_in_container(
 
 /// Builds the app with `dev` with this machine's cargo, then runs it with `args`.
 pub fn ask_here(root: &Path, command: &str, args: &[&str]) -> Result<Answer, Failure> {
-    let name = project::package_name(root).unwrap_or_default();
-    let built = Command::new("cargo")
-        .args(["build", "--features", "dev", "--quiet"])
-        .current_dir(root)
-        .output()
-        .map_err(|error| does_not_answer(command, &error.to_string()))?;
-    if !built.status.success() {
-        return Err(Failure::problem(
-            DEV0009,
-            &[("command", command)],
-            &[("command", command)],
-        ));
+    Building::start(root).built(command)?.ask(command, args)
+}
+
+/// The app being built with `dev` with this machine's cargo, from [`start`](Self::start)
+/// on: `balise check` builds it while clippy runs. Dropped, it waits for the build, so
+/// that no build outlives the command.
+pub struct Building {
+    root: PathBuf,
+    build: std::io::Result<Child>,
+}
+
+impl Building {
+    pub fn start(root: &Path) -> Building {
+        let build = Command::new("cargo")
+            .args(["build", "--features", "dev", "--quiet"])
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        Building {
+            root: root.to_path_buf(),
+            build,
+        }
     }
-    let binary = project::target_dir(root)
-        .join("debug")
-        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    run_built(&binary, root, command, args)
+
+    /// Waits for the build: the app built, or why not.
+    pub fn built(mut self, command: &str) -> Result<Built, Failure> {
+        let status = match &mut self.build {
+            Ok(child) => child.wait(),
+            Err(error) => Err(std::io::Error::new(error.kind(), error.to_string())),
+        };
+        let status = status.map_err(|error| does_not_answer(command, &error.to_string()))?;
+        if !status.success() {
+            return Err(Failure::problem(
+                DEV0009,
+                &[("command", command)],
+                &[("command", command)],
+            ));
+        }
+        let name = project::package_name(&self.root).unwrap_or_default();
+        let binary = project::target_dir(&self.root)
+            .join("debug")
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        Ok(Built {
+            root: self.root.clone(),
+            binary,
+        })
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        if let Ok(child) = &mut self.build {
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The app built with `dev` on this machine, asked as many times as needed.
+pub struct Built {
+    root: PathBuf,
+    binary: PathBuf,
+}
+
+impl Built {
+    pub fn ask(&self, command: &str, args: &[&str]) -> Result<Answer, Failure> {
+        run_built(&self.binary, &self.root, command, args)
+    }
 }
 
 /// Runs the app already built at `binary` with `args`.

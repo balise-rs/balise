@@ -1,5 +1,7 @@
-//! Compile-time benchmark: generates the reference project and measures compile times.
+//! Benchmark of the durations Balise's users wait for: generates the reference project, then
+//! measures its compilations (`measure`) and the commands themselves (`commands`).
 
+mod commands;
 mod generate;
 mod measure;
 
@@ -10,10 +12,12 @@ fn main() -> ExitCode {
     let result = match args.next().as_deref() {
         Some("generate") => generate::main(args),
         Some("measure") => measure::main(args),
+        Some("commands") => commands::main(args),
         _ => Err(format!(
-            "usage:\n  {}\n  {}",
+            "usage:\n  {}\n  {}\n  {}",
             generate::USAGE,
-            measure::USAGE
+            measure::USAGE,
+            commands::USAGE
         )),
     };
     match result {

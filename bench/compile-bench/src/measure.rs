@@ -1,4 +1,6 @@
-//! `compile-bench measure`: compile times on a project, the way an agent's loop experiences them.
+//! `compile-bench measure`: the compilations of `balise check` and `balise dev` on a project,
+//! without Docker, a database or the rest of the commands: what CI can run on every commit.
+//! `compile-bench commands` measures the commands themselves.
 //!
 //! The project marks where to edit with two comment lines:
 //! - `// bench:body` inside a function body: replaced by a statement;
@@ -75,47 +77,38 @@ fn run(args: Args) -> Result<(), String> {
         output(project, "rustc", &["--version"])?,
     );
 
-    let mut record = |name: &str, seconds: f64| {
-        println!("{name:<18} {seconds:>8.2} s");
-        results.insert(name.to_string(), format!("{seconds:.2}"));
-    };
+    let mut record = |name: &str, seconds: f64| record(&mut results, name, seconds);
 
-    cargo(project, "clean")?;
-    record("cold_check", cargo(project, "check")?);
-    cargo(project, "clean")?;
-    record("cold_build", cargo(project, "build")?);
+    cargo(project, &["clean"])?;
+    record("cold_check", cargo(project, CHECK)?);
+    record("cold_build", cargo(project, BUILD)?);
 
     record(
         "body_edit_check",
         median(args.runs, |i| {
             body.apply(&format!("let _bench = {i};"))?;
-            cargo(project, "check")
+            cargo(project, CHECK)
         })?,
     );
     record(
         "body_edit_build",
         median(args.runs, |i| {
             body.apply(&format!("let _bench = {i};"))?;
-            cargo(project, "build")
+            cargo(project, BUILD)
         })?,
     );
     record(
         "field_edit_check",
         median(args.runs, |i| {
             field.apply(&format!("pub bench_field_{i}: u32,"))?;
-            cargo(project, "check")
+            cargo(project, CHECK)
         })?,
     );
     record(
         "model_edit_check",
         median(args.runs, |i| {
-            // With a default in a model: a new row is written without it.
-            let field = match model.original.contains("#[derive(Model)]") {
-                true => format!("#[field(default = 0)] pub bench_field_{i}: u32,"),
-                false => format!("pub bench_field_{i}: u32,"),
-            };
-            model.apply(&field)?;
-            cargo(project, "check")
+            model.apply(&model_field(i))?;
+            cargo(project, CHECK)
         })?,
     );
     body.restore()?;
@@ -125,25 +118,27 @@ fn run(args: Args) -> Result<(), String> {
     if let Some(baseline) = baseline {
         compare(&baseline, &results);
     }
-    if let Some(out) = &args.out {
-        if let Some(dir) = out.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        let text: String = results.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
-        fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+    match &args.out {
+        Some(out) => write_results(out, &results),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The field added at the model's marker, the `i`th time, with a default: a new row is
+/// written without it.
+pub fn model_field(i: usize) -> String {
+    format!("#[field(default = 0)] pub bench_field_{i}: u32,")
 }
 
 /// A file with a marker line, restored to its original content when dropped.
-struct Marker {
+pub struct Marker {
     file: PathBuf,
     original: String,
     marker: &'static str,
 }
 
 impl Marker {
-    fn find(project: &Path, marker: &'static str) -> Result<Marker, String> {
+    pub fn find(project: &Path, marker: &'static str) -> Result<Marker, String> {
         let mut files = Vec::new();
         collect_rust_files(&project.join("src"), &mut files)?;
         for file in files {
@@ -161,7 +156,7 @@ impl Marker {
     }
 
     /// Writes the original content with the marker line replaced by `code`.
-    fn apply(&self, code: &str) -> Result<(), String> {
+    pub fn apply(&self, code: &str) -> Result<(), String> {
         let edited: String = self
             .original
             .lines()
@@ -174,7 +169,7 @@ impl Marker {
         fs::write(&self.file, edited).map_err(|e| format!("{}: {e}", self.file.display()))
     }
 
-    fn restore(&self) -> Result<(), String> {
+    pub fn restore(&self) -> Result<(), String> {
         fs::write(&self.file, &self.original).map_err(|e| format!("{}: {e}", self.file.display()))
     }
 }
@@ -186,31 +181,48 @@ impl Drop for Marker {
 }
 
 /// Runs `step` once to warm up, then `runs` times, and returns the median duration.
-fn median(runs: usize, mut step: impl FnMut(usize) -> Result<f64, String>) -> Result<f64, String> {
+pub fn median(
+    runs: usize,
+    mut step: impl FnMut(usize) -> Result<f64, String>,
+) -> Result<f64, String> {
     step(0)?;
     let mut durations = (1..=runs).map(&mut step).collect::<Result<Vec<_>, _>>()?;
     durations.sort_by(f64::total_cmp);
     Ok(durations[durations.len() / 2])
 }
 
+/// What `balise check` compiles, in its own `target/check`.
+const CHECK: &[&str] = &[
+    "clippy",
+    "--all-targets",
+    "--features",
+    "dev",
+    "--target-dir",
+    "target/check",
+];
+/// What `balise dev` builds at each change.
+const BUILD: &[&str] = &["build", "--features", "dev"];
+
 /// Runs a cargo command on the project and returns its duration in seconds.
-fn cargo(project: &Path, command: &str) -> Result<f64, String> {
+fn cargo(project: &Path, args: &[&str]) -> Result<f64, String> {
     let start = Instant::now();
     let out = Command::new("cargo")
-        .args([command, "--quiet"])
+        .args(args)
+        .arg("--quiet")
         .current_dir(project)
         .output()
-        .map_err(|e| format!("cargo {command}: {e}"))?;
+        .map_err(|e| format!("cargo {}: {e}", args[0]))?;
     if !out.status.success() {
         return Err(format!(
-            "cargo {command} failed:\n{}",
+            "cargo {} failed:\n{}",
+            args.join(" "),
             String::from_utf8_lossy(&out.stderr)
         ));
     }
     Ok(start.elapsed().as_secs_f64())
 }
 
-fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
+pub fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(program)
         .args(args)
         .current_dir(dir)
@@ -219,14 +231,14 @@ fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn commit() -> String {
+pub fn commit() -> String {
     std::env::var("GITHUB_SHA")
         .ok()
         .or_else(|| output(Path::new("."), "git", &["rev-parse", "HEAD"]).ok())
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn read_results(path: &Path) -> Result<BTreeMap<String, String>, String> {
+pub fn read_results(path: &Path) -> Result<BTreeMap<String, String>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(text
         .lines()
@@ -235,7 +247,29 @@ fn read_results(path: &Path) -> Result<BTreeMap<String, String>, String> {
         .collect())
 }
 
-fn compare(baseline: &BTreeMap<String, String>, results: &BTreeMap<String, String>) {
+/// Prints a result and keeps it.
+pub fn record(results: &mut BTreeMap<String, String>, name: &str, value: f64) {
+    println!("{name:<28} {value:>8.2} {}", unit(name));
+    results.insert(name.to_string(), format!("{value:.2}"));
+}
+
+/// Results are durations in seconds, except sizes, whose names end with `_mb`.
+fn unit(name: &str) -> &'static str {
+    match name.ends_with("_mb") {
+        true => "MB",
+        false => "s",
+    }
+}
+
+pub fn write_results(out: &Path, results: &BTreeMap<String, String>) -> Result<(), String> {
+    if let Some(dir) = out.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let text: String = results.iter().map(|(k, v)| format!("{k} {v}\n")).collect();
+    fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+pub fn compare(baseline: &BTreeMap<String, String>, results: &BTreeMap<String, String>) {
     let unknown = String::from("unknown");
     println!(
         "\nCompared to {}:",
@@ -257,7 +291,8 @@ fn compare(baseline: &BTreeMap<String, String>, results: &BTreeMap<String, Strin
         } else {
             ""
         };
-        println!("{name:<18} {before:>8.2} s -> {after:>8.2} s  {delta:>+6.1} %{flag}");
+        let unit = unit(name);
+        println!("{name:<28} {before:>8.2} {unit} -> {after:>8.2} {unit}  {delta:>+6.1} %{flag}");
     }
 }
 

@@ -392,7 +392,7 @@ async fn a_new_order_is_pending(db: Db) -> Result<()> {
 ```
  
 - A test is an `async fn` with `#[balise::test]`, in the resource's `tests.rs`, declared with `#[cfg(test)] mod tests;`. It returns nothing or `Result<()>`.
-- With `db: Db`, a test has a database of its own: the schema of the project's migrations, no rows, dropped when the test ends. Tests run in parallel without seeing each other's rows.
+- With `db: Db`, a test has a database of its own: the schema of the project's migrations, no rows, emptied or dropped when the test ends. Tests run in parallel without seeing each other's rows.
 - Factories build valid rows of fake values, realistic for each field's name (`email`, `name`, `city`, `unit_price_cents`), within the field's rules: a test only sets what it checks. `Order::fake().create(db)` creates the rows the order refers to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a parent, `.owned_by(&user)` an owner, `.create_many(db, 20)` several rows. An optional field is filled; an optional reference is left empty.
 - An input has one too: `CreateOrder::fake()` is a valid value, `.set(|i| …)` changes it.
 - Fake values come from a seed. A failing test prints it: `BALISE_SEED=… cargo test orders::tests::name` draws the same values again.

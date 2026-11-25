@@ -1,11 +1,13 @@
 [package]
 name = "compile-bench"
-description = "Measures Balise's compile times on a project"
+description = "Measures the durations Balise's users wait for, on a reference project"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# `commands` reads the dev journal.
+balise-core.workspace = true
 # The full variant starts from the project `balise new` creates.
 balise-cli = { path = "../../crates/balise-cli" }

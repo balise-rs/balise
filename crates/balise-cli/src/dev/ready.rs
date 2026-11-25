@@ -15,7 +15,7 @@ use crate::value::text;
 /// How long a command waits for the app: under the two minutes after which agents stop
 /// waiting for a command.
 pub const WAIT: Duration = Duration::from_secs(90);
-const POLL: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(100);
 
 /// Where the app is.
 pub enum State {

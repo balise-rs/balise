@@ -388,8 +388,9 @@ createServer((req, res) => {
         docker: None,
         holder: None,
     };
-    // Ready, the page refused without pnpm, then the two requests.
-    let (out, _) = balise(&root, &["logs", "--limit", "4"], &quiet);
+    // Ready, the request that found the app answering, the page refused without pnpm, then
+    // the two requests.
+    let (out, _) = balise(&root, &["logs", "--limit", "5"], &quiet);
     assert!(out.contains("Ready: http://localhost:"), "{out}");
     assert!(out.contains("GET /api/nope → request"), "{out}");
     assert!(
@@ -481,7 +482,7 @@ createServer((req, res) => {
     );
 
     // With models, the draft migration follows them after each build, and the app applies
-    // it once built again with it.
+    // it as it starts, read from `migrations/`.
     let shop = |field: &str| {
         format!(
             "use balise::prelude::*;\n\n#[derive(Model)]\npub struct Shop {{\n    pub id: ShopId,\n    pub {field}: String,\n}}\n"

@@ -80,6 +80,9 @@ RUN apt-get update \
 WORKDIR /app
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install && rustup target add "$(uname -m)-unknown-linux-musl"
+# What the image needs besides: a `/tmp`, and `storage/` for the user the app runs as. Made
+# before the code is copied, so that it stays in the cache.
+RUN mkdir -p /image/tmp /image/storage && chmod 1777 /image/tmp
 {{#if local}}# The local checkout of Balise (`--balise-path`), which `balise build` gives as the build
 # context `balise`.
 COPY --from=balise Cargo.toml Cargo.lock {{balise_path}}/
@@ -96,8 +99,6 @@ RUN --mount=type=cache,id={{name}}-target,target=/app/target \
     target="$(uname -m)-unknown-linux-musl" \
     && cargo build --release --locked --target "$target" \
     && cp "target/$target/release/{{name}}" /{{name}}
-# What the image needs besides: a `/tmp`, and `storage/` for the user the app runs as.
-RUN mkdir -p /image/tmp /image/storage && chmod 1777 /image/tmp
 
 # The binary alone, written to `target/balise/` by `balise build` when `build.output` is
 # `binary`.

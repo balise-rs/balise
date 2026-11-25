@@ -27,7 +27,10 @@ pub(crate) use front::wanted as has_front;
 pub use signal::install as catch_signals;
 
 /// How often the files are read.
-const POLL: Duration = Duration::from_millis(300);
+const POLL: Duration = Duration::from_millis(100);
+
+/// How often an app starting is asked whether it listens.
+const LISTEN_POLL: Duration = Duration::from_millis(10);
 
 /// A change is complete once the files stop changing for this long: an editor saving several
 /// files is one change.
@@ -129,11 +132,10 @@ pub fn supervise(
                         }
                         match draft {
                             Draft::Unchanged => {}
-                            // The app embeds the draft: built again with it before it starts.
+                            // A dev build reads the draft when the app starts: what was
+                            // written is not a change to build.
                             Draft::Rewritten => {
                                 watcher.changes();
-                                rebuild = Some(format!("{REBUILDING}the draft migration changed"));
-                                continue;
                             }
                             // The models are ahead of the migrations: like a build that fails,
                             // the last version keeps running.
@@ -164,11 +166,18 @@ pub fn supervise(
                 }
             }
         }
-        std::thread::sleep(POLL);
-        if starting && app.is_some() && listens(config.port) {
-            starting = false;
-            say(out, Event::new(Level::Info, ready.as_str()));
+        // Until the files are read again, an app starting is asked whether it listens, so
+        // that `Ready` is said as soon as it does.
+        let pause = Instant::now();
+        while starting && app.is_some() && pause.elapsed() < POLL {
+            if listens(config.port) {
+                starting = false;
+                say(out, Event::new(Level::Info, ready.as_str()));
+            } else {
+                std::thread::sleep(LISTEN_POLL);
+            }
         }
+        std::thread::sleep(POLL.saturating_sub(pause.elapsed()));
 
         let mut changes = watcher.changes();
         if !changes.is_empty() {

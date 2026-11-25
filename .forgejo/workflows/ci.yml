@@ -75,11 +75,11 @@ jobs:
           key: bench-${{ github.sha }}
           restore-keys: bench-
 
-      # The web variant until the full reference project compiles; its results have their own
-      # file, so they are never compared with another variant's.
+      # The compilations of `balise check` and `balise dev` on the reference project; the
+      # commands themselves need Docker, measured by hand (docs/compilation.md).
       - name: Measure compile times
         run: |
           cargo build --release -p compile-bench
-          target/release/compile-bench generate target/bench/web --variant web
-          target/release/compile-bench measure target/bench/web \
-            --baseline bench-results/web.txt --out bench-results/web.txt
+          target/release/compile-bench generate target/bench/reference
+          target/release/compile-bench measure target/bench/reference \
+            --baseline bench-results/full.txt --out bench-results/full.txt

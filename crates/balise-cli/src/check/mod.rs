@@ -139,6 +139,9 @@ impl Checked {
 /// build.
 pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failure> {
     let target = project::target_dir(root).join("check");
+    // The app is built with `dev` while clippy runs, in its own `target/`: the models, the
+    // routes and the description are read from it.
+    let building = crate::app::Building::start(root);
     let mut diagnostics = cargo(
         root,
         &target,
@@ -147,10 +150,37 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     diagnostics.extend(source::undeclared_modules(root));
     diagnostics.extend(source::static_muts(root));
     diagnostics.extend(source::seeds_in_production(root));
-    // The models and the description are read from the app, which builds only without errors.
+    // The app builds only without errors.
     let builds = diagnostics.iter().all(|d| d.severity != Severity::Error);
-    if project::has_orm(root) && builds {
-        diagnostics.extend(migrations(root, ci));
+    let app = match builds {
+        true => match building.built("check") {
+            Ok(app) => Some(app),
+            Err(failure) => {
+                diagnostics.push(from_failure(failure));
+                None
+            }
+        },
+        false => None,
+    };
+    let ask = |args: &[&str]| {
+        app.as_ref().map(|app| {
+            app.ask("check", args)
+                .and_then(|answer| answer.json("check"))
+        })
+    };
+    let schema = match project::has_orm(root) {
+        true => match ask(&["schema"]) {
+            Some(Ok(schema)) => Some(schema),
+            Some(Err(failure)) => {
+                diagnostics.push(from_failure(failure));
+                None
+            }
+            None => None,
+        },
+        false => None,
+    };
+    if let Some(schema) = &schema {
+        diagnostics.extend(migrations(root, ci, schema));
     }
     // The queries of the code, against the schema the app gives once it builds.
     let mut candidates = Vec::new();
@@ -158,18 +188,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     let mut notes = Vec::new();
     let mut unsized_models = Vec::new();
     if project::has_orm(root) {
-        let schema = match builds {
-            true => match crate::app::ask_here(root, "check", &["schema"])
-                .and_then(|answer| answer.json("check"))
-            {
-                Ok(value) => Some(queries::Schema::read(&value)),
-                Err(failure) => {
-                    diagnostics.push(from_failure(failure));
-                    None
-                }
-            },
-            false => None,
-        };
+        let schema = schema.as_ref().map(queries::Schema::read);
         if let Some(schema) = &schema {
             unsized_models = schema
                 .tables
@@ -187,12 +206,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         }
     }
     // The sensitive decisions pending: the budgets need the routes the app gives.
-    let routes = match builds {
-        true => crate::app::ask_here(root, "check", &["routes"])
-            .and_then(|answer| answer.json("check"))
-            .ok(),
-        false => None,
-    };
+    let routes = ask(&["routes"]).and_then(Result::ok);
     let mut waiting = Vec::new();
     for pending in crate::decisions::pending(root, routes.as_ref(), &accepted) {
         let who = crate::decisions::who(root, pending.kind);
@@ -234,15 +248,19 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     // by hand, against the description of the last build when this one fails, and
     // TypeScript's errors, once the client follows the API.
     if client::wanted(root) {
-        let description = match builds {
-            true => match describe(root) {
+        let description = match (builds, &app) {
+            (true, Some(app)) => match describe(root, app) {
                 Ok(description) => Some(description),
                 Err(failure) => {
                     diagnostics.push(from_failure(failure));
                     None
                 }
             },
-            false => crate::commands::introspect::kept(root).map(|(description, _)| description),
+            // It builds, but the app could not be built: said above.
+            (true, None) => None,
+            (false, _) => {
+                crate::commands::introspect::kept(root).map(|(description, _)| description)
+            }
         };
         let description = description.unwrap_or(Value::Null);
         if builds && description != Value::Null {
@@ -354,8 +372,8 @@ fn candidates_note(count: usize) -> String {
 
 /// The description of the app its build gives, kept for `balise introspect` while the
 /// code does not compile.
-fn describe(root: &Path) -> Result<Value, Failure> {
-    let answer = crate::app::ask_here(root, "check", &["describe"])?;
+fn describe(root: &Path, app: &crate::app::Built) -> Result<Value, Failure> {
+    let answer = app.ask("check", &["describe"])?;
     let description = answer.json("check")?;
     crate::commands::introspect::keep(root, &description);
     Ok(description)
@@ -409,13 +427,12 @@ fn generated_client(
     generated.unwrap_or_else(|failure| (vec![from_failure(failure)], None))
 }
 
-/// Whether the migrations follow the models: a draft up to date, and with `ci`, none left.
-fn migrations(root: &Path, ci: bool) -> Vec<Diagnostic> {
+/// Whether the migrations follow the models of `schema`: a draft up to date, and with `ci`,
+/// none left.
+fn migrations(root: &Path, ci: bool, schema: &Value) -> Vec<Diagnostic> {
     let checked = (|| {
-        let answer = crate::app::ask_here(root, "check", &["schema"])?;
-        let schema = answer.json("check")?;
-        let mut found_here = money(root, &schema);
-        let models = crate::migrations::models(&schema)?;
+        let mut found_here = money(root, schema);
+        let models = crate::migrations::models(schema)?;
         let found = crate::migrations::read(root)?;
         let rewrite = crate::migrations::rewrite(&found, models, &[], false)?;
         let current = found.draft.as_ref().map(|draft| draft.text.as_str());

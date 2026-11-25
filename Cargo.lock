@@ -262,6 +262,7 @@ name = "compile-bench"
 version = "0.1.0-alpha.6"
 dependencies = [
  "balise-cli",
+ "balise-core",
 ]
 
 [[package]]
@@ -1829,13 +1830,6 @@ checksum = "88261b9deccee56594c11a3460c462c41f58d148598fe70ad77070126a68aba4"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "web-template"
-version = "0.1.0-alpha.6"
-dependencies = [
- "balise",
 ]
 
 [[package]]
