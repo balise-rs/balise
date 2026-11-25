@@ -881,6 +881,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
         #[doc = #relations_doc]
         #[doc(hidden)]
+        // A relation the app never loads with `.with()` is never read.
+        #[allow(dead_code)]
         #vis struct #relations_struct {
             #(#relation_fields),*
         }

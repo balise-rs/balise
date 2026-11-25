@@ -1,19 +1,21 @@
 //! `compile-bench generate`: the reference project.
 //!
 //! Two variants, each built from a template resource copied once per resource and renamed:
-//! - `full`, from the mock-up: its `orders` resource is the template, and the rest (`users`,
-//!   `auth`, seeds, configuration) is copied as is, so the reference project follows the
-//!   mock-up whenever it changes. The front end is left out: only Rust is measured.
-//! - `web`, from `bench/web-template`, embedded here: what Balise can already build (routes,
-//!   extractors, `Input`, `Output`). CI measures it until the full variant compiles.
+//! - `full`, from the project `balise new` creates with every module: its `orders` resource
+//!   is the template, and the rest (`users`, `auth`, seeds, configuration) is kept as is, so
+//!   the reference project follows what users start from. The front end is left out: only
+//!   Rust is measured.
+//! - `web`, from `bench/web-template`, embedded here: routes, extractors, `Input`, `Output`,
+//!   without a database. Its results are kept apart from the full variant's.
 
 use std::fs;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use crate::measure::{BODY_MARKER, FIELD_MARKER, MODEL_MARKER, collect_rust_files};
 
 pub const USAGE: &str =
-    "compile-bench generate <out> [--variant full|web] [--resources N] [--mockup DIR]";
+    "compile-bench generate <out> [--variant full|web] [--resources N] [--repository DIR]";
 
 /// The web variant's files, relative to `src` (`../` for the project's root). The template
 /// resource is `orders`.
@@ -50,7 +52,7 @@ enum Variant {
 /// Default number of resources: with `auth`, about 50 routes.
 const DEFAULT_RESOURCES: usize = 8;
 
-/// The template resource, as named in the mock-up.
+/// The template resource, as named in the project `balise new` creates.
 const TEMPLATE: Names = Names::new("order", "orders", "Order", "Orders", "ORD");
 
 /// Resources of the reference project, the template first.
@@ -102,7 +104,7 @@ impl Names {
 pub fn main(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut out = None;
     let mut resources = DEFAULT_RESOURCES;
-    let mut mockup = PathBuf::from("mockup");
+    let mut repository = PathBuf::from(".");
     let mut variant = Variant::Full;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -117,15 +119,15 @@ pub fn main(mut args: impl Iterator<Item = String>) -> Result<(), String> {
             "--resources" => {
                 resources = value()?.parse().map_err(|_| "--resources needs a number")?
             }
-            "--mockup" => mockup = value()?.into(),
+            "--repository" => repository = value()?.into(),
             _ if out.is_none() => out = Some(PathBuf::from(arg)),
             _ => return Err(format!("unexpected argument `{arg}`")),
         }
     }
     let out = out.ok_or(format!("usage: {USAGE}"))?;
     match variant {
-        Variant::Full => generate(&mockup, &out, resources)?,
-        Variant::Web => generate_web(&mockup, &out, resources)?,
+        Variant::Full => generate(&repository, &out, resources)?,
+        Variant::Web => generate_web(&repository, &out, resources)?,
     }
     println!(
         "reference project ({variant:?}) with {resources} resources in {}",
@@ -148,34 +150,102 @@ fn prepare(out: &Path, count: usize) -> Result<&'static [Names], String> {
     Ok(&RESOURCES[..count])
 }
 
-fn generate(mockup: &Path, out: &Path, resources: usize) -> Result<(), String> {
+fn generate(repository: &Path, out: &Path, resources: usize) -> Result<(), String> {
     let resources = prepare(out, resources)?;
+    new_project(repository, out)?;
 
-    write(&out.join("Cargo.toml"), &manifest(mockup)?)?;
-    copy(&mockup.join("balise.toml"), &out.join("balise.toml"))?;
-    copy(&mockup.join("budgets.toml"), &out.join("budgets.toml"))?;
-    write(&out.join("src/main.rs"), &main_rs(mockup, resources)?)?;
-    for dir in ["users", "auth", "seeds"] {
-        copy_dir(
-            &mockup.join("src").join(dir),
-            &out.join("src").join(dir),
-            |text| text.to_string(),
-        )?;
-    }
-
-    let template = mockup.join("src").join(TEMPLATE.plural);
-    for names in resources {
+    let manifest = out.join("Cargo.toml");
+    write(&manifest, &(read(&manifest)? + "\n[workspace]\n"))?;
+    let main = out.join("src/main.rs");
+    write(&main, &with_resources(&read(&main)?, resources)?)?;
+    let template = out.join("src").join(TEMPLATE.plural);
+    for names in &resources[1..] {
         let dir = out.join("src").join(names.plural);
         copy_dir(&template, &dir, |text| rename(text, names))?;
     }
-    insert_markers(&out.join("src").join(TEMPLATE.plural))
+    insert_markers(&template)
 }
 
-fn generate_web(mockup: &Path, out: &Path, resources: usize) -> Result<(), String> {
+/// The project `balise new` creates in `out`, with every module and no front end, Balise
+/// taken from `repository`.
+fn new_project(repository: &Path, out: &Path) -> Result<(), String> {
+    let repository = fs::canonicalize(repository)
+        .map_err(|e| format!("Balise's repository {}: {e}", repository.display()))?;
+    // Next to `out`, so that the project is moved there, not copied.
+    let mut staging = out.as_os_str().to_owned();
+    staging.push(".new");
+    let staging = PathBuf::from(staging);
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    let args = [
+        "new",
+        "reference",
+        "--db",
+        "postgres",
+        "--auth",
+        "email",
+        "--no-front",
+        "--no-input",
+        "--balise-path",
+        repository
+            .to_str()
+            .ok_or("the repository's path is not UTF-8")?,
+    ];
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let mut input: &[u8] = b"";
+    let mut output = Vec::new();
+    let mut context = balise_cli::Context {
+        cwd: staging.clone(),
+        interactive: false,
+        input: &mut input as &mut dyn BufRead,
+        output: &mut output,
+        color: false,
+        machine: &CargoOnly,
+    };
+    let (said, code) = balise_cli::run(&args, &mut context);
+    let moved = match code {
+        0 => fs::rename(staging.join("reference"), out).map_err(|e| e.to_string()),
+        _ => Err(format!("balise new failed: {said}")),
+    };
+    let _ = fs::remove_dir_all(&staging);
+    moved
+}
+
+/// The machine of `balise new`: cargo completes the lockfile; neither git nor Docker is
+/// needed by a project that is only compiled.
+struct CargoOnly;
+
+impl balise_cli::Machine for CargoOnly {
+    fn installed(&self, program: &str) -> bool {
+        program == "cargo" && balise_cli::System.installed(program)
+    }
+    fn docker_running(&self) -> bool {
+        false
+    }
+    fn os(&self) -> String {
+        std::env::consts::OS.into()
+    }
+    fn run(&self, program: &str, args: &[&str], dir: &Path) -> Result<(), String> {
+        match program {
+            "cargo" => balise_cli::System.run(program, args, dir),
+            _ => Err(format!("{program} is not run by compile-bench")),
+        }
+    }
+    fn output(
+        &self,
+        program: &str,
+        _: &[&str],
+        _: &Path,
+        _: &[(String, String)],
+    ) -> Result<String, String> {
+        Err(format!("{program} is not run by compile-bench"))
+    }
+}
+
+fn generate_web(repository: &Path, out: &Path, resources: usize) -> Result<(), String> {
     let resources = prepare(out, resources)?;
-    let repository = mockup.join("..");
     let facade = fs::canonicalize(repository.join("crates/balise"))
-        .map_err(|e| format!("Balise's facade next to {}: {e}", mockup.display()))?;
+        .map_err(|e| format!("Balise's facade in {}: {e}", repository.display()))?;
     write(
         &out.join("Cargo.toml"),
         &format!(
@@ -187,21 +257,13 @@ fn generate_web(mockup: &Path, out: &Path, resources: usize) -> Result<(), Strin
     // The repository's lockfile: the same dependency versions as Balise's own build.
     copy(&repository.join("Cargo.lock"), &out.join("Cargo.lock"))?;
 
-    let template_mod = format!("mod {};", TEMPLATE.plural);
     for (file, text) in WEB_TEMPLATE {
         if let Some(root_file) = file.strip_prefix("../") {
             write(&out.join(root_file), text)?;
             continue;
         }
         if *file == "main.rs" {
-            let mods: Vec<String> = resources
-                .iter()
-                .map(|names| format!("mod {};", names.plural))
-                .collect();
-            write(
-                &out.join("src/main.rs"),
-                &text.replace(&template_mod, &mods.join("\n")),
-            )?;
+            write(&out.join("src/main.rs"), &with_resources(text, resources)?)?;
             continue;
         }
         let relative = file
@@ -215,38 +277,11 @@ fn generate_web(mockup: &Path, out: &Path, resources: usize) -> Result<(), Strin
     insert_markers(&out.join("src").join(TEMPLATE.plural))
 }
 
-/// The mock-up's manifest, with Balise taken from this repository.
-fn manifest(mockup: &Path) -> Result<String, String> {
-    let facade = fs::canonicalize(mockup.join("../crates/balise"))
-        .map_err(|e| format!("Balise's facade next to {}: {e}", mockup.display()))?;
-    let text = read(&mockup.join("Cargo.toml"))?;
-    let mut found = false;
-    let lines: Vec<String> = text
-        .lines()
-        .map(|line| match line.strip_prefix("balise = { version = ") {
-            Some(rest) => {
-                found = true;
-                let features = rest.split_once(", ").map_or("}", |(_, features)| features);
-                format!(
-                    "balise = {{ path = {:?}, {features}",
-                    facade.display().to_string()
-                )
-            }
-            None => line.replace("name = \"shop\"", "name = \"reference\""),
-        })
-        .collect();
-    if !found {
-        return Err("no `balise = { version = … }` dependency in the mock-up's Cargo.toml".into());
-    }
-    Ok(lines.join("\n") + "\n\n[workspace]\n")
-}
-
-/// The mock-up's `main.rs`, with one `mod` line per resource instead of the template's.
-fn main_rs(mockup: &Path, resources: &[Names]) -> Result<String, String> {
-    let text = read(&mockup.join("src/main.rs"))?;
+/// `main.rs` with one `mod` line per resource instead of the template's.
+fn with_resources(text: &str, resources: &[Names]) -> Result<String, String> {
     let template_line = format!("mod {};", TEMPLATE.plural);
     if !text.lines().any(|line| line == template_line) {
-        return Err(format!("no `{template_line}` in the mock-up's main.rs"));
+        return Err(format!("no `{template_line}` in main.rs"));
     }
     let mods: Vec<String> = resources
         .iter()
@@ -329,11 +364,8 @@ fn insert_markers(resource: &Path) -> Result<(), String> {
             &format!("pub struct Create{} {{", TEMPLATE.pascal) as &str,
             FIELD_MARKER,
         ),
-        (
-            "model.rs",
-            &format!("pub struct {} {{", TEMPLATE.pascal),
-            MODEL_MARKER,
-        ),
+        // After the id: a model's first field.
+        ("model.rs", "pub id:", MODEL_MARKER),
     ];
     for (file, anchor, marker) in markers {
         let path = resource.join(file);
@@ -347,7 +379,11 @@ fn insert_markers(resource: &Path) -> Result<(), String> {
                 path.display()
             ));
         };
-        let indent = line.len() - line.trim_start().len() + 4;
+        let inside = match line.ends_with('{') {
+            true => 4,
+            false => 0,
+        };
+        let indent = line.len() - line.trim_start().len() + inside;
         let marked = text.replacen(line, &format!("{line}\n{}{marker}", " ".repeat(indent)), 1);
         write(&path, &marked)?;
     }
@@ -383,13 +419,13 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn mockup() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mockup")
+    fn repository() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
     fn generated(name: &str) -> PathBuf {
         let out = std::env::temp_dir().join("compile-bench-tests").join(name);
-        generate(&mockup(), &out, DEFAULT_RESOURCES).unwrap();
+        generate(&repository(), &out, DEFAULT_RESOURCES).unwrap();
         out
     }
 
@@ -465,7 +501,7 @@ mod tests {
     #[test]
     fn the_web_variant_has_seven_routes_per_resource_and_its_markers() {
         let project = std::env::temp_dir().join("compile-bench-tests/web");
-        generate_web(&mockup(), &project, DEFAULT_RESOURCES).unwrap();
+        generate_web(&repository(), &project, DEFAULT_RESOURCES).unwrap();
         let files = sources(&project);
         let all: String = files.iter().map(|(_, text)| text.as_str()).collect();
         let routes = ["#[get(", "#[post(", "#[patch(", "#[delete("]

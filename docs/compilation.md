@@ -30,7 +30,7 @@ Out of our control: the amount of code the agent writes and the dependencies it 
  
 A benchmark runs in CI from the first prototype onward, so that API choices are measured before they are frozen.
  
-- **Reference project**: 8 resources copied from the mock-up's `orders`, plus `users` and `auth`: 54 routes and 9 models, a realistic ratio. Generated from the mock-up, so it evolves with the API. Realtime joins it when the mock-up has a channel.
+- **Reference project**: the project `balise new` creates with every module, its `orders` resource copied 8 times, plus `users` and `auth`: 48 routes and 9 models, a realistic ratio. Generated from the template of `balise new`, which tests keep compiling, so it evolves with the API and with what users start from. Realtime joins it when the template has a channel.
 - **Tracking**: in CI, on every commit to `main`, results are kept in the CI cache and compared with the previous commit. A slowdown of more than 10% and more than 0.1 s is flagged as a warning, never as a failure: timings vary between runs.
 - Contributors report the difference for any change touching macros or public generics ([AGENTS.md](../AGENTS.md)).
 
@@ -50,11 +50,11 @@ Cold scenarios run once. Edit scenarios run once to warm up, then five times; th
 ### Tooling
 
 - `bench/compile-bench` generates the reference project and measures a project:
-  - `cargo run --release -p compile-bench -- generate target/bench/reference [--resources N]` copies the mock-up's `orders` resource once per resource, renamed (`Order` → `Invoice`, `ORD0001` → `INV0001`…), with the rest of the mock-up as is. The front end is left out.
+  - `cargo run --release -p compile-bench -- generate target/bench/reference [--resources N]` runs `balise new` (PostgreSQL, sign-in by email, mail, no front end) with Balise taken from the repository, then copies its `orders` resource once per resource, renamed (`Order` → `Invoice`, `ORD0001` → `INV0001`…), with the rest of the project as is. The front end is left out.
   - `--variant web` builds the project from `bench/web-template` instead: what Balise can already compile (routes, `Path`, `Query`, `Body`, `Input`, `Output`, `Patch`, `PageParams`, a `File` upload), seven routes per resource, 56 with the default 8 resources. The template is a workspace member, so every API change is checked against it in CI, and the generated project uses the repository's `Cargo.lock`.
   - `cargo run --release -p compile-bench -- measure <project> [--runs N] [--baseline FILE] [--out FILE]` measures and compares with a previous result.
-- The project marks where to edit with comment lines, inserted by the generator in the reference project: `// bench:body` inside a handler body, `// bench:field` inside an `Input` struct, `// bench:model` inside a model. A public field is added at each marker, so these structs must never be built with a literal without `..` (struct update).
-- Until the full reference project compiles, CI measures the web variant. Its results are kept in their own file, never compared with another variant's.
+- The project marks where to edit with comment lines, inserted by the generator in the reference project: `// bench:body` inside a handler body, `// bench:field` inside an `Input` struct, `// bench:model` inside a model, after its id. A public field is added at each marker, so these structs must never be built with a literal without `..` (struct update); the model's has a default, so that new rows are written without it.
+- The web variant's results are kept in their own file, never compared with another variant's.
 
 ## Dedicated phase
  

@@ -792,6 +792,21 @@ fn a_test_keeps_its_session() {
 }
 
 /// Whether the project at `root` builds `package`, with the features it enables.
+/// What `balise check` misses, since it checks the dev build: the build of the editor and of
+/// production, without `dev`, warns of nothing either.
+#[test]
+fn a_new_project_builds_without_warnings_outside_dev() {
+    let root = new_project("outside_dev", &["--auth", "email"]);
+    let output = std::process::Command::new("cargo")
+        .args(["check", "--message-format", "short"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+}
+
 fn builds(root: &Path, package: &str) -> bool {
     let output = std::process::Command::new("cargo")
         .args(["tree", "-e", "normal", "--prefix", "none", "--quiet"])

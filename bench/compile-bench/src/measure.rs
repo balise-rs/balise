@@ -2,9 +2,10 @@
 //!
 //! The project marks where to edit with two comment lines:
 //! - `// bench:body` inside a function body: replaced by a statement;
-//! - `// bench:field` inside an input struct, and `// bench:model` inside a model struct:
-//!   replaced by a public field, so these structs must never be built with a literal without
-//!   `..` (struct update).
+//! - `// bench:field` inside an input struct, and `// bench:model` inside a model struct, after
+//!   its id: replaced by a public field, so these structs must never be built with a literal
+//!   without `..` (struct update). The field of a `Model` has a default, so that its new rows
+//!   are written without it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -108,7 +109,12 @@ fn run(args: Args) -> Result<(), String> {
     record(
         "model_edit_check",
         median(args.runs, |i| {
-            model.apply(&format!("pub bench_field_{i}: u32,"))?;
+            // With a default in a model: a new row is written without it.
+            let field = match model.original.contains("#[derive(Model)]") {
+                true => format!("#[field(default = 0)] pub bench_field_{i}: u32,"),
+                false => format!("pub bench_field_{i}: u32,"),
+            };
+            model.apply(&field)?;
             cargo(project, "check")
         })?,
     );
