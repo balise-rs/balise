@@ -2,10 +2,11 @@
 //! the agent as `.balise/policy.toml` says, and recorded in `.balise/approvals.toml`.
 //!
 //! Three types are found so far: a budget of `budgets.toml` above the default of its route,
-//! a migration frozen with `--breaking`, and a finding a query accepts. A decision is
-//! pending until an approval covers it: for a budget, one of at least the same value; for a
-//! migration, one of its content; for an accepted finding, one given while its table's
-//! declared size was more than a tenth of what it is now.
+//! a migration frozen with `--breaking`, and a finding accepted, by a query or among those of
+//! production. A decision is pending until an approval covers it: for a budget, one of at
+//! least the same value; for a migration, one of its content; for a finding a query accepts,
+//! one given while its table's declared size was more than a tenth of what it is now; for a
+//! production finding, any.
 
 use std::path::Path;
 use std::time::Duration;
@@ -140,6 +141,19 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
             what,
             value: rows,
             location: accepted.location.clone(),
+        });
+    }
+    // A production finding accepted: decided once.
+    for (id, what, location) in crate::prod::accepted(root) {
+        if approvals.iter().any(|approval| approval.id == id) {
+            continue;
+        }
+        found.push(Pending {
+            id,
+            kind: "accept",
+            what,
+            value: 0,
+            location,
         });
     }
     for (name, text) in breaking_migrations(root) {
@@ -308,12 +322,12 @@ fn number(value: &Value, key: &str) -> u64 {
 }
 
 /// A TOML string, as `balise approve` writes it.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{}\"", escaped.replace('\n', " "))
 }
 
-fn unquote(text: &str) -> String {
+pub(crate) fn unquote(text: &str) -> String {
     let inner = text
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))

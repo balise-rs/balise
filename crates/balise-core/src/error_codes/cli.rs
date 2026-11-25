@@ -265,4 +265,41 @@ leaves out code a release build needs, a file the build reads that `.dockerignor
 out, a front end whose `pnpm build` fails, or the network, to download packages.
 "#,
     }
+    CLI0025 {
+        title: "Not a production report",
+        message: "`{path}` cannot be read as a production report: {cause}",
+        fix: "Ask the user for the file that `report` writes where the app runs, `./app report > report.json`, then give its path to `balise audit --from-prod`.",
+        explanation: r#"
+`balise audit --from-prod` imports what the production binary's `report` command writes:
+one JSON object, with the app's name and version, its settings, the findings of every
+instance and the database's sizes and statistics. It runs where the app runs, with its
+environment, and only there:
+
+    docker exec <container> /app/<name> report > report.json
+
+The file must be the command's standard output alone: its own events go to standard
+error, and must not be redirected into the same file.
+"#,
+    }
+    CLI0026 {
+        title: "A report of another app",
+        message: "`{path}` is a report of `{other}`, not of `{name}`",
+        fix: "Ask the user for the report of `{name}`, written where it runs: `./{name} report > report.json`.",
+        explanation: r#"
+A report holds the findings of one app, at the places of its own code. Imported in another
+project, its findings would point at files that do not exist there, so it is refused: the
+app's name in the report must be the project's.
+"#,
+    }
+    CLI0027 {
+        title: "No such production finding",
+        message: "No production finding `{id}`{what}",
+        fix: "Run `balise audit --from-prod report.json` with the latest report: it lists each finding with its id.",
+        explanation: r#"
+`balise audit --fixed <id>` and `--accept <id>` record what was done of a finding of the
+last report imported, by the id the import shows: its code, its handler and its file,
+`RUN0006.orders::get@src/orders/mod.rs`. The id has no line, so that code that moves keeps
+its findings.
+"#,
+    }
 }

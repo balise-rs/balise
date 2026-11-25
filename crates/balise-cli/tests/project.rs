@@ -1769,6 +1769,160 @@ mod tests {
     );
 }
 
+/// A production report, imported: the findings nobody handled, the tables larger than their
+/// models say, the indexes and the queries; then what was fixed and accepted, which the next
+/// import shows only when it comes back once the fix is deployed.
+#[test]
+fn a_production_report_is_imported_and_its_findings_handled() {
+    let root = new_project("prod", &["--db", "sqlite"]);
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "first"]);
+    let head = git(&["rev-parse", "--short", "HEAD"]);
+    let report = |name: &str, commit: &str, last_seen: &str| {
+        format!(
+            r#"{{"generated_at":"2026-11-25T10:00:00.000Z","environment":"prod","app":{{"name":"{name}","version":"0.1.0","commit":"{commit}"}},"balise":{{"version":"0.1.0"}},"config":[],
+"findings":[
+{{"code":"PERF0010","place":"orders::list","count":40,"first_seen":"2026-11-24T10:00:00.000Z","last_seen":"2026-11-25T08:00:00.000Z","example":{{"level":"warn","handler":"orders::list","queries":31,"query_budget":10}}}},
+{{"code":"RUN0006","place":"src/orders/mod.rs:31","count":3,"first_seen":"2026-11-24T10:00:00.000Z","last_seen":"{last_seen}","example":{{"level":"error","code":"RUN0006","message":"`orders::get` panicked: boom","handler":"orders::get","location":"src/orders/mod.rs:31","fix":"Fix the code at the location shown."}}}}],
+"database":{{"engine":"postgres","version":"18.0","tables":[{{"name":"orders","rows":25000,"expected_rows":null,"size_bytes":4096000,"full_scans":900,"index_scans":3}}],
+"indexes":{{"statistics_since":"2026-10-01 10:00:00+00","unused":[{{"table":"orders","index":"orders_status_idx","size_bytes":81920}}],"likely_missing":[]}},
+"queries":{{"most_expensive":[{{"calls":1203,"total_ms":4100.0,"mean_ms":3.4,"rows":1203,"query":"SELECT * FROM \"orders\" WHERE \"status\" = $1"}}]}}}}}}"#
+        )
+    };
+    let write = |file: &str, text: &str| std::fs::write(root.join(file), text).unwrap();
+
+    let (out, code) = balise(&root, &["audit", "--fixed", "RUN0006.orders::get"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with(
+            "CLI0027: No production finding `RUN0006.orders::get`: no report was imported"
+        ),
+        "{out}"
+    );
+    write("garbage.json", "not json");
+    let (out, code) = balise(&root, &["audit", "--from-prod", "garbage.json"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0025: "), "{out}");
+    write(
+        "other.json",
+        &report("shop", &head, "2026-11-25T09:00:00.000Z"),
+    );
+    let (out, code) = balise(&root, &["audit", "--from-prod", "other.json"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("CLI0026: `other.json` is a report of `shop`, not of `app_prod`"),
+        "{out}"
+    );
+
+    write(
+        "report.json",
+        &report("app_prod", &head, "2026-11-25T09:00:00.000Z"),
+    );
+    let (out, code) = balise(&root, &["audit", "--from-prod", "report.json"], false);
+    assert_eq!(code, 0, "{out}");
+    let panic = "RUN0006.orders::get@src/orders/mod.rs";
+    for part in [
+        "error RUN0006 at src/orders/mod.rs:31 in orders::get: `orders::get` panicked: boom",
+        &format!("3 times · first 2026-11-24 10:00 · last 2026-11-25 09:00 · id {panic}"),
+        "warning PERF0010 at orders::list: `orders::list` made 31 queries, its budget is 10",
+        "`orders` holds 25k rows and declares no size: give `Order` `expected_rows = \"30k\"` (src/orders/model.rs:",
+        "`orders_status_idx` on `orders` (80 KB) was never used since 2026-10-01",
+        "4.1 s in 1203 calls, 3.4 ms each: SELECT * FROM \"orders\" WHERE \"status\" = $1",
+        "balise audit --fixed <id>",
+    ] {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+    // The report stays on this machine.
+    assert!(root.join(".balise/dev/prod/report.json").exists());
+
+    let (out, code) = balise(&root, &["audit", "--fixed", panic], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out,
+        format!(
+            "{panic} marked fixed in {head}, recorded in .balise/prod-findings.toml. A report shows it again only if it comes back once the fix is deployed."
+        )
+    );
+    let budget = "PERF0010.orders::list";
+    let (out, code) = balise(&root, &["audit", "--accept", budget], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0003: "), "{out}");
+    let (out, code) = balise(
+        &root,
+        &[
+            "audit",
+            "--accept",
+            budget,
+            "--reason",
+            "the export reads every order",
+        ],
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("`prod.PERF0010.orders::list`: the user decides"),
+        "{out}"
+    );
+    // A decision, the user's as the policy says.
+    let (out, code) = balise(&root, &["check", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        items(&json_of(&out), "waiting"),
+        [Value::String(format!("prod.{budget}"))]
+    );
+
+    // Imported again, nothing new: what was handled is counted.
+    let (out, code) = balise(&root, &["audit", "--from-prod", "report.json"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("No finding in production that nobody handled."),
+        "{out}"
+    );
+    assert!(
+        out.contains("Handled, in `.balise/prod-findings.toml`: 1 fixed, 1 accepted, 1 accepted waiting for approval"),
+        "{out}"
+    );
+
+    // Seen again by the version that has the fix: it is back.
+    write(
+        "report.json",
+        &report("app_prod", &head, "2026-11-25T09:50:00.000Z"),
+    );
+    let (out, _) = balise(&root, &["audit", "--from-prod", "report.json"], false);
+    assert!(out.contains("Back since they were fixed"), "{out}");
+    assert!(out.contains(panic), "{out}");
+
+    // Fixed in a change not committed yet, it is not in the version at the same commit.
+    write("src/fix.txt", "the fix");
+    let (out, code) = balise(&root, &["audit", "--fixed", panic], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!("in the commit after {head}")),
+        "{out}"
+    );
+    write(
+        "report.json",
+        &report("app_prod", &head, "2026-11-25T09:55:00.000Z"),
+    );
+    let (out, _) = balise(&root, &["audit", "--from-prod", "report.json"], false);
+    assert!(!out.contains("Back since"), "{out}");
+    assert!(out.contains("1 fixed, not deployed yet"), "{out}");
+}
+
 fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     match field(value, key) {
         Some(Value::Array(items)) => items,

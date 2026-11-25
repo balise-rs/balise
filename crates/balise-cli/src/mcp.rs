@@ -528,6 +528,7 @@ mod tests {
             get(get(tool, "annotations").unwrap(), "readOnlyHint").cloned()
         };
         assert_eq!(read_only("migrate"), Some(Value::Bool(false)));
+        assert_eq!(read_only("audit"), Some(Value::Bool(false)));
         assert_eq!(read_only("approvals"), Some(Value::Bool(true)));
         for command in COMMANDS.iter().filter(|command| command.tool.is_some()) {
             assert!(

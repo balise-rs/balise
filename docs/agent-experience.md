@@ -296,18 +296,26 @@ The audit fails, exit code `1`, on a test that fails or a budget gone past; warn
 
 Production reports ([errors-and-logs.md](errors-and-logs.md#production-findings)) bring real data back to where the agent works.
 
-- `balise audit --from-prod report.json` imports a report: findings, real table sizes, index usage, expensive queries.
-- Findings fixed or accepted are recorded in `.balise/prod-findings.toml`, versioned with the code. The next import shows only new or returning findings.
+- `balise audit --from-prod report.json` imports a report, without running the tests. It shows:
+  - the findings nobody handled, errors first, then the most frequent, each with its id, its counts, where it was last seen, and its fix;
+  - the tables that hold at least ten times what their model declares, or 10,000 rows without a declaration, with the `expected_rows` to give the model, rounded up (`2.3M` rows: `"3M"`): the real sizes come back into the code, which `balise check` and `balise audit --scale` read;
+  - the indexes never used, once the statistics are a week old, and those likely missing;
+  - the most expensive queries, with the models of the tables they name.
+- A finding is known by its id: its code, its handler and its file, never its line, `RUN0006.orders::get@src/orders/mod.rs`. Code that moves keeps its findings; two in the same function and file are one.
+- What the agent did of a finding is recorded in `.balise/prod-findings.toml`, versioned with the code:
+  - `balise audit --fixed <id>`, once the fix is in the code, records the commit: the next import shows the finding again only when a version that has the fix still meets it (git compares the report's commit with the fix's; without one, any later occurrence counts). Seen since by a version without the fix, it is counted as not deployed yet.
+  - `balise audit --accept <id> --reason "…"`, for a finding right as it is: a sensitive decision of the `accept` type, `prod.<id>`, approved by whom `.balise/policy.toml` says, with `balise approve`, as a finding a query accepts.
+- The report itself stays on the machine, in `.balise/dev/prod/`: its settings and examples come from production.
 - The agent cannot read production itself: it asks the user to run `./app report` and share the file.
 
-`AGENTS.md` describes this, and Balise reminds the agent at key moments:
+`AGENTS.md` describes this, and Balise reminds the agent at key moments, once a project reached production (built by `balise build`, or with a report imported):
 
-- when `balise audit` runs and no production report was imported in the last 30 days;
-- when the agent works on performance (a `PERF` finding, a slow route, an `explain` on a query);
-- when a model has no `expected_rows` and the project is deployed;
+- when `balise audit` runs and no report was imported in the last 30 days;
+- when the agent works on performance: a `PERF` finding of `balise check` or `balise audit`, `balise trace` on a request over its budget, `balise explain PERF…`;
+- when `balise check` finds models without `expected_rows`;
 - after `balise build`, when a new version is about to reach production.
 
-Each reminder is one line, with the exact command to give the user.
+Each reminder is one line, with the exact command to give the user, and is said once until the next import; the first three only without a report of the last 30 days.
 
 ## Evaluating the agent experience
 

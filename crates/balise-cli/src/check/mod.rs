@@ -38,6 +38,8 @@ pub struct Checked {
     pub notes: Vec<String>,
     /// The `PERF` warnings `perf-baseline.toml` knows: counted on the last line.
     pub known: usize,
+    /// The models that declare no `expected_rows`, by name.
+    pub unsized_models: Vec<String>,
 }
 
 impl Checked {
@@ -83,6 +85,16 @@ impl Checked {
                 "notes".into(),
                 Value::Array(self.notes.iter().cloned().map(Value::String).collect()),
             ),
+            (
+                "unsized_models".into(),
+                Value::Array(
+                    self.unsized_models
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
+            ),
         ])
     }
 
@@ -106,12 +118,18 @@ impl Checked {
             .filter_map(crate::commands::routes::as_text)
             .map(str::to_string)
             .collect();
+        let unsized_models = diagnostic::array(value, "unsized_models")
+            .iter()
+            .filter_map(crate::commands::routes::as_text)
+            .map(str::to_string)
+            .collect();
         Some(Checked {
             diagnostics,
             candidates,
             waiting,
             notes,
             known: crate::value::number(value, "known"),
+            unsized_models,
         })
     }
 }
@@ -138,6 +156,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     let mut candidates = Vec::new();
     let mut accepted = Vec::new();
     let mut notes = Vec::new();
+    let mut unsized_models = Vec::new();
     if project::has_orm(root) {
         let schema = match builds {
             true => match crate::app::ask_here(root, "check", &["schema"])
@@ -151,6 +170,14 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
             },
             false => None,
         };
+        if let Some(schema) = &schema {
+            unsized_models = schema
+                .tables
+                .iter()
+                .filter(|table| table.expected_rows.is_none())
+                .map(|table| table.model.clone())
+                .collect();
+        }
         let found = queries::check(root, schema.as_ref());
         diagnostics.extend(found.diagnostics);
         candidates = found.candidates;
@@ -284,6 +311,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         waiting,
         notes,
         known,
+        unsized_models,
     })
 }
 

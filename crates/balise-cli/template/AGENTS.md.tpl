@@ -47,7 +47,17 @@ under the same names: use the tools when you have them.
 6. When the user asks for a release, `balise build` builds the production image with
    Docker: the binary alone{{#if front}}, the front end inside{{/if}}; with `build.output = "binary"` in
    `balise.toml`, that binary only, in `target/balise/`. It refuses a project with errors{{#if orm}}, and the draft migration: freeze it first, `balise
-   migrate freeze`{{/if}}.
+   migrate freeze`{{/if}}.{{#if orm}}
+7. You never read production yourself: ask the user to run the binary's `report` command
+   where the app runs, `docker exec <container> /app/<name> report > report.json`, and to
+   give you the file. `balise audit --from-prod report.json` imports it: the findings of
+   every instance nobody handled, errors first, each with its id and its fix; the tables
+   larger than their models declare, with the `expected_rows` to give them; the indexes
+   never used and those likely missing; the most expensive queries. Once a fix is in the
+   code, `balise audit --fixed <id>`; a finding right as it is, `balise audit --accept <id>
+   --reason "…"`, a decision like the others. The next import shows a finding again only
+   when it comes back in a version that has its fix. Balise reminds you, once, when a
+   report would help.{{/if}}
 
 ## Layout
 
@@ -302,7 +312,8 @@ says where.
   `balise::blocking`.
 - Never edit `.balise/policy.toml`: it says what the user decides, and only they change it.
   Never edit `.balise/approvals.toml` either: `balise approve` writes it{{#if orm}}, nor
-  `perf-baseline.toml`, the findings the user recorded as known{{/if}}.
+  `perf-baseline.toml`, the findings the user recorded as known, nor
+  `.balise/prod-findings.toml`, which `balise audit --fixed` and `--accept` write{{/if}}.
 - Every route has a budget of queries and of response size, deduced from its shape; a test
   whose request goes past it fails (`PERF0010`). Read fewer rows first: `.with(…)`,
   `get_many`, a page. A route that needs more raises it in `budgets.toml`

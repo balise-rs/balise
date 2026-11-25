@@ -22,7 +22,7 @@ pub const COMMAND: Command = Command {
     run,
 };
 
-fn run(parsed: &Parsed, _: &mut Context) -> Result<Report, Failure> {
+fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let Some(code) = parsed.positionals.first() else {
         return Err(missing(
             "explain",
@@ -68,8 +68,16 @@ fn run(parsed: &Parsed, _: &mut Context) -> Result<Report, Failure> {
             &[],
         ));
     };
+    let mut text = found.explain().trim_end().to_string();
+    // Working on performance: production knows the sizes.
+    if found.code().starts_with("PERF")
+        && let Some(root) = crate::project::root(&context.cwd)
+        && let Some(reminder) = crate::prod::remind(&root, crate::prod::Moment::Performance, &[])
+    {
+        text.push_str(&format!("\n\n{reminder}"));
+    }
     Ok(Report {
-        text: found.explain().trim_end().to_string(),
+        text,
         data: Value::Object(vec![
             ("code".into(), Value::String(found.code().into())),
             ("title".into(), Value::String(found.title().into())),

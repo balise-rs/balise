@@ -128,7 +128,12 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
         secrets: secrets(&root),
         migrate_apart: config.module(balise_orm::MIGRATIONS) == Some("separate"),
     };
-    Ok(Report::new(built.render(p), built.to_value()))
+    crate::prod::built(&root);
+    let mut text = built.render(p);
+    if let Some(reminder) = crate::prod::remind(&root, crate::prod::Moment::Build, &[]) {
+        text.push_str(&format!("\n\n{reminder}"));
+    }
+    Ok(Report::new(text, built.to_value()))
 }
 
 /// The commit the project is at, when it is a repository: `3f2a1c9`.

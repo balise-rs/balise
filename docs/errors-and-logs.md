@@ -239,7 +239,7 @@ A part the database refuses, for lack of permission for instance, says why, and 
 
 ### Back in the dev loop
 
-`balise audit --from-prod report.json` imports a report ([agent-experience.md](agent-experience.md#production-feedback)). What has been fixed or accepted is recorded in the repository, so the next import shows only new or returning findings. Production does not need to know what was handled.
+`balise audit --from-prod report.json` imports a report ([agent-experience.md](agent-experience.md#production-feedback)). What has been fixed or accepted is recorded in the repository, in `.balise/prod-findings.toml`, so the next import shows only the findings nobody handled, and those that come back in a version that has their fix. Production does not need to know what was handled. A report is refused when it cannot be read (`CLI0025`) or comes from another app (`CLI0026`).
 
 ## Panics and crashes
 

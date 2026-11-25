@@ -11,6 +11,7 @@ use crate::audit::report::Severity;
 use crate::baseline::{Known, Source};
 use crate::check::{self, Checked, render};
 use crate::dev::docker::Compose;
+use crate::prod::Moment;
 use crate::style::Painter;
 use crate::{Command, Context, Failure, Report, project};
 
@@ -46,7 +47,22 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     }
     let ci = parsed.has("--ci");
     let (checked, note) = checked(&root, ci, context)?;
-    Ok(report(&checked, note, ci, Painter(context.color)))
+    let mut report = report(&checked, note, ci, Painter(context.color));
+    if !ci {
+        let performance = checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code.starts_with("PERF"));
+        let reminder = match performance {
+            true => crate::prod::remind(&root, Moment::Performance, &[]),
+            false => None,
+        }
+        .or_else(|| crate::prod::remind(&root, Moment::Sizes, &checked.unsized_models));
+        if let Some(reminder) = reminder {
+            report.text.push_str(&format!("\n{reminder}"));
+        }
+    }
+    Ok(report)
 }
 
 /// `--baseline`: the `PERF` warnings of the check and of the audit, recorded as known. The

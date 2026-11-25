@@ -566,9 +566,9 @@ A number of rows, with `k`, `M` or `G` for thousands, millions or billions; a te
 - the findings about its queries, static (`PERF0007`) or measured in dev (`PERF0005`): on a large table, a warning; on a table declared smaller, nothing, since reading it whole costs nothing; without a declaration, a candidate, information only;
 - pagination advice, on a large table: `.with_total()` on PostgreSQL suggests `.with_estimated_total()` (`PERF0008`), and `.page_numbered()` is a warning about distant pages (`PERF0009`);
 - the audit at scale: `balise audit --scale` fills each table to its declared size instead of one global number;
-- accepted findings: an `.accept()` is reconsidered when the declared size grows tenfold; the size measured in production will count too.
+- accepted findings: an `.accept()` is reconsidered when the declared size grows tenfold; the size measured in production counts through the declaration, which `balise audit --from-prod` proposes when a table outgrew it.
 
-When the audit or production statistics measure a size far from the declared one, Balise suggests updating the declaration. Production findings are also brought back into the dev loop: `balise audit --from-prod` imports production query statistics, so they surface where the agent works instead of in logs nobody reads.
+When production measures a table ten times larger than declared, or of 10,000 rows without a declaration, `balise audit --from-prod` gives the `expected_rows` to declare. Production findings are brought back into the dev loop the same way: the import shows production's findings and query statistics where the agent works instead of in logs nobody reads ([agent-experience.md](agent-experience.md#production-feedback)).
 
 ## Pagination
 

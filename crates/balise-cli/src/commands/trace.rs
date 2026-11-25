@@ -117,8 +117,23 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             ),
         ),
     ]);
+    let mut text = lines.join("\n").trim_end().to_string();
+    // A request over its budget, or slowed by its queries: production knows the sizes.
+    let performance = events
+        .iter()
+        .filter_map(|record| record.event())
+        .any(|event| {
+            crate::value::text(event, "code").is_some_and(|code| code.starts_with("PERF"))
+                || get(event, "query_budget").is_some()
+                || get(event, "response_budget").is_some()
+        });
+    if performance
+        && let Some(reminder) = crate::prod::remind(&root, crate::prod::Moment::Performance, &[])
+    {
+        text.push_str(&format!("\n\n{reminder}"));
+    }
     Ok(Report {
-        text: lines.join("\n").trim_end().to_string(),
+        text,
         data,
         exit: 0,
     })

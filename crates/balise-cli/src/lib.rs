@@ -21,6 +21,7 @@ mod journal;
 pub mod mcp;
 mod migrations;
 mod pnpm;
+mod prod;
 mod project;
 mod registry;
 pub mod style;

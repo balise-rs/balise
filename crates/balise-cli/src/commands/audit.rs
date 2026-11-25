@@ -1,7 +1,8 @@
 //! `balise audit`: runs the project's tests with the instrumentation of dev, and reports
 //! what their requests did, ranked by impact; with `--scale`, on filled tables too. At the
 //! end of an agent's task, `--hook` runs `balise check`, then the audit, and blocks on what
-//! is left.
+//! is left. `--from-prod` imports a production report instead, and `--fixed` and `--accept`
+//! record what was done of its findings.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,12 +15,13 @@ use crate::audit::report::{self, Audit, Inputs, Item, Severity};
 use crate::audit::{self, escapes};
 use crate::baseline::{self, Source};
 use crate::commands::check;
+use crate::prod::{self, Moment};
 use crate::style::Painter;
-use crate::{Command, Context, Failure, Report, journal, project};
+use crate::{Command, Context, Failure, Report, journal, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "audit",
-    summary: "Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit.",
+    summary: "Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.",
     arguments: "",
     options: &[
         Opt::flag(
@@ -32,6 +34,30 @@ pub const COMMAND: Command = Command {
             &[],
             "with `--scale`, the rows of a table that declares no size: 10000 by default",
         ),
+        Opt::value(
+            "--from-prod",
+            "file",
+            &[],
+            "import a production report, what `./app report` wrote: its findings nobody handled, the tables larger than their models say, the indexes and the expensive queries; the tests do not run",
+        ),
+        Opt::value(
+            "--fixed",
+            "id",
+            &[],
+            "mark a finding of the last production report fixed, once its fix is in the code",
+        ),
+        Opt::value(
+            "--accept",
+            "id",
+            &[],
+            "mark a finding of the last production report right as it is, with `--reason`: a decision, approved as the policy says",
+        ),
+        Opt::value(
+            "--reason",
+            "text",
+            &[],
+            "with `--accept`, why the finding is right as it is",
+        ),
         Opt::flag(
             "--hook",
             "run by an agent's hook at the end of a task: `balise check`, then the audit; blocks on what is left",
@@ -40,8 +66,25 @@ pub const COMMAND: Command = Command {
     ],
     for_agents: true,
     tool: Some(&[]),
-    exclusive: &[&["--hook", "--scale"], &["--hook", "--rows"]],
-    writes: false,
+    exclusive: &[
+        &["--hook", "--scale"],
+        &["--hook", "--rows"],
+        &["--from-prod", "--scale"],
+        &["--from-prod", "--rows"],
+        &["--from-prod", "--hook"],
+        &["--from-prod", "--fixed"],
+        &["--from-prod", "--accept"],
+        &["--fixed", "--accept"],
+        &["--fixed", "--scale"],
+        &["--fixed", "--rows"],
+        &["--fixed", "--hook"],
+        &["--accept", "--scale"],
+        &["--accept", "--rows"],
+        &["--accept", "--hook"],
+    ],
+    // It records what changed since the last audit and prunes `perf-baseline.toml`;
+    // `--fixed` and `--accept` record what was done of a production finding.
+    writes: true,
     run,
 };
 
@@ -56,6 +99,22 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         return hook(context);
     }
     let root = project::require(&context.cwd, "audit")?;
+    if let Some(path) = parsed.value("--from-prod") {
+        return prod::import(&root, path, context);
+    }
+    if let Some(id) = parsed.value("--fixed") {
+        return prod::mark_fixed(&root, id, context);
+    }
+    if let Some(id) = parsed.value("--accept") {
+        let Some(reason) = parsed.value("--reason").filter(|r| !r.trim().is_empty()) else {
+            return Err(missing(
+                "audit",
+                "`--reason`, why the finding is right as it is",
+                &format!("balise audit --accept {id} --reason \"a retry of the client, harmless\""),
+            ));
+        };
+        return prod::accept(&root, id, reason, context);
+    }
     let rows = match parsed.value("--rows") {
         Some(text) => Some(text.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
             Failure::usage(
@@ -76,8 +135,18 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         let _ = writeln!(context.output, "{}", p.dim("Running the tests…"));
     }
     let audit = audited(&root, context, scale, true)?;
+    let mut text = audit.render(p);
+    let performance = audit.items.iter().any(|item| item.code.starts_with("PERF"));
+    let reminder = prod::remind(&root, Moment::Audit, &[]).or_else(|| {
+        performance
+            .then(|| prod::remind(&root, Moment::Performance, &[]))
+            .flatten()
+    });
+    if let Some(reminder) = reminder {
+        text.push_str(&format!("\n\n{reminder}"));
+    }
     Ok(Report {
-        text: audit.render(p),
+        text,
         data: audit.to_value(),
         exit: u8::from(audit.failed()),
     })

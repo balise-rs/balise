@@ -213,8 +213,7 @@ Done !
 Done !
 
 ### 10.4 `balise audit --from-prod`
-Import reports, track handled findings in the repository, and remind the agent at key moments.
-- More: [agent-experience.md](agent-experience.md#production-feedback)
+Done !
 
 ## 11. Measurement
 
