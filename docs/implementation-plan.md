@@ -218,13 +218,10 @@ Done !
 ## 11. Measurement
 
 ### 11.1 Compile-time phase
-Measure every compile lead on the reference project and settle the compile entries of the log of alternatives.
-- More: [compilation.md](compilation.md#dedicated-phase)
-- Also: the descriptions of 7.1 cost about 0.05 s per incremental check in dev builds (+35 % on the web variant with `dev`, nothing without it): try generating less code per field and per route
+Done !
 
 ### 11.2 Runtime benchmark
-Build the scripted load benchmark and use it to settle the runtime entries.
-- More: [alternatives.md](alternatives.md#how-entries-are-measured)
+Done !
 
 ### 11.3 Agent evaluations on every release
 Run the agent tasks headless on every release, on a fresh project, and have an agent read the transcripts; invented names feed the traps. Metrics compared between releases only once runs are numerous enough to mean something.

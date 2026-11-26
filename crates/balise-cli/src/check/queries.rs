@@ -6,8 +6,10 @@
 //! `db` (`CMP0051`).
 //!
 //! A query whose table declares no size is a candidate: counted on the last line, listed in
-//! the JSON. A chain built over several statements is not followed: what is not read is not
-//! reported.
+//! the JSON. A chain kept in a variable of the function, `let mut orders = …;`, then `orders
+//! = orders.filter(…)` and `orders.page(…)`, is followed; a filter added in an `if`, a `match`
+//! or a loop may not run, so the query is judged without it. A chain passed to another
+//! function or returned is not followed: what is not read is not reported.
 
 use std::path::Path;
 
@@ -220,6 +222,8 @@ pub fn check(root: &Path, schema: Option<&Schema>) -> Found {
             schema,
             dbs: Vec::new(),
             chains: Vec::new(),
+            locals: Vec::new(),
+            optional: 0,
             found: &mut found,
         };
         reader.visit_file(&file);
@@ -237,20 +241,102 @@ struct Reader<'a> {
     /// Where the chains read so far start: `.page(…)` inside `.page(…).with_total()` is the
     /// same chain.
     chains: Vec<(usize, usize)>,
+    /// The variables of the function being read that hold a chain not run yet, `let mut
+    /// orders = Order::owned_by(&user).query()`, as built so far.
+    locals: Vec<(String, Chain)>,
+    /// How many branches that may not run enclose what is read: an `if`, a `match`, a loop.
+    optional: usize,
     found: &'a mut Found,
 }
 
 impl<'ast> Visit<'ast> for Reader<'_> {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         let outer = std::mem::replace(&mut self.dbs, db_parameters(item.sig.inputs.iter()));
+        let locals = std::mem::take(&mut self.locals);
         syn::visit::visit_item_fn(self, item);
         self.dbs = outer;
+        self.locals = locals;
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
         let outer = std::mem::replace(&mut self.dbs, db_parameters(item.sig.inputs.iter()));
+        let locals = std::mem::take(&mut self.locals);
         syn::visit::visit_impl_item_fn(self, item);
         self.dbs = outer;
+        self.locals = locals;
+    }
+
+    /// `let mut orders = Order::owned_by(&user).query()…;`: the chain the variable holds.
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        let name = match &local.pat {
+            Pat::Ident(ident) => Some(ident.ident.to_string()),
+            Pat::Type(typed) => match typed.pat.as_ref() {
+                Pat::Ident(ident) => Some(ident.ident.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let kept = match (&name, &local.init) {
+            (Some(_), Some(init)) if self.schema.is_some() => {
+                Chain::kept(&init.expr, &self.locals, false)
+            }
+            _ => None,
+        };
+        syn::visit::visit_local(self, local);
+        if let Some(name) = name {
+            self.keep(name, kept);
+        }
+    }
+
+    /// `orders = orders.filter(…);`: the chain the variable holds from then on.
+    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
+        let name = match assign.left.as_ref() {
+            Expr::Path(path) => path.path.get_ident().map(|ident| ident.to_string()),
+            _ => None,
+        };
+        let kept = match &name {
+            Some(_) if self.schema.is_some() => {
+                Chain::kept(&assign.right, &self.locals, self.optional > 0)
+            }
+            _ => None,
+        };
+        syn::visit::visit_expr_assign(self, assign);
+        if let Some(name) = name {
+            self.keep(name, kept);
+        }
+    }
+
+    fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
+        self.visit_expr(&expr.cond);
+        self.optional += 1;
+        self.visit_block(&expr.then_branch);
+        if let Some((_, other)) = &expr.else_branch {
+            self.visit_expr(other);
+        }
+        self.optional -= 1;
+    }
+
+    fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+        self.visit_expr(&expr.expr);
+        self.optional += 1;
+        for arm in &expr.arms {
+            self.visit_arm(arm);
+        }
+        self.optional -= 1;
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+        self.visit_expr(&expr.expr);
+        self.optional += 1;
+        self.visit_block(&expr.body);
+        self.optional -= 1;
+    }
+
+    fn visit_expr_while(&mut self, expr: &'ast syn::ExprWhile) {
+        self.visit_expr(&expr.cond);
+        self.optional += 1;
+        self.visit_block(&expr.body);
+        self.optional -= 1;
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
@@ -264,7 +350,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         if let Some(schema) = self.schema {
-            if let Some(chain) = Chain::read(call) {
+            if let Some(chain) = Chain::read(call, &self.locals) {
                 let start = chain.span.start();
                 if !self.chains.contains(&(start.line, start.column)) {
                     self.chains.push((start.line, start.column));
@@ -356,6 +442,14 @@ impl Reader<'_> {
             let diagnostic = Diagnostic::coded(Severity::Error, CMP0051, &[("name", &name)], &[]);
             let diagnostic = self.located(diagnostic, span, name.len());
             self.found.diagnostics.push(diagnostic);
+        }
+    }
+
+    /// The chain `name` holds from now on, if it holds one.
+    fn keep(&mut self, name: String, chain: Option<Chain>) {
+        self.locals.retain(|(local, _)| *local != name);
+        if let Some(chain) = chain {
+            self.locals.push((name, chain));
         }
     }
 
@@ -658,7 +752,7 @@ impl<'ast> Visit<'ast> for Uses<'_> {
 }
 
 /// A chain of the query builder, read from its last call to its model.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Chain {
     model: String,
     /// Read with `owned_by(…)`: one owner's rows.
@@ -698,20 +792,51 @@ const TERMINALS: &[&str] = &[
 ];
 
 impl Chain {
-    /// The chain that `call` ends, when it is one of the builder.
-    fn read(call: &ExprMethodCall) -> Option<Chain> {
+    /// The chain that `call` ends, when it is one of the builder: from its model, or from a
+    /// variable that holds one.
+    fn read(call: &ExprMethodCall, locals: &[(String, Chain)]) -> Option<Chain> {
         if !TERMINALS.contains(&call.method.to_string().as_str()) {
             return None;
         }
-        let mut calls = vec![call];
-        let mut receiver = call.receiver.as_ref();
-        while let Expr::MethodCall(inner) = receiver {
-            calls.push(inner);
-            receiver = inner.receiver.as_ref();
+        let (calls, root) = calls_of(call);
+        let mut chain = Chain::root(root, &calls, locals)?;
+        for call in calls {
+            chain.apply(call, false);
         }
-        calls.reverse();
-        // `Order::query()`, `Order::owned_by(…)` or `Order::all_owners(…)`.
-        let Expr::Call(root) = receiver else {
+        Some(chain)
+    }
+
+    /// The chain a `let` or an assignment keeps in a variable, not run yet. In a branch that
+    /// may not run, `optional`, its filters are left out: the query is judged on the rows it
+    /// reads without them; its sort and limit count.
+    fn kept(expr: &Expr, locals: &[(String, Chain)], optional: bool) -> Option<Chain> {
+        let (calls, root) = match expr {
+            Expr::MethodCall(call) if TERMINALS.contains(&call.method.to_string().as_str()) => {
+                return None;
+            }
+            Expr::MethodCall(call) => calls_of(call),
+            other => (Vec::new(), other),
+        };
+        let mut chain = Chain::root(root, &calls, locals)?;
+        for call in calls {
+            chain.apply(call, optional);
+        }
+        Some(chain)
+    }
+
+    /// What a chain starts from: `Order::query()`, `Order::owned_by(…).query()` or
+    /// `Order::all_owners(…).query()`, or a variable holding one.
+    fn root(root: &Expr, calls: &[&ExprMethodCall], locals: &[(String, Chain)]) -> Option<Chain> {
+        if let Expr::Path(path) = root
+            && let Some(ident) = path.path.get_ident()
+        {
+            return locals
+                .iter()
+                .rev()
+                .find(|(name, _)| ident == name)
+                .map(|(_, chain)| chain.clone());
+        }
+        let Expr::Call(root) = root else {
             return None;
         };
         let Expr::Path(path) = root.func.as_ref() else {
@@ -736,7 +861,7 @@ impl Chain {
         if !queried {
             return None;
         }
-        let mut chain = Chain {
+        Some(Chain {
             model: model.clone(),
             owned: function == "owned_by",
             equal: Vec::new(),
@@ -750,42 +875,55 @@ impl Chain {
             accepted: Vec::new(),
             span: root.span(),
             width: model.len() + 2 + function.len(),
-        };
-        for call in &calls {
-            let method = call.method.to_string();
-            match method.as_str() {
-                "filter" => {
-                    if let Some(Expr::Closure(closure)) = call.args.first() {
-                        let mut fields = Fields::of(closure);
-                        fields.visit_expr(&closure.body);
-                        chain.equal.extend(fields.equal);
-                        chain.compared.extend(fields.compared);
-                        chain.searched.extend(fields.searched);
-                    }
-                }
-                "order_by" => {
-                    if let Some(Expr::Closure(closure)) = call.args.first() {
-                        let mut fields = Fields::of(closure);
-                        fields.visit_expr(&closure.body);
-                        chain.sorted.extend(fields.sorted);
-                    }
-                }
-                "limit" | "page" | "page_numbered" | "first" | "one" | "exists" => {
-                    chain.limited = true;
-                    chain.numbered |= method == "page_numbered";
-                }
-                "with_total" => {
-                    chain.with_total = true;
-                    chain.with_total_line = call.method.span().start().line;
-                }
-                "accept" => chain
-                    .accepted
-                    .extend(call.args.first().and_then(accepted_code)),
-                _ => {}
-            }
-        }
-        Some(chain)
+        })
     }
+
+    /// What `call` adds to the chain; a filter `optional` adds nothing.
+    fn apply(&mut self, call: &ExprMethodCall, optional: bool) {
+        let method = call.method.to_string();
+        match method.as_str() {
+            "filter" if !optional => {
+                if let Some(Expr::Closure(closure)) = call.args.first() {
+                    let mut fields = Fields::of(closure);
+                    fields.visit_expr(&closure.body);
+                    self.equal.extend(fields.equal);
+                    self.compared.extend(fields.compared);
+                    self.searched.extend(fields.searched);
+                }
+            }
+            "order_by" => {
+                if let Some(Expr::Closure(closure)) = call.args.first() {
+                    let mut fields = Fields::of(closure);
+                    fields.visit_expr(&closure.body);
+                    self.sorted.extend(fields.sorted);
+                }
+            }
+            "limit" | "page" | "page_numbered" | "first" | "one" | "exists" => {
+                self.limited = true;
+                self.numbered |= method == "page_numbered";
+            }
+            "with_total" => {
+                self.with_total = true;
+                self.with_total_line = call.method.span().start().line;
+            }
+            "accept" => self
+                .accepted
+                .extend(call.args.first().and_then(accepted_code)),
+            _ => {}
+        }
+    }
+}
+
+/// The calls of a chain that `call` ends, first to last, and what the first is called on.
+fn calls_of(call: &ExprMethodCall) -> (Vec<&ExprMethodCall>, &Expr) {
+    let mut calls = vec![call];
+    let mut receiver = call.receiver.as_ref();
+    while let Expr::MethodCall(inner) = receiver {
+        calls.push(inner);
+        receiver = inner.receiver.as_ref();
+    }
+    calls.reverse();
+    (calls, receiver)
 }
 
 /// `PERF0007` in `.accept(PERF0007, …)`, or `balise::PERF0007`.
@@ -899,8 +1037,8 @@ enum Missing {
 }
 
 /// Whether an index serves a query with these columns: one starting with a column of its
-/// filter; for a sort with a limit, one with the columns compared for equality, then those of
-/// the sort.
+/// filter, which then keeps the read to the rows it finds; without one, for a sort with a
+/// limit, one with the columns compared for equality, then those of the sort.
 fn missing_index(
     table: &Table,
     equal: &[String],
@@ -915,12 +1053,21 @@ fn missing_index(
             .iter()
             .any(|index| index.first().is_some_and(|first| columns.contains(first)))
     };
-    // An index on a boolean or an enum alone is not suggested.
-    let worth = filtered.iter().any(|c| !table.few_values.contains(c));
-    if !filtered.is_empty() && !starts_with(&filtered) {
-        return worth.then_some(Missing::Filter(filtered));
+    // An index on a boolean or an enum alone is not suggested: it does not narrow the read.
+    let narrowing: Vec<String> = filtered
+        .iter()
+        .filter(|c| !table.few_values.contains(c))
+        .cloned()
+        .collect();
+    if !narrowing.is_empty() && !starts_with(&narrowing) {
+        return Some(Missing::Filter(filtered));
     }
-    if filtered.is_empty() && !searched.is_empty() {
+    // A filter an index serves, such as the owner of the rows, reads these rows only: their
+    // sort or search is not reported, an index for each would cost more than it saves.
+    if starts_with(&narrowing) {
+        return None;
+    }
+    if !searched.is_empty() {
         return Some(Missing::Search(searched.to_vec()));
     }
     let sorted: Vec<String> = sorted.iter().filter(|c| *c != "id").cloned().collect();
@@ -982,7 +1129,7 @@ mod tests {
         let Expr::MethodCall(call) = expr else {
             panic!("{code}")
         };
-        Chain::read(call).unwrap()
+        Chain::read(call, &[]).unwrap()
     }
 
     #[test]
@@ -1001,7 +1148,7 @@ mod tests {
         let Expr::MethodCall(call) = expr else {
             panic!()
         };
-        assert!(Chain::read(&call).is_none());
+        assert!(Chain::read(&call, &[]).is_none());
     }
 
     fn orders() -> Table {
@@ -1055,6 +1202,35 @@ mod tests {
                 &columns(&["created_at", "id"])
             ),
             None
+        );
+        // A filter on the owner reads the owner's rows only: their sort is not reported.
+        assert_eq!(
+            missing_index(
+                &table,
+                &columns(&["user_id"]),
+                &[],
+                &[],
+                &columns(&["status"])
+            ),
+            None
+        );
+        // An enum narrows nothing: the sort reads every row with its value.
+        assert_eq!(
+            missing_index(&table, &columns(&["status"]), &[], &[], &columns(&["id"])),
+            None
+        );
+        assert_eq!(
+            missing_index(
+                &table,
+                &columns(&["status"]),
+                &[],
+                &[],
+                &columns(&["created_at"])
+            ),
+            Some(Missing::Sort {
+                sorted: columns(&["created_at"]),
+                index: columns(&["status", "created_at", "id"])
+            })
         );
         assert_eq!(
             missing_index(&table, &[], &[], &[], &columns(&["created_at", "id"])),
@@ -1169,6 +1345,71 @@ async fn recent(db: Db) -> Result<Vec<Order>> {
                 table: Some("orders".into()),
                 rows: Some(2_000_000),
             }]
+        );
+    }
+
+    #[test]
+    fn a_chain_kept_in_a_variable_is_followed() {
+        let root = std::env::temp_dir().join("balise-check-locals");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/main.rs"),
+            r#"
+async fn mine(db: Db, page: PageParams, filters: Filters) -> Result<Page<Order>> {
+    let mut orders = Order::owned_by(&user)
+        .query()
+        .order_by(|o| o.created_at.desc());
+    if let Some(status) = filters.status {
+        orders = orders.filter(|o| o.status.eq(status));
+    }
+    orders.page(db, page).await
+}
+
+async fn every(db: Db, page: PageParams, filters: Filters) -> Result<Page<Order>> {
+    let mut orders = Order::all_owners("an admin screen").query();
+    if let Some(user) = filters.user {
+        orders = orders.filter(|o| o.user.eq(user));
+    }
+    orders = orders.order_by(|o| o.quantity.desc());
+    orders.page(db, page).await
+}
+
+async fn found(db: Db) -> Result<Vec<Order>> {
+    let orders = Order::all_owners("a job").query();
+    let orders = orders.filter(|o| o.quantity.gt(50));
+    orders.limit(5).all(db).await
+}
+"#,
+        )
+        .unwrap();
+        let mut table = orders();
+        table.expected_rows = Some(2_000_000);
+        table.columns.push(("quantity".into(), "quantity".into()));
+        let schema = Schema {
+            postgres: true,
+            tables: vec![table],
+        };
+        let found = check(&root, Some(&schema));
+        let codes: Vec<(&str, usize)> = found
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.line))
+            .collect();
+        // The owner's list is not reported; the list of every owner sorts the whole table
+        // when its filter is not given; a filter always applied is followed.
+        assert_eq!(codes, [("PERF0007", 13), ("PERF0007", 22)]);
+        let messages: Vec<&str> = found
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert!(
+            messages[0].contains("to sort on `quantity`"),
+            "{messages:?}"
+        );
+        assert!(
+            messages[1].contains("for a filter on `quantity`"),
+            "{messages:?}"
         );
     }
 

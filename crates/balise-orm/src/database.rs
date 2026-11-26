@@ -86,11 +86,84 @@ pub enum Connection {
 }
 
 /// A connection to PostgreSQL, with the id of its server process, which errors about locks
-/// name.
+/// name, and the statements it prepared.
 #[cfg(feature = "postgres")]
 pub struct PgConnection {
     pub client: tokio_postgres::Client,
     pub pid: i32,
+    /// Boxed: a connection is moved often, its statements stay where they are.
+    statements: Box<std::sync::Mutex<std::collections::HashMap<String, tokio_postgres::Statement>>>,
+}
+
+/// The statements a connection keeps prepared; past them, PostgreSQL's forgets them all and
+/// starts again, SQLite's its oldest: SQL written with values inside, each text once, does
+/// not grow it forever.
+const STATEMENTS: usize = 256;
+
+#[cfg(feature = "postgres")]
+impl PgConnection {
+    /// The statement of `sql`, prepared once by this connection: run again, it costs one
+    /// round trip instead of two.
+    async fn statement(&self, sql: &str) -> Result<tokio_postgres::Statement, Failure> {
+        let cached = self.cache().get(sql).cloned();
+        if let Some(statement) = cached {
+            return Ok(statement);
+        }
+        let statement = self
+            .client
+            .prepare(sql)
+            .await
+            .map_err(|error| postgres_failure(&error))?;
+        let mut cache = self.cache();
+        if cache.len() >= STATEMENTS {
+            cache.clear();
+        }
+        cache.insert(sql.to_string(), statement.clone());
+        Ok(statement)
+    }
+
+    fn cache(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, tokio_postgres::Statement>>
+    {
+        self.statements.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs `run` with the statement of `sql`; a statement prepared before a migration
+    /// changed its table is prepared again, once.
+    async fn with_statement<T, F>(
+        &self,
+        sql: &str,
+        run: impl Fn(tokio_postgres::Statement) -> F,
+    ) -> Result<(tokio_postgres::Statement, T), Failure>
+    where
+        F: Future<Output = Result<T, tokio_postgres::Error>>,
+    {
+        let statement = self.statement(sql).await?;
+        match run(statement.clone()).await {
+            Ok(value) => Ok((statement, value)),
+            Err(error) if stale(&error) => {
+                self.cache().remove(sql);
+                let statement = self.statement(sql).await?;
+                let value = run(statement.clone())
+                    .await
+                    .map_err(|error| postgres_failure(&error))?;
+                Ok((statement, value))
+            }
+            Err(error) => Err(postgres_failure(&error)),
+        }
+    }
+}
+
+/// What PostgreSQL says of a prepared statement whose table a migration changed since.
+#[cfg(feature = "postgres")]
+fn stale(error: &tokio_postgres::Error) -> bool {
+    error.as_db_error().is_some_and(|db| {
+        *db.code() == tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED
+            && db
+                .message()
+                .contains("cached plan must not change result type")
+    })
 }
 
 /// A connection to SQLite, whose calls run on the blocking pool.
@@ -216,7 +289,11 @@ impl Connection {
                     .await
                     .and_then(|row| row.try_get::<_, i32>(0))
                     .map_err(|error| OpenFailure::Unreachable(postgres_cause(&error)))?;
-                Ok(Connection::Postgres(PgConnection { client, pid }))
+                Ok(Connection::Postgres(PgConnection {
+                    client,
+                    pid,
+                    statements: Default::default(),
+                }))
             }
             #[cfg(feature = "sqlite")]
             Address::Sqlite(path) => {
@@ -228,6 +305,7 @@ impl Connection {
                 }
                 let connection = rusqlite::Connection::open(path)
                     .map_err(|error| OpenFailure::Unreachable(error.to_string()))?;
+                connection.set_prepared_statement_cache_capacity(STATEMENTS);
                 // SQLite checks foreign keys only when asked, on each connection.
                 connection
                     // Readers do not wait for a writer, which waits for the others a while.
@@ -331,7 +409,7 @@ impl Link<'_> {
     pub async fn fetch(self, sql: &str, params: &[Stored]) -> Result<Rows, Failure> {
         match self {
             #[cfg(feature = "postgres")]
-            Link::Postgres(connection) => postgres_fetch(&connection.client, sql, params).await,
+            Link::Postgres(connection) => postgres_fetch(connection, sql, params).await,
             #[cfg(feature = "sqlite")]
             Link::Sqlite(SqliteConnection(connection)) => {
                 let (connection, sql, params) =
@@ -349,7 +427,7 @@ impl Link<'_> {
     pub async fn execute(self, sql: &str, params: &[Stored]) -> Result<u64, Failure> {
         match self {
             #[cfg(feature = "postgres")]
-            Link::Postgres(connection) => postgres_execute(&connection.client, sql, params).await,
+            Link::Postgres(connection) => postgres_execute(connection, sql, params).await,
             #[cfg(feature = "sqlite")]
             Link::Sqlite(SqliteConnection(connection)) => {
                 let (connection, sql, params) =
@@ -358,7 +436,10 @@ impl Link<'_> {
                     let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
                     let params: Vec<_> = params.iter().map(codec::sqlite::param).collect();
                     connection
-                        .execute(&sql, rusqlite::params_from_iter(params))
+                        .prepare_cached(&sql)
+                        .and_then(|mut statement| {
+                            statement.execute(rusqlite::params_from_iter(params))
+                        })
                         .map(|n| n as u64)
                         .map_err(sqlite_failure)
                 })
@@ -435,7 +516,7 @@ impl SqliteConnection {
 
 #[cfg(feature = "postgres")]
 async fn postgres_fetch(
-    client: &tokio_postgres::Client,
+    connection: &PgConnection,
     sql: &str,
     params: &[Stored],
 ) -> Result<Rows, Failure> {
@@ -443,14 +524,12 @@ async fn postgres_fetch(
     let params: Vec<Param> = params.iter().map(Param).collect();
     let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
         params.iter().map(|p| p as _).collect();
-    let statement = client
-        .prepare(sql)
-        .await
-        .map_err(|error| postgres_failure(&error))?;
-    let rows = client
-        .query(&statement, &refs)
-        .await
-        .map_err(|error| postgres_failure(&error))?;
+    let (statement, rows) = connection
+        .with_statement(sql, |statement| {
+            let refs = &refs;
+            async move { connection.client.query(&statement, refs).await }
+        })
+        .await?;
     let names = statement
         .columns()
         .iter()
@@ -479,7 +558,7 @@ async fn postgres_fetch(
 
 #[cfg(feature = "postgres")]
 async fn postgres_execute(
-    client: &tokio_postgres::Client,
+    connection: &PgConnection,
     sql: &str,
     params: &[Stored],
 ) -> Result<u64, Failure> {
@@ -487,10 +566,13 @@ async fn postgres_execute(
     let params: Vec<Param> = params.iter().map(Param).collect();
     let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
         params.iter().map(|p| p as _).collect();
-    client
-        .execute(sql, &refs)
-        .await
-        .map_err(|error| postgres_failure(&error))
+    let (_, count) = connection
+        .with_statement(sql, |statement| {
+            let refs = &refs;
+            async move { connection.client.execute(&statement, refs).await }
+        })
+        .await?;
+    Ok(count)
 }
 
 /// A failed statement on PostgreSQL; a deadlock keeps its detail, which names processes.
@@ -513,7 +595,7 @@ fn sqlite_fetch(
     sql: &str,
     params: &[Stored],
 ) -> Result<Rows, rusqlite::Error> {
-    let mut statement = connection.prepare(sql)?;
+    let mut statement = connection.prepare_cached(sql)?;
     let names: Vec<String> = statement
         .column_names()
         .iter()

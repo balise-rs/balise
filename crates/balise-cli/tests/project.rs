@@ -2163,10 +2163,15 @@ async fn lookups(db: Db) -> Result<NoContent> {{
         out.contains("`#[index(quantity)]` added to `Order`"),
         "{out}"
     );
+    // The list of the template, kept in a variable, sorts every order: its index too.
+    assert!(
+        out.contains("`#[index(created_at, id)]` added to `Order`"),
+        "{out}"
+    );
     assert!(
         std::fs::read_to_string(&model)
             .unwrap()
-            .contains("#[index(quantity)]\npub struct Order")
+            .contains("#[index(quantity)]\n#[index(created_at, id)]\npub struct Order")
     );
     let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
     assert!(draft.contains("quantity"), "{draft}");

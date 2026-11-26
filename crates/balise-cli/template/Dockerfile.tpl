@@ -93,12 +93,19 @@ COPY --from=balise tools {{balise_path}}/tools
 {{#if front}}COPY --from=front /app/frontend/dist frontend/dist
 {{/if}}# The commit built, which `./app report` says: given by `balise build`.
 ARG BALISE_COMMIT
-RUN --mount=type=cache,id={{name}}-target,target=/app/target \
+{{#if local}}# The digest of the checkout's sources, given by `balise build`. Sources back to a state built
+# before come with that build's dates, older than what cargo compiled since: they are touched
+# when the digest is not the one built last, so that cargo compiles them again.
+ARG BALISE_SOURCES
+{{/if}}RUN --mount=type=cache,id={{name}}-target,target=/app/target \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     target="$(uname -m)-unknown-linux-musl" \
-    && cargo build --release --locked --target "$target" \
-    && cp "target/$target/release/{{name}}" /{{name}}
+{{#if local}}    && if [ "$(cat target/balise-sources 2>/dev/null)" != "$BALISE_SOURCES" ]; then \
+        find {{balise_path}} -type f -exec touch {} +; fi \
+{{/if}}    && cargo build --release --locked --target "$target" \
+    && cp "target/$target/release/{{name}}" /{{name}}{{#if local}} \
+    && echo "$BALISE_SOURCES" > target/balise-sources{{/if}}
 
 # The binary alone, written to `target/balise/` by `balise build` when `build.output` is
 # `binary`.

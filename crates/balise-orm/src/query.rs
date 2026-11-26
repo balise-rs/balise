@@ -360,8 +360,11 @@ impl Sql {
             }
             Expr::In { values, .. } if values.is_empty() => self.expr(&Expr::Nothing),
             Expr::In { column, values } => {
+                let padding = padded(values.len()) - values.len();
+                let last = values.iter().last().into_iter().cycle().take(padding);
                 let values: Vec<String> = values
                     .iter()
+                    .chain(last)
                     .map(|v| self.param_for(column, v.clone()))
                     .collect();
                 format!("{} IN ({})", ident(column), values.join(", "))
@@ -415,6 +418,22 @@ impl Sql {
     fn join(&mut self, exprs: &[Expr], with: &str) -> String {
         let parts: Vec<String> = exprs.iter().map(|e| self.expr(e)).collect();
         format!("({})", parts.join(with))
+    }
+}
+
+/// The longest list of `IN (…)` padded: a relation loads its ids by lists of this length at
+/// most.
+pub(crate) const PADDED_IN: usize = 8192;
+
+/// The length a list of `IN (…)` is sent with: the power of two above it, the last value
+/// repeated, up to [`PADDED_IN`]. Each length is a statement prepared on each connection: a
+/// relation loading from 1 to 8,192 ids makes 14 of them rather than one for each length,
+/// which would fill the connection's cache and have each statement prepared again.
+fn padded(len: usize) -> usize {
+    match len {
+        0 => 0,
+        len if len <= PADDED_IN => len.next_power_of_two(),
+        len => len,
     }
 }
 
@@ -1657,5 +1676,33 @@ mod cursor {
                 422
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(len: usize) -> Sql {
+        let mut sql = Sql::new(Engine::Postgres);
+        let values = (0..len as i64).map(Stored::Integer).collect();
+        sql.text = sql.expr(&Expr::In {
+            column: "id",
+            values,
+        });
+        sql
+    }
+
+    #[test]
+    fn a_list_is_padded_to_a_power_of_two() {
+        let sql = listed(3);
+        assert_eq!(sql.text, "id IN ($1, $2, $3, $4)");
+        assert_eq!(sql.params.last(), Some(&Stored::Integer(2)));
+        assert_eq!(listed(1).params.len(), 1);
+        assert_eq!(listed(5).params.len(), 8);
+        assert_eq!(listed(PADDED_IN).params.len(), PADDED_IN);
+        assert_eq!(listed(PADDED_IN + 1).params.len(), PADDED_IN + 1);
+        let lengths: std::collections::BTreeSet<usize> = (1..=PADDED_IN).map(padded).collect();
+        assert_eq!(lengths.len(), 14);
     }
 }

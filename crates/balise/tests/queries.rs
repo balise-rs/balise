@@ -444,3 +444,36 @@ async fn raw_sql_reads_rows_by_column_name() {
         assert_eq!(error.code(), "DB0018");
     }
 }
+
+#[derive(Row)]
+struct Named {
+    name: String,
+}
+
+#[tokio::test]
+async fn a_statement_prepared_before_a_migration_still_runs() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("prepared") {
+        let db = test_database(engine, &url).await.unwrap();
+        fill(db).await;
+        // Its rows change shape: a statement prepared before is prepared again.
+        let names = async || {
+            let mut names: Vec<String> = db
+                .sql::<Named>("SELECT * FROM shops", ())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|shop| shop.name)
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names().await, ["Corner", "Market"], "{engine:?}");
+        db.execute("ALTER TABLE shops ADD COLUMN city text", ())
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            assert_eq!(names().await, ["Corner", "Market"], "{engine:?}");
+        }
+    }
+}

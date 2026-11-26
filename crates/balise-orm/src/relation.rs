@@ -297,8 +297,9 @@ pub(crate) async fn load_all<M>(
     Ok(())
 }
 
-/// How many ids one `IN (…)` holds at most: far below what a statement allows.
-const IDS_PER_QUERY: usize = 10_000;
+/// How many ids one `IN (…)` holds at most: far below what a statement allows, and the
+/// longest list padded, so that a relation makes few statements.
+const IDS_PER_QUERY: usize = crate::query::PADDED_IN;
 
 /// A relation to one row, `|o| o.shop`, as `.with()` receives it. Its type parameters are
 /// Balise's, never written.

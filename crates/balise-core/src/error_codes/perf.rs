@@ -101,7 +101,10 @@ transaction has committed.
 `balise check` reads the queries of the code, `Order::query().filter(…).order_by(…)`, against
 the indexes of the models, without a database: a filter that no index starts with, a sort
 with a limit that no index gives in order, or a search inside text, read every row of the
-table.
+table. A filter on an indexed column first, such as the owner of the rows, keeps the read
+to these rows: its sort and its search are not reported. A query kept in a variable,
+`let mut orders = …;` then `orders = orders.filter(…)`, is read as it is built; a filter
+added in an `if` may not run, so the query is judged without it.
 
 What it reports depends on the size the model declares, `#[model(expected_rows = "1M")]`:
 from 100k rows, a warning; below, nothing, since reading a small table costs nothing;

@@ -499,7 +499,7 @@ let orders = shop.orders.loaded();     // &[Order], the 20 latest
 
 ### Loading strategy
 
-Each relation loaded is one query with `IN (…)` on the ids of the rows read, to one row (`order.shop`) as to many (`shop.orders`): the number of queries depends on the relations, never on the number of rows. A join for a relation to one row is in the [log of alternatives](alternatives.md). A limit on a relation to many rows applies to each row, with a window function (`row_number() OVER (PARTITION BY shop_id …)`) that both engines have.
+Each relation loaded is one query with `IN (…)` on the ids of the rows read, to one row (`order.shop`) as to many (`shop.orders`): the number of queries depends on the relations, never on the number of rows. A list of `IN (…)` is sent padded to the power of two above it, its last id repeated, up to 8,192 ids a query: each length is a statement prepared on each connection, 14 at most for a relation, rather than one for each number of ids. A join for a relation to one row is in the [log of alternatives](alternatives.md). A limit on a relation to many rows applies to each row, with a window function (`row_number() OVER (PARTITION BY shop_id …)`) that both engines have.
 
 ### N+1 queries
 
@@ -762,7 +762,7 @@ A non-optimal query is not always a slow one: the real risk is a query that take
 
 ### Four levels
 
-1. **Static analysis** (`balise check`, no database, `PERF0007`): the chains of the query builder written in one expression, `Order::query().filter(…).order_by(…).page(…)`, read in the source against the indexes of the models: a filter that no index starts with, a sort with a limit that no index gives in order (the index ends with `id`, which sorts rows with the same values), a search inside text; and the condition of raw SQL on one table. Foreign keys have their index by default. A query built over several statements is not followed: what is not read is not reported. These are **candidates**, not verdicts (see below).
+1. **Static analysis** (`balise check`, no database, `PERF0007`): the chains of the query builder, `Order::query().filter(…).order_by(…).page(…)`, read in the source against the indexes of the models: a filter that no index starts with, a sort with a limit that no index gives in order (the index ends with `id`, which sorts rows with the same values), a search inside text; and the condition of raw SQL on one table. A filter on an indexed column first, such as the owner of the rows, keeps the read to these rows: its sort and its search are not reported, as in dev (`PERF0005`); an index for each sort would cost more than it saves. Foreign keys have their index by default. A chain kept in a variable of the function, `let mut orders = …;` then `orders = orders.filter(…)` and `orders.page(…)`, is followed; a filter added in an `if`, a `match` or a loop may not run, so the query is judged without it. A chain passed to another function or returned is not followed: what is not read is not reported. These are **candidates**, not verdicts (see below).
 2. **Dev instrumentation**, per HTTP request and the tasks it starts, with each SQL query of the application's code fingerprinted by its SQL and its line:
    - N+1 (`PERF0001`): the same query run at least three times from the same line with different values;
    - duplicates (`PERF0003`): the same query with the same values, twice, with no write to its table in between;

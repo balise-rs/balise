@@ -1217,6 +1217,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtime-bench"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tokio",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.40.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -18,7 +18,7 @@ crates/
   balise-mail/      mail (feature `mail`)
   balise-dev/       instrumentation (feature `dev`, never in prod)
   balise-cli/       the versioned CLI: commands, MCP server (its tools are the commands), project templates
-bench/              compile-time benchmark
+bench/              benchmarks: compile time and commands (compile-bench), response times (runtime-bench)
 tools/              repository tooling (release-age, release: `just publish <version>`, popular: `cargo run -p popular`)
 docs/               architecture.md and one document per component
 ```

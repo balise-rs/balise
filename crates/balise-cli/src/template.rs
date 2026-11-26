@@ -384,6 +384,7 @@ mod tests {
         assert!(prod.contains("ENTRYPOINT [\"/app/shop\"]"), "{prod}");
         assert!(prod.contains("USER 65532:65532"));
         assert!(!image.contains("--from=balise"));
+        assert!(!image.contains("BALISE_SOURCES"));
         assert!(!image.contains("node"));
         let ignored = file(None, ".dockerignore");
         assert!(ignored.lines().any(|line| line == ".env"), "{ignored}");
@@ -393,6 +394,8 @@ mod tests {
         assert!(!image.contains("BALISE_VERSION"));
         assert!(image.contains("--path /src/balise/crates/balise-cli"));
         assert!(image.contains("COPY --from=balise crates /src/balise/crates"));
+        assert!(image.contains("find /src/balise -type f -exec touch {} +"));
+        assert!(image.contains("echo \"$BALISE_SOURCES\" > target/balise-sources"));
         let compose = file(Some("/src/balise"), "compose.yaml");
         assert!(compose.contains("- /src/balise:/src/balise:ro"));
         assert!(!compose.contains("BALISE_VERSION"));

@@ -83,7 +83,14 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
         BuildOutput::Image => tags(&name, commit.as_deref()),
         BuildOutput::Binary => Vec::new(),
     };
-    let args = build_args(output, &tags, commit.as_deref(), checkout(&root).as_deref());
+    let checkout = checkout(&root).map(|path| {
+        let sources = sources(&path);
+        (path, sources)
+    });
+    let checkout = checkout
+        .as_ref()
+        .map(|(path, sources)| (path.as_path(), sources.as_str()));
+    let args = build_args(output, &tags, commit.as_deref(), checkout);
     let mut docker = Process::new("docker");
     docker.args(&args).current_dir(&root).stdin(Stdio::null());
     // A person watches the build go; an agent reads the errors only.
@@ -160,12 +167,12 @@ fn tags(name: &str, commit: Option<&str>) -> Vec<String> {
 
 /// The arguments of `docker build`: the stage `prod`, tagged, or the stage `binary`, written
 /// to `target/balise/`; the commit, which the binary embeds; and the local checkout of Balise
-/// as the context `balise` when the project depends on one.
+/// as the context `balise` when the project depends on one, with the digest of its sources.
 fn build_args(
     output: BuildOutput,
     tags: &[String],
     commit: Option<&str>,
-    checkout: Option<&Path>,
+    checkout: Option<(&Path, &str)>,
 ) -> Vec<String> {
     let mut args = vec!["build".to_string(), "--target".into()];
     match output {
@@ -183,8 +190,10 @@ fn build_args(
     if let Some(commit) = commit {
         args.extend(["--build-arg".to_string(), format!("BALISE_COMMIT={commit}")]);
     }
-    if let Some(checkout) = checkout {
+    if let Some((checkout, sources)) = checkout {
         args.extend([
+            "--build-arg".to_string(),
+            format!("BALISE_SOURCES={sources}"),
             "--build-context".to_string(),
             format!("balise={}", checkout.display()),
         ]);
@@ -202,6 +211,49 @@ fn checkout(root: &Path) -> Option<PathBuf> {
         .find(|line| line.starts_with("balise") && line[6..].trim_start().starts_with('='))?;
     let path = line.split("path").nth(1)?.split('"').nth(1)?;
     Some(Path::new(path).parent()?.parent()?.to_path_buf())
+}
+
+/// The digest of what the build copies from the local checkout, the paths and contents of its
+/// files, as its `.dockerignore` leaves them. A checkout back to sources built before gets the
+/// layer Docker kept of them, with their old dates: cargo, whose cache of compiled crates has
+/// seen newer ones since, would keep what it compiled last. The build touches the sources when
+/// this digest is not the one it built last.
+fn sources(checkout: &Path) -> String {
+    fn add(digest: &mut u64, bytes: &[u8]) {
+        // FNV-1a, 64 bits: whether the sources changed, not a protection.
+        for byte in bytes {
+            *digest = (*digest ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && entry.file_name() != "node_modules" => {
+                    walk(&path, files)
+                }
+                Ok(kind) if kind.is_file() => files.push(path),
+                _ => {}
+            }
+        }
+    }
+    let mut files = vec![checkout.join("Cargo.toml"), checkout.join("Cargo.lock")];
+    for dir in ["crates", "bench", "tools"] {
+        walk(&checkout.join(dir), &mut files);
+    }
+    files.sort();
+    let mut digest = 0xcbf2_9ce4_8422_2325;
+    for file in files {
+        let relative = file.strip_prefix(checkout).unwrap_or(&file);
+        add(&mut digest, relative.to_string_lossy().as_bytes());
+        add(&mut digest, &[0]);
+        add(&mut digest, &std::fs::read(&file).unwrap_or_default());
+        add(&mut digest, &[0]);
+    }
+    format!("{digest:016x}")
 }
 
 /// The errors of the build's output, or its last lines.
@@ -397,10 +449,10 @@ mod tests {
                 BuildOutput::Image,
                 &tags,
                 Some("3f2a1c9"),
-                checkout.as_deref()
+                checkout.as_deref().map(|path| (path, "0123abcd"))
             )
             .join(" "),
-            "build --target prod --tag shop:latest --tag shop:3f2a1c9 --build-arg BALISE_COMMIT=3f2a1c9 --build-context balise=/src/balise ."
+            "build --target prod --tag shop:latest --tag shop:3f2a1c9 --build-arg BALISE_COMMIT=3f2a1c9 --build-arg BALISE_SOURCES=0123abcd --build-context balise=/src/balise ."
         );
         assert_eq!(tags, super::tags("shop", Some("3f2a1c9")));
         assert_eq!(

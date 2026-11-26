@@ -89,6 +89,10 @@ impl TestDatabase {
     /// A database of its own for a test, with the schema of the project's migrations.
     pub async fn open(config: &Config, files: &Files) -> Result<TestDatabase, Event> {
         let engine = Engine::of(config)?;
+        // Asked of each test: the template, built once, would hide a configuration without it.
+        if engine == Engine::Postgres && config.module(URL).is_none() {
+            return Err(Event::coded(Level::Error, DB0034, &[]));
+        }
         crate::bridge::install();
         let template = TEMPLATES[engine as usize]
             .get_or_try_init(|| template(config, files, engine))
