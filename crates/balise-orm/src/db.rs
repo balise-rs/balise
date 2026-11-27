@@ -559,13 +559,15 @@ impl Db {
 
     /// Rows of raw SQL, each read into `T` by column name: for what a query cannot say.
     /// Parameters are `$1`, `$2`… in the SQL, and a tuple of values: `(since,)`, `()`.
+    /// Only on tables without owners: `balise check` refuses it on a table whose rows have
+    /// an owner, which takes [`Db::raw_unscoped`].
     ///
     /// ```ignore
     /// #[derive(Row)]
-    /// struct ShopStats { shop_id: ShopId, revenue: i64 }
+    /// struct CategoryStock { category: String, stock: i64 }
     ///
-    /// let stats: Vec<ShopStats> = db
-    ///     .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders WHERE created_at > $1 GROUP BY shop_id", (since,))
+    /// let stock: Vec<CategoryStock> = db
+    ///     .sql("SELECT category, SUM(stock)::bigint AS stock FROM products WHERE created_at > $1 GROUP BY category", (since,))
     ///     .await?;
     /// ```
     #[doc(alias("raw", "query_as", "sql_query", "execute_raw", "query!"))]

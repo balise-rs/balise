@@ -1,12 +1,14 @@
 //! Sensitive decisions: what trades a guarantee for something else, decided by the user or
 //! the agent as `.balise/policy.toml` says, and recorded in `.balise/approvals.toml`.
 //!
-//! Three types are found so far: a budget of `budgets.toml` above the default of its route,
-//! a migration frozen with `--breaking`, and a finding accepted, by a query or among those of
-//! production. A decision is pending until an approval covers it: for a budget, one of at
-//! least the same value; for a migration, one of its content; for a finding a query accepts,
-//! one given while its table's declared size was more than a tenth of what it is now; for a
-//! production finding, any.
+//! Every type is found: a budget of `budgets.toml` above the default of its route, a
+//! migration frozen with `--breaking`, a finding accepted, by a query or among those of
+//! production, an escape hatch of `src/` (`.unbounded(reason)`, `all_owners(reason)`,
+//! `raw_unscoped(reason)`), and a dependency the template does not have. A decision is
+//! pending until an approval covers it: for a budget, one of at least the same value; for a
+//! migration, one of its content; for a finding a query accepts, one given while its table's
+//! declared size was more than a tenth of what it is now; for an escape hatch, one of its
+//! reason; for a production finding or a dependency, any.
 
 use std::path::Path;
 use std::time::Duration;
@@ -156,6 +158,39 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
             location,
         });
     }
+    // Each escape hatch, decided for its function and its reason: moved, it needs no new
+    // decision; given another reason, it does.
+    for (id, escape) in escape_ids(root) {
+        let reason = escape.reason.clone().unwrap_or_default();
+        let value = fingerprint(&reason);
+        if covered(&id, value, true) {
+            continue;
+        }
+        let what = match escape.kind {
+            "unbounded" => "reads every row of a query, without a limit",
+            "all_owners" => "reads the rows of every owner",
+            _ => "runs raw SQL past the owners",
+        };
+        found.push(Pending {
+            what: format!("`{}(\"{reason}\")` {what}", escape.kind),
+            id,
+            kind: escape.kind,
+            value,
+            location: escape.location,
+        });
+    }
+    for (id, what, location) in dependencies(root) {
+        if approvals.iter().any(|approval| approval.id == id) {
+            continue;
+        }
+        found.push(Pending {
+            id,
+            kind: "dependency",
+            what,
+            value: 0,
+            location,
+        });
+    }
     for (name, text) in breaking_migrations(root) {
         let id = format!("migration.{name}");
         let value = fingerprint(&text);
@@ -190,6 +225,117 @@ fn accept_ids(accepted: &[Accepted]) -> Vec<(String, &Accepted)> {
         ids.push((id, accepted));
     }
     ids
+}
+
+/// The escape hatches that are decisions, each with its id, `support::every_order.all_owners`:
+/// its function and its type; `#2` for a second one in the same function.
+fn escape_ids(root: &Path) -> Vec<(String, crate::audit::escapes::Escape)> {
+    let mut ids: Vec<(String, crate::audit::escapes::Escape)> = Vec::new();
+    for escape in crate::audit::escapes::find(root) {
+        if !matches!(escape.kind, "unbounded" | "all_owners" | "raw_unscoped") {
+            continue;
+        }
+        let (file, line) = escape
+            .location
+            .rsplit_once(':')
+            .map_or((escape.location.as_str(), 0), |(file, line)| {
+                (file, line.parse().unwrap_or(0))
+            });
+        let function = crate::check::source::function_at(root, file, line)
+            .unwrap_or_else(|| crate::check::source::module_path(file));
+        let base = format!("{function}.{}", escape.kind);
+        let same = ids
+            .iter()
+            .filter(|(id, _)| *id == base || id.starts_with(&format!("{base}#")))
+            .count();
+        let id = match same {
+            0 => base,
+            n => format!("{base}#{}", n + 1),
+        };
+        ids.push((id, escape));
+    }
+    ids
+}
+
+/// The dependencies of the project its template does not have, each with its id,
+/// `dependency.crate.base64` or `dependency.npm.zod`, what it is, and where.
+fn dependencies(root: &Path) -> Vec<(String, String, String)> {
+    let mut found = Vec::new();
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    for (name, line) in crates(&manifest) {
+        if name != "balise" {
+            found.push((
+                format!("dependency.crate.{name}"),
+                format!("the crate `{name}`, a new dependency"),
+                format!("Cargo.toml:{line}"),
+            ));
+        }
+    }
+    let package = root.join("frontend/package.json");
+    if let Some(value) = std::fs::read(&package)
+        .ok()
+        .and_then(|bytes| balise_core::json::parse(&bytes).ok())
+    {
+        let template = crate::template::front_packages();
+        for name in packages(&value) {
+            if !template.contains(&name) {
+                found.push((
+                    format!("dependency.npm.{name}"),
+                    format!("the npm package `{name}`, a new dependency"),
+                    "frontend/package.json".to_string(),
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// The crates of a manifest, with the line of each: under `[dependencies]`,
+/// `[dev-dependencies]` and `[build-dependencies]`, or a section of their own,
+/// `[dependencies.serde]`.
+fn crates(manifest: &str) -> Vec<(String, usize)> {
+    const SECTIONS: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
+    let mut found: Vec<(String, usize)> = Vec::new();
+    let mut section = "";
+    for (index, line) in manifest.lines().enumerate() {
+        let line = line.trim();
+        if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = "";
+            if SECTIONS.contains(&header) {
+                section = header;
+            } else if let Some((table, name)) = header.split_once('.')
+                && SECTIONS.contains(&table)
+            {
+                let name = name.trim_matches('"');
+                if !found.iter().any(|(n, _)| n == name) {
+                    found.push((name.to_string(), index + 1));
+                }
+            }
+            continue;
+        }
+        if section.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((name, _)) = line.split_once('=') {
+            let name = name.trim().trim_matches('"');
+            let name = name.split('.').next().unwrap_or(name);
+            if !name.is_empty() && !found.iter().any(|(n, _)| n == name) {
+                found.push((name.to_string(), index + 1));
+            }
+        }
+    }
+    found
+}
+
+/// The packages of a `package.json`: its dependencies and its dev dependencies.
+pub(crate) fn packages(value: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    for key in ["dependencies", "devDependencies"] {
+        if let Some(Value::Object(fields)) = get(value, key) {
+            names.extend(fields.iter().map(|(name, _)| name.clone()));
+        }
+    }
+    names
 }
 
 /// A declared size: `10k rows`, `no size`.
@@ -402,6 +548,79 @@ mod tests {
         assert_eq!(pending_one.kind, "breaking_migration");
         assert_eq!(pending_one.id, "migration.0002_drop_note");
         assert_eq!(who(&root, "breaking_migration"), "human");
+    }
+
+    #[test]
+    fn escape_hatches_wait_for_an_approval_of_their_reason() {
+        let root = std::env::temp_dir().join("balise-decisions-escapes");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/support")).unwrap();
+        let code = |reason: &str| {
+            format!(
+                "#[get(\"/support/orders\")]\nasync fn every_order(db: Db) -> Result<Vec<OrderView>> {{\n    let orders = Order::all_owners(\"{reason}\").query();\n    let rows = db.raw_unscoped(\"totals of every user\").sql::<Total>(\"SELECT 1\", ()).await?;\n}}\n"
+            )
+        };
+        let file = root.join("src/support/mod.rs");
+        std::fs::write(&file, code("support staff read every order")).unwrap();
+        let found = pending(&root, None, &[]);
+        let ids: Vec<(&str, &str)> = found.iter().map(|p| (p.id.as_str(), p.kind)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("support::every_order.all_owners", "all_owners"),
+                ("support::every_order.raw_unscoped", "raw_unscoped"),
+            ]
+        );
+        assert_eq!(
+            found[0].what,
+            "`all_owners(\"support staff read every order\")` reads the rows of every owner"
+        );
+        assert_eq!(found[0].location, "src/support/mod.rs:3");
+
+        let approval = Approval {
+            id: found[0].id.clone(),
+            kind: "all_owners".into(),
+            value: found[0].value,
+            reason: "the support screen".into(),
+            author: "human:ann".into(),
+            date: "2026-11-27".into(),
+        };
+        record(&root, &approval).unwrap();
+        assert_eq!(pending(&root, None, &[]).len(), 1);
+        // Another reason is another decision.
+        std::fs::write(&file, code("every order, for the export")).unwrap();
+        assert_eq!(pending(&root, None, &[]).len(), 2);
+    }
+
+    #[test]
+    fn a_dependency_the_template_has_not_waits_for_an_approval() {
+        let root = std::env::temp_dir().join("balise-decisions-dependencies");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("frontend")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"shop\"\n\n[dependencies]\nbalise = { version = \"=0.1.0\" }\nbase64 = \"=0.22.1\"\n\n[dev-dependencies]\nbalise = { version = \"=0.1.0\" }\n\n[dependencies.serde]\nversion = \"=1.0.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("frontend/package.json"),
+            r#"{"dependencies":{"react":"19.3.1","zod":"4.0.0"},"devDependencies":{"vite":"8.3.4"}}"#,
+        )
+        .unwrap();
+        let found = pending(&root, None, &[]);
+        let ids: Vec<(&str, &str)> = found
+            .iter()
+            .map(|p| (p.id.as_str(), p.location.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("dependency.crate.base64", "Cargo.toml:6"),
+                ("dependency.crate.serde", "Cargo.toml:11"),
+                ("dependency.npm.zod", "frontend/package.json"),
+            ]
+        );
+        assert!(found.iter().all(|p| p.kind == "dependency"));
     }
 
     fn accepted(rows: Option<u64>) -> Accepted {

@@ -298,7 +298,21 @@ pub fn auth_user(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///     }
 /// }
 /// ```
-#[doc(alias("middleware", "before", "filter", "require", "authorize", "policy"))]
+///
+/// A role, such as staff or admin, is a field of the user, set in the dev dataset for the
+/// user who signs in there, and checked by the guard of the routes it opens.
+#[doc(alias(
+    "middleware",
+    "before",
+    "filter",
+    "require",
+    "authorize",
+    "policy",
+    "role",
+    "admin",
+    "staff",
+    "permission"
+))]
 #[proc_macro_attribute]
 pub fn guard(attr: TokenStream, item: TokenStream) -> TokenStream {
     attribute(attr, item, guard::expand)

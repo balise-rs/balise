@@ -305,13 +305,27 @@ fn migrations_follow_the_models() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         out,
-        "Draft migration: migrations/draft/up.sql\n  create table `shops`\nFreeze it once the change is done: balise migrate freeze"
+        "Draft migration: migrations/draft/up.sql\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
     );
     let sql = std::fs::read_to_string(&draft).unwrap();
     assert!(
         sql.ends_with("-- generated\nCREATE TABLE shops (\n    id uuid PRIMARY KEY,\n    name text NOT NULL\n);\n"),
         "{sql}"
     );
+    // Before anything is frozen, the check names the change since the draft, not every table.
+    with_models(
+        &root,
+        "postgres",
+        "    pub name: String,\n    pub note: Option<String>,\n",
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("DB0004  The models differ from the last migration: add column `shops.note` (since the draft was written). Nothing is frozen yet"),
+        "{out}"
+    );
+    with_models(&root, "postgres", "    pub name: String,\n");
+
     // Up to date, the draft passes the check, but not the check of CI.
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
@@ -479,7 +493,7 @@ fn tests_and_datasets_have_databases_of_their_own() {
     let root = new_project("tests", &["--db", "sqlite"]);
     // The example's test, on a database of its own.
     let (out, code) = balise(&root, &["test"], false);
-    assert_eq!((out.as_str(), code), ("✓ The tests pass", 0));
+    assert_eq!((out.as_str(), code), ("✓ 3 tests pass", 0));
 
     // A failing test says how to draw its fake values again.
     let tests = root.join("src/orders/tests.rs");
@@ -499,7 +513,24 @@ fn tests_and_datasets_have_databases_of_their_own() {
         "{stdout}"
     );
     let (out, code) = balise(&root, &["test", "a_new_order"], false);
-    assert_eq!((out.as_str(), code), ("✓ The tests pass", 0));
+    assert_eq!((out.as_str(), code), ("✓ 1 test passes", 0));
+    // A test that fails is named with its panic; a filter no test matches says so.
+    let (out, code) = balise(&root, &["test", "fails"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with(
+            "✗ 1 of 1 tests fail:\n  orders::tests::fails\n    thread 'orders::tests::fails' "
+        ),
+        "{out}"
+    );
+    assert!(out.contains(" panicked at src/orders/tests.rs:"), "{out}");
+    assert!(out.contains("draws them again"), "{out}");
+    let (out, code) = balise(&root, &["test", "no_such_test"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("✗ No test matches `no_such_test`: none ran."),
+        "{out}"
+    );
 
     // The dev database holds a dataset, and nothing else.
     let (out, code) = balise(&root, &["seed", "dev"], false);
@@ -672,7 +703,7 @@ fn a_generated_resource_works_and_leaves_with_its_removal() {
     formatted(&root);
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The tests pass"), "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 
     // A mark alone stops the removal before anything goes.
     let dev = root.join("src/seeds/dev.rs");
@@ -723,7 +754,7 @@ fn a_test_sends_files() {
     std::fs::write(root.join("src/main.rs"), format!("mod logos;\n{main}")).unwrap();
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The tests pass"), "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
 /// A test subscribes to a channel as a page does: what a route publishes once it
@@ -746,7 +777,7 @@ fn a_test_subscribes_to_a_channel() {
     std::fs::write(root.join("src/main.rs"), format!("mod live;\n{main}")).unwrap();
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The tests pass"), "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
     let (out, code) = balise(&root, &["routes"], false);
     assert_eq!(code, 0, "{out}");
     assert!(
@@ -788,7 +819,7 @@ fn a_test_keeps_its_session() {
     assert!(sql.contains("CREATE TABLE balise_sessions"), "{sql}");
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The tests pass"), "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
 /// Whether the project at `root` builds `package`, with the features it enables.
@@ -869,7 +900,7 @@ fn a_test_reads_the_mails_of_the_outbox() {
     assert!(sql.contains("CREATE TABLE balise_outbox"), "{sql}");
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The tests pass"), "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
 /// Without a database, a test reads the mails sent from memory.
@@ -879,7 +910,7 @@ fn a_test_reads_the_mails_sent_without_a_database() {
     welcome(&root, "\"mail\"");
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The tests pass"), "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
 /// Bodies the rules of `Check` judge, written as the API reads them.
@@ -1023,6 +1054,57 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
     assert!(api.iter().filter(|fields| !fields.is_empty()).count() > 10);
 }
 
+/// In an app with users, a resource says whose rows it holds: each user's, or everyone's,
+/// written by a signed-in user. Each compiles, passes its tests, and leaves its index.
+#[test]
+fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
+    let root = new_project("generate_users", &["--db", "sqlite", "--auth", "username"]);
+    let (out, code) = balise(&root, &["generate", "resource", "notes"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("`--owned`, the rows of each user, or `--public`"),
+        "{out}"
+    );
+    assert!(!root.join("src/notes").exists());
+
+    let (out, code) = balise(&root, &["generate", "resource", "notes", "--owned"], false);
+    assert_eq!(code, 0, "{out}");
+    let model = std::fs::read_to_string(root.join("src/notes/model.rs")).unwrap();
+    assert!(model.contains("#[model(owned_by = User)]"), "{model}");
+    let seeds = std::fs::read_to_string(root.join("src/seeds/dev.rs")).unwrap();
+    assert!(
+        seeds.contains("Note::fake()\n        .owned_by(Owner::trusted(ann.id,"),
+        "{seeds}"
+    );
+    let (out, code) = balise(
+        &root,
+        &["generate", "resource", "products", "--public"],
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    let model = std::fs::read_to_string(root.join("src/products/model.rs")).unwrap();
+    assert!(
+        model.contains("#[model(public)]\n#[index(created_at, id)]"),
+        "{model}"
+    );
+    let routes = std::fs::read_to_string(root.join("src/products/mod.rs")).unwrap();
+    assert_eq!(
+        routes.matches("_signed_in: CurrentUser").count(),
+        3,
+        "{routes}"
+    );
+
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.ends_with("✓ 0 errors · 0 warnings"), "{out}");
+    formatted(&root);
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+}
+
 /// Without the ORM, a resource has no model: a route that lists, and its test.
 #[test]
 fn a_resource_without_the_orm_has_no_model() {
@@ -1038,7 +1120,7 @@ fn a_resource_without_the_orm_has_no_model() {
     formatted(&root);
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The tests pass"), "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
 #[test]
@@ -1267,7 +1349,8 @@ fn a_react_front_end_builds() {
     // Routes no model is behind, or several: numbers, a search read as it is typed and
     // aborted when typed further, a list under another resource; their pages, with the hooks.
     complex_api(&root);
-    // `balise check` installs nothing: without the packages, TypeScript does not run.
+    // Without the packages, and without the image of the dev container that would install
+    // them, TypeScript does not run.
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("index.ts, react.ts\n"), "{out}");
@@ -1579,9 +1662,40 @@ fn every_setting_is_explained_with_its_default_and_variable() {
 
 #[test]
 fn the_whole_api_is_explained_with_signatures() {
+    // The names of each section, then each section, every one short enough for a tool's
+    // answer: past it, an agent pages through it or cuts it. A section that grows past it is
+    // split, in crates/balise/src/lib.rs.
+    const MOST: usize = 20_000;
     let (out, code) = balise(Path::new("."), &["explain", "api"], false);
     assert_eq!(code, 0);
     assert!(out.starts_with("# Balise "), "{out}");
+    assert!(out.contains("\n## query: "), "{out}");
+    assert!(out.contains("\n- query::Column: eq, ne, "), "{out}");
+    assert!(out.contains("\n## Names from other frameworks\n"), "{out}");
+    assert!(
+        out.len() < MOST,
+        "the list of `explain api` is {} bytes",
+        out.len()
+    );
+    for (section, _) in balise_cli::API_SECTIONS {
+        let (out, code) = balise(Path::new("."), &["explain", "api", section], false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.len() < MOST,
+            "`explain api {section}` is {} bytes: split it",
+            out.len()
+        );
+    }
+    let (out, code) = balise(Path::new("."), &["explain", "api", "nope"], false);
+    assert_eq!(code, 2, "{out}");
+    let (query, code) = balise(Path::new("."), &["explain", "api", "query"], false);
+    assert_eq!(code, 0);
+    assert!(
+        !query.contains("\n## Names from other frameworks\n"),
+        "{query}"
+    );
+    let (out, code) = balise(Path::new("."), &["explain", "api", "all"], false);
+    assert_eq!(code, 0);
     assert!(
         out.contains("\n## File::store\n\n`pub async fn store(mut self, folder: &str) -> Result<StoredFile, Error>` · method of `File`\n"),
         "{out}"

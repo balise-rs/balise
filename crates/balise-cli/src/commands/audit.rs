@@ -226,6 +226,12 @@ fn hook(context: &mut Context) -> Result<Report, Failure> {
     let root = project::require(&context.cwd, "audit")?;
     let (checked, _) = check::checked(&root, false, context)?;
     let decisions = check::hook_decisions(&checked, &root);
+    // Said once, as a decision is: the pages of the front end were never type-checked.
+    let typescript = check::hook_typescript(&checked, &root);
+    let decisions = match (decisions, typescript) {
+        (Some(decisions), Some(typescript)) => Some(format!("{decisions}\n{typescript}")),
+        (decisions, typescript) => decisions.or(typescript),
+    };
     let said = match check::hook_problems(&checked) {
         Some(problems) => Some(problems),
         None => audited(&root, context, None, false)?.hook(HOOK_SHOWN),

@@ -29,6 +29,8 @@ pub struct Frozen {
 /// The draft, as written.
 pub struct Draft {
     pub text: String,
+    /// The models' schema when it was written.
+    pub snapshot: Snapshot,
 }
 
 /// What `migrations/` holds.
@@ -73,8 +75,8 @@ pub fn read(root: &Path) -> Result<Migrations, Failure> {
             ));
         }
         if name == DRAFT {
-            read_snapshot(root, &name)?;
             migrations.draft = Some(Draft {
+                snapshot: read_snapshot(root, &name)?,
                 text: read_text(root, &name, SQL_FILE)?,
             });
             continue;

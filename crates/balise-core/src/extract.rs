@@ -49,6 +49,12 @@ impl FieldError {
         FieldError::new(field, VAL0007, &[("suggestion", &suggestion)])
     }
 
+    /// A field refused by the database, with the code of the error and its arguments: a
+    /// unique key taken (`DB0027`).
+    pub fn coded(field: &str, code: &'static ErrorCode, args: &[(&str, &str)]) -> FieldError {
+        FieldError::new(field, code, args)
+    }
+
     fn new(field: &str, code: &'static ErrorCode, args: &[(&str, &str)]) -> FieldError {
         FieldError {
             field: field.to_string(),

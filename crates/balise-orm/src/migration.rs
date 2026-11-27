@@ -10,21 +10,26 @@
 //! -- data: products.category
 //! UPDATE products SET category = 'tools';
 //!
+//! -- before drop: products.kind
+//! INSERT INTO product_kinds (product_id, kind) SELECT id, kind FROM products;
+//!
 //! -- generated
 //! ALTER TABLE products ALTER COLUMN category SET NOT NULL;
+//! ALTER TABLE products DROP COLUMN kind;
 //!
 //! -- sql: written by hand
 //! CREATE INDEX …;
 //! ```
 //!
-//! The draft is rewritten from the models; what is written by hand (data steps, the SQL part)
-//! is read back and kept. A `-- write:` line marks what is left to write.
+//! The draft is rewritten from the models; what is written by hand (data steps, the steps
+//! before a drop, the SQL part) is read back and kept. A step before a drop is optional. A `-- write:` line marks what is left to write.
 
 use crate::diff::Decision;
 use crate::sql::Step;
 
 const GENERATED: &str = "-- generated";
 const DATA: &str = "-- data: ";
+const MOVED: &str = "-- before drop: ";
 const SQL: &str = "-- sql: written by hand";
 const WRITE: &str = "-- write: ";
 const RENAME: &str = "-- rename: ";
@@ -44,6 +49,8 @@ pub struct Parsed {
     pub decisions: Vec<Decision>,
     /// Each data step's SQL, by column: `products.category`.
     pub data: Vec<(String, String)>,
+    /// The SQL of each step before a drop, by column or table: `orders.quantity`.
+    pub moved: Vec<(String, String)>,
     /// The SQL written by hand, when it has its part.
     pub sql: Option<String>,
     /// Whether it was frozen with `--breaking`.
@@ -55,6 +62,7 @@ enum Part {
     Header,
     Generated,
     Data(String),
+    Moved(String),
     Sql,
 }
 
@@ -67,6 +75,7 @@ pub fn parse(text: &str) -> Parsed {
         lines.clear();
         match part {
             Part::Data(column) => parsed.data.push((column.clone(), body)),
+            Part::Moved(name) => parsed.moved.push((name.clone(), body)),
             Part::Sql => parsed.sql = Some(body),
             Part::Header | Part::Generated => {}
         }
@@ -79,6 +88,10 @@ pub fn parse(text: &str) -> Parsed {
         } else {
             line.strip_prefix(DATA)
                 .map(|column| Part::Data(column.trim().to_string()))
+                .or_else(|| {
+                    line.strip_prefix(MOVED)
+                        .map(|name| Part::Moved(name.trim().to_string()))
+                })
         };
         if let Some(next) = next {
             close(&part, &mut lines, &mut parsed);
@@ -157,6 +170,18 @@ pub fn render(
                 for statement in statements {
                     out.push_str(statement);
                     out.push('\n');
+                }
+            }
+            Step::Moved(name) => {
+                out.push_str(&format!("{MOVED}{name}\n"));
+                match kept.moved.iter().find(|(n, _)| n == name) {
+                    Some((_, body)) if !body.is_empty() => {
+                        out.push_str(body);
+                        out.push('\n');
+                    }
+                    _ => out.push_str(&format!(
+                        "-- optional: SQL that moves what `{name}` holds before it is dropped, such as an `INSERT … SELECT`\n"
+                    )),
                 }
             }
             Step::Data(column) => {
@@ -250,6 +275,43 @@ mod tests {
 
         // The data step is no longer needed: what was written for it is said to be lost.
         assert_eq!(dropped_steps(&steps[..1], &parsed), ["products.category"]);
+    }
+
+    #[test]
+    fn a_step_before_a_drop_is_optional_and_kept() {
+        let steps = vec![
+            Step::Generated(vec!["CREATE TABLE order_lines (…);".into()]),
+            Step::Moved("orders.quantity".into()),
+            Step::Generated(vec!["ALTER TABLE orders DROP COLUMN quantity;".into()]),
+        ];
+        let first = render(
+            &["Draft migration."],
+            &[],
+            false,
+            &steps,
+            &Parsed::default(),
+        );
+        assert!(
+            first.contains("\n-- before drop: orders.quantity\n-- optional: SQL that moves what `orders.quantity` holds before it is dropped"),
+            "{first}"
+        );
+        // Nothing to write: dropping it without moving it is a choice.
+        assert!(unwritten(&first).is_empty());
+
+        let moved = "INSERT INTO order_lines (order_id, quantity) SELECT id, quantity FROM orders;";
+        let written = first.replace(
+            "-- optional: SQL that moves what `orders.quantity` holds before it is dropped, such as an `INSERT … SELECT`",
+            moved,
+        );
+        let parsed = parse(&written);
+        assert_eq!(
+            parsed.moved,
+            [("orders.quantity".to_string(), moved.to_string())]
+        );
+        let again = render(&["Draft migration."], &[], false, &steps, &parsed);
+        assert_eq!(again, written);
+        // Before the drop that follows it.
+        assert!(again.find(moved) < again.find("DROP COLUMN quantity"));
     }
 
     #[test]

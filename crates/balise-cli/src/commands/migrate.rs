@@ -116,7 +116,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let p = Painter(context.color);
     // Nothing to freeze without a draft.
     if !freeze || rewrite.text.is_none() {
-        return Ok(report(&rewrite, None, p));
+        return Ok(report(&rewrite, None, found.frozen.is_empty(), p));
     }
     let left = migrations::unwritten(&rewrite);
     if !left.is_empty() {
@@ -138,7 +138,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     // A fresh read: the draft was just written.
     let found = migrations::read(&root)?;
     let name = migrations::freeze(&root, &found, &rewrite, parsed.has("--breaking"))?;
-    let mut report = report(&rewrite, Some(&name), p);
+    let mut report = report(&rewrite, Some(&name), false, p);
     // A breaking migration is a decision, whatever runs this command.
     if parsed.has("--breaking") {
         let who = match crate::decisions::who(&root, "breaking_migration") {
@@ -171,7 +171,8 @@ pub fn unwritten(migration: &str, left: &[String]) -> Failure {
 }
 
 /// The draft, or the migration just frozen, with its changes and what is left to do.
-fn report(rewrite: &Rewrite, frozen: Option<&str>, p: Painter) -> Report {
+/// `first`: no migration is frozen yet, and the draft creates every table.
+fn report(rewrite: &Rewrite, frozen: Option<&str>, first: bool, p: Painter) -> Report {
     let draft = format!("{}/{}/up.sql", migrations::DIR, migrations::DRAFT);
     let mut lines = Vec::new();
     match (frozen, &rewrite.text) {
@@ -215,6 +216,9 @@ fn report(rewrite: &Rewrite, frozen: Option<&str>, p: Painter) -> Report {
         ));
     }
     if frozen.is_none() && rewrite.text.is_some() {
+        if first {
+            lines.push("Nothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze".to_string());
+        }
         lines.push("Freeze it once the change is done: balise migrate freeze".to_string());
     }
 

@@ -227,6 +227,22 @@ pub(crate) fn skeleton(path: &str) -> &'static str {
     std::str::from_utf8(content).expect("skeletons are UTF-8")
 }
 
+/// The packages of the front end's template, which a new project starts with: none is a
+/// decision of the project.
+pub(crate) fn front_packages() -> Vec<String> {
+    let mut names = Vec::new();
+    for (path, content) in files::FILES {
+        if !path.ends_with("package.json.tpl") {
+            continue;
+        }
+        let text = std::str::from_utf8(content).expect("package.json is UTF-8");
+        if let Ok(value) = balise_core::json::parse(text.as_bytes()) {
+            names.extend(crate::decisions::packages(&value));
+        }
+    }
+    names
+}
+
 /// The Rust version `rust-toolchain.toml` pins, which the dev image starts from.
 fn rust_version() -> &'static str {
     let (_, content) = files::FILES

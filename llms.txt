@@ -12,46 +12,6 @@ module, `use balise::prelude::*;`
 
 Everything a resource needs: `use balise::prelude::*;`.
 
-### Sessions
-
-`pub struct Sessions` · in the prelude
-
-Starts, ends and revokes sessions: a handler parameter, `sessions: Sessions`.
-
-```
-#[post("/sign-in")]
-async fn sign_in(db: Db, sessions: Sessions, body: Body<SignIn>) -> Result<NoContent> {
-    let user = User::authenticate(db, &body.email, &body.password).await?;
-    sessions.sign_in(&user.id).await?;
-    Ok(NoContent)
-}
-```
-
-Its cookie is sent once the request succeeds, after its transaction is committed: a
-request that fails starts no session.
-
-### Sessions::sign_in
-
-`pub async fn sign_in(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
-
-Starts a session for `user`, by its id: `sessions.sign_in(&user.id)`. The session the
-request came with, if any, ends: a session is never kept across a sign-in, so that
-one set before it, by someone else, is worth nothing after.
-
-### Sessions::sign_out
-
-`pub async fn sign_out(&self) -> Result<(), Error>` · method of `Sessions`
-
-Ends the session the request came with, and removes its cookie.
-
-### Sessions::revoke_all
-
-`pub async fn revoke_all(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
-
-Ends every session of `user`, on every device, with their subscriptions: after a
-password reset, `sessions.revoke_all(&user.id)`. A session started after, in the same
-request, stays.
-
 ### Json
 
 `pub struct Json<T>` · in the prelude
@@ -178,58 +138,14 @@ Its content, loaded in memory: for files read once, such as an import. Prefer
 
 `pub struct StoredFile` · `use balise::StoredFile;`
 
-A file moved into storage by `File::store`.
+A file moved into storage by `File::store`. No handler returns it, and no route serves
+`storage.dir`, yet: save its `path()` with the row it goes with.
 
 ### StoredFile::path
 
 `pub fn path(&self) -> &str` · method of `StoredFile`
 
 Its path within `storage.dir`: `shops/logos/3f9c….png`. Save it to find the file again.
-
-### Grouped
-
-`pub struct Grouped<K, T>` · `use balise::Grouped;`
-
-Values by key, several each: what `.group_by(key)` gives.
-
-### Grouped::take
-
-`pub fn take(&mut self, key: K) -> Vec<T>` · method of `Grouped`
-
-The values of `key`, taken out, in the list's order: empty when there are none, or
-once taken.
-
-### IndexBy
-
-`pub trait IndexBy<T>` · `use balise::IndexBy;`
-
-Indexes a list by a key: `.index_by(|s| s.user_id)`, `.group_by(|o| o.user.id())`. For
-every `Vec`, written by no one: `use balise::prelude::*` brings it.
-
-### IndexBy::index_by
-
-`fn index_by<K: Hash + Eq>(self, key: impl FnMut(&T) -> K) -> Indexed<K, T>` · method of `IndexBy`
-
-One value per key, the first in the list's order: `take(key)` gives it once.
-
-### IndexBy::group_by
-
-`fn group_by<K: Hash + Eq>(self, key: impl FnMut(&T) -> K) -> Grouped<K, T>` · method of `IndexBy`
-
-Every value of each key, in the list's order: `take(key)` gives them, an empty list
-for a key without any.
-
-### Indexed
-
-`pub struct Indexed<K, T>` · `use balise::Indexed;`
-
-Values by key, one each: what `.index_by(key)` gives.
-
-### Indexed::take
-
-`pub fn take(&mut self, key: K) -> Option<T>` · method of `Indexed`
-
-The value of `key`, taken out: `None` when there is none, or once taken.
 
 ### Patch
 
@@ -336,126 +252,28 @@ The page number from 1, for numbered pagination.
 
 Sends the client to `location`, such as `/orders`.
 
-### State
+### #[guard]
 
-`pub struct State<T>` · in the prelude
+attribute, `use balise::guard;`
 
-A value of shared state, read by a handler or a task: `cache: State<PriceCache>`. It is
-used like a `&PriceCache`.
-
-### Date
-
-`pub struct Date` · in the prelude
-
-A day of the calendar, without a time or a time zone: `2026-10-19` in JSON.
-
-### Date::today
-
-`pub fn today() -> Date` · method of `Date`
-
-Today, in UTC.
-
-### DateTime
-
-`pub struct DateTime` · in the prelude
-
-An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
-one; a received value with an offset (`+02:00`) is converted to UTC.
+`#[balise::guard]`: an `async fn` of a module of routes, run before every route and
+channel of the module and of the modules under it, as if each handler took its
+parameters; its error refuses the request before the handler runs. It takes services
+only, and returns `Result<()>`.
 
 ```
-let expires_at = DateTime::now() + Duration::from_secs(3600);
+// src/admin/mod.rs
+#[balise::guard]
+async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
+    match User::get(db, user.id).await?.admin {
+        true => Ok(()),
+        false => Err(AdminError::NotAdmin.into()),
+    }
+}
 ```
 
-Kept to the microsecond, as databases store it.
-
-### DateTime::now
-
-`pub fn now() -> DateTime` · method of `DateTime`
-
-The current instant.
-
-### DateTime::date
-
-`pub fn date(&self) -> Date` · method of `DateTime`
-
-Its day, in UTC.
-
-### Time
-
-`pub struct Time` · in the prelude
-
-A time of day, without a date or a time zone: `14:30:00` in JSON. Kept to the
-microsecond, as databases store it.
-
-### Time::new
-
-`pub fn new(hour: u8, minute: u8, second: u8) -> Option<Time>` · method of `Time`
-
-The time `hour:minute:second`, or `None` out of range.
-
-### Shared
-
-`pub struct Shared<T>` · in the prelude
-
-Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
-`State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
-it is held does not break the requests that follow.
-
-### Shared::new
-
-`pub fn new(value: T) -> Shared<T>` · method of `Shared`
-
-### Shared::read
-
-`pub async fn read(&self) -> SharedRead<'_, T>` · method of `Shared`
-
-Reads the value; several readers at once, never while it is written.
-
-### Shared::write
-
-`pub async fn write(&self) -> SharedWrite<'_, T>` · method of `Shared`
-
-Changes the value; one writer at a time. Keep the guard for the change only.
-
-### SharedRead
-
-`pub struct SharedRead<'a, T>` · `use balise::SharedRead;`
-
-A read of a `Shared` value, used like a `&T`.
-
-### SharedWrite
-
-`pub struct SharedWrite<'a, T>` · `use balise::SharedWrite;`
-
-A write to a `Shared` value, used like a `&mut T`.
-
-### blocking
-
-`pub async fn blocking<F, T>(work: F) -> T where F: FnOnce() -> T + Send + 'static, T: Send + 'static` · `use balise::blocking;`
-
-Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
-Logs from inside keep the request they belong to.
-
-### spawn
-
-`pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
-
-Starts a background task: an `async move` closure whose parameters are services, and whose
-body returns a `Result`, so that `?` works in it.
-
-```
-let product_id = product.id;
-balise::spawn(async move |prices: State<PriceCache>| {
-    prices.refresh(product_id).await?;
-    balise::log::info!(product_id = product_id, "Prices refreshed");
-    Ok(())
-});
-```
-
-Values from the handler are captured with `move`; services come as parameters, and a task
-that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs to the end
-even after the request that started it has answered, and a shutdown waits for it. Its logs
-carry that request's ID. An error or a panic is logged with the line of this call.
+A role, such as staff or admin, is a field of the user, set in the dev dataset for the
+user who signs in there, and checked by the guard of the routes it opens.
 
 ### #[derive(AppError)]
 
@@ -590,6 +408,316 @@ attribute, in the prelude
 
 `#[put("/orders/{id}")]`: a handler for `PUT` requests on this path.
 
+### Channel
+
+`pub struct Channel<E>` · in the prelude
+
+What a channel's handler returns once it allows the subscription: `Ok(Channel::open())`.
+`E` is the `Output` its events are.
+
+### Channel::open
+
+`pub fn open() -> Channel<E>` · method of `Channel`
+
+Allows the subscription.
+
+### Channels
+
+`pub struct Channels` · in the prelude
+
+Publishes events on channels, in a handler or a task: `channels: Channels`. An event
+published in a request is sent once it succeeds, after its transaction is committed, and
+never when it fails; in a task, the same once the task returns `Ok`.
+
+### Channels::publish
+
+`pub fn publish<E: Output>(&self, topic: Topic<E>, event: E)` · method of `Channels`
+
+Publishes `event` to the subscribers of `topic`: `channels.publish(shop_orders(shop_id),
+OrderEvent { … })`.
+
+### Topic
+
+`pub struct Topic<E>` · `use balise::Topic;`
+
+One instance of a channel, to publish on: `shop_orders(shop_id)`, the function of the same
+name as the channel's handler, which `#[channel]` writes.
+
+### Sessions
+
+`pub struct Sessions` · in the prelude
+
+Starts, ends and revokes sessions: a handler parameter, `sessions: Sessions`.
+
+```
+#[post("/sign-in")]
+async fn sign_in(db: Db, sessions: Sessions, body: Body<SignIn>) -> Result<NoContent> {
+    let user = User::authenticate(db, &body.email, &body.password).await?;
+    sessions.sign_in(&user.id).await?;
+    Ok(NoContent)
+}
+```
+
+Its cookie is sent once the request succeeds, after its transaction is committed: a
+request that fails starts no session.
+
+### Sessions::sign_in
+
+`pub async fn sign_in(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
+
+Starts a session for `user`, by its id: `sessions.sign_in(&user.id)`. The session the
+request came with, if any, ends: a session is never kept across a sign-in, so that
+one set before it, by someone else, is worth nothing after.
+
+### Sessions::sign_out
+
+`pub async fn sign_out(&self) -> Result<(), Error>` · method of `Sessions`
+
+Ends the session the request came with, and removes its cookie.
+
+### Sessions::revoke_all
+
+`pub async fn revoke_all(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
+
+Ends every session of `user`, on every device, with their subscriptions: after a
+password reset, `sessions.revoke_all(&user.id)`. A session started after, in the same
+request, stays.
+
+### State
+
+`pub struct State<T>` · in the prelude
+
+A value of shared state, read by a handler or a task: `cache: State<PriceCache>`. It is
+used like a `&PriceCache`.
+
+### Date
+
+`pub struct Date` · in the prelude
+
+A day of the calendar, without a time or a time zone: `2026-10-19` in JSON.
+
+### Date::today
+
+`pub fn today() -> Date` · method of `Date`
+
+Today, in UTC.
+
+### DateTime
+
+`pub struct DateTime` · in the prelude
+
+An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
+one; a received value with an offset (`+02:00`) is converted to UTC.
+
+A `Duration`, `std::time::Duration`, in the prelude, moves it; `DateTime::days_ago(7)`
+is the start of the last seven days, for a filter or a factory's `created_at`:
+
+```
+let expires_at = DateTime::now() + Duration::from_secs(3600);
+let week = Order::owned_by(&user).query().filter(|o| o.created_at.gte(DateTime::days_ago(7)));
+let old = Order::fake().set(|o| o.created_at = DateTime::days_ago(30));
+```
+
+Kept to the microsecond, as databases store it.
+
+### DateTime::now
+
+`pub fn now() -> DateTime` · method of `DateTime`
+
+The current instant.
+
+### DateTime::days_ago
+
+`pub fn days_ago(days: u32) -> DateTime` · method of `DateTime`
+
+The instant `days` days of 24 hours before now: `DateTime::days_ago(7)`.
+
+### DateTime::date
+
+`pub fn date(&self) -> Date` · method of `DateTime`
+
+Its day, in UTC.
+
+### Time
+
+`pub struct Time` · in the prelude
+
+A time of day, without a date or a time zone: `14:30:00` in JSON. Kept to the
+microsecond, as databases store it.
+
+### Time::new
+
+`pub fn new(hour: u8, minute: u8, second: u8) -> Option<Time>` · method of `Time`
+
+The time `hour:minute:second`, or `None` out of range.
+
+### Shared
+
+`pub struct Shared<T>` · in the prelude
+
+Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
+`State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
+it is held does not break the requests that follow.
+
+### Shared::new
+
+`pub fn new(value: T) -> Shared<T>` · method of `Shared`
+
+### Shared::read
+
+`pub async fn read(&self) -> SharedRead<'_, T>` · method of `Shared`
+
+Reads the value; several readers at once, never while it is written.
+
+### Shared::write
+
+`pub async fn write(&self) -> SharedWrite<'_, T>` · method of `Shared`
+
+Changes the value; one writer at a time. Keep the guard for the change only.
+
+### SharedRead
+
+`pub struct SharedRead<'a, T>` · `use balise::SharedRead;`
+
+A read of a `Shared` value, used like a `&T`.
+
+### SharedWrite
+
+`pub struct SharedWrite<'a, T>` · `use balise::SharedWrite;`
+
+A write to a `Shared` value, used like a `&mut T`.
+
+### blocking
+
+`pub async fn blocking<F, T>(work: F) -> T where F: FnOnce() -> T + Send + 'static, T: Send + 'static` · `use balise::blocking;`
+
+Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
+Logs from inside keep the request they belong to.
+
+### spawn
+
+`pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
+
+Starts a background task: an `async move` closure whose parameters are services, and whose
+body returns a `Result`, so that `?` works in it.
+
+```
+let product_id = product.id;
+balise::spawn(async move |prices: State<PriceCache>| {
+    prices.refresh(product_id).await?;
+    balise::log::info!(product_id = product_id, "Prices refreshed");
+    Ok(())
+});
+```
+
+Values from the handler are captured with `move`; services come as parameters, and a task
+that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs to the end
+even after the request that started it has answered, and a shutdown waits for it. Its logs
+carry that request's ID. An error or a panic is logged with the line of this call.
+
+### #[seed]
+
+attribute, `use balise::seed;`
+
+`#[balise::seed]`: a dataset of the dev database, in `src/seeds/`, written with the
+factories; `balise seed <name>` empties the database and loads it, and `balise dev` loads
+`dev` in a new database.
+
+```
+#[balise::seed]
+async fn dev(db: Db) -> Result<()> {
+    Order::fake().create_many(db, 20).await?;
+    Ok(())
+}
+```
+
+### #[state]
+
+attribute, `use balise::state;`
+
+`#[balise::state]`: a function that creates one value of shared state at startup, read
+with `State<T>` by handlers and tasks.
+
+### Mail
+
+`pub struct Mail` · in the prelude
+
+A mail to send: `mailer.send(Mail { to, subject, text, html: None })`. `text` is what
+every mail client shows; `html`, when given, is what those that can show instead.
+
+### Mailer
+
+`pub struct Mailer` · in the prelude
+
+Sends mails: a handler or task parameter, `mailer: Mailer`.
+
+```
+mailer
+    .send(Mail {
+        to: order.contact.clone(),
+        subject: "Your order".into(),
+        text: format!("Order {} is received.", order.id),
+        html: None,
+    })
+    .await?;
+```
+
+The mail is sent once the request succeeds: with the `orm` module, it is written in the
+request's transaction and sent by a worker, at least once, even after a restart; a request
+that fails sends nothing.
+
+### Mailer::send
+
+`pub async fn send(&self, mail: Mail) -> Result<(), Error>` · method of `Mailer`
+
+Sends `mail` once the request or task succeeds. Refused only for an address that is
+not one, `MAIL0001`; what the mail server answers comes later, in the logs.
+
+### Grouped
+
+`pub struct Grouped<K, T>` · `use balise::Grouped;`
+
+Values by key, several each: what `.group_by(key)` gives.
+
+### Grouped::take
+
+`pub fn take(&mut self, key: K) -> Vec<T>` · method of `Grouped`
+
+The values of `key`, taken out, in the list's order: empty when there are none, or
+once taken.
+
+### IndexBy
+
+`pub trait IndexBy<T>` · `use balise::IndexBy;`
+
+Indexes a list by a key: `.index_by(|s| s.user_id)`, `.group_by(|o| o.user.id())`. For
+every `Vec`, written by no one: `use balise::prelude::*` brings it.
+
+### IndexBy::index_by
+
+`fn index_by<K: Hash + Eq>(self, key: impl FnMut(&T) -> K) -> Indexed<K, T>` · method of `IndexBy`
+
+One value per key, the first in the list's order: `take(key)` gives it once.
+
+### IndexBy::group_by
+
+`fn group_by<K: Hash + Eq>(self, key: impl FnMut(&T) -> K) -> Grouped<K, T>` · method of `IndexBy`
+
+Every value of each key, in the list's order: `take(key)` gives them, an empty list
+for a key without any.
+
+### Indexed
+
+`pub struct Indexed<K, T>` · `use balise::Indexed;`
+
+Values by key, one each: what `.index_by(key)` gives.
+
+### Indexed::take
+
+`pub fn take(&mut self, key: K) -> Option<T>` · method of `Indexed`
+
+The value of `key`, taken out: `None` when there is none, or once taken.
+
 ### #[derive(Model)]
 
 derive, in the prelude
@@ -665,102 +793,6 @@ let stats: Vec<ShopStats> = db
     .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders GROUP BY shop_id", ())
     .await?;
 ```
-
-### #[guard]
-
-attribute, `use balise::guard;`
-
-`#[balise::guard]`: an `async fn` of a module of routes, run before every route and
-channel of the module and of the modules under it, as if each handler took its
-parameters; its error refuses the request before the handler runs. It takes services
-only, and returns `Result<()>`.
-
-```
-// src/admin/mod.rs
-#[balise::guard]
-async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
-    match User::get(db, user.id).await?.admin {
-        true => Ok(()),
-        false => Err(AdminError::NotAdmin.into()),
-    }
-}
-```
-
-### #[seed]
-
-attribute, `use balise::seed;`
-
-`#[balise::seed]`: a dataset of the dev database, in `src/seeds/`, written with the
-factories; `balise seed <name>` empties the database and loads it, and `balise dev` loads
-`dev` in a new database.
-
-```
-#[balise::seed]
-async fn dev(db: Db) -> Result<()> {
-    Order::fake().create_many(db, 20).await?;
-    Ok(())
-}
-```
-
-### #[state]
-
-attribute, `use balise::state;`
-
-`#[balise::state]`: a function that creates one value of shared state at startup, read
-with `State<T>` by handlers and tasks.
-
-### #[test]
-
-attribute, `use balise::test;`
-
-`#[balise::test]`: an `async` test. With `db: Db`, it has a database of its own, with the
-schema of the project's migrations and no rows, dropped when it ends; with `app: TestApp`,
-it calls the app's routes, on that database. Its fake values are drawn from a seed,
-printed when it fails.
-
-```
-#[balise::test]
-async fn cancels_an_order(db: Db) -> Result<()> {
-    let order = Order::fake().create(db).await?;
-    …
-    Ok(())
-}
-```
-
-### Mail
-
-`pub struct Mail` · in the prelude
-
-A mail to send: `mailer.send(Mail { to, subject, text, html: None })`. `text` is what
-every mail client shows; `html`, when given, is what those that can show instead.
-
-### Mailer
-
-`pub struct Mailer` · in the prelude
-
-Sends mails: a handler or task parameter, `mailer: Mailer`.
-
-```
-mailer
-    .send(Mail {
-        to: order.contact.clone(),
-        subject: "Your order".into(),
-        text: format!("Order {} is received.", order.id),
-        html: None,
-    })
-    .await?;
-```
-
-The mail is sent once the request succeeds: with the `orm` module, it is written in the
-request's transaction and sent by a worker, at least once, even after a restart; a request
-that fails sends nothing.
-
-### Mailer::send
-
-`pub async fn send(&self, mail: Mail) -> Result<(), Error>` · method of `Mailer`
-
-Sends `mail` once the request or task succeeds. Refused only for an address that is
-not one, `MAIL0001`; what the mail server answers comes later, in the logs.
 
 ### BelongsTo
 
@@ -855,13 +887,15 @@ db.independent().create(NewSignInAttempt { email, at: DateTime::now() }).await?;
 
 Rows of raw SQL, each read into `T` by column name: for what a query cannot say.
 Parameters are `$1`, `$2`… in the SQL, and a tuple of values: `(since,)`, `()`.
+Only on tables without owners: `balise check` refuses it on a table whose rows have
+an owner, which takes `Db::raw_unscoped`.
 
 ```
 #[derive(Row)]
-struct ShopStats { shop_id: ShopId, revenue: i64 }
+struct CategoryStock { category: String, stock: i64 }
 
-let stats: Vec<ShopStats> = db
-    .sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders WHERE created_at > $1 GROUP BY shop_id", (since,))
+let stock: Vec<CategoryStock> = db
+    .sql("SELECT category, SUM(stock)::bigint AS stock FROM products WHERE created_at > $1 GROUP BY category", (since,))
     .await?;
 ```
 
@@ -931,40 +965,23 @@ An owner from an id the app trusts, with why: `Owner::trusted(user_id, "the sess
 
 Its id.
 
-### Channel
+### #[test]
 
-`pub struct Channel<E>` · in the prelude
+attribute, `use balise::test;`
 
-What a channel's handler returns once it allows the subscription: `Ok(Channel::open())`.
-`E` is the `Output` its events are.
+`#[balise::test]`: an `async` test. With `db: Db`, it has a database of its own, with the
+schema of the project's migrations and no rows, dropped when it ends; with `app: TestApp`,
+it calls the app's routes, on that database. Its fake values are drawn from a seed,
+printed when it fails.
 
-### Channel::open
-
-`pub fn open() -> Channel<E>` · method of `Channel`
-
-Allows the subscription.
-
-### Channels
-
-`pub struct Channels` · in the prelude
-
-Publishes events on channels, in a handler or a task: `channels: Channels`. An event
-published in a request is sent once it succeeds, after its transaction is committed, and
-never when it fails; in a task, the same once the task returns `Ok`.
-
-### Channels::publish
-
-`pub fn publish<E: Output>(&self, topic: Topic<E>, event: E)` · method of `Channels`
-
-Publishes `event` to the subscribers of `topic`: `channels.publish(shop_orders(shop_id),
-OrderEvent { … })`.
-
-### Topic
-
-`pub struct Topic<E>` · `use balise::Topic;`
-
-One instance of a channel, to publish on: `shop_orders(shop_id)`, the function of the same
-name as the channel's handler, which `#[channel]` writes.
+```
+#[balise::test]
+async fn cancels_an_order(db: Db) -> Result<()> {
+    let order = Order::fake().create(db).await?;
+    …
+    Ok(())
+}
+```
 
 ### auth
 
@@ -1259,7 +1276,10 @@ The first row in the query's order, or `None`: when a missing row is a normal ca
 
 `pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::Query`
 
-How many rows the query matches.
+How many rows the query matches. The only aggregate of a query yet: a sum or an
+average is raw SQL, `db.sql::<T>(…)` on a table without owners. On a table whose rows
+have an owner, it is `db.raw_unscoped("reason").sql::<T>(…)` with the owner's condition
+written in the SQL, a sensitive decision the user approves.
 
 ### query::Query::exists
 
@@ -1289,6 +1309,20 @@ costs more as the page number grows: a list read as it grows is a `.page()`.
 
 Changes every row the query matches, in SQL: `|p| p.stock.decrement(1)`, or a tuple
 of changes. Atomic, so it needs no lock. How many rows changed.
+
+What is taken only when there is enough is the condition of the same query, never a
+read then a write: `0` rows changed is not enough.
+
+```
+let taken = Product::query()
+    .filter(|p| p.id.eq(line.product))
+    .filter(|p| p.stock.gte(line.quantity))
+    .update(db, |p| p.stock.decrement(line.quantity))
+    .await?;
+if taken == 0 {
+    return Err(OrderError::OutOfStock.into()); // the request's writes are rolled back
+}
+```
 
 ### query::Query::delete
 
@@ -1772,6 +1806,9 @@ None of these exists in Balise; write what follows instead.
 - `migrate!` (SQLx), `embed_migrations!` (Diesel), `refinery`: Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
+- `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
+- `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): No handler returns a file yet: `File::store` keeps an upload under `storage.dir`, and no route serves it. Tell the user it is not supported, rather than reading `storage.dir` or storing the bytes in a column.
+- `sum()` (Diesel and SeaORM): A query counts, `.count(db)`, and has no sum yet: a total is `db.sql::<T>("SELECT …", (…,))` with `#[derive(Row)]`; on a table whose rows have an owner, `db.raw_unscoped("reason").sql::<T>(…)` with the owner's condition written in it, a sensitive decision.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
@@ -1999,6 +2036,7 @@ database.migrations = "at_startup"
 - `DEV0018` The front end's dev server stopped
 - `DEV0019` A sensitive decision pending
 - `DEV0020` The tests do not build
+- `DEV0021` pnpm cannot be run
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -2071,7 +2109,7 @@ database.migrations = "at_startup"
 ## Commands
 
 - `balise new <name>`: Create a project. In a terminal, it asks what its options do not say.
-- `balise dev [status|stop]`: Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev status` and `balise dev stop` for a detached one.
+- `balise dev [start|status|stop]`: Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs it in the background, then `balise dev status` and `balise dev stop`.
 - `balise check`: Compile and lint the project: each problem with its code, where to fix it and how.
 - `balise introspect`: Show the map of the project: each route with its input, status and output, each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.
 - `balise search <name>`: Find a name in Balise's API, with its doc, or what to write instead of a name from another framework: `balise search Json`.
@@ -2092,8 +2130,8 @@ database.migrations = "at_startup"
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
-- `balise explain <CODE>`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.
-- `balise approve [<id>]`: Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.
+- `balise explain <CODE> | api [section]`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.
+- `balise approve [<id>]`: Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted, an escape hatch, a new dependency): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.
 - `balise approvals`: List the sensitive decisions taken, with who took them, when and why: `--by agent` to review the agent's.
 - `balise policy preset <preset> | set <type> human|agent`: Choose who takes sensitive decisions: `balise policy preset autonomous|strict|full-auto`, or one type at a time with `balise policy set <type> human|agent`. Needs a terminal.
 - `balise mcp`: Serve Balise's tools to an agent over MCP (stdio): the commands for agents, under the same names.

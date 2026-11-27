@@ -155,6 +155,12 @@ async fn violations_name_the_field() {
             "{engine:?}"
         );
         assert_eq!(error.message(), "A `User` with this `email` already exists");
+        // The field, as a form shows it next to its input.
+        let body = String::from_utf8(error.into_response("r", false).body).unwrap();
+        assert!(
+            body.contains(r#""fields":{"email":{"code":"DB0027""#),
+            "{body}"
+        );
 
         Order::create(db, order(data.alice, data.shop, "A-1", 2))
             .await

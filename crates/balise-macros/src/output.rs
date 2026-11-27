@@ -48,17 +48,30 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let from = from.map(|source| {
         let copies = fields.iter().map(|field| {
             let ident = field.ident.as_ref().expect("named fields");
-            quote_spanned!(ident.span()=>
-                #ident: #private::OutputField::new(__balise_source.#ident).into_field()
-            )
+            // A field typed as an id takes the id of a relation, `category: CategoryId` from
+            // `BelongsTo<Category>`, and any other field as it is.
+            match is_id(&field.ty) {
+                true => quote_spanned!(ident.span()=>
+                    #ident: {
+                        #[allow(unused_imports)]
+                        use #private::{PlainField as _, RelationId as _};
+                        #private::OutputField::new(__balise_source.#ident).into_field()
+                    }
+                ),
+                false => quote_spanned!(ident.span()=>
+                    #ident: {
+                        #[allow(unused_imports)]
+                        use #private::{PlainField as _, RelationField as _};
+                        #private::OutputField::new(__balise_source.#ident).into_field()
+                    }
+                ),
+            }
         });
         quote! {
             impl ::core::convert::From<#source> for #name {
                 fn from(__balise_source: #source) -> Self {
-                    // A relation becomes the view of what it loaded; any other field is
-                    // copied as it is.
-                    #[allow(unused_imports)]
-                    use #private::{PlainField as _, RelationField as _};
+                    // A relation becomes the view of what it loaded, or its id; any other
+                    // field is copied as it is.
                     Self { #(#copies),* }
                 }
             }
@@ -136,4 +149,22 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         #from
     })
+}
+
+/// Whether a field's type is an id: `Id<Shop>`, `ShopId`, or one of them in an `Option`.
+fn is_id(ty: &syn::Type) -> bool {
+    let syn::Type::Path(path) = ty else {
+        return false;
+    };
+    let Some(last) = path.path.segments.last() else {
+        return false;
+    };
+    let name = last.ident.to_string();
+    if name == "Option"
+        && let syn::PathArguments::AngleBracketed(args) = &last.arguments
+        && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+    {
+        return is_id(inner);
+    }
+    name == "Id" || (name.len() > 2 && name.ends_with("Id"))
 }

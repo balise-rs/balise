@@ -1,25 +1,27 @@
 //! `balise dev`: the dev environment, with rebuild on change. In Docker by default, on this
-//! machine with `--native`; `status` and `stop` for the container started with `--detach`.
+//! machine with `--native`; `start`, the same as `--detach`, then `status` and `stop` for the
+//! container in the background. The tool `dev` is these three: it never runs in front.
 
 use std::io::IsTerminal;
 
 use balise_core::error_codes::{CLI0004, CLI0005};
 use balise_core::json::Value;
 
-use crate::args::{Opt, Parsed};
+use crate::args::{Arg, Opt, Parsed};
 use crate::dev::docker::Compose;
 use crate::dev::ready;
 use crate::{Command, Context, Failure, Report, dev, project, style};
 
 pub const COMMAND: Command = Command {
     name: "dev",
-    summary: "Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev status` and `balise dev stop` for a detached one.",
-    arguments: "[status|stop]",
+    summary: "Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs it in the background, then `balise dev status` and `balise dev stop`.",
+    arguments: "[start|status|stop]",
     options: &[
         Opt::flag(
             "--detach",
-            "run in the background; `balise dev stop` stops it",
-        ),
+            "run in the background, as `balise dev start`; `balise dev stop` stops it",
+        )
+        .cli_only(),
         Opt::flag(
             "--volumes",
             "with `stop`: also remove the volumes of `target/` and the registry; the next start compiles everything",
@@ -27,20 +29,27 @@ pub const COMMAND: Command = Command {
         Opt::flag(
             "--native",
             "build and run on this machine, with its Rust, without Docker",
-        ),
+        )
+        .cli_only(),
         Opt::flag(
             "--inside",
             "the supervisor inside the dev container; run by the container",
-        ),
+        )
+        .cli_only(),
     ],
     for_agents: true,
-    tool: None,
+    tool: Some(&[Arg::one_of(
+        "action",
+        ACTIONS,
+        true,
+        "`start` the app in the background, and wait until it answers or says why not; its `status`; `stop` it",
+    )]),
     exclusive: &[&["--native", "--inside", "--detach"]],
     writes: true,
     run,
 };
 
-const ACTIONS: &[&str] = &["status", "stop"];
+const ACTIONS: &[&str] = &["start", "status", "stop"];
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let action = parsed.positionals.first().map(String::as_str);
@@ -51,14 +60,14 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 &[
                     ("value", action),
                     ("option", "dev"),
-                    ("expected", "`status`, `stop`, or nothing"),
+                    ("expected", "`start`, `status`, `stop`, or nothing"),
                 ],
                 &[],
             ));
         }
         if let Some(flag) = ["--native", "--inside", "--detach"]
             .into_iter()
-            .find(|flag| parsed.has(flag))
+            .find(|flag| parsed.has(flag) && !(action == "start" && *flag == "--detach"))
         {
             return Err(Failure::usage(
                 CLI0005,
@@ -89,7 +98,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         Some("status") => {
             if !compose.running(context.machine)? {
                 return Ok(Report {
-                    text: "The app is stopped. Start it with `balise dev --detach`.".into(),
+                    text: "The app is stopped. Start it with `balise dev start`.".into(),
                     data: Value::Object(vec![
                         ("running".into(), Value::Bool(false)),
                         ("answers".into(), Value::Bool(false)),
@@ -101,7 +110,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             compose.attach(context.machine);
             waited(&root, 0, &compose, context, "`balise dev stop` stops it.")
         }
-        Some(_) => {
+        Some("stop") => {
             let volumes = parsed.has("--volumes");
             compose.down(volumes, !context.interactive)?;
             Ok(crate::text(match volumes {
@@ -109,7 +118,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 false => "The app is stopped.".into(),
             }))
         }
-        None if parsed.has("--detach") => {
+        Some("start") | None if action.is_some() || parsed.has("--detach") => {
             // A container that already runs keeps its journal; a new one counts from now.
             let since = match compose.running(context.machine)? {
                 true => 0,
@@ -124,7 +133,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 "It rebuilds at each change; `balise dev stop` stops it.",
             )
         }
-        None => {
+        _ => {
             compose.up(context.machine, false, false)?;
             Ok(crate::text("balise dev stopped.".into()))
         }

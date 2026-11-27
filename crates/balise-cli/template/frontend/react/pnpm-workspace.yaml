@@ -12,3 +12,7 @@ trustPolicy: no-downgrade
 # No package runs a script when it is installed; one that needs it is listed here, with
 # `true`.
 allowBuilds: {}
+
+# The store of the packages, in `node_modules/`: ignored by git, and kept between runs of
+# the dev container, whose home is on another disk than the project.
+storeDir: node_modules/.pnpm-store

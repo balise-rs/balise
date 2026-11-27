@@ -102,6 +102,22 @@ impl Compose {
         Ok(!ids.trim().is_empty())
     }
 
+    /// Whether the image of the dev container is built: a temporary container then starts
+    /// without a build of minutes.
+    pub fn built(&self, machine: &dyn Machine) -> bool {
+        let args = ["compose", "config", "--images", SERVICE];
+        let Ok(images) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return false;
+        };
+        let Some(image) = images.lines().map(str::trim).find(|l| !l.is_empty()) else {
+            return false;
+        };
+        let inspect = ["image", "inspect", "--format", "{{.Id}}", image];
+        machine
+            .output("docker", &inspect, &self.root, &self.variables)
+            .is_ok_and(|id| !id.trim().is_empty())
+    }
+
     /// Whether the app answers its health check.
     pub fn answers(&self) -> bool {
         let Ok(mut stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)) else {
@@ -243,6 +259,13 @@ impl Compose {
             .map_err(|error| failed(name, &error.to_string()))
     }
 
+    /// The command that runs `script` with `args` in the app's container, to run as the
+    /// caller wants its output.
+    pub fn command(&self, running: bool, script: &str, args: &[&str]) -> Result<Command, Failure> {
+        self.command_in(running, script, args)
+            .map(|(_, command)| command)
+    }
+
     fn command_in(
         &self,
         running: bool,
@@ -253,11 +276,18 @@ impl Compose {
             true => ("exec", &["exec", "-T", SERVICE]),
             false => ("run", &["run", "--rm", "--no-deps", "-T", SERVICE]),
         };
-        // A temporary container starts from an image up to date; building it quietly keeps
-        // its progress out of the answer.
+        // A temporary container starts from an image up to date; building it and creating the
+        // container quietly keeps their progress out of the answer, and their errors still show.
         if !running {
             let built = Command::new("docker")
-                .args(["compose", "build", "--quiet", SERVICE])
+                .args([
+                    "compose",
+                    "--progress",
+                    "quiet",
+                    "build",
+                    "--quiet",
+                    SERVICE,
+                ])
                 .current_dir(&self.root)
                 .envs(self.variables.iter().map(|(name, value)| (name, value)))
                 .stdin(Stdio::null())
@@ -269,8 +299,11 @@ impl Compose {
             }
         }
         let mut command = Command::new("docker");
+        command.arg("compose");
+        if !running {
+            command.args(["--progress", "quiet"]);
+        }
         command
-            .arg("compose")
             .args(how)
             .args(["sh", "-c", script, "sh"])
             .args(args)

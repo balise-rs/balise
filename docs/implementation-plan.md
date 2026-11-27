@@ -229,6 +229,15 @@ Run the agent tasks headless on every release, on a fresh project, and have an a
 - Loading driven by `Output` (`ShopView::query()`), built when the evaluations show agents forgetting `.with()` or loading too much ([data.md](data.md#loading-driven-by-the-output-experimental))
 - With it, over-fetching in dev instrumentation: columns loaded that the `Output` never reads, a finding once a query can load fewer ([data.md](data.md#four-levels))
 
-### 11.4 Settle the log of alternatives
+### 11.4 Features the agent evaluations ask for
+What the first evaluations found missing, where agents either stopped or worked around Balise; to be split if needed.
+- Serve a stored file: a handler returns a `StoredFile`, streamed with its stored type behind the route's guard, and the generated client gives its URL for an `<img src>`; `StoredFile::read()`
+- Aggregates on queries, `sum`, `avg`, `min`, `max`, composing with `filter` and scoped to the owner: per-user statistics without `raw_unscoped`
+- Rehearse a draft migration on data: `balise migrate try --dataset dev` loads a dataset on the last frozen schema, applies the draft, and reports the rows and the constraints that fail
+- Render a page headlessly, `balise page <path> --as <user>`, and also an MCP tool: the page's text, console errors and API calls, so that an agent checks the front end it wrote
+- Show the guard of a route next to each `all_owners` decision in `check`, `audit` and `approve`, and make an `all_owners` with no guard a warning
+- The generated TypeScript client exists from `balise new`, so that an agent reads the API a page imports before `check` or `dev` has run
+
+### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.
 - More: [alternatives.md](alternatives.md)

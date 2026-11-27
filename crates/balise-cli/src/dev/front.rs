@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use balise_core::error_codes::{DEV0016, DEV0017, DEV0018};
+use balise_core::error_codes::{DEV0016, DEV0017, DEV0018, DEV0021};
 use balise_core::event::{Event, Level};
 
 use super::app;
@@ -214,9 +214,13 @@ impl Drop for Front {
     }
 }
 
-/// `DEV0016`: pnpm cannot be run.
+/// `DEV0016`, pnpm is not found; `DEV0021`, it is but cannot be run.
 fn not_installed(error: std::io::Error) -> Event {
-    Event::coded(Level::Warn, DEV0016, &[("cause", &error.to_string())])
+    let code = match error.kind() {
+        std::io::ErrorKind::NotFound => DEV0016,
+        _ => DEV0021,
+    };
+    Event::coded(Level::Warn, code, &[("cause", &error.to_string())])
 }
 
 /// Sends each line of `from` as an event, from a thread of its own.

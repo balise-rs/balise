@@ -3,7 +3,8 @@
 //! Checks first, so that nothing is half done: a valid semantic version, above every
 //! existing tag and not tagged yet; nothing uncommitted, nothing stashed; the manifests at
 //! that version; a successful `cargo publish --dry-run`. After a confirmation, tags the
-//! current commit, pushes the branch and the tag to the remote, then publishes the crates.
+//! current commit, pushes the branch and the tag to the remote, then publishes the crates,
+//! and offers to run the agent evaluation of the version published.
 
 use std::cmp::Ordering;
 use std::io::Write;
@@ -136,6 +137,31 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
         ))
     })?;
     println!("\nBalise {text} is published.");
+
+    // The agent evaluation of the version published: it uses Claude Code for an hour or two,
+    // so it is offered, never run without asking, and its failure does not undo the release.
+    print!("\nRun the agent evaluation of {text} now (`just eval --version {text}`)? [y/N]: ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if matches!(answer.trim(), "y" | "yes") {
+        let evaluated = run(
+            "cargo",
+            &[
+                "run",
+                "--quiet",
+                "--release",
+                "-p",
+                "agent-eval",
+                "--",
+                "--version",
+                text,
+            ],
+        );
+        if let Err(message) = evaluated {
+            eprintln!("the evaluation failed, the release stays: {message}");
+        }
+    }
     Ok(())
 }
 

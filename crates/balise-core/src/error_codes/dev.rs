@@ -186,6 +186,8 @@ packages with pnpm and runs `pnpm dev`, whose server the app passes the page's r
 to. The dev container has Node and pnpm at the versions of the project; `balise dev
 --native` uses those of this machine. Without them, the API runs, and the page answers
 `HTTP0016`.
+
+pnpm found but not run is `DEV0021`.
 "#,
     }
     DEV0017 {
@@ -237,6 +239,19 @@ without `--breaking`, is nothing to decide.
 `balise audit` runs the project's tests with the instrumentation of dev, the `dev` feature,
 and reports what their requests did. The tests must build first: `balise check` compiles
 them too, and says where each error is and how to fix it.
+"#,
+    }
+    DEV0021 {
+        title: "pnpm cannot be run",
+        message: "The front end is not served: pnpm is there but cannot be run ({cause})",
+        fix: "`Exec format error` is the launcher an install without pnpm's scripts leaves, which only a shell runs: install pnpm again with its scripts (`npm install --global pnpm`, without `--ignore-scripts`). In the dev container, the `dev` stage of `Dockerfile` installs it: build the image again with `balise dev`.",
+        explanation: r#"
+pnpm replaces its launchers with its native binary when its install scripts run. Installed
+without them, `pnpm` is a script without a first line naming its interpreter: a shell runs
+it, but a program that starts it directly, as `balise dev` does, gets `Exec format error`.
+Another cause, a permission or a broken link, is in the message.
+
+Until pnpm runs, the API runs, and the page answers `HTTP0016`. pnpm missing is `DEV0016`.
 "#,
     }
 }

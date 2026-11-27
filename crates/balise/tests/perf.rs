@@ -152,6 +152,34 @@ mod orders {
         Ok(NoContent)
     }
 
+    #[derive(Input)]
+    pub struct Photo {
+        #[input(max_size = "5MB", types("image/png"))]
+        pub photo: File,
+    }
+
+    /// A file larger than its field allows: refused while it is read.
+    #[post("/photos")]
+    async fn photo(input: Body<Photo>) -> Result<NoContent> {
+        let _ = input.photo.size();
+        Ok(NoContent)
+    }
+
+    /// The first page of a sort an index serves, then the page after its cursor.
+    #[get("/pages")]
+    async fn pages(db: Db) -> Result<NoContent> {
+        let newest = || Order::query().order_by(|o| o.created_at.desc());
+        let first = newest()
+            .page(db, PageParams::from_query("per_page=5").unwrap())
+            .await?;
+        let next = first.next_cursor.expect("a page after the first");
+        let query = format!("per_page=5&cursor={next}");
+        newest()
+            .page(db, PageParams::from_query(&query).unwrap())
+            .await?;
+        Ok(NoContent)
+    }
+
     /// The loop of `latest` and a full scan, each accepted with its reason.
     #[get("/accepted")]
     async fn accepted(db: Db) -> Result<NoContent> {
@@ -472,6 +500,50 @@ async fn a_filter_no_index_serves_is_a_full_scan() {
             "{engine:?}\n{logged}"
         );
         assert!(!logged.contains("warning"), "{engine:?}\n{logged}");
+    }
+}
+
+/// A large body already there, as in a test, is parsed a chunk at a time: the time is never
+/// one step of the handler that holds the event loop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_upload_does_not_hold_the_event_loop() {
+    let _one = ONE.lock().await;
+    let lines = logs();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(6 * 1024 * 1024, 7);
+    let mut body =
+        b"--XyZ\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\n\r\n"
+            .to_vec();
+    body.extend_from_slice(&png);
+    body.extend_from_slice(b"\r\n--XyZ--\r\n");
+    let call = Call {
+        method: "POST".to_string(),
+        path: "/api/photos".to_string(),
+        query: String::new(),
+        headers: vec![(
+            "content-type".to_string(),
+            "multipart/form-data; boundary=XyZ".to_string(),
+        )],
+        body: CallBody::Bytes(body),
+    };
+    let response = balise_engine::answer(server(), call, false).await;
+    assert_eq!(response.status, 413);
+    let logged = lines.lock().unwrap().join("\n");
+    assert!(!logged.contains("PERF0002"), "{logged}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_after_its_cursor_reads_the_index_from_there() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("cursor") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        call(&server(), "GET", "/pages").await;
+
+        // The cursor's condition starts the read of `(created_at, id)`: not a full scan.
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("PERF0005"), "{engine:?}\n{logged}");
     }
 }
 

@@ -140,7 +140,7 @@ fn a_package_checked_is_added_at_its_newest_version_old_enough() {
     );
     assert!(
         out.ends_with(
-            "note: a new dependency is a decision of trust: tell the user what you added, and why."
+            "note: a new dependency is a sensitive decision, pending until the user approves `dependency.npm.zod` with `balise approve` in their terminal: tell them what you added, and why."
         ),
         "{out}"
     );

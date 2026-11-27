@@ -210,6 +210,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         &came,
         &advised,
         &added,
+        crate::decisions::who(&root, "dependency"),
         Painter(context.color),
     ))
 }
@@ -564,6 +565,7 @@ fn report(
     came: &[(String, String)],
     advised: &[(String, Vec<String>)],
     added: &Added,
+    decided_by: &str,
     p: Painter,
 ) -> Report {
     let ok = |line: String| format!("  {} {line}", p.success("✓"));
@@ -626,10 +628,16 @@ fn report(
         ));
     }
     lines.push(String::new());
-    lines.push(
-        "note: a new dependency is a decision of trust: tell the user what you added, and why."
-            .into(),
-    );
+    // A sensitive decision, pending until it is approved, as `.balise/policy.toml` says.
+    let id = format!("dependency.{}.{name}", ecosystem.name());
+    lines.push(match decided_by {
+        "agent" => format!(
+            "note: a new dependency is a sensitive decision, pending: decide it with `balise approve {id} --reason \"…\"`, saying why it is worth trusting."
+        ),
+        _ => format!(
+            "note: a new dependency is a sensitive decision, pending until the user approves `{id}` with `balise approve` in their terminal: tell them what you added, and why."
+        ),
+    });
     let text = |text: &str| Value::String(text.to_string());
     let list = |items: &[String]| Value::Array(items.iter().map(|i| text(i)).collect());
     let data = Value::Object(vec![

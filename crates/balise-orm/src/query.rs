@@ -762,7 +762,11 @@ impl<M: Model, B> Query<M, B> {
         }
     }
 
-    /// How many rows the query matches.
+    /// How many rows the query matches. The only aggregate of a query yet: a sum or an
+    /// average is raw SQL, `db.sql::<T>(…)` on a table without owners. On a table whose rows
+    /// have an owner, it is `db.raw_unscoped("reason").sql::<T>(…)` with the owner's condition
+    /// written in the SQL, a sensitive decision the user approves.
+    #[doc(alias("aggregate", "total", "statistics", "stats", "avg", "average"))]
     #[track_caller]
     pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
@@ -844,7 +848,30 @@ impl<M: Model, B> Query<M, B> {
 
     /// Changes every row the query matches, in SQL: `|p| p.stock.decrement(1)`, or a tuple
     /// of changes. Atomic, so it needs no lock. How many rows changed.
-    #[doc(alias("update_all", "bulk_update", "set", "increment", "decrement"))]
+    ///
+    /// What is taken only when there is enough is the condition of the same query, never a
+    /// read then a write: `0` rows changed is not enough.
+    ///
+    /// ```ignore
+    /// let taken = Product::query()
+    ///     .filter(|p| p.id.eq(line.product))
+    ///     .filter(|p| p.stock.gte(line.quantity))
+    ///     .update(db, |p| p.stock.decrement(line.quantity))
+    ///     .await?;
+    /// if taken == 0 {
+    ///     return Err(OrderError::OutOfStock.into()); // the request's writes are rolled back
+    /// }
+    /// ```
+    #[doc(alias(
+        "update_all",
+        "bulk_update",
+        "set",
+        "increment",
+        "decrement",
+        "stock",
+        "atomic",
+        "compare_and_set"
+    ))]
     #[track_caller]
     pub fn update<A: Assignments<M>>(
         self,
@@ -1442,7 +1469,9 @@ mod cursor {
     }
 
     /// Rows after these sort values in the order of `sorts`: the first key past its value,
-    /// or equal to it and the next key past, and so on.
+    /// or equal to it and the next key past, and so on. The first key is bounded alone too,
+    /// at its value or past it: the database reads its index from there, where the `OR` of
+    /// the keys alone filters every row before, read on each page.
     pub fn after(sorts: &[Sort], values: &[Stored]) -> Expr {
         let mut any = Vec::new();
         for (i, (sort, value)) in sorts.iter().zip(values).enumerate() {
@@ -1454,7 +1483,31 @@ mod cursor {
             all.push(past(sort, value));
             any.push(Expr::All(all));
         }
-        Expr::Any(any)
+        let bound = sorts
+            .first()
+            .zip(values.first())
+            .and_then(|(s, v)| bound(s, v));
+        match bound {
+            Some(bound) => Expr::All(vec![bound, Expr::Any(any)]),
+            None => Expr::Any(any),
+        }
+    }
+
+    /// The key at its value or past it, without empty values: none for an empty value, nor
+    /// for a key whose empty values come after the others, which a comparison leaves out.
+    fn bound(sort: &Sort, value: &Stored) -> Option<Expr> {
+        if *value == Stored::Null || (sort.nullable && !sort.reversed) {
+            return None;
+        }
+        Some(Expr::Compare {
+            column: sort.column,
+            op: if sort.descending != sort.reversed {
+                "<="
+            } else {
+                ">="
+            },
+            value: value.clone(),
+        })
     }
 
     fn equal(sort: &Sort, value: &Stored) -> Expr {

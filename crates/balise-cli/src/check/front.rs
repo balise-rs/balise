@@ -15,12 +15,17 @@ use crate::tools::Machine;
 use crate::{frontend, pnpm};
 
 /// Where TypeScript runs: in the dev container when it runs, whose pnpm installed the
-/// packages; or with the pnpm of this machine; or nowhere, without one.
+/// packages; in a temporary one of its image, which installs them first; or with the pnpm of
+/// this machine; or nowhere, without one.
 pub enum Runner {
     Here,
     Container(Box<Compose>),
+    Temporary(Box<Compose>),
     Nowhere,
 }
+
+/// The exit status of a temporary container whose install failed, its output after.
+const NOT_INSTALLED: i32 = 97;
 
 impl Runner {
     /// Where TypeScript runs for the project at `root`. Docker is asked only for a front
@@ -31,9 +36,13 @@ impl Runner {
         }
         if machine.installed("docker")
             && let Ok(compose) = Compose::new(root, machine, false)
-            && compose.running(machine).unwrap_or(false)
         {
-            return Runner::Container(Box::new(compose));
+            if compose.running(machine).unwrap_or(false) {
+                return Runner::Container(Box::new(compose));
+            }
+            if compose.built(machine) {
+                return Runner::Temporary(Box::new(compose));
+            }
         }
         match machine.installed("pnpm") {
             true => Runner::Here,
@@ -60,6 +69,17 @@ impl Runner {
                         .map_err(|failure| std::io::Error::other(failure.message)),
                 )
             }
+            // The packages installed first, in the container as `balise dev` installs them;
+            // up to date, it takes a second.
+            Runner::Temporary(compose) => {
+                let script = r#"cd frontend && if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#;
+                Some(
+                    compose
+                        .run_in(false, script, &ARGS)
+                        .map(|(_, output)| output)
+                        .map_err(|failure| std::io::Error::other(failure.message)),
+                )
+            }
             Runner::Nowhere => None,
         }
     }
@@ -77,13 +97,10 @@ pub fn typescript(
         return (Vec::new(), None);
     }
     let not_run = |cause: &str| Some(format!("TypeScript was not run on the front end: {cause}"));
-    if !installed(&dir) {
-        return (
-            Vec::new(),
-            not_run(
-                "its packages are not installed since `package.json` or the lockfile changed; `balise dev` installs them",
-            ),
-        );
+    if !matches!(runner, Runner::Temporary(_))
+        && let Some(cause) = not_installed(&dir)
+    {
+        return (Vec::new(), not_run(cause));
     }
     let output = match runner.tsc(&dir) {
         Some(Ok(output)) => output,
@@ -103,6 +120,21 @@ pub fn typescript(
         }
     };
     let out = String::from_utf8_lossy(&output.stdout);
+    if output.status.code() == Some(NOT_INSTALLED) {
+        let said: Vec<&str> = out
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(3)
+            .collect();
+        return (
+            Vec::new(),
+            not_run(&format!(
+                "its packages did not install: {}; `pnpm install` in `frontend/` says why",
+                said.join(" ")
+            )),
+        );
+    }
     let mut found = parse(root, &out);
     for diagnostic in &mut found {
         explain_field(diagnostic, declarations);
@@ -174,12 +206,21 @@ fn depends_on_typescript(dir: &Path) -> bool {
 }
 
 /// Whether the packages were installed since `package.json` and the lockfile last changed.
-fn installed(dir: &Path) -> bool {
+/// Why the packages of `dir` are not installed as its files say, or `None` when they are.
+fn not_installed(dir: &Path) -> Option<&'static str> {
     let modified = |name: &str| -> Option<SystemTime> {
         std::fs::metadata(dir.join(name)).ok()?.modified().ok()
     };
     let packages = modified("package.json").max(modified("pnpm-lock.yaml"));
-    modified("node_modules/.modules.yaml").is_some_and(|installed| Some(installed) >= packages)
+    match modified("node_modules/.modules.yaml") {
+        None => Some(
+            "its packages are not installed yet: `balise dev` installs them, and `balise check` does once the image of the dev container is built",
+        ),
+        Some(installed) if Some(installed) < packages => Some(
+            "its packages are not installed since `package.json` or the lockfile changed; `balise dev` installs them",
+        ),
+        Some(_) => None,
+    }
 }
 
 /// The errors `tsc --pretty false` writes: `src/a.ts(3,21): error TS2339: …`, the lines

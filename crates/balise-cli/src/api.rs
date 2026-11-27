@@ -10,6 +10,7 @@ use crate::value::{get, text};
 /// its types.
 pub const INDEX: &str = include_str!("api.json");
 
+#[derive(Clone)]
 pub struct Item {
     pub name: String,
     pub path: String,
@@ -21,7 +22,31 @@ pub struct Item {
     pub members: Vec<String>,
     /// Words people use for it: `upload` for `File`.
     pub aliases: Vec<String>,
+    /// Its section of `balise explain api`: `http`, `app`, `data`, `query`, `test`.
+    pub section: String,
 }
+
+/// The sections of the API, each read whole with `balise explain api <section>`, as the
+/// facade declares them with a `// Section: <name>.` line.
+pub const SECTIONS: &[(&str, &str)] = &[
+    (
+        "http",
+        "routes, what they read and answer, their errors, pages and files",
+    ),
+    (
+        "app",
+        "what runs around the routes: state, tasks, time, sessions, mails, logs",
+    ),
+    ("data", "models, the database, relations and owners"),
+    (
+        "query",
+        "the queries of models: filters, sorts, pages, relations, writes",
+    ),
+    (
+        "test",
+        "the tests: `#[balise::test]`, `TestApp`, factories, assertions",
+    ),
+];
 
 impl Item {
     /// As code writes it: `#[get]`, `#[derive(Input)]`, `run!`, `Body`.
@@ -94,6 +119,7 @@ pub fn items(index: &str) -> Vec<Item> {
                 doc: field("doc"),
                 members: strings(entry, "members"),
                 aliases: strings(entry, "aliases"),
+                section: field("section"),
             }
         })
         .collect()
@@ -153,6 +179,10 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
     let known = [
         "Vec",
         "Option",
+        "Duration",
+        "Duration::from_secs",
+        "Duration::from_mins",
+        "Duration::from_hours",
         "Ok",
         "T",
         "Order",

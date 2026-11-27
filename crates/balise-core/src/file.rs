@@ -380,8 +380,9 @@ impl fmt::Debug for File {
     }
 }
 
-/// A file moved into storage by [`File::store`].
-#[doc(alias("storage"))]
+/// A file moved into storage by [`File::store`]. No handler returns it, and no route serves
+/// `storage.dir`, yet: save its `path()` with the row it goes with.
+#[doc(alias("storage", "download", "serve", "image", "photo", "attachment"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
     path: String,

@@ -16,6 +16,9 @@ pub enum Step {
     Generated(Vec<String>),
     /// SQL to write by hand, filling a column on the existing rows: `orders.category`.
     Data(String),
+    /// SQL that may be written by hand, moving what a column or a table holds before it is
+    /// dropped: `orders.quantity`, `orders`.
+    Moved(String),
 }
 
 /// The steps that bring a database from `old` to `new` through `changes`, as `diff` gives
@@ -158,6 +161,7 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
                 }
             }
             Change::DropColumn { table, column } => {
+                data.push(Step::Moved(format!("{table}.{column}")));
                 if postgres {
                     after.push(format!(
                         "ALTER TABLE {} DROP COLUMN {};",
@@ -166,7 +170,10 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
                     ));
                 }
             }
-            Change::DropTable(table) => after.push(format!("DROP TABLE {};", ident(table))),
+            Change::DropTable(table) => {
+                data.push(Step::Moved(table.clone()));
+                after.push(format!("DROP TABLE {};", ident(table)));
+            }
             // A table rebuilt gets its keys again, from the new schema.
             Change::AddIndex { table, .. }
             | Change::DropIndex { table, .. }
@@ -656,6 +663,7 @@ mod migration_tests {
             .map(|step| match step {
                 Step::Generated(statements) => statements.join("\n"),
                 Step::Data(column) => format!("-- data: {column}"),
+                Step::Moved(name) => format!("-- before drop: {name}"),
             })
             .collect::<Vec<_>>()
             .join("\n\n")
@@ -896,6 +904,8 @@ ALTER TABLE orders ALTER COLUMN count DROP NOT NULL;
 
 -- data: orders.status
 
+-- before drop: orders.note
+
 ALTER TABLE orders ALTER COLUMN status SET NOT NULL;
 ALTER TABLE orders DROP COLUMN note;"
         );
@@ -909,6 +919,11 @@ ALTER TABLE purchases RENAME CONSTRAINT orders_status_check TO purchases_status_
 ALTER TABLE purchases DROP CONSTRAINT purchases_status_check;
 ALTER TABLE purchases ADD CONSTRAINT purchases_status_check CHECK (status IN ('a'));
 ALTER TABLE purchases ALTER COLUMN total TYPE integer USING total::integer;
+
+-- before drop: purchases.shop_id
+
+-- before drop: shops
+
 ALTER TABLE purchases DROP COLUMN shop_id;
 DROP TABLE shops;"
         );
@@ -929,6 +944,8 @@ ALTER TABLE orders ADD COLUMN status TEXT CONSTRAINT orders_status_check CHECK (
 
 -- data: orders.status
 
+-- before drop: orders.note
+
 CREATE TABLE _balise_new_orders (
     id BLOB NOT NULL PRIMARY KEY,
     shop_id BLOB NOT NULL CONSTRAINT orders_shop_id_fkey REFERENCES shops,
@@ -943,6 +960,11 @@ ALTER TABLE _balise_new_orders RENAME TO orders;"
             tables_change(Engine::Sqlite),
             "\
 ALTER TABLE orders RENAME TO purchases;
+
+-- before drop: purchases.shop_id
+
+-- before drop: shops
+
 CREATE TABLE _balise_new_purchases (
     id BLOB NOT NULL PRIMARY KEY,
     status TEXT NOT NULL CONSTRAINT purchases_status_check CHECK (status IN ('a')),

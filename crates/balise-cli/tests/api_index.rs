@@ -27,6 +27,9 @@ struct Entry {
     members: Vec<String>,
     /// Words people use for it, from `#[doc(alias = "upload")]`.
     aliases: Vec<String>,
+    /// Its section of `balise explain api`, from the `// Section: <name>.` line above it in
+    /// the facade.
+    section: String,
 }
 
 /// What a name of the facade is, where it is defined.
@@ -38,6 +41,24 @@ struct Found {
     /// The crate's source, and the name it is defined under: its methods are there.
     src: PathBuf,
     ident: String,
+}
+
+/// Every name has its section of `balise explain api`, declared in the facade: a name
+/// added under no `// Section: <name>.` line, or under an unknown one, fails here.
+#[test]
+fn every_name_has_a_section() {
+    let known: Vec<&str> = balise_cli::API_SECTIONS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    for entry in entries() {
+        assert!(
+            known.contains(&entry.section.as_str()),
+            "`{}` is in no section of `balise explain api` ({:?}): put it under a `// Section: <name>.` line of crates/balise/src/lib.rs, one of {known:?}",
+            entry.path,
+            entry.section
+        );
+    }
 }
 
 #[test]
@@ -63,7 +84,16 @@ fn crates() -> PathBuf {
 }
 
 fn entries() -> Vec<Entry> {
-    let (_, facade) = parse(&crates().join("balise/src/lib.rs"));
+    let (text, facade) = parse(&crates().join("balise/src/lib.rs"));
+    // The section of each line of the facade: the last `// Section: <name>.` above it.
+    let mut sections = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("// Section: ") {
+            current = rest.split('.').next().unwrap_or_default().to_string();
+        }
+        sections.push(current.clone());
+    }
     let prelude: Vec<String> = facade
         .items
         .iter()
@@ -73,8 +103,25 @@ fn entries() -> Vec<Entry> {
         })
         .map(|(_, items)| items.iter().flat_map(used_names).collect())
         .unwrap_or_default();
-    let mut entries = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     for item in &facade.items {
+        let before = entries.len();
+        let line = item.span().start().line;
+        let section = sections
+            .get(line.saturating_sub(1))
+            .cloned()
+            .unwrap_or_default();
+        add(item, &facade, &prelude, &mut entries);
+        for entry in &mut entries[before..] {
+            entry.section = section.clone();
+        }
+    }
+    entries
+}
+
+/// The entries of one item of the facade, its methods and members with it.
+fn add(item: &Item, facade: &syn::File, prelude: &[String], entries: &mut Vec<Entry>) {
+    {
         match item {
             Item::Use(item) if is_pub(&item.vis) => {
                 for (name, target) in uses(&item.tree, Vec::new()) {
@@ -88,6 +135,7 @@ fn entries() -> Vec<Entry> {
                         doc: found.doc,
                         members: Vec::new(),
                         aliases: found.aliases,
+                        section: String::new(),
                     });
                     if matches!(found.kind, "struct" | "enum" | "type" | "trait") {
                         entries.extend(methods(&found.src, &found.ident, &name));
@@ -105,6 +153,7 @@ fn entries() -> Vec<Entry> {
                     doc: doc(&item.attrs),
                     members: Vec::new(),
                     aliases: aliases(&item.attrs),
+                    section: String::new(),
                 });
             }
             Item::Mod(module) if is_pub(&module.vis) && !hidden(&module.attrs) => {
@@ -120,8 +169,9 @@ fn entries() -> Vec<Entry> {
                         doc: module_doc,
                         members: Vec::new(),
                         aliases: aliases(&module.attrs),
+                        section: String::new(),
                     });
-                    continue;
+                    return;
                 }
                 // `log`: one entry with the module's doc, which covers what it re-exports
                 // (`log::info!`…), hidden items themselves.
@@ -173,13 +223,13 @@ fn entries() -> Vec<Entry> {
                     doc: module_doc,
                     members,
                     aliases: aliases(&module.attrs),
+                    section: String::new(),
                 });
                 entries.extend(module_methods);
             }
             _ => {}
         }
     }
-    entries
 }
 
 /// The names a `use` brings, with the path each one comes from.
@@ -471,6 +521,7 @@ fn methods(src: &Path, ident: &str, name: &str) -> Vec<Entry> {
                                 doc: doc(&method.attrs),
                                 members: Vec::new(),
                                 aliases: aliases(&method.attrs),
+                                section: String::new(),
                             },
                         ));
                     }
@@ -498,6 +549,7 @@ fn methods(src: &Path, ident: &str, name: &str) -> Vec<Entry> {
                                 doc: doc(&method.attrs),
                                 members: Vec::new(),
                                 aliases: aliases(&method.attrs),
+                                section: String::new(),
                             },
                         ));
                     }
@@ -585,6 +637,7 @@ fn render(entries: &[Entry]) -> String {
                     "aliases".into(),
                     Value::Array(entry.aliases.iter().cloned().map(Value::String).collect()),
                 ),
+                ("section".into(), Value::String(entry.section.clone())),
             ]);
             let mut out = String::new();
             write_value(&mut out, &value);

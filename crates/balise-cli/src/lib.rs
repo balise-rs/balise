@@ -5,6 +5,8 @@
 //! JSON; `balise mcp` serves the same commands as MCP tools.
 
 mod api;
+/// The sections of `balise explain api`, by name, as the facade declares them.
+pub use api::SECTIONS as API_SECTIONS;
 mod app;
 pub mod args;
 mod ask;

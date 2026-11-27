@@ -449,11 +449,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Adds the next chunk; `false` at the end of the body.
+    /// Adds the next chunk; `false` at the end of the body. Each one is followed by a yield
+    /// to the runtime: a body already there, from a fast client or a test, is parsed a
+    /// chunk at a time, never in one step that holds the event loop.
     async fn fill(&mut self) -> Result<bool, Error> {
         match self.body.chunk().await? {
             Some(chunk) => {
                 self.buffer.extend_from_slice(&chunk);
+                tokio::task::yield_now().await;
                 Ok(true)
             }
             None => Ok(false),

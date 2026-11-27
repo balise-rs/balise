@@ -10,13 +10,19 @@ use crate::{Command, Context, Failure, Report, missing};
 pub const COMMAND: Command = Command {
     name: "explain",
     summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.",
-    arguments: "<CODE>",
+    arguments: "<CODE> | api [section]",
     options: &[],
     for_agents: true,
-    tool: Some(&[Arg::required(
-        "code",
-        "an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`); `api` for Balise's whole API, `config` for every setting, `budgets` for the budgets of routes",
-    )]),
+    tool: Some(&[
+        Arg::required(
+            "code",
+            "an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`); `api` for Balise's API, `config` for every setting, `budgets` for the budgets of routes",
+        ),
+        Arg::optional(
+            "section",
+            "with `api`: the section to read whole, `http`, `app`, `data`, `query`, `test`, or `all`; without it, each name of each section in a line",
+        ),
+    ]),
     exclusive: &[],
     writes: false,
     run,
@@ -34,7 +40,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         return Ok(config());
     }
     if code.eq_ignore_ascii_case("api") {
-        return Ok(api());
+        return api(parsed.positionals.get(1).map(String::as_str));
     }
     if code.eq_ignore_ascii_case("budgets") {
         let text = budgets();
@@ -197,19 +203,97 @@ fn typescript(code: &str) -> Report {
     }
 }
 
-/// `balise explain api`: Balise's whole API, from the index of this version.
-fn api() -> Report {
+/// `balise explain api`: each name of each section with the first words of its doc, from
+/// the index of this version; with a section, its items whole, `all` for every one.
+fn api(section: Option<&str>) -> Result<Report, Failure> {
     let items = crate::api::items(crate::api::INDEX);
-    let text = format!(
-        "# Balise {}: the API\n\nHandlers `use balise::prelude::*;`; the rest is reached as `balise::…`. One name: `balise search <name>`. Every setting: `balise explain config`. An error code: `balise explain <CODE>`.\n\n{}",
+    let intro = format!(
+        "# Balise {}: the API\n\nHandlers `use balise::prelude::*;`; the rest is reached as `balise::…`. One name: `balise search <name>`. Every setting: `balise explain config`. An error code: `balise explain <CODE>`.",
         env!("CARGO_PKG_VERSION"),
-        crate::api::reference(&items, 2)
     );
+    let text = match section {
+        None => {
+            let mut text = format!(
+                "{intro}\n\nEach section, read whole with `balise explain api <section>`, every one with `all`:\n"
+            );
+            for (name, what) in crate::api::SECTIONS {
+                text.push_str(&format!("\n## {name}: {what}\n\n"));
+                let section: Vec<&crate::api::Item> =
+                    items.iter().filter(|item| item.section == *name).collect();
+                // Each name with what it does, the methods of a type with it: their docs are
+                // in the section. A type known by its methods only, `query::Column`, is a
+                // line of their names.
+                let mut lines: Vec<(String, String, Vec<String>)> = Vec::new();
+                for item in &section {
+                    if item.kind == "method"
+                        && let Some((parent, method)) = item.name.rsplit_once("::")
+                    {
+                        match lines.iter_mut().find(|(name, _, _)| name == parent) {
+                            Some((_, _, methods)) => methods.push(method.to_string()),
+                            None => lines.push((
+                                parent.to_string(),
+                                String::new(),
+                                vec![method.to_string()],
+                            )),
+                        }
+                        continue;
+                    }
+                    lines.push((item.written(), gist(&item.doc), Vec::new()));
+                }
+                for (name, gist, methods) in lines {
+                    let methods = methods.join(", ");
+                    let line = match (gist.is_empty(), methods.is_empty()) {
+                        (_, true) => format!("- {name}: {gist}"),
+                        (true, false) => format!("- {name}: {methods}"),
+                        (false, false) => format!("- {name}: {gist}; {methods}"),
+                    };
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
+            // The names from other frameworks, before any code is written.
+            let reference = crate::api::reference(&[], 2);
+            format!("{text}\n{reference}")
+        }
+        Some("all") => format!("{intro}\n\n{}", crate::api::reference(&items, 2)),
+        Some(name) => {
+            let Some((name, _)) = crate::api::SECTIONS
+                .iter()
+                .find(|(s, _)| s.eq_ignore_ascii_case(name))
+            else {
+                return Err(Failure::usage(
+                    CLI0004,
+                    &[
+                        ("value", name),
+                        ("option", "explain api"),
+                        (
+                            "expected",
+                            "a section, `http`, `app`, `data`, `query` or `test`, or `all`",
+                        ),
+                    ],
+                    &[],
+                ));
+            };
+            let kept: Vec<crate::api::Item> = items
+                .iter()
+                .filter(|item| item.section == *name)
+                .cloned()
+                .collect();
+            // The names from other frameworks are in the list of sections.
+            let reference = crate::api::reference(&kept, 2);
+            let reference = reference
+                .split("## Names from other frameworks\n")
+                .next()
+                .unwrap_or_default()
+                .trim_end();
+            format!("{intro}\n\n{reference}")
+        }
+    };
     let traps = crate::traps::TRAPS
         .iter()
         .map(crate::traps::Trap::to_value)
         .collect();
-    Report {
+    Ok(Report {
         text: text.trim_end().to_string(),
         data: Value::Object(vec![
             (
@@ -219,6 +303,25 @@ fn api() -> Report {
             ("traps".into(), Value::Array(traps)),
         ]),
         exit: 0,
+    })
+}
+
+/// The first sentence of a doc, cut at 80 characters: what a name is for, at a glance. The
+/// section says the rest, signatures and examples.
+fn gist(doc: &str) -> String {
+    let first = doc.lines().next().unwrap_or_default();
+    let sentence = first
+        .split_once(". ")
+        .map_or(first, |(sentence, _)| sentence)
+        .trim_end_matches(['.', ':']);
+    match sentence.char_indices().nth(80) {
+        Some((at, _)) => {
+            let cut = sentence[..at]
+                .rsplit_once(' ')
+                .map_or(&sentence[..at], |(kept, _)| kept);
+            format!("{cut}…")
+        }
+        None => sentence.to_string(),
     }
 }
 

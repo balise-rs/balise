@@ -235,6 +235,29 @@ pub(crate) fn hook_decisions(checked: &Checked, root: &Path) -> Option<String> {
         .cloned()
 }
 
+/// What the hook says once of a front end TypeScript could not check: start the app, whose
+/// image lets `balise check` run it from then on, even once the app is stopped. Said again
+/// only after TypeScript ran once.
+pub(crate) fn hook_typescript(checked: &Checked, root: &Path) -> Option<String> {
+    let path = root.join(".balise/dev/typescript-said");
+    let Some(note) = checked
+        .notes
+        .iter()
+        .find(|note| note.starts_with("TypeScript was not run"))
+    else {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    if path.exists() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(root.join(".balise/dev"));
+    let _ = std::fs::write(&path, "");
+    Some(format!(
+        "{note}.\nStart the app, `balise dev start` (the `dev` tool), then run `balise check` again: it type-checks the pages, and keeps doing so once the app is stopped."
+    ))
+}
+
 /// The ids of `waiting` the hook has not said yet, now recorded as said.
 fn unseen(root: &Path, waiting: &[String]) -> Vec<String> {
     let path = root.join(".balise/dev/decisions-said");
@@ -284,5 +307,40 @@ fn report(checked: &Checked, note: Option<&str>, ci: bool, p: Painter) -> Report
         text: parts.join("\n\n"),
         data,
         exit: u8::from(checked.failed(ci)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(notes: &[&str]) -> Checked {
+        Checked {
+            diagnostics: Vec::new(),
+            candidates: Vec::new(),
+            waiting: Vec::new(),
+            notes: notes.iter().map(|note| note.to_string()).collect(),
+            known: 0,
+            unsized_models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_hook_says_once_that_typescript_did_not_run() {
+        let root = std::env::temp_dir().join("balise-hook-typescript");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let not_run = checked(&[
+            "TypeScript was not run on the front end: its packages are not installed yet",
+        ]);
+        let said = hook_typescript(&not_run, &root).unwrap();
+        assert!(
+            said.contains("`balise dev start` (the `dev` tool)"),
+            "{said}"
+        );
+        assert_eq!(hook_typescript(&not_run, &root), None);
+        // Once it ran, a next time it cannot is said again.
+        assert_eq!(hook_typescript(&checked(&[]), &root), None);
+        assert!(hook_typescript(&not_run, &root).is_some());
     }
 }

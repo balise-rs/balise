@@ -422,6 +422,13 @@ async fn forward(
                     out.push('\n');
                 }
             }
+            // Optional: a migration frozen before these steps existed has none.
+            Step::Moved(name) => {
+                if let Some((_, body)) = parsed.moved.iter().find(|(n, _)| n == name) {
+                    out.push_str(body);
+                    out.push('\n');
+                }
+            }
             Step::Data(column) => match parsed.data.iter().find(|(c, _)| c == column) {
                 Some((_, body)) if !migration::has_write(body) => {
                     out.push_str(body);

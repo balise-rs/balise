@@ -49,7 +49,9 @@
       "Bash(balise approvals)",
       "Bash(balise approvals:*)",
       "Bash(balise explain:*)",
+      "Bash(balise dev start)",
       "Bash(balise dev status)",
+      "Bash(balise dev stop)",
       "Bash(balise config check)",
       "Bash(balise config check:*)"
     ],

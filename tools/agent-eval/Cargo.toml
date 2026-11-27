@@ -1,0 +1,11 @@
+[package]
+name = "agent-eval"
+description = "Runs agent tasks headless on fresh projects, then has an agent read the transcripts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The stream of `claude -p`, read with Balise's own JSON.
+balise-core.workspace = true

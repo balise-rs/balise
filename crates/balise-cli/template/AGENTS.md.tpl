@@ -9,8 +9,10 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 
 Look up what you are about to use; never guess a name:
 
-- `balise explain api`: Balise's whole API, each name with its signature and doc. Read it
-  once before writing code that uses Balise.
+- `balise explain api`: Balise's API, each name with what it is for, by section, and the
+  names of other frameworks; `balise explain api http` (`app`, `data`, `query`, `test`) a
+  section whole, each name with its signature and doc. Read the list once before writing
+  code that uses Balise, and a section before using its names.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
@@ -31,9 +33,10 @@ under the same names: use the tools when you have them.
    `balise explain <CODE>`.
    Every setting of `balise.toml`: `balise explain config`.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
-   a wrong value. `balise dev --detach` returns once the app answers, or with why it does not
-   (it does not build, it stopped); then call the routes you changed. After a change,
-   `balise dev status` waits for the rebuild the same way. `balise dev stop` stops it.
+   a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
+   answers, or with why it does not (it does not build, it stopped); then call the routes you
+   changed. After a change, `balise dev status` waits for the rebuild the same way.
+   `balise dev stop` stops it.
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
 5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
@@ -86,7 +89,9 @@ A new resource starts with `balise generate resource <name>`, its name in the pl
 (`shops`; `--model Person` when the plural is irregular): its folder with its routes,
 inputs and outputs{{#if orm}}, model{{/if}} and tests, its `mod` line{{#if orm}}, its rows in the dev dataset{{/if}}{{#if front}}, and
 its pages in the front end{{/if}}, which compile and pass their tests as they are. Then fill it in,
-rather than writing a resource from memory. Outside its folder, what it writes is between
+rather than writing a resource from memory.{{#if auth}} It says whose rows it holds: `--owned`, each
+user's, or `--public`, rows everyone reads and a signed-in user writes; writes only some
+users may make, such as staff, are checked in a guard.{{/if}} Outside its folder, what it writes is between
 `balise:<name>` marks, above the `balise:generate` lines it writes at: keep both.
 
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
@@ -110,7 +115,28 @@ says where.
   `#[balise::guard] async fn admins_only(…) -> Result<()>` in its `mod.rs`, taking services
   only. It runs before every route and channel of the module and of the modules under it,
   its error refusing the request, and the description of each route lists it. Never repeat
-  the check in each handler.
+  the check in each handler.{{#if auth}} A role is a field of the user, and the routes it opens are
+  a module of their own:
+
+  ```rust
+  // src/users/model.rs, then `balise migrate`
+  #[field(default = false)]
+  pub staff: bool,
+
+  // src/support/mod.rs, with `use crate::users::model::{CurrentUser, User};`
+  #[balise::guard]
+  async fn staff_only(user: CurrentUser, db: Db) -> Result<()> {
+      match User::get(db, user.id).await?.staff {
+          true => Ok(()),
+          false => Err(SupportError::NotStaff.into()),
+      }
+  }
+
+  // a test, and `.with_staff(true)` on the user of the dev dataset
+  let staff = User::fake().set(|u| u.staff = true).create(db).await?;
+  app.sign_in_as(&staff).await;
+  ```
+{{/if}}
 - Shared state: a `#[balise::state]` function returning `Shared<T>`, read with
   `State<Shared<T>>` and `.read().await` or `.write().await`.
 - Logs: `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`,
@@ -150,7 +176,8 @@ says where.
   `HasMany` is bounded like a query: `.with(|s| s.orders.order_by(…).limit(20))`, or
   `.unbounded("reason")`; to an owned model, it says whose: `s.orders.owned_by(owner)`.
   Reading a relation not loaded panics (`DB0032`): it never runs a query. A view with
-  `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field.
+  `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, or, loaded or not,
+  into its id, `shop: ShopId`.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids()))`, then `.group_by(|o| o.user.id())` (or
   `.index_by(…)` for one each), and `take(user.id)` in `.map(…)`.
@@ -173,6 +200,10 @@ says where.
   or `shop.delete(db)`; a patch input: `shop.update(db, |s| input.apply_to(s))`.
 - Counters and bulk changes in SQL, without a lock:
   `Shop::query().filter(|s| s.id.eq(id)).update(db, |s| s.visits.increment(1))`.
+  What is taken only when there is enough, a stock or a balance, is one such query with its
+  condition, never a read then a write: `.filter(|p| p.id.eq(id)).filter(|p|
+  p.stock.gte(quantity)).update(db, |p| p.stock.decrement(quantity))`, which gives how many
+  rows changed; `0` is not enough, an error of `api.rs` that rolls back the request's writes.
 - A request's writes are one transaction, committed when the handler returns `Ok` and rolled
   back on an error. A task (`balise::spawn(async move |db: Db| …)`) has its own; never
   capture the request's `db` in it.
@@ -189,10 +220,16 @@ says where.
   of the old name. A field renamed by hand, or removed, is a question asked as an error:
   answer it with `balise migrate --rename shops.name=title`, or `--drop shops.name`.
 - A new required field of a table with rows: write the `UPDATE` that fills it under the
-  `-- write:` line of the draft, then delete that line. `balise check` runs what you write
+  `-- write:` line of the draft, then delete that line. What a dropped field or table holds
+  moves under its `-- before drop:` line, before the drops: an `INSERT … SELECT` into the
+  table that replaces it. `balise check` runs what you write
   against a database of the migrations, and points at the line that fails.
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
   edited afterwards. A breaking change (`DB0008`) is the user's decision: tell them.
+- Until a migration is frozen, no database outside dev has the tables: the draft creates
+  each one whole, a rename or a new required field has no rows to keep, and the dev rows
+  are rebuilt. A change to keep the rows of a deployed database starts from a migration
+  frozen with what is deployed: freeze it before the change, never with it.
 
 {{/if}}{{#if auth}}## Users
 
@@ -320,7 +357,9 @@ says where.
   (`balise explain budgets`): raising a budget is a sensitive decision, as is
   `balise migrate freeze --breaking`{{#if orm}}, and accepting a finding on a query that is right
   as it is, `.accept(PERF0007, "why it is right")` (`PERF0001`, `PERF0003`, `PERF0005`,
-  `PERF0007` to `PERF0009`), which comes back when its table's declared size grows tenfold{{/if}}. `balise check` lists each one pending; `balise approve`
+  `PERF0007` to `PERF0009`), which comes back when its table's declared size grows tenfold, an
+  escape hatch, `all_owners("reason")`, `raw_unscoped("reason")` or `.unbounded("reason")`,
+  decided for its function and its reason{{/if}}, and a new dependency. `balise check` lists each one pending; `balise approve`
   lists them with who decides. When `.balise/policy.toml` gives it to you, decide it with
   `balise approve <id> --reason "…"`, why it is right, or change the code instead; when it
   gives it to the user, tell them what you changed and why, and ask them to run
@@ -329,8 +368,8 @@ says where.
   `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is
   not made to look like a popular one, takes the newest version 7 days old, and refuses
   install scripts and known advisories. A name it does not find (`DEP0005`) or finds close
-  to another (`DEP0007`) is checked on its page, never retried with a guess. Tell the user
-  what you added.
+  to another (`DEP0007`) is checked on its page, never retried with a guess. Each new
+  dependency is a sensitive decision, `dependency.crate.<name>` or `dependency.npm.<name>`.
 
 ## Debugging
 

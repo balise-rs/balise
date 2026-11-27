@@ -452,7 +452,7 @@ mod tests {
             r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
             r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"dev"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"new"}}"#,
         ]);
         let codes: Vec<Option<Value>> = answers
             .iter()
@@ -494,6 +494,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "dev",
                 "check",
                 "introspect",
                 "search",

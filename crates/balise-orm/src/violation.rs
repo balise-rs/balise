@@ -260,11 +260,14 @@ pub(crate) fn error(
                 .iter()
                 .map(|column| format!("`{}`", field_of(owner, column)))
                 .collect();
-            Error::coded(
-                409,
-                DB0027,
-                &[("model", owner.model), ("fields", &fields.join(" and "))],
-            )
+            let args = [("model", owner.model), ("fields", &fields.join(" and "))];
+            // Each field of the key, as a form shows it next to its input.
+            let errors = index
+                .columns
+                .iter()
+                .map(|column| FieldError::coded(field_of(owner, column), DB0027, &args))
+                .collect();
+            Error::coded(409, DB0027, &args).with_fields(errors)
         }
         Violation::Check { constraint } => {
             let (owner, column) = schema.iter().find_map(|t| {

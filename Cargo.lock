@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "agent-eval"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "balise-core",
+]
+
+[[package]]
 name = "argon2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

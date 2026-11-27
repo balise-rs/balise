@@ -75,6 +75,10 @@ fn project_with(test: &str, options: &[&str]) -> PathBuf {
     TARGET.call_once(|| {
         // SAFETY: set once, before any test of this file runs cargo.
         unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
+        // The variable of this repository's index test, which a project's check would read
+        // as an unknown setting.
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("BALISE_UPDATE_API_INDEX") };
     });
     let cwd = std::env::temp_dir().join("balise-check-tests").join(test);
     let _ = std::fs::remove_dir_all(&cwd);
@@ -280,9 +284,12 @@ async fn visits(db: Db, page: PageParams) -> Result<NoContent> {
         "{out}"
     );
     assert!(
-        out.contains("note: 1 query reads a whole table without an index, on tables of no declared size (`PERF0007`)"),
+        out.contains("note: 1 query reads a whole table without an index, on tables of no declared size (`PERF0007`):\n  src/bad.rs:44 "),
         "{out}"
     );
+    // Its index, and the size of a table as a fact, never a way to silence it.
+    assert!(out.contains(": Add `#[index("), "{out}");
+    assert!(out.contains("never a way to silence the note"), "{out}");
     let (json, _) = balise(&root, &["check", "--json"], &RUST);
     let value = balise_core::json::parse(json.as_bytes()).unwrap();
     let checked = balise_cli::check::Checked::from_value(&value).unwrap();

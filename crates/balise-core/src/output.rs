@@ -86,6 +86,13 @@ pub trait RelationField<V> {
     fn into_field(self) -> V;
 }
 
+/// The ORM's id of a relation, for a field of the view typed as an id; without it,
+/// implemented by nothing.
+#[doc(hidden)]
+pub trait RelationId<V> {
+    fn into_field(self) -> V;
+}
+
 /// Writes one field, `"name":value`, preceded by a comma unless it is the first.
 pub fn write_field<T: OutputValue>(out: &mut String, first: bool, name: &str, value: &T) {
     if !first {

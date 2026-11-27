@@ -15,8 +15,13 @@ use jiff::{SignedDuration, Timestamp};
 /// An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
 /// one; a received value with an offset (`+02:00`) is converted to UTC.
 ///
+/// A `Duration`, `std::time::Duration`, in the prelude, moves it; `DateTime::days_ago(7)`
+/// is the start of the last seven days, for a filter or a factory's `created_at`:
+///
 /// ```ignore
 /// let expires_at = DateTime::now() + Duration::from_secs(3600);
+/// let week = Order::owned_by(&user).query().filter(|o| o.created_at.gte(DateTime::days_ago(7)));
+/// let old = Order::fake().set(|o| o.created_at = DateTime::days_ago(30));
 /// ```
 ///
 /// Kept to the microsecond, as databases store it.
@@ -27,7 +32,11 @@ use jiff::{SignedDuration, Timestamp};
     "now",
     "instant",
     "chrono",
-    "created_at"
+    "created_at",
+    "Duration",
+    "days",
+    "hours",
+    "ago"
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DateTime(Timestamp);
@@ -36,6 +45,11 @@ impl DateTime {
     /// The current instant.
     pub fn now() -> DateTime {
         DateTime::micros(Timestamp::now())
+    }
+
+    /// The instant `days` days of 24 hours before now: `DateTime::days_ago(7)`.
+    pub fn days_ago(days: u32) -> DateTime {
+        DateTime::now() - Duration::from_secs(u64::from(days) * 86_400)
     }
 
     /// Its day, in UTC.
@@ -292,6 +306,14 @@ as_text!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_ago_is_days_of_24_hours_before_now() {
+        let before = DateTime::now();
+        let week = DateTime::days_ago(7);
+        let span = before.as_micros() - week.as_micros();
+        assert!((7 * 86_400_000_000 - 1_000_000..=7 * 86_400_000_000).contains(&span));
+    }
 
     #[test]
     fn instants_are_read_in_utc_and_written_in_iso_8601() {

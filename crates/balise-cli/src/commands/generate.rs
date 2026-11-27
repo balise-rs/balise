@@ -20,18 +20,28 @@ pub const COMMAND: Command = Command {
     name: "generate",
     summary: "Generate a resource to fill in, `balise generate resource shops`: its routes, inputs and outputs, model and tests, its rows in the dev dataset, and its pages in the front end.",
     arguments: "resource <name>",
-    options: &[Opt::value(
-        "--model",
-        "Name",
-        &[],
-        "its model, when the plural is not formed with `s`: `--model Person` for `people`",
-    )],
+    options: &[
+        Opt::value(
+            "--model",
+            "Name",
+            &[],
+            "its model, when the plural is not formed with `s`: `--model Person` for `people`",
+        ),
+        Opt::flag(
+            "--owned",
+            "in an app with users: the rows of each user, who reads and changes theirs only",
+        ),
+        Opt::flag(
+            "--public",
+            "in an app with users: rows everyone reads, that a signed-in user writes",
+        ),
+    ],
     for_agents: true,
     tool: Some(&[
         Arg::fixed(&["resource"]),
         Arg::required("name", "the resource, in the singular: `invoice`"),
     ]),
-    exclusive: &[],
+    exclusive: &[&["--owned", "--public"]],
     writes: true,
     run,
 };
@@ -107,7 +117,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 
     let orm = project::has_orm(&root);
     let react = client::framework(&root) == Some(Framework::React);
-    let plan = plan(&root, &names, orm, react)?;
+    let access = access(parsed, orm && project::has_feature(&root, "auth"), name)?;
+    let plan = plan(&root, &names, orm, react, access)?;
     for (path, text) in &plan.files {
         write(path, text)?;
     }
@@ -176,6 +187,59 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     ))
 }
 
+/// Whose rows a resource of the ORM holds, and who writes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// The app has no users: everyone reads and writes.
+    Open,
+    /// Everyone reads, a signed-in user writes.
+    Signed,
+    /// Each user's rows.
+    Owned,
+}
+
+/// The access an app with users asks for, `--owned` or `--public`: never written open there.
+fn access(parsed: &Parsed, users: bool, name: &str) -> Result<Access, Failure> {
+    match (users, parsed.has("--owned"), parsed.has("--public")) {
+        (false, false, false) => Ok(Access::Open),
+        (false, _, _) => Err(Failure::usage(
+            CLI0004,
+            &[
+                (
+                    "value",
+                    if parsed.has("--owned") {
+                        "--owned"
+                    } else {
+                        "--public"
+                    },
+                ),
+                ("option", "balise generate resource"),
+                (
+                    "expected",
+                    "no access: the app has no users, its rows are everyone's",
+                ),
+            ],
+            &[],
+        )),
+        (true, true, _) => Ok(Access::Owned),
+        (true, _, true) => Ok(Access::Signed),
+        (true, false, false) => Err(Failure::usage(
+            CLI0003,
+            &[
+                ("command", "generate resource"),
+                (
+                    "missing",
+                    "whose rows they are, in an app with users: `--owned`, the rows of each user, or `--public`, rows everyone reads and a signed-in user writes",
+                ),
+            ],
+            &[(
+                "example",
+                &format!("balise generate resource {name} --owned"),
+            )],
+        )),
+    }
+}
+
 /// What the resource is called, in each place.
 struct Names {
     /// `order_lines`: its folder, module, paths and table.
@@ -225,11 +289,25 @@ impl Names {
         ]
     }
 
-    /// A skeleton, filled.
-    fn fill(&self, path: &str) -> String {
-        let values = self.values();
+    /// A skeleton, filled for `access`.
+    fn fill(&self, path: &str, access: Access) -> String {
+        let mut values = self.values();
+        values.push((
+            "public_words",
+            match access {
+                Access::Signed => ", written by signed-in users".to_string(),
+                _ => ": the app has no users; with users, `balise generate resource` asks whose rows they are".to_string(),
+            },
+        ));
         let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        template::fill(template::skeleton(path), &values, &[])
+        let flags = [
+            ("open", access == Access::Open),
+            ("signed", access == Access::Signed),
+            ("owned", access == Access::Owned),
+            ("public", access != Access::Owned),
+            ("users", access != Access::Open),
+        ];
+        template::fill(template::skeleton(path), &values, &flags)
     }
 }
 
@@ -239,7 +317,13 @@ struct Plan {
     edits: Vec<(PathBuf, String)>,
 }
 
-fn plan(root: &Path, names: &Names, orm: bool, react: bool) -> Result<Plan, Failure> {
+fn plan(
+    root: &Path,
+    names: &Names,
+    orm: bool,
+    react: bool,
+    access: Access,
+) -> Result<Plan, Failure> {
     let resource = &names.resource;
     let model = &names.model;
     let kind = if orm { "orm" } else { "plain" };
@@ -250,7 +334,7 @@ fn plan(root: &Path, names: &Names, orm: bool, react: bool) -> Result<Plan, Fail
         if !orm && file == "model.rs" {
             continue;
         }
-        files.push((folder.join(file), names.fill(&path)));
+        files.push((folder.join(file), names.fill(&path, access)));
     }
 
     let mut edits = Vec::new();
@@ -279,7 +363,17 @@ fn plan(root: &Path, names: &Names, orm: bool, react: bool) -> Result<Plan, Fail
             ROWS,
             &marked(
                 resource,
-                &[format!("{model}::fake().create_many(db, 20).await?;")],
+                &match access {
+                    // The dev user's, so that signed in as them, the screens have rows.
+                    Access::Owned => vec![
+                        format!("{model}::fake()"),
+                        "    .owned_by(Owner::trusted(ann.id, \"the user of the dev dataset\"))"
+                            .to_string(),
+                        "    .create_many(db, 20)".to_string(),
+                        "    .await?;".to_string(),
+                    ],
+                    _ => vec![format!("{model}::fake().create_many(db, 20).await?;")],
+                },
                 false,
             ),
         )?;
@@ -295,7 +389,7 @@ fn plan(root: &Path, names: &Names, orm: bool, react: bool) -> Result<Plan, Fail
         for page in kept {
             files.push((
                 pages.join(format!("{model}{page}.tsx")),
-                names.fill(&format!("resource/react/{kind}/{page}.tsx")),
+                names.fill(&format!("resource/react/{kind}/{page}.tsx"), access),
             ));
         }
         let mut sorted = kept.to_vec();

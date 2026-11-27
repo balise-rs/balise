@@ -15,7 +15,7 @@ use crate::{Command, Context, Failure, Report, app, ask, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "approve",
-    summary: "Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.",
+    summary: "Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted, an escape hatch, a new dependency): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.",
     arguments: "[<id>]",
     options: &[
         Opt::flag(

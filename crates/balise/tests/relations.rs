@@ -89,6 +89,16 @@ pub struct OrderView {
     pub lines: Vec<LineView>,
 }
 
+/// A relation as its id, loaded or not; the row's own id as it is.
+#[derive(Output, Debug)]
+#[output(from = Order)]
+pub struct OrderIds {
+    pub id: OrderId,
+    pub shop: ShopId,
+    pub coupon: Option<CouponId>,
+    pub user: Id<User>,
+}
+
 /// The databases to run on: a fresh SQLite file, and PostgreSQL when given. `Db` is the one
 /// last opened, so each is opened when its turn comes.
 fn databases(test: &str) -> Vec<(Engine, String)> {
@@ -206,6 +216,13 @@ async fn relations_load_with_their_rows() {
             .map(|l| l.sku.as_str())
             .collect();
         assert_eq!(skus, ["cake", "tea"], "{engine:?}");
+        // Not loaded, a relation still gives its id.
+        let (id, shop, user) = (first.id, first.shop.id(), first.user.id());
+        let ids: OrderIds = Order::owned_by(alice).get(db, id).await.unwrap().into();
+        assert_eq!(
+            (ids.id, ids.shop, ids.coupon, ids.user),
+            (id, shop, None, user)
+        );
         let view: OrderView = first.into();
         assert_eq!(view.shop.name, "Corner");
         assert_eq!(view.lines.len(), 2);

@@ -144,6 +144,7 @@ ALTER TABLE products ALTER COLUMN category SET NOT NULL;
 
 - A data step comes with a `-- write:` line saying what to write, deleted once the SQL is written. A migration with a step left to write is neither frozen nor applied (`DB0007`), and rewriting the draft keeps what was written.
 - Data steps are written in the project's SQL dialect, and `balise check` runs them against a test database: the frozen migrations, then the whole draft, in a transaction rolled back, without rows. What they name is checked as the engine reads it, and a part that fails is `DB0014` at its line of `migrations/draft/up.sql`; what fails only on real rows shows when `balise dev` applies the draft to the dev database. It runs only when the draft has SQL written by hand, once per version of it; on PostgreSQL, it needs the database of `balise dev`, and says so when it is not running. Later, a step too complex for SQL can be written in Rust, inside the migration's transaction, but never with the models: they change after the migration is written, and the step would stop compiling. It uses `db.sql` with its own row structs, declared in the migration file, and imports nothing from `crate::`. `balise check` validates its SQL against the snapshot of that migration, not the current one, so the step keeps compiling and stays correct forever.
+- Each column or table dropped has a step of its own before the drops, `-- before drop: orders.quantity`, optional: SQL that moves what it holds elsewhere first, such as an `INSERT INTO order_lines … SELECT … FROM orders`, kept like the data steps; left as it is, the data is dropped.
 - Generated steps handle each engine's limits (SQLite, for example, rebuilds the table to add a `NOT NULL` constraint).
 - `balise migrate --sql` adds a part to the draft for anything the models cannot express, written by hand and kept like the data steps.
 
@@ -257,9 +258,9 @@ The escape hatch for what the builder cannot express:
 
 ```rust
 #[derive(Row)]
-struct ShopStats { shop_id: ShopId, revenue: i64 }
+struct CategoryStock { category: String, stock: i64 }
 
-let stats: Vec<ShopStats> = db.sql("SELECT shop_id, SUM(total)::bigint AS revenue FROM orders WHERE created_at > $1 GROUP BY shop_id", (since,)).await?;
+let stock: Vec<CategoryStock> = db.sql("SELECT category, SUM(stock)::bigint AS stock FROM products WHERE created_at > $1 GROUP BY category", (since,)).await?;
 ```
 
 - Parameters are written `$1`, `$2`… on both engines, and given as a tuple: `(since,)`, `()` for none. `db.execute(sql, params)` runs a statement without rows, and returns how many rows it changed.
@@ -491,7 +492,7 @@ let orders = shop.orders.loaded();     // &[Order], the 20 latest
 - `.with()` goes on a query, on `get` and on `get_many`; its closure receives the model's relations (a struct the derive writes, distinct from its columns), and returns one. Each relation is one more `.with()`; relations of relations nest: `.with(|l| l.order.with(|o| o.shop))`.
 - `.loaded()` returns `&Shop` for a `BelongsTo`, `&[Order]` for a `HasMany`. The name says what it requires; `get` would suggest an `Option`, as in `Vec::get`.
 - **A relation that was not loaded panics** with `DB0032`, at the line that reads it, with the fix (load it with `.with(…)` on the read of the row): it is a programming error, like an index out of bounds, not a case to handle. In a request, the panic is caught and becomes a `500` with its code in the logs; tests catch it.
-- Because reading is infallible, converting to an `Output` that includes a relation stays a plain `.into()`, and `Page::map` needs no `try_map`: with `#[output(from = Order)]`, a field `shop: ShopView` is the view of the loaded `shop`, `lines: Vec<LineView>` the views of the loaded lines. A row several rows share (the shop of many orders) is loaded once and copied for each view.
+- Because reading is infallible, converting to an `Output` that includes a relation stays a plain `.into()`, and `Page::map` needs no `try_map`: with `#[output(from = Order)]`, a field `shop: ShopView` is the view of the loaded `shop`, `lines: Vec<LineView>` the views of the loaded lines. A field typed as an id, `shop: ShopId` or `coupon: Option<CouponId>`, is the id the relation holds, loaded or not. A row several rows share (the shop of many orders) is loaded once and copied for each view.
 - An update keeps what was loaded, unless it changes where a relation leads (`o.shop = other_id.into()`).
 - There is no `Deref` to the related model: a dereference that panics would surprise, and it would hide `.id()`.
 - Reading a relation never runs a hidden query.
@@ -580,7 +581,7 @@ Two modes, cursor by default:
 | `.page_numbered(db, params)` | offset, with total | admin screens with page numbers: its name says it has a cost |
 
 - **Deterministic order.** Balise always adds `id` as the last sort key. UUIDv7 ids are ordered in time, so sorting by creation date is sorting by `id`: the most common case is also the most efficient.
-- **Opaque, checked cursors.** A cursor encodes the sort values of a row, the sort order and a direction. A modified cursor, or one reused with another order, returns a `422` with a clear code. `next_cursor` reads the page after, `prev_cursor` the page before: read backwards, the order is reversed, then the rows are put back in order. `prev_cursor` is `null` on the first page; to save a query, a page reached forwards always has one, which may lead to an empty page when the rows before were deleted.
+- **Opaque, checked cursors.** A cursor encodes the sort values of a row, the sort order and a direction. A modified cursor, or one reused with another order, returns a `422` with a clear code. `next_cursor` reads the page after, `prev_cursor` the page before: read backwards, the order is reversed, then the rows are put back in order. `prev_cursor` is `null` on the first page; to save a query, a page reached forwards always has one, which may lead to an empty page when the rows before were deleted. The page after a cursor bounds its first sort key alone too, `created_at <= $1` before the comparison of every key: the database starts reading the index at the cursor, rather than filtering every row before it on each page.
 - **Totals on request.** `.page(db, page).with_total()` adds a `total` to cursor pagination, with one more query; without it, `total` is `null`, so that the response has one shape. `.with_estimated_total()` gives PostgreSQL's estimate instead, from the plan of the same query without reading its rows, and sets `total_estimated`; SQLite has no estimate and counts ([Expected table size](#expected-table-size)).
 - **Numbered pages count.** `.page_numbered(db, page)` counts the rows, then skips those of the pages before (`OFFSET`): its cost grows with the page number. A page beyond the last is empty, with its `total`, not a `404`.
 - **Parameters.** A paginated handler reads `page: PageParams`: `per_page`, and `cursor` or `page` from the query string. A `Query<T>` on the same route leaves these keys to it. `per_page` of `0` or not a number, or `cursor` and `page` together, answer `422`; so do `page` on a list with a cursor, and `cursor` on a list with numbers, with the parameter to send instead.

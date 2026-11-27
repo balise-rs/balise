@@ -25,15 +25,32 @@ pub trait BodySource: Send {
     ) -> Poll<Option<Result<Vec<u8>, String>>>;
 }
 
-/// A body held in memory.
-struct InMemory(Option<Vec<u8>>);
+/// A body held in memory, given by chunks of [`MEMORY_CHUNK`] as a connection gives them:
+/// a large upload of a test is read as it would be in production.
+struct InMemory {
+    bytes: Vec<u8>,
+    at: usize,
+}
+
+/// The size of the chunks of a body held in memory.
+const MEMORY_CHUNK: usize = 64 * 1024;
 
 impl BodySource for InMemory {
     fn poll_chunk(
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<Vec<u8>, String>>> {
-        Poll::Ready(self.0.take().filter(|bytes| !bytes.is_empty()).map(Ok))
+        let at = self.at;
+        if at >= self.bytes.len() {
+            return Poll::Ready(None);
+        }
+        let end = (at + MEMORY_CHUNK).min(self.bytes.len());
+        self.at = end;
+        // The whole body in one chunk, when it fits: no copy.
+        if at == 0 && end == self.bytes.len() {
+            return Poll::Ready(Some(Ok(std::mem::take(&mut self.bytes))));
+        }
+        Poll::Ready(Some(Ok(self.bytes[at..end].to_vec())))
     }
 }
 
@@ -93,7 +110,7 @@ impl RequestBody {
 
     /// A body already in memory, at most `limit` bytes.
     pub fn from_bytes(bytes: Vec<u8>, limit: usize) -> RequestBody {
-        RequestBody::new(InMemory(Some(bytes)), limit)
+        RequestBody::new(InMemory { bytes, at: 0 }, limit)
     }
 
     /// How far it has been read.

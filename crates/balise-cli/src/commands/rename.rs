@@ -238,7 +238,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             decision.option()
         )),
         None if new_column.is_some() => {
-            lines.push("No migration has the column yet: the draft follows the models".to_string())
+            lines.push("Nothing to keep: no frozen migration has the column, so no database outside dev has its data; the draft creates it under its new name. To keep the rows of a deployed database, freeze what it has first, `balise migrate freeze`, then rename".to_string())
         }
         None => lines.push(format!(
             "Its column keeps its name, `{column}`, which the model sets"

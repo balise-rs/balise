@@ -659,6 +659,28 @@ impl<T: Model, V: From<T>> RelationField<Option<V>>
     }
 }
 
+/// A field of an `Output` typed as an id, built from a model's field: a relation becomes the
+/// id it holds, `category: CategoryId` from `BelongsTo<Category>`, loaded or not. Any other
+/// field is copied as it is. Used by `#[derive(Output)]`.
+#[doc(hidden)]
+pub trait RelationId<V> {
+    fn into_field(self) -> V;
+}
+
+impl<T: Model> RelationId<Id<T>> for balise_core::output::OutputField<BelongsTo<T>> {
+    fn into_field(self) -> Id<T> {
+        self.take().id
+    }
+}
+
+impl<T: Model> RelationId<Option<Id<T>>>
+    for balise_core::output::OutputField<Option<BelongsTo<T>>>
+{
+    fn into_field(self) -> Option<Id<T>> {
+        self.take().map(|to| to.id)
+    }
+}
+
 impl<T: Model, V: From<T>> RelationField<Vec<V>> for balise_core::output::OutputField<HasMany<T>> {
     #[track_caller]
     fn into_field(self) -> Vec<V> {

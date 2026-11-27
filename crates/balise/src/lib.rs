@@ -1,4 +1,10 @@
 //! Balise, a Rust web framework designed for AI coding agents.
+//!
+//! Each public name is under a `// Section: <name>.` line, its section of
+//! `balise explain api`: `http`, `app`, `data`, `query` or `test`. The index of the API
+//! refuses a name without one.
+
+// Section: http.
 
 /// Everything a resource needs: `use balise::prelude::*;`.
 pub mod prelude {
@@ -17,6 +23,7 @@ pub mod prelude {
     pub use balise_core::state::State;
     pub use balise_core::time::{Date, DateTime, Time};
     pub use balise_engine::Shared;
+    // What moves a `DateTime`: `DateTime::now() + Duration::from_hours(1)`, `from_mins`, `from_secs`.
     pub use balise_macros::{
         AppError, Enum, Input, Output, channel, delete, get, patch, post, put,
     };
@@ -26,6 +33,7 @@ pub mod prelude {
     pub use balise_mail::{Mail, Mailer};
     #[cfg(feature = "orm")]
     pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
+    pub use std::time::Duration;
     // The findings a query may accept: `.accept(PERF0007, "reason")`.
     #[cfg(feature = "orm")]
     pub use balise_orm::accept::{PERF0001, PERF0003, PERF0005, PERF0007, PERF0008, PERF0009};
@@ -36,28 +44,39 @@ pub mod prelude {
     pub use balise_orm::{PageIds as _, Read as _, Write as _};
 }
 
-#[cfg(feature = "auth")]
-pub use balise_auth::Sessions;
+// Section: http. Routes, what they read and answer, their errors, pages and files.
 pub use balise_core::document::Json;
 pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Path, Query, RequestId};
 pub use balise_core::file::{File, StoredFile};
-pub use balise_core::index::{Grouped, IndexBy, Indexed};
 pub use balise_core::input::Patch;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
+pub use balise_macros::guard;
+pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
+pub use balise_realtime::{Channel, Channels, Topic};
+
+// Section: app. What runs around the routes: state, tasks, time, sessions, mails.
+#[cfg(feature = "auth")]
+pub use balise_auth::Sessions;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
-pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
-#[cfg(feature = "orm")]
-pub use balise_macros::{Model, Row};
-pub use balise_macros::{guard, seed, state, test};
+pub use balise_macros::{seed, state};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
+
+// Section: data. Models, the database, relations and owners.
+pub use balise_core::index::{Grouped, IndexBy, Indexed};
+#[cfg(feature = "orm")]
+pub use balise_macros::{Model, Row};
 #[cfg(feature = "orm")]
 pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
-pub use balise_realtime::{Channel, Channels, Topic};
+
+// Section: test.
+pub use balise_macros::test;
+
+// Section: app.
 
 /// The `auth` module: `#[auth::user]` on the app's user model, which gives it
 /// `User::authenticate` and `CurrentUser`, and by email, `user.link(db, Purpose::…)` and
@@ -68,6 +87,8 @@ pub mod auth {
     pub use balise_auth::{Current, Purpose, hash_password, normalize, password_at_sign_up};
     pub use balise_macros::auth_user as user;
 }
+
+// Section: query.
 
 /// Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 /// `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -83,6 +104,8 @@ pub mod query {
         Unbounded, Writable, Write,
     };
 }
+
+// Section: test.
 
 /// Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 /// answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -277,6 +300,8 @@ macro_rules! __run_test {
     };
 }
 
+// Section: app.
+
 /// Starts the app: the server listens and serves until the process stops. The whole of
 /// `main.rs`, after the module declarations:
 ///
@@ -400,11 +425,11 @@ pub mod __private {
     };
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};
-    #[cfg(not(feature = "orm"))]
-    pub use balise_core::output::RelationField;
     pub use balise_core::output::{
         AModelIsNeverAnOutput, Output, OutputField, OutputValue, PlainField, write_field,
     };
+    #[cfg(not(feature = "orm"))]
+    pub use balise_core::output::{RelationField, RelationId};
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::Seed;
     pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
@@ -424,7 +449,7 @@ pub mod __private {
     pub use balise_core::{fake, wire};
     pub use balise_macros::__run;
     #[cfg(feature = "orm")]
-    pub use balise_orm::RelationField;
+    pub use balise_orm::{RelationField, RelationId};
     pub use balise_realtime::Topic;
 
     /// What the current user is read from: the id of its session.

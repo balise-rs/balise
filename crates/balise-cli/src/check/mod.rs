@@ -202,7 +202,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         candidates = found.candidates;
         accepted = found.accepted;
         if !candidates.is_empty() {
-            notes.push(candidates_note(candidates.len()));
+            notes.push(candidates_note(&candidates));
         }
     }
     // The sensitive decisions pending: the budgets need the routes the app gives.
@@ -359,15 +359,34 @@ fn waiting_note(ids: &[String]) -> String {
     )
 }
 
-/// The last note: queries that read a whole table of no declared size.
-fn candidates_note(count: usize) -> String {
-    let queries = match count {
+/// The last note: queries that read a whole table of no declared size, the first ones with
+/// their index.
+fn candidates_note(candidates: &[Diagnostic]) -> String {
+    let queries = match candidates.len() {
         1 => "1 query reads".to_string(),
         n => format!("{n} queries read"),
     };
-    format!(
-        "{queries} a whole table without an index, on tables of no declared size (`PERF0007`): `balise check --json` lists them. Declare `#[model(expected_rows = \"…\")]` on their models: a large table makes each one a warning, a small one silences it."
-    )
+    let mut note = format!(
+        "{queries} a whole table without an index, on tables of no declared size (`PERF0007`):"
+    );
+    for candidate in candidates.iter().take(3) {
+        let place = match &candidate.file {
+            Some(file) => format!("{file}:{}", candidate.line),
+            None => String::new(),
+        };
+        // The index first: what serves the query whatever the table's size.
+        let index = candidate
+            .fix
+            .as_deref()
+            .and_then(|fix| fix.split(" If the table stays small").next())
+            .unwrap_or_default();
+        note.push_str(&format!("\n  {place} {}: {index}", candidate.message));
+    }
+    if candidates.len() > 3 {
+        note.push_str("\n  the others: `balise check --json`");
+    }
+    note.push_str("\nAdd the index of a table that will grow. `#[model(expected_rows = \"…\")]` says how many rows a table will hold in production, a fact of the data, never a way to silence the note: a large size makes each one a warning, a small one a table read whole on purpose.");
+    note
 }
 
 /// The description of the app its build gives, kept for `balise introspect` while the
@@ -427,6 +446,30 @@ fn generated_client(
     generated.unwrap_or_else(|failure| (vec![from_failure(failure)], None))
 }
 
+/// What the models changed that the draft does not have yet: since the draft was written when
+/// there is one, the agent's own change rather than every table a first draft creates.
+fn drift(found: &crate::migrations::Migrations, rewrite: &crate::migrations::Rewrite) -> String {
+    let since_draft = found.draft.as_ref().and_then(|draft| {
+        let diff = balise_orm::diff::diff(&draft.snapshot, &rewrite.snapshot, &[]).ok()?;
+        let changes: Vec<String> = diff.changes.iter().map(|c| c.summary()).collect();
+        (!changes.is_empty())
+            .then(|| format!("{} (since the draft was written)", changes.join("; ")))
+    });
+    let changes = since_draft.unwrap_or_else(|| {
+        let changes: Vec<String> = rewrite.changes.iter().map(|c| c.summary()).collect();
+        match changes.is_empty() {
+            true => "the draft migration has changes the models no longer have".to_string(),
+            false => changes.join("; "),
+        }
+    });
+    match found.frozen.is_empty() {
+        true => format!(
+            "{changes}. Nothing is frozen yet: the draft creates every table, and `balise migrate` writes it again"
+        ),
+        false => changes,
+    }
+}
+
 /// Whether the migrations follow the models of `schema`: a draft up to date, and with `ci`,
 /// none left.
 fn migrations(root: &Path, ci: bool, schema: &Value) -> Vec<Diagnostic> {
@@ -442,11 +485,7 @@ fn migrations(root: &Path, ci: bool, schema: &Value) -> Vec<Diagnostic> {
             crate::migrations::DRAFT
         );
         if rewrite.text.as_deref() != current {
-            let changes: Vec<String> = rewrite.changes.iter().map(|c| c.summary()).collect();
-            let changes = match changes.is_empty() {
-                true => "the draft migration has changes the models no longer have".to_string(),
-                false => changes.join("; "),
-            };
+            let changes = drift(&found, &rewrite);
             found_here.push(Diagnostic::coded(
                 Severity::Error,
                 DB0004,
