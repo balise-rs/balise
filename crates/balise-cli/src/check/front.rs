@@ -407,6 +407,15 @@ fn how(call: &Call, hooks: bool) -> String {
             (true, args) => format!("`useChannel({route}, {args})` in a component, or {subscribe}"),
         };
     }
+    if call.file {
+        let args = match args.pop() {
+            Some(params) => format!("{{ {params} }}"),
+            None => String::new(),
+        };
+        return format!(
+            "the browser loads it from `{route}.url({args})`: `<img src={{{route}.url({args})}} />`"
+        );
+    }
     let read = matches!(call.method.as_str(), "GET" | "HEAD");
     if matches!(call.method.as_str(), "POST" | "PUT" | "PATCH") {
         args.push("body".into());
@@ -486,7 +495,12 @@ mod tests {
             method: method.into(),
             path: path.into(),
             channel: method == "CHANNEL",
+            file: function == "logo",
         };
+        assert_eq!(
+            how(&call("GET", "/api/orders/{order_id}/logo", "logo"), true),
+            "the browser loads it from `orders.logo.url({ params: { orderId } })`: `<img src={orders.logo.url({ params: { orderId } })} />`"
+        );
         assert_eq!(
             how(&call("GET", "/api/orders/{order_id}", "get"), true),
             "`useQuery(orders.get, { params: { orderId } })` in a component, or `await orders.get({ params: { orderId } })`"

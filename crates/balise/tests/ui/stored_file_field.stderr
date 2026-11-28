@@ -1,0 +1,50 @@
+error[E0277]: CMP0010: `balise::StoredFile` cannot be a field of an `Input`
+ --> tests/ui/stored_file_field.rs:5:11
+  |
+5 |     logo: StoredFile,
+  |           ^^^^^^^^^^ Balise cannot read this type
+  |
+  = help: the trait `balise::__private::InputValue` is not implemented for `balise::StoredFile`
+  = note: fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `File` field declares `max_size` and `types`. A `StoredFile` stays on the server: a route of its own returns it.
+  = note: more: balise explain CMP0010
+  = help: the following other types implement trait `balise::__private::InputValue`:
+            Date
+            DateTime
+            Id<T>
+            Json<T>
+            String
+            Time
+            UpdateShop
+            Vec<T>
+          and $N others
+  = note: required for `balise::StoredFile` to implement `balise::__private::InputField`
+note: required by a bound in `balise::__private::Fields::read`
+ --> $WORKSPACE/crates/balise-core/src/input.rs
+  |
+  |     pub fn read<T: InputField>(&mut self, name: &str) -> Option<T> {
+  |                    ^^^^^^^^^^ required by this bound in `Fields::read`
+
+error[E0277]: CMP0010: `Option<balise::StoredFile>` cannot be a field of an `Output`
+  --> tests/ui/stored_file_field.rs:10:5
+   |
+ 8 | #[derive(Output)]
+   |          ------ required by a bound introduced by this call
+ 9 | struct ShopView {
+10 |     logo: Option<StoredFile>,
+   |     ^^^^^^^^^^^^ Balise cannot write this type
+   |
+   = help: the trait `balise::__private::OutputValue` is not implemented for `Option<balise::StoredFile>`
+   = note: fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `StoredFile` stays on the server: a route of its own returns it.
+   = note: more: balise explain CMP0010
+help: the trait `balise::__private::OutputValue` is conditionally implemented for `Option<T>`
+  --> $WORKSPACE/crates/balise-core/src/output.rs
+   |
+   | impl<T: OutputValue> OutputValue for Option<T> {
+   | ^^^^^^^^-----------^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `balise::StoredFile: balise::__private::OutputValue`
+note: required by a bound in `balise::__private::write_field`
+  --> $WORKSPACE/crates/balise-core/src/output.rs
+   |
+   | pub fn write_field<T: OutputValue>(out: &mut String, first: bool, name: &str, value: &T) {
+   |                       ^^^^^^^^^^^ required by this bound in `write_field`

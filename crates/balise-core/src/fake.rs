@@ -659,6 +659,16 @@ impl<T: Fake> Fake for Vec<T> {
     }
 }
 
+/// A gray pixel: an image a page shows, as small as a PNG gets.
+const PIXEL: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\x54\x78\xda\x63\xb8\x00\x00\x00\xd2\x00\xd1\x76\x51\x74\x3a\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+impl Fake for crate::file::StoredFile {
+    /// A PNG of one pixel, written to `storage.dir/fakes`: a route sends it, a page shows it.
+    fn fake(_: &mut Faker, _: &Hint) -> crate::file::StoredFile {
+        crate::file::StoredFile::write("fakes", "png", PIXEL)
+    }
+}
+
 impl Fake for Date {
     /// In the last two years; a birth date, between 1950 and 2005.
     fn fake(faker: &mut Faker, hint: &Hint) -> Date {

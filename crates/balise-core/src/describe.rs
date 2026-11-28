@@ -52,6 +52,8 @@ pub enum Type {
     },
     /// A file of a multipart body.
     File,
+    /// A file sent from `storage.dir`: what a route returning a `StoredFile` answers.
+    StoredFile,
     /// The value, or `null`.
     Optional(Box<Type>),
     List(Box<Type>),
@@ -82,6 +84,7 @@ impl Type {
             Type::Time => "Time".into(),
             Type::Id { model, .. } => format!("Id<{model}>"),
             Type::File => "File".into(),
+            Type::StoredFile => "StoredFile".into(),
             Type::Optional(inner) => format!("Option<{}>", inner.rust()),
             Type::List(inner) => format!("Vec<{}>", inner.rust()),
             Type::Named(path) => name_of(path).into(),
@@ -129,6 +132,7 @@ impl Type {
             Type::Time => "time",
             Type::Id { .. } => "id",
             Type::File => "file",
+            Type::StoredFile => "stored_file",
             Type::Optional(_) => "optional",
             Type::List(_) => "list",
             Type::Named(_) => "named",
@@ -853,6 +857,12 @@ impl<T: Output + DescribeOutput> DescribeResponse for Vec<T> {
     fn describe(route: &mut RouteBuilder) {
         let ty = Type::List(Box::new(T::describe(route.types())));
         route.answers(200, Some(ty));
+    }
+}
+
+impl DescribeResponse for crate::file::StoredFile {
+    fn describe(route: &mut RouteBuilder) {
+        route.answers(200, Some(Type::StoredFile));
     }
 }
 

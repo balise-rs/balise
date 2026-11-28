@@ -34,7 +34,7 @@ error[E0277]: CMP0007: `()` cannot be returned from a handler
   |          ^^^^^^ not a response type
   |
   = help: the trait `balise::__private::Output` is not implemented for `()`
-  = note: fix: Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these.
+  = note: fix: Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`, `Redirect` or a `StoredFile`, or a `Result` of one of these.
   = note: more: balise explain CMP0007
 help: the following other types implement trait `balise::__private::Output`
  --> $WORKSPACE/crates/balise-core/src/page.rs

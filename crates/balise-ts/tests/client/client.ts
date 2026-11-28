@@ -126,6 +126,24 @@ export type Route<A, T, C extends string> = RouteSpec &
     ? (args?: A, options?: CallOptions) => Promise<Result<T, C>>
     : (args: A, options?: CallOptions) => Promise<Result<T, C>>);
 
+/** A route that sends a stored file, as the generated client declares it. */
+export interface FileSpec {
+  resource: string;
+  method: "GET";
+  path: string;
+  /** Its path parameters: their names in the API and here. */
+  params: readonly (readonly [string, string])[];
+  query: string | null;
+}
+
+/**
+ * A route that sends a stored file: never called, its URL is given to the browser, which
+ * sends the session's cookie with it: `<img src={shops.logo.url({ params: { id } })} />`.
+ */
+export type FileRoute<A> = FileSpec & {
+  url: {} extends A ? (args?: A) => string : (args: A) => string;
+};
+
 /** A channel, as the generated client declares it. */
 export interface ChannelSpec {
   /** The resource it belongs to, `orders`: its events make the resource's reads stale. */
@@ -185,6 +203,10 @@ export function client(shapes: Record<string, Shape>, rules: Record<string, Reco
         send(spec, (args ?? {}) as Args, shapes, options) as Promise<Result<T, C>>;
       return Object.assign(call, spec) as Route<A, T, C>;
     },
+    file<A>(spec: FileSpec): FileRoute<A> {
+      const url = (args?: unknown) => address(spec, (args ?? {}) as Args, shapes);
+      return { ...spec, url } as FileRoute<A>;
+    },
     channel<A, E, C extends string>(spec: ChannelSpec): Channel<A, E, C> {
       return spec;
     },
@@ -206,7 +228,8 @@ interface Args {
 /** What the page keys are called in a query string. */
 const PAGE_KEYS: Record<string, string> = { cursor: "cursor", perPage: "per_page", page: "page" };
 
-async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, call?: CallOptions): Promise<Result<unknown>> {
+/** The URL of a call: its path filled with its parameters, then its query. */
+function address(spec: RouteSpec | FileSpec, args: Args, shapes: Record<string, Shape>): string {
   const path = fill(spec.path, spec.params, args.params);
   const query = new URLSearchParams();
   const fields = spec.query === null ? {} : shapes[spec.query];
@@ -216,7 +239,12 @@ async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, 
     query.append(wire, String(value));
   }
   const search = query.toString();
-  const url = `${options.origin}${path}${search === "" ? "" : `?${search}`}`;
+  return `${options.origin}${path}${search === "" ? "" : `?${search}`}`;
+}
+
+async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, call?: CallOptions): Promise<Result<unknown>> {
+  const path = fill(spec.path, spec.params, args.params);
+  const url = address(spec, args, shapes);
 
   const headers: Record<string, string> = { accept: "application/json" };
   const init: RequestInit = { method: spec.method, headers };

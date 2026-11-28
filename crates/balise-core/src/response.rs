@@ -1,6 +1,7 @@
 //! What a handler can return, besides an `Output`: the status comes from the type.
 
 use crate::error::Error;
+use crate::file::StoredFile;
 use crate::handler::{Answers, IntoResponse, Request, Response};
 use crate::output::{Output, OutputValue};
 
@@ -48,6 +49,7 @@ impl IntoResponse for NoContent {
             headers: Vec::new(),
             body: Vec::new(),
             error: None,
+            file: None,
         }
     }
 }
@@ -61,6 +63,45 @@ impl IntoResponse for Redirect {
             headers: vec![("location", self.location)],
             body: Vec::new(),
             error: None,
+            file: None,
+        }
+    }
+}
+
+/// The file, sent from the disk with the type it was stored as. Its `ETag` is its name, which
+/// no other file is given: a client that has it is answered `304`. `private, no-cache`: the
+/// URL of a route can send another file tomorrow, and the file is the user's.
+impl IntoResponse for StoredFile {
+    const ANSWERS: Answers = Answers::File;
+
+    fn into_response(self, request: &Request) -> Response {
+        let etag = self.etag();
+        let mut headers = vec![
+            ("etag", etag.clone()),
+            ("cache-control", "private, no-cache".to_string()),
+        ];
+        let fresh = request.header("if-none-match").is_some_and(|tags| {
+            tags.split(',')
+                .map(|tag| tag.trim().trim_start_matches("W/"))
+                .any(|tag| tag == etag || tag == "*")
+        });
+        if fresh {
+            return Response {
+                status: 304,
+                headers,
+                body: Vec::new(),
+                error: None,
+                file: None,
+            };
+        }
+        headers.push(("content-type", self.content_type().to_string()));
+        headers.push(("x-content-type-options", "nosniff".to_string()));
+        Response {
+            status: 200,
+            headers,
+            body: Vec::new(),
+            error: None,
+            file: Some(self),
         }
     }
 }

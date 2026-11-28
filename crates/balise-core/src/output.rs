@@ -26,7 +26,7 @@ pub trait AModelIsNeverAnOutput {}
 #[diagnostic::on_unimplemented(
     message = "CMP0010: `{Self}` cannot be a field of an `Output`",
     label = "Balise cannot write this type",
-    note = "fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`.",
+    note = "fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `StoredFile` stays on the server: a route of its own returns it.",
     note = "more: balise explain CMP0010"
 )]
 pub trait OutputValue {

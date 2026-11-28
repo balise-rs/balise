@@ -526,6 +526,29 @@ pub async fn answer_measured(
             (error.into_response(&request_id, details), None)
         }
     };
+    // A stored file is looked for before the request is logged: one missing is an error.
+    if let Some(file) = response.file.take() {
+        let path = file.absolute();
+        let found = tokio::task::spawn_blocking(move || std::fs::metadata(path)).await;
+        let error = match found {
+            Ok(Ok(metadata)) if metadata.is_file() => {
+                response
+                    .headers
+                    .push(("content-length", metadata.len().to_string()));
+                response.file = Some(file);
+                None
+            }
+            Ok(Ok(_)) => Some(file.failed(std::io::ErrorKind::NotFound.into())),
+            Ok(Err(cause)) => Some(file.failed(cause)),
+            Err(error) => {
+                let cause = error.to_string();
+                Some(Error::coded(500, EXT0001, &[("cause", &cause)]).with_cause(cause))
+            }
+        };
+        if let Some(error) = error {
+            response = error.into_response(&request_id, details);
+        }
+    }
     let health_check = method == "GET" && HEALTH_PATHS.contains(&path.as_str());
     let line = RequestLine {
         method,
@@ -854,7 +877,11 @@ fn request_id() -> String {
 }
 
 fn to_hyper(response: handler::Response) -> Response<Body> {
-    let mut hyper_response = Response::new(Full::new(Bytes::from(response.body)).boxed());
+    let body = match response.file {
+        Some(file) => sse::Stream::from_file(file.absolute()).boxed(),
+        None => Full::new(Bytes::from(response.body)).boxed(),
+    };
+    let mut hyper_response = Response::new(body);
     *hyper_response.status_mut() =
         StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (name, value) in response.headers {

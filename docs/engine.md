@@ -146,6 +146,8 @@ The global limit is never raised for one route's sake. A body over the limit ans
 
 File bodies are streamed to `<storage.dir>/.uploads` as they arrive, never held in memory, with the disk writes on the blocking pool. Each file is checked while it is written: its size against `max_size`, stopping as soon as it is passed (`FILE0001`); its count (`FILE0003`); its first bytes against the declared types (`FILE0002`), not its name or `Content-Type` header; text types as UTF-8 to the end. A file not stored by the handler is deleted with the request. The multipart parser is Balise's own ([alternatives.md](alternatives.md)).
 
+A handler that returns a `StoredFile` answers with the file: the engine looks for it on the blocking pool before the request is logged, so that one missing is a `500` (`FILE0007`) in its line, then sends it in chunks of 64 KB read on the blocking pool, never held in memory, with its `Content-Length`. Its bytes do not count in the route's `response_size`, which measures what Balise writes: its size was limited when it was uploaded.
+
 Handlers are monomorphized up to extraction, then type-erased behind one boxed interface. This keeps compile times down without losing compile-time checks on parameters.
  
 ## Execution model

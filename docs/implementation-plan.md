@@ -236,7 +236,7 @@ What the first evaluations found missing, where agents either stopped or worked 
 Done !
 
 #### 11.4.2 Serve a stored file
-`StoredFile` is a model column, with `read()` and `delete()`. A handler returning a `StoredFile` streams it with its stored type, an `ETag` and `Cache-Control: private`, behind the route's guards; the generated client gives the URL of such a route for an `<img src>`. A `StoredFile` is never an `Output` field: its path stays on the server. No `Range` and no download name yet.
+Done !
 
 #### 11.4.3 The guard of an `all_owners` decision
 `check`, `audit` and `approve` show the guards of the route next to each `all_owners` decision, or that it has none; an `all_owners` without a guard is a warning. Its doc says it protects in the app, not in the database.

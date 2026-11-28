@@ -136,16 +136,46 @@ Its content, loaded in memory: for files read once, such as an import. Prefer
 
 ### StoredFile
 
-`pub struct StoredFile` · `use balise::StoredFile;`
+`pub struct StoredFile` · in the prelude
 
-A file moved into storage by `File::store`. No handler returns it, and no route serves
-`storage.dir`, yet: save its `path()` with the row it goes with.
+A file moved into storage by `File::store`: a column of a model, `pub logo:
+Option<StoredFile>`, which holds its path within `storage.dir`. A route that returns it
+sends the file, behind the route's guards; it is never a field of an `Output`, since its
+path stays on the server.
+
+```
+#[get("/shops/{id}/logo")]
+async fn logo(db: Db, id: Path<ShopId>) -> Result<StoredFile> {
+    let shop = Shop::get(db, id).await?;
+    shop.logo.ok_or_else(|| ShopError::NoLogo.into())
+}
+```
 
 ### StoredFile::path
 
 `pub fn path(&self) -> &str` · method of `StoredFile`
 
-Its path within `storage.dir`: `shops/logos/3f9c….png`. Save it to find the file again.
+Its path within `storage.dir`: `shops/logos/3f9c….png`.
+
+### StoredFile::content_type
+
+`pub fn content_type(&self) -> &'static str` · method of `StoredFile`
+
+The type it was stored as, from the extension Balise gave it: `image/png`.
+
+### StoredFile::read
+
+`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `StoredFile`
+
+Its content, loaded in memory: `shop.logo.read().await?`. A route that sends it
+returns the `StoredFile` instead, which streams it.
+
+### StoredFile::delete
+
+`pub async fn delete(&self) -> Result<(), Error>` · method of `StoredFile`
+
+Deletes it from `storage.dir`; one already gone is no error. The row that holds
+it is updated after: `shop.logo = None`, or the new file.
 
 ### Patch
 
@@ -2080,6 +2110,8 @@ database.migrations = "at_startup"
 - `FILE0004` Malformed multipart body
 - `FILE0005` Cannot write file
 - `FILE0006` Invalid storage folder
+- `FILE0007` Stored file missing
+- `FILE0008` Cannot read file
 - `HTTP0001` Port already in use
 - `HTTP0002` Connection error from the client
 - `HTTP0003` No route

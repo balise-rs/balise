@@ -190,6 +190,7 @@ A field of the model that is a relation becomes the view of what it loaded: `Sho
 | `NoContent` | `204` |
 | `Result<T>` | the status of `T`, or the error's |
 | `Redirect` | `303` |
+| `StoredFile` | `200` with the file, sent from the disk ([files](#files)) |
  
 Name outputs after the resource: `OrderView`, `OrderSummary`. TypeScript types are generated from every `Input` and `Output` ([web.md](web.md)).
  
@@ -227,9 +228,24 @@ async fn upload(user: CurrentUser, input: Body<UploadVideo>) -> Result<Created<V
 - Types are checked against the file's content (its first bytes), never its name or the `Content-Type` the client sent. A type Balise cannot recognize is a compile error that lists the supported ones; text types (`text/csv`, `text/plain`, `application/json`) are checked as UTF-8.
 - Each file is written to disk as it arrives, never fully held in memory, and checked as it is written. Too large: `413` (`FILE0001`); wrong type: `415` (`FILE0002`); too many: `413` (`FILE0003`).
 - `File` is already on disk when the handler runs. `name()` is the name the client gave, `content_type()` the declared type that matched, `size()` its size in bytes.
-- `file.store("videos").await?` moves it into `storage.dir/videos`, under a name Balise generates, and returns its path within `storage.dir`: save it to find the file again. `file.read().await?` loads it in memory instead, for a file read once, such as an import. A file not stored is deleted at the end of the request.
+- `file.store("videos").await?` moves it into `storage.dir/videos`, under a name Balise generates, and returns a `StoredFile`, which a model keeps in a column: `pub logo: Option<StoredFile>`. `file.read().await?` loads it in memory instead, for a file read once, such as an import. A file not stored is deleted at the end of the request.
 - The route's body limit is the sum of its declared files, plus the default body size for the other fields; its timeout grows with that size. Other routes keep the defaults, unless `budgets.toml` changes their `body_size` or `timeout` ([budgets](agent-experience.md#budgets)).
 - The generated TypeScript client knows each route's limits and accepted types, and rejects a file that is too large before sending it. Front end and back end cannot disagree.
+
+A stored file is sent by a route that returns it, behind the route's guards like any other:
+
+```rust
+#[get("/shops/{id}/logo")]
+async fn logo(user: CurrentUser, id: Path<ShopId>, db: Db) -> Result<StoredFile> {
+    let shop = Shop::owned_by(&user).get(db, id).await?;
+    shop.logo.ok_or_else(|| ShopError::NoLogo.into())
+}
+```
+
+- The file is streamed from the disk with the type it was stored as, `X-Content-Type-Options: nosniff`, an `ETag` (its name, which no other file is given) and `Cache-Control: private, no-cache`: a browser that has it asks again and is answered `304`. No `Range` and no download name yet.
+- A `StoredFile` is never a field of an `Input` or an `Output` (`CMP0010`): its path stays on the server. The generated client gives the URL of the route instead, for the browser to load with the session's cookie: `<img src={shops.logo.url({ params: { id } })} />`.
+- `stored.read().await?` loads it in memory; `stored.delete().await?` removes it from the disk, one already gone being no error, before the row is updated: `shop.update(db, |s| s.logo = Some(new)).await?` after deleting the old one. A row whose file is missing from the disk is a `500` (`FILE0007`): the volume of `storage.dir` is not mounted, or the file was deleted by hand.
+- A path read back from the database is checked to be one Balise stored, `<folder>/<name>.<extension>` within `storage.dir`; any other value is a `DB0018`. A factory's `StoredFile` is a PNG of one pixel, written to `storage.dir/fakes`, that a page shows.
 ### Errors
  
 Use `?`. Errors from Balise (database, validation, not found…) become the right HTTP response with their code. Any other error becomes a `500` (`EXT0001`) that keeps it as its cause.

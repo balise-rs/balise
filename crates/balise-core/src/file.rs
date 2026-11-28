@@ -380,19 +380,120 @@ impl fmt::Debug for File {
     }
 }
 
-/// A file moved into storage by [`File::store`]. No handler returns it, and no route serves
-/// `storage.dir`, yet: save its `path()` with the row it goes with.
-#[doc(alias("storage", "download", "serve", "image", "photo", "attachment"))]
+/// A file moved into storage by [`File::store`]: a column of a model, `pub logo:
+/// Option<StoredFile>`, which holds its path within `storage.dir`. A route that returns it
+/// sends the file, behind the route's guards; it is never a field of an `Output`, since its
+/// path stays on the server.
+///
+/// ```ignore
+/// #[get("/shops/{id}/logo")]
+/// async fn logo(db: Db, id: Path<ShopId>) -> Result<StoredFile> {
+///     let shop = Shop::get(db, id).await?;
+///     shop.logo.ok_or_else(|| ShopError::NoLogo.into())
+/// }
+/// ```
+#[doc(alias(
+    "storage",
+    "download",
+    "serve",
+    "image",
+    "photo",
+    "attachment",
+    "avatar",
+    "send_file"
+))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFile {
     path: String,
 }
 
 impl StoredFile {
-    /// Its path within `storage.dir`: `shops/logos/3f9c….png`. Save it to find the file again.
+    /// Its path within `storage.dir`: `shops/logos/3f9c….png`.
     pub fn path(&self) -> &str {
         &self.path
     }
+
+    /// The type it was stored as, from the extension Balise gave it: `image/png`.
+    pub fn content_type(&self) -> &'static str {
+        let extension = self.path.rsplit_once('.').map_or("", |(_, e)| e);
+        TYPES
+            .iter()
+            .find(|t| t.extension == extension)
+            .map_or("application/octet-stream", |t| t.mime)
+    }
+
+    /// Where it is on this disk.
+    #[doc(hidden)]
+    pub fn absolute(&self) -> PathBuf {
+        storage().join(&self.path)
+    }
+
+    /// The validator of its responses: its name, which no other file is given.
+    pub(crate) fn etag(&self) -> String {
+        let name = self.path.rsplit('/').next().unwrap_or_default();
+        let name = name.split('.').next().unwrap_or_default();
+        format!("\"{name}\"")
+    }
+
+    /// A path that was stored: `<folder>/<unique id>.<extension>`, never a way out of
+    /// `storage.dir`, whoever wrote the row.
+    pub(crate) fn from_path(path: &str) -> Option<StoredFile> {
+        let (folder, name) = path.rsplit_once('/')?;
+        let (stem, extension) = name.split_once('.')?;
+        let valid = valid_folder(folder)
+            && !stem.is_empty()
+            && stem.chars().all(|c| c.is_ascii_hexdigit())
+            && (extension == "bin" || TYPES.iter().any(|t| t.extension == extension));
+        valid.then(|| StoredFile {
+            path: path.to_string(),
+        })
+    }
+
+    /// Writes `bytes` under `folder`, for the fake values of tests and seeds.
+    #[cfg(feature = "fake")]
+    pub(crate) fn write(folder: &str, extension: &str, bytes: &[u8]) -> StoredFile {
+        let path = format!("{folder}/{}.{extension}", crate::text::unique_id());
+        let file = StoredFile { path };
+        let destination = file.absolute();
+        if let Some(parent) = destination.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(destination, bytes);
+        file
+    }
+}
+
+impl crate::shape::Shaped for StoredFile {
+    fn shape() -> crate::shape::Shape {
+        crate::shape::Shape::File
+    }
+
+    fn store(&self) -> crate::shape::Stored {
+        crate::shape::Stored::Text(self.path.clone())
+    }
+
+    fn load(value: crate::shape::Stored) -> Result<StoredFile, String> {
+        match value {
+            crate::shape::Stored::Text(path) => StoredFile::from_path(&path)
+                .ok_or_else(|| format!("`{path}`, which is not the path of a stored file")),
+            other => Err(crate::shape::unexpected(
+                &other,
+                "the path of a stored file",
+            )),
+        }
+    }
+}
+
+/// `videos`, `shops/logos`: simple names, never a way out of `storage.dir`.
+fn valid_folder(folder: &str) -> bool {
+    !folder.is_empty()
+        && folder.split('/').all(|name| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        })
 }
 
 #[cfg(feature = "runtime")]
@@ -401,9 +502,9 @@ pub(crate) use io::off_loop;
 /// Moving and reading files: with the runtime only, since it does I/O.
 #[cfg(feature = "runtime")]
 mod io {
-    use super::{File, StoredFile, find, storage};
+    use super::{File, StoredFile, find, storage, valid_folder};
     use crate::error::Error;
-    use crate::error_codes::{FILE0005, FILE0006};
+    use crate::error_codes::{FILE0005, FILE0006, FILE0007, FILE0008};
 
     /// Runs file I/O on the blocking pool, so that a slow disk never holds the event loop.
     pub(crate) async fn off_loop<T, F>(work: F) -> std::io::Result<T>
@@ -457,33 +558,79 @@ mod io {
             let path = self.path.clone();
             off_loop(move || std::fs::read(path))
                 .await
-                .map_err(|cause| {
-                    let what = format!("`{}`", self.path.display());
-                    Error::coded(
-                        500,
-                        FILE0005,
-                        &[("what", &what), ("cause", &cause.to_string())],
-                    )
-                    .with_cause(cause)
-                })
+                .map_err(|cause| unreadable(&format!("`{}`", self.path.display()), cause))
         }
     }
 
-    /// `videos`, `shops/logos`: simple names, never a way out of `storage.dir`.
-    fn valid_folder(folder: &str) -> bool {
-        !folder.is_empty()
-            && folder.split('/').all(|name| {
-                !name.is_empty()
-                    && !name.starts_with('.')
-                    && name.chars().all(|c| {
-                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_'
-                    })
-            })
+    impl StoredFile {
+        /// Its content, loaded in memory: `shop.logo.read().await?`. A route that sends it
+        /// returns the `StoredFile` instead, which streams it.
+        pub async fn read(&self) -> Result<Vec<u8>, Error> {
+            let path = self.absolute();
+            off_loop(move || std::fs::read(path))
+                .await
+                .map_err(|cause| self.failed(cause))
+        }
+
+        /// Deletes it from `storage.dir`; one already gone is no error. The row that holds
+        /// it is updated after: `shop.logo = None`, or the new file.
+        pub async fn delete(&self) -> Result<(), Error> {
+            let path = self.absolute();
+            match off_loop(move || std::fs::remove_file(path)).await {
+                Err(cause) if cause.kind() != std::io::ErrorKind::NotFound => {
+                    Err(self.failed(cause))
+                }
+                _ => Ok(()),
+            }
+        }
+
+        /// `FILE0007` when it is not on the disk, `FILE0008` otherwise.
+        #[doc(hidden)]
+        pub fn failed(&self, cause: std::io::Error) -> Error {
+            match cause.kind() {
+                std::io::ErrorKind::NotFound => self.missing(),
+                _ => unreadable(&format!("`{}`", self.absolute().display()), cause),
+            }
+        }
+
+        fn missing(&self) -> Error {
+            let dir = storage().display().to_string();
+            Error::coded(500, FILE0007, &[("path", &self.path), ("dir", &dir)])
+        }
+    }
+
+    fn unreadable(what: &str, cause: std::io::Error) -> Error {
+        Error::coded(
+            500,
+            FILE0008,
+            &[("what", what), ("cause", &cause.to_string())],
+        )
+        .with_cause(cause)
     }
 
     #[cfg(test)]
     mod tests {
-        use super::valid_folder;
+        use super::super::{StoredFile, valid_folder};
+
+        #[test]
+        fn only_a_stored_path_is_read_back() {
+            let path = "shops/logos/0123456789abcdef0123456789abcdef.png";
+            let file = StoredFile::from_path(path).unwrap();
+            assert_eq!(file.content_type(), "image/png");
+            assert_eq!(file.etag(), "\"0123456789abcdef0123456789abcdef\"");
+            for bad in [
+                "",
+                "logo.png",
+                "/etc/passwd",
+                "../a/0123.png",
+                "a/../0123.png",
+                "shops/logo.png",
+                "shops/0123.exe",
+                ".uploads/0123.png",
+            ] {
+                assert!(StoredFile::from_path(bad).is_none(), "{bad}");
+            }
+        }
 
         #[test]
         fn storage_folders_cannot_leave_the_storage() {

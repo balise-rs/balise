@@ -785,6 +785,7 @@ mod tests {
             method: method.into(),
             path: path.into(),
             channel: false,
+            file: false,
         };
         let calls = [
             call("GET", "/api/orders", "list"),

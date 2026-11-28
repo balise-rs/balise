@@ -93,6 +93,8 @@ pub struct Call {
     pub path: String,
     /// A channel, subscribed to rather than called.
     pub channel: bool,
+    /// A route that sends a stored file, whose URL is given rather than called.
+    pub file: bool,
 }
 
 /// The routes of `description`, as the client names them.
@@ -108,6 +110,7 @@ pub fn calls(description: &Value) -> Vec<Call> {
                 method: text(route, "method").unwrap_or_default().to_string(),
                 path: text(route, "path").unwrap_or_default().to_string(),
                 channel: is_channel(route),
+                file: is_file(route),
             })
         })
         .collect()
@@ -606,9 +609,10 @@ impl<'a> Api<'a> {
             let group = group_name(resource);
             let _ = write!(body, "\nexport const {group} = {{\n");
             for route in routes {
-                let member = match is_channel(route) {
-                    true => self.channel(route, &group, &mut used),
-                    false => self.route(route, &group, &mut used),
+                let member = match (is_channel(route), is_file(route)) {
+                    (true, _) => self.channel(route, &group, &mut used),
+                    (_, true) => self.file(route, &group, &mut used),
+                    _ => self.route(route, &group, &mut used),
                 };
                 body.push_str(&member);
             }
@@ -648,9 +652,13 @@ impl<'a> Api<'a> {
             true => "channel, ",
             false => "",
         };
+        let file = match self.routes.iter().any(|route| is_file(route)) {
+            true => "file, ",
+            false => "",
+        };
         let _ = write!(
             out,
-            "\nconst {{ route, {channel}validate }} = client(shapes, rules, \"{}\");\n\n/** The fields of a value that break the rules of an input, by field: `validate(\"CreateOrder\", value)`. */\nexport {{ validate }};\n",
+            "\nconst {{ route, {channel}{file}validate }} = client(shapes, rules, \"{}\");\n\n/** The fields of a value that break the rules of an input, by field: `validate(\"CreateOrder\", value)`. */\nexport {{ validate }};\n",
             self.base
         );
         out.push_str(&body);
@@ -774,6 +782,64 @@ impl<'a> Api<'a> {
             spec_params.join(", "),
             number(route, "body_size"),
             number(route, "timeout_ms"),
+        )
+    }
+
+    /// One route of `group` that sends a stored file: its URL, typed with its parameters and
+    /// query, for `<img src>`.
+    fn file(&self, route: &Value, group: &str, used: &mut BTreeSet<String>) -> String {
+        let path = text(route, "path").unwrap_or_default();
+        let mut params: Vec<String> = Vec::new();
+        let mut spec_params: Vec<String> = Vec::new();
+        let mut query: Option<String> = None;
+        let mut query_shape = "null".to_string();
+        for param in array(route, "params") {
+            let Some(ty) = get(param, "type") else {
+                continue;
+            };
+            match text(param, "in").unwrap_or_default() {
+                "path" => {
+                    let wire = text(param, "name").unwrap_or_default();
+                    params.push(format!(
+                        "{}: {}",
+                        camel(wire),
+                        self.ts(ty, Role::Input, used)
+                    ));
+                    spec_params.push(format!("[\"{wire}\", \"{}\"]", camel(wire)));
+                }
+                "query" => {
+                    let required = reached(ty)
+                        .and_then(|p| self.find(p))
+                        .and_then(|n| n.input)
+                        .is_some_and(|(_, fields)| {
+                            fields.iter().any(|f| text(f, "absent") == Some("required"))
+                        });
+                    let ts = self.ts(ty, Role::Input, used);
+                    query = Some(match required {
+                        true => format!("query: {ts}"),
+                        false => format!("query?: {ts}"),
+                    });
+                    if let Some(shape) = self.shape_of(ty, Role::Input) {
+                        query_shape = format!("\"{shape}\"");
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut args = Vec::new();
+        if !params.is_empty() {
+            args.push(format!("params: {{ {} }}", params.join("; ")));
+        }
+        args.extend(query);
+        let args = match args.is_empty() {
+            true => "{}".to_string(),
+            false => format!("{{ {} }}", args.join("; ")),
+        };
+        let location = text(route, "location").unwrap_or_default();
+        format!(
+            "  /** GET {path} · {location} · a stored file: `.url(…)` for `<img src>` or a link */\n  {}: file<{args}>({{\n    resource: \"{group}\",\n    method: \"GET\",\n    path: \"{path}\",\n    params: [{}],\n    query: {query_shape},\n  }}),\n",
+            function_name(route),
+            spec_params.join(", "),
         )
     }
 
@@ -980,6 +1046,15 @@ fn group_name(resource: &str) -> String {
 /// Whether a route is a channel, which clients subscribe to.
 fn is_channel(route: &Value) -> bool {
     matches!(get(route, "channel"), Some(Value::Bool(true)))
+}
+
+/// A route that sends a stored file: the client gives its URL.
+fn is_file(route: &Value) -> bool {
+    array(route, "responses")
+        .first()
+        .and_then(|answer| get(answer, "type"))
+        .and_then(|ty| text(ty, "kind"))
+        == Some("stored_file")
 }
 
 /// `orders::create` is `create`; `list_all` is `listAll`.

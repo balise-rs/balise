@@ -75,7 +75,8 @@ pub fn default_response_size(answers: Answers) -> usize {
     match answers {
         Answers::Item => 256 * 1024,
         Answers::List => 1024 * 1024,
-        Answers::Nothing => 0,
+        // A file is sent from the disk, never counted: its upload limited its size.
+        Answers::Nothing | Answers::File => 0,
     }
 }
 
@@ -84,6 +85,7 @@ pub fn shape_of(method: Method, answers: Answers) -> &'static str {
     match (method, answers) {
         (_, Answers::Nothing) if method != Method::Get => "a write without a body",
         (_, Answers::Nothing) => "a route without a body",
+        (_, Answers::File) => "a file",
         (Method::Get, Answers::List) => "a list",
         (Method::Get, Answers::Item) => "a read",
         _ => "a write",

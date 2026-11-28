@@ -79,6 +79,8 @@ pub struct Response {
     pub body: Vec<u8>,
     /// The error this response answers, for the logs; never sent.
     pub error: Option<Error>,
+    /// A file sent from the disk after the headers, in place of `body`.
+    pub file: Option<crate::file::StoredFile>,
 }
 
 impl Response {
@@ -89,6 +91,7 @@ impl Response {
             headers: vec![("content-type", "application/json".to_string())],
             body: body.into_bytes(),
             error: None,
+            file: None,
         }
     }
 }
@@ -170,7 +173,7 @@ pub fn respond<T: IntoResponse>(value: T, request: &Request) -> Response {
 #[diagnostic::on_unimplemented(
     message = "CMP0007: `{Self}` cannot be returned from a handler",
     label = "not a response type",
-    note = "fix: Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these.",
+    note = "fix: Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`, `Redirect` or a `StoredFile`, or a `Result` of one of these.",
     note = "more: balise explain CMP0007"
 )]
 pub trait IntoResponse {
@@ -181,12 +184,14 @@ pub trait IntoResponse {
     fn into_response(self, request: &Request) -> Response;
 }
 
-/// What a route answers: one item, a list, or no body.
+/// What a route answers: one item, a list, no body, or a stored file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answers {
     Item,
     List,
     Nothing,
+    /// A `StoredFile`: its size was limited when it was uploaded.
+    File,
 }
 
 /// What `T` answers, read by the route macro without requiring `T: IntoResponse`: a type that

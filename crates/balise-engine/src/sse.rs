@@ -131,8 +131,38 @@ fn data(frame: &Frame) -> Bytes {
     Bytes::from(format!("data: {}\n\n", frame.to_json()))
 }
 
-/// The body of an SSE response: what the session's task sends, as it comes.
-struct Stream(mpsc::Receiver<Bytes>);
+/// A body sent as it comes: the frames of an SSE session, or a file read from the disk.
+pub(crate) struct Stream(mpsc::Receiver<Bytes>);
+
+impl Stream {
+    /// The file at `path`, read on the blocking pool a chunk at a time, so that it is never
+    /// held in memory. A read that fails ends the body early: the client sees a response
+    /// shorter than its `content-length`, and drops it.
+    pub(crate) fn from_file(path: std::path::PathBuf) -> Stream {
+        let (chunks, out) = mpsc::channel(4);
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let Ok(mut file) = std::fs::File::open(path) else {
+                return;
+            };
+            loop {
+                let mut chunk = vec![0; 64 * 1024];
+                match file.read(&mut chunk) {
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        chunk.truncate(read);
+                        // The client is gone.
+                        if chunks.blocking_send(Bytes::from(chunk)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Stream(out)
+    }
+}
 
 impl hyper::body::Body for Stream {
     type Data = Bytes;

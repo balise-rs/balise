@@ -446,10 +446,15 @@ impl TestRequest<'_> {
             over_budget(&measured);
         }
         app.keep_cookies(&response.headers);
+        // A stored file, read as the connection would send it.
+        let body = match &response.file {
+            Some(file) => std::fs::read(file.absolute()).unwrap_or_default(),
+            None => response.body,
+        };
         TestResponse {
             status: response.status,
             headers: response.headers,
-            body: response.body,
+            body,
         }
     }
 }

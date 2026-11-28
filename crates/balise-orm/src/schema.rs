@@ -282,7 +282,7 @@ fn scalar(
     let pick = |pg: &'static str, lite: &'static str| if postgres { pg } else { lite };
     let non_negative = (!at_least_zero).then(|| format!("{name} >= 0"));
     Ok(match shape {
-        Shape::Text => (pick("text", "TEXT"), None),
+        Shape::Text | Shape::File => (pick("text", "TEXT"), None),
         Shape::Bool => (pick("boolean", "INTEGER"), None),
         Shape::Integer { bits, signed: true } => match bits {
             8 | 16 => (pick("smallint", "INTEGER"), None),

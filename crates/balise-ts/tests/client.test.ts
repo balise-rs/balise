@@ -118,6 +118,12 @@ test("files go as multipart, and those the route refuses are never sent", async 
   assert.equal(sent.length, 1);
 });
 
+test("a stored file is never fetched: its URL goes to the browser", () => {
+  const sent = answer(200);
+  assert.equal(shops.logo.url({ params: { shopId: 3 } }), "http://app.test/api/shops/3/logo");
+  assert.equal(sent.length, 0);
+});
+
 test("an API that cannot be reached is HTTP0015", async () => {
   configure({
     fetch: (async () => {

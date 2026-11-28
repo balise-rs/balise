@@ -6,7 +6,7 @@ import { rules } from "./rules.ts";
 import { shapes } from "./shapes.ts";
 import type { CreateOrder, CreateShop, OrderFilters, OrderId, OrderView, ShopFilters, ShopView, UpdateOrder, UploadLogo } from "./types.ts";
 
-const { route, channel, validate } = client(shapes, rules, "/api");
+const { route, channel, file, validate } = client(shapes, rules, "/api");
 
 /** The fields of a value that break the rules of an input, by field: `validate("CreateOrder", value)`. */
 export { validate };
@@ -117,5 +117,13 @@ export const shops = {
     response: { status: 204, shape: null, page: null },
     page: null,
     limits: { bodySize: 7340032, timeoutMs: 35000 },
+  }),
+  /** GET /api/shops/{shop_id}/logo · src/shops/mod.rs:74 · a stored file: `.url(…)` for `<img src>` or a link */
+  logo: file<{ params: { shopId: number } }>({
+    resource: "shops",
+    method: "GET",
+    path: "/api/shops/{shop_id}/logo",
+    params: [["shop_id", "shopId"]],
+    query: null,
   }),
 };

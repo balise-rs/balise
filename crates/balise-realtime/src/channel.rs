@@ -29,6 +29,7 @@ impl<E> IntoResponse for Channel<E> {
             headers: Vec::new(),
             body: Vec::new(),
             error: None,
+            file: None,
         }
     }
 }

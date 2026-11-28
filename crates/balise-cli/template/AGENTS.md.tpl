@@ -107,8 +107,8 @@ says where.
   Paths never include the API prefix: `#[get("/orders")]` is served at `/api/orders`.
 - Parameters: `Path<T>`, `Query<T>` and `Body<T>` where `T` derives `Input`; `page: PageParams`;
   `State<T>` for shared state; `RequestId`.
-- Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or
-  `Redirect`, or `Result<…>` of one of these: the status comes from the type. Errors are an
+- Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`,
+  `Redirect` or a `StoredFile`, or `Result<…>` of one of these: the status comes from the type. Errors are an
   enum that derives `AppError`, each variant with
   `#[error(status = 404, code = "ORD0001", message = "…", fix = "…")]`.
 - A check that every route of a module needs (an administrator, a member of a team): one
@@ -160,6 +160,11 @@ says where.
 - Field types: text, integers up to `i64`, `bool`, `f64`, `DateTime`, `Date`, `Time`, enums
   that derive `Enum`, `Option` of them; `Json<T>` for a document, `T` deriving `Input` and
   `Output`. Amounts are integers of minor units: `price_cents: i64`, never `f64`.
+- A file kept with a row: an `Input` field `#[input(max_size = "2MB", types("image/png"))]
+  logo: File`, then `input.logo.store("shops/logos").await?`, a `StoredFile` the model holds,
+  `pub logo: Option<StoredFile>`. A route that returns it sends the file, behind its guards;
+  an `Output` never holds it{{#if front}}, a page shows it with
+  `<img src={shops.logo.url({ params: { id } })} />`{{/if}}. Replacing it, `old.delete().await?`.
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
   `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
   `.order_by(|s| s.created_at.desc())`, ending with `.page(db, page)` for a list (a

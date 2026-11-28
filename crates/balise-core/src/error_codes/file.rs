@@ -75,4 +75,30 @@ generates. The folder is part of the application's code, never of the request: i
 relative path made of simple names, so that it cannot leave `storage.dir`.
 "#,
     }
+    FILE0007 {
+        title: "Stored file missing",
+        message: "The stored file `{path}` is not in `storage.dir` ({dir})",
+        fix: "Mount the volume that holds `storage.dir`, or set `storage.dir` to where the files are; a row whose file was deleted by hand needs a new file or none.",
+        explanation: r#"
+A `StoredFile` column holds the path of a file within `storage.dir`. The row exists, but the
+file does not: `storage.dir` points to another folder than the one the file was stored in,
+the volume that holds it is not mounted in this container, or the file was deleted outside
+the app. The answer is `500`: the data is inconsistent, not missing.
+
+A model without a file has `Option<StoredFile>` set to `None`, and its route answers
+`404` itself. `StoredFile::delete` removes the file; the row is updated after it.
+"#,
+    }
+    FILE0008 {
+        title: "Cannot read file",
+        message: "Cannot read {what}: {cause}",
+        fix: "Check that the app's user can read and write `storage.dir` and the files in it.",
+        explanation: r#"
+Reading or deleting a file of `storage.dir` failed for another reason than its absence: the
+app's user has no permission on it, or the disk returned an error. The answer is `500`.
+
+In a container, the volume of `storage.dir` must be writable by the user the app runs as,
+`65532` in the image `balise build` makes.
+"#,
+    }
 }

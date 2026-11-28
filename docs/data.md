@@ -296,6 +296,7 @@ Every Rust type maps to one precise SQL type, visible, and specific to the proje
 | `Date`, `Time` | `date`, `time` | `TEXT`, ISO 8601 |
 | `Json<T>`, `T` deriving `Input` and `Output` | `jsonb` | `TEXT` + `CHECK (json_valid(x))` |
 | `String` with `sql_type = "inet"` | `inet` | refused |
+| `StoredFile`, a file of `storage.dir` | `text`, its path | `TEXT`, its path |
 | enum deriving `Enum` | `text` + `CHECK (x IN (…))` | `TEXT` + `CHECK (x IN (…))` |
 | `Option<T>` | nullable column | nullable column |
 | anything else | `NOT NULL` | `NOT NULL` |

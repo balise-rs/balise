@@ -68,10 +68,11 @@ A plain type such as `u32` or `CreateOrder` is wrapped: `Path<u32>`, `Body<Creat
     CMP0007 {
         title: "Not a handler result",
         message: "`{type}` cannot be returned from a handler",
-        fix: "Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these.",
+        fix: "Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`, `Redirect` or a `StoredFile`, or a `Result` of one of these.",
         explanation: r#"
 A handler's return type decides the response: an `Output` or a `Vec` of them is a `200`
-with JSON, `Created<T>` a `201`, `NoContent` a `204`, `Redirect` a `303`. A handler that can
+with JSON, `Created<T>` a `201`, `NoContent` a `204`, `Redirect` a `303`, a `StoredFile` a
+`200` with the file and the type it was stored as. A handler that can
 fail returns `Result<T>`, and its errors become the single error body. A model is never
 returned: convert it to its view with `.into()`.
 "#,
@@ -106,14 +107,19 @@ value. For a fixed set of values, an enum is usually clearer than `one_of`.
     CMP0010 {
         title: "Field type not supported",
         message: "`{type}` cannot be a field of an `{derive}`",
-        fix: "Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`.",
+        fix: "Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `StoredFile` stays on the server: a route of its own returns it.",
         explanation: r#"
 Every field of an `Input` is read from JSON or a query string, and every field of an
 `Output` is written as JSON, so Balise must know how. It knows `String`, `bool`, integers,
 `f64` and `Vec` of them; in an `Input`, `Option<T>` for an optional field and `Patch<T>` for
 a partial update; in an `Output`, `Option<T>` (written `null`) and other structs that derive
 `Output`; `DateTime`, `Date` and enums that derive `Enum` in both. A model's fields are
-columns: text, numbers, booleans, dates, enums, ids, `BelongsTo<T>` and `Option` of them.
+columns: text, numbers, booleans, dates, enums, ids, `BelongsTo<T>`, `Json<T>`,
+`StoredFile` and `Option` of them.
+
+A `StoredFile` is never a field of an `Input` or an `Output`: its path stays on the server.
+A route that returns it, `async fn logo(…) -> Result<StoredFile>`, sends the file, and the
+generated client gives that route's URL for an `<img src>`.
 "#,
     }
     CMP0011 {

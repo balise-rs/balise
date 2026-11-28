@@ -502,6 +502,7 @@ fn type_name(ty: &Value) -> String {
         "time" => "Time".into(),
         "id" => format!("Id<{}>", text(ty, "model").unwrap_or_default()),
         "file" => "File".into(),
+        "stored_file" => "StoredFile".into(),
         "optional" => format!("Option<{}>", of()),
         "list" => format!("Vec<{}>", of()),
         "named" => short(text(ty, "path").unwrap_or_default()).into(),

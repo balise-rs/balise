@@ -125,18 +125,25 @@ impl Assets {
 }
 
 /// Whether the name ends with the hash of the content, as a bundler writes it:
-/// `index-BXl3Hk2a.js`, `chunk.3f9a1c2e.css`. A part of 8 letters or digits at least, one of
-/// them a digit, so that `dashboard.svg` is not one; a hash without a digit is only asked
-/// again.
+/// `index-BXl3Hk2a.js`, `chunk.3f9a1c2e.css`. In `assets/`, where Vite writes only hashed
+/// files, `-` and 8 characters of its hash, digits or not: `index-BETzRxpL.js`. Elsewhere, a
+/// part of 8 letters or digits at least, one of them a digit, so that `dashboard.svg` is not
+/// one.
 fn hashed(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let hash_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let in_assets = path.trim_start_matches('/').starts_with("assets/");
+    if in_assets
+        && stem.len() > 9
+        && stem.is_char_boundary(stem.len() - 9)
+        && let Some(hash) = stem[stem.len() - 9..].strip_prefix('-')
+        && hash.chars().all(hash_char)
+    {
+        return true;
+    }
     let part = stem.rsplit(['-', '.']).next().unwrap_or(stem);
-    part.len() >= 8
-        && part
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        && part.chars().any(|c| c.is_ascii_digit())
+    part.len() >= 8 && part.chars().all(hash_char) && part.chars().any(|c| c.is_ascii_digit())
 }
 
 /// Whether `If-None-Match` names `etag`.
@@ -327,6 +334,11 @@ mod tests {
         assert!(!hashed("dashboard.svg"));
         assert!(!hashed("index.html"));
         assert!(!hashed("assets/my-component.js"));
+        // Vite's hashes may have no digit, and `-` or `_` in them.
+        assert!(hashed("assets/index-BETzRxpL.js"));
+        assert!(hashed("/assets/index-D-_cXqPa.css"));
+        assert!(!hashed("assets/BETzRxpL.js"));
+        assert!(!hashed("logo-BETzRxpL.svg"));
     }
 
     #[test]
