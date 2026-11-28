@@ -827,4 +827,30 @@ A task declares its own `db` as a parameter, like a handler:
     });
 "#,
     }
+    CMP0052 {
+        title: "A sum of values that do not add up",
+        message: "The values of a column of `{type}` do not add up",
+        fix: "Sum or average a column of integers or `f64`: `.sum(db, |o| o.total_cents)`; count the rows with `.count(db)`.",
+        explanation: r#"
+`.sum(db, |o| o.column)` and `.avg(db, |o| o.column)` add up the values of a column over the
+rows a query matches. They take a column of integers, whose sum is an `i64`, of `f64`, or an
+`Option` of them, whose empty values are left out. Text, booleans, dates and enums do not
+add up: count the rows that have a value with a filter and `.count(db)`.
+
+    let spent: i64 = Order::owned_by(&user).query().sum(db, |o| o.total_cents).await?;
+"#,
+    }
+    CMP0053 {
+        title: "A smallest or largest value of values without an order",
+        message: "The values of a column of `{type}` have no order to take the smallest or the largest of",
+        fix: "Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.",
+        explanation: r#"
+`.min(db, |o| o.column)` and `.max(db, |o| o.column)` give the smallest and the largest value of
+a column over the rows a query matches, `None` when none matches. They take a column of
+numbers, text, `DateTime`, `Date` or `Time`, or an `Option` of them. Booleans, enums, ids and
+JSON have no order that means anything.
+
+    let last_order: Option<DateTime> = Order::owned_by(&user).query().max(db, |o| o.created_at).await?;
+"#,
+    }
 }

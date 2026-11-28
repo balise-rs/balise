@@ -75,10 +75,6 @@ fn project_with(test: &str, options: &[&str]) -> PathBuf {
     TARGET.call_once(|| {
         // SAFETY: set once, before any test of this file runs cargo.
         unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
-        // The variable of this repository's index test, which a project's check would read
-        // as an unknown setting.
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("BALISE_UPDATE_API_INDEX") };
     });
     let cwd = std::env::temp_dir().join("balise-check-tests").join(test);
     let _ = std::fs::remove_dir_all(&cwd);

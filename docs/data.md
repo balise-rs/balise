@@ -240,9 +240,13 @@ Terminal methods:
 | `.first(db)` | `Option<T>`: the first row in the query's order |
 | `.one(db)` | exactly one row; none is a `404` (`DB0042`), like `get` |
 | `.count(db)`, `.exists(db)` | a number, a boolean |
+| `.sum(db, \|o\| o.total_cents)`, `.avg(db, …)` | the sum, `0` when no row matches (integers add up as an `i64`, `f64` as an `f64`); the average, an `Option<f64>` |
+| `.min(db, \|o\| o.created_at)`, `.max(db, …)` | the smallest or the largest value, an `Option` of the column's type |
 | `.limit(n).all(db)` | at most `n` rows |
 | `.unbounded(reason).all(db)` | every row, deliberately |
 | `.update(db, …)`, `.delete(db)` | bulk update or delete, with the number of rows affected |
+
+The aggregates read the rows the query matches, with its filters and its owner, so a user's statistics need no raw SQL: `Order::owned_by(&user).query().filter(|o| o.paid.eq(true)).sum(db, |o| o.total_cents)`. The empty values of an `Option` column are left out. A column whose values do not add up is a compile error (`CMP0052`), and one without an order for `min` and `max` too (`CMP0053`). There is no grouped aggregate yet: one value per user or per shop is raw SQL.
 
 **`.all(db)` exists only after `.limit(n)` or `.unbounded(reason)`.** A query without either is a compile error pointing to `.page()` or `.limit()`. The type system enforces it, no lint needed.
 

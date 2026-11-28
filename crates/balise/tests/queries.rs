@@ -47,6 +47,14 @@ pub struct OrderLine {
     pub sku: String,
 }
 
+/// A column of `f64`, for the aggregates.
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Reading {
+    pub id: ReadingId,
+    pub value: Option<f64>,
+}
+
 #[derive(Row, Debug, PartialEq)]
 struct ShopTotal {
     shop: ShopId,
@@ -151,6 +159,59 @@ async fn fill(db: Db) -> Data {
 
 fn owner(id: UserId) -> Owner<User> {
     Owner::trusted(id, "the user of the test")
+}
+
+#[tokio::test]
+async fn aggregates_read_the_rows_of_the_query_and_of_its_owner() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("aggregates") {
+        let db = test_database(engine, &url).await.unwrap();
+        let data = fill(db).await;
+        let alices = || Order::owned_by(owner(data.alice)).query();
+
+        // Alice's quantities are 1, 2, 3, 1, 2; Bob's 3 and 1 are not hers.
+        assert_eq!(alices().sum(db, |o| o.quantity).await.unwrap(), 9);
+        let paid = alices().filter(|o| o.paid.eq(true));
+        assert_eq!(paid.sum(db, |o| o.quantity).await.unwrap(), 3);
+        assert_eq!(alices().avg(db, |o| o.quantity).await.unwrap(), Some(1.8));
+        assert_eq!(alices().min(db, |o| o.quantity).await.unwrap(), Some(1));
+        let latest = alices().max(db, |o| o.created_at).await.unwrap();
+        assert_eq!(latest.unwrap().to_string(), "2026-10-19T08:04:00Z");
+        let earliest = alices().min(db, |o| o.created_at).await.unwrap();
+        assert_eq!(earliest.unwrap().to_string(), "2026-10-19T08:00:00Z");
+        // An `Option` column: its empty values are left out.
+        let note = alices().max(db, |o| o.note).await.unwrap();
+        assert_eq!(note.as_deref(), Some("gift for Ann"));
+        let opened = Shop::query().max(db, |s| s.opened_on).await.unwrap();
+        assert_eq!(opened.unwrap().to_string(), "2026-01-15");
+
+        // No row: a sum of zero, no average and no largest value.
+        let none = || alices().filter(|o| o.quantity.gt(10));
+        assert_eq!(none().sum(db, |o| o.quantity).await.unwrap(), 0);
+        assert_eq!(none().avg(db, |o| o.quantity).await.unwrap(), None);
+        assert_eq!(none().max(db, |o| o.created_at).await.unwrap(), None);
+
+        // `f64` adds up as `f64`, an empty one as `0.0`.
+        assert_eq!(Reading::query().sum(db, |r| r.value).await.unwrap(), 0.0);
+        for value in [Some(1.5), None, Some(2.0)] {
+            let id: ReadingId = Id::new();
+            db.execute(
+                "INSERT INTO readings (id, value) VALUES ($1, $2)",
+                (id, value),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(Reading::query().sum(db, |r| r.value).await.unwrap(), 3.5);
+        assert_eq!(
+            Reading::query().avg(db, |r| r.value).await.unwrap(),
+            Some(1.75)
+        );
+        assert_eq!(
+            Reading::query().min(db, |r| r.value).await.unwrap(),
+            Some(1.5)
+        );
+    }
 }
 
 #[tokio::test]

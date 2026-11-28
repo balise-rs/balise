@@ -2,7 +2,7 @@
 //! source: every public name of `balise` and the public methods of its types, with their
 //! signature and doc. It is kept in the repository, embedded in the CLI of each version, and
 //! must follow the source, like `llms.txt` at the root of the repository, rendered from it:
-//! `BALISE_UPDATE_API_INDEX=1 cargo test -p balise-cli`.
+//! `UPDATE_API_INDEX=1 cargo test -p balise-cli`.
 
 use std::path::{Path, PathBuf};
 
@@ -68,13 +68,13 @@ fn the_api_index_and_llms_txt_follow_the_source() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, expected) in [(INDEX, &index), (LLMS, &llms)] {
         let path = root.join(file);
-        if std::env::var_os("BALISE_UPDATE_API_INDEX").is_some() {
+        if std::env::var_os("UPDATE_API_INDEX").is_some() {
             std::fs::write(&path, expected).unwrap();
         }
         let actual = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(
             actual == *expected,
-            "{file} is out of date: BALISE_UPDATE_API_INDEX=1 cargo test -p balise-cli"
+            "{file} is out of date: UPDATE_API_INDEX=1 cargo test -p balise-cli"
         );
     }
 }

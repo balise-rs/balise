@@ -321,9 +321,7 @@ createServer((req, res) => {
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     std::fs::write(root.join("balise.toml"), format!("port = {port}\n{config}")).unwrap();
     // SAFETY: set before any thread of this test starts; the supervisor's children inherit it.
-    unsafe {
-        std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects"));
-    }
+    unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
     static STOP: AtomicBool = AtomicBool::new(false);
     let logs = Logs::default();
     let supervisor = Supervisor {

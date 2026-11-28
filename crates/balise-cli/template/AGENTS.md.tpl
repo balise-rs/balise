@@ -166,7 +166,9 @@ says where.
   `Page<T>` with `next_cursor` and `prev_cursor`, turned into a page of views with
   `.map(f)`; `.with_total()` after it counts the list), `.page_numbered(db, page)` for a
   screen with page numbers (a `NumberedPage<T>`), `.one(db)`, `.first(db)` (an `Option`),
-  `.count(db)`, or `.limit(n).all(db)`.
+  `.count(db)`, or `.limit(n).all(db)`. Over the rows a query matches, its owner's too:
+  `.sum(db, |o| o.total_cents)` (an `i64`, `0` for none), `.avg(…)`, `.min(…)`, `.max(…)` (an
+  `Option`).
 - A model `owned_by` its users says whose rows first, then reads them the same way:
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
   `Order::all_owners("reason").query()` for an admin screen.

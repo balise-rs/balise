@@ -91,6 +91,16 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             ),
             None => text,
         };
+        // The same word may mean something else too: `min`, a query's and a field's rule.
+        let also: Vec<&Item> = related(&items, &name)
+            .into_iter()
+            .filter(|item| !exact.iter().any(|e| std::ptr::eq(*e, *item)))
+            .take(3)
+            .collect();
+        let text = match also.is_empty() {
+            true => text,
+            false => format!("{text}\n\nAlso about \"{query}\":\n{}", list(&also, p)),
+        };
         return Ok(answer(query, "found", text, &exact, None));
     }
 
@@ -425,7 +435,7 @@ mod tests {
     /// The rules of a field are in the doc of `Input`: a search for one finds it.
     #[test]
     fn a_rule_finds_the_derive_that_declares_it() {
-        for rule in ["min", "length", "one_of", "max_size"] {
+        for rule in ["length", "one_of", "max_size"] {
             let (result, text) = search(rule);
             assert_eq!(result, "related", "{rule}");
             assert!(
@@ -433,6 +443,14 @@ mod tests {
                 "{rule}: {text}"
             );
         }
+        // A query's `min` too: the rule follows it.
+        let (result, text) = search("min");
+        assert_eq!(result, "found");
+        assert!(text.starts_with("query::Query::min · method"), "{text}");
+        assert!(
+            text.contains("#[derive(Input)] · in the prelude\n"),
+            "{text}"
+        );
     }
 
     #[test]

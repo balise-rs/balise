@@ -24,6 +24,7 @@ use balise_core::error::Error;
 use balise_core::error_codes::{DB0026, DB0042};
 use balise_core::page::{NumberedPage, Page, PageParams, invalid_cursor, other_mode};
 use balise_core::shape::{Shaped, Stored};
+use balise_core::time::{Date, DateTime, Time};
 
 use crate::db::{Access, Db, located};
 use crate::id::Id;
@@ -437,6 +438,71 @@ fn padded(len: usize) -> usize {
     }
 }
 
+/// A column whose values add up, for [`Query::sum`] and [`Query::avg`]: integers, which add
+/// up as an `i64`, `f64`, and `Option` of them.
+#[diagnostic::on_unimplemented(
+    message = "CMP0052: the values of a column of `{Self}` do not add up",
+    label = "not a column of numbers",
+    note = "fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.total_cents)`; count the rows with `.count(db)`.",
+    note = "more: balise explain CMP0052"
+)]
+pub trait Summable: Shaped {
+    /// What the sum is.
+    type Sum: Shaped + Send + 'static;
+    #[doc(hidden)]
+    const FLOAT: bool;
+}
+
+macro_rules! summable {
+    ($($t:ty),*) => {$(
+        impl Summable for $t {
+            type Sum = i64;
+            const FLOAT: bool = false;
+        }
+    )*};
+}
+
+summable!(i8, i16, i32, i64, u8, u16, u32);
+
+impl Summable for f64 {
+    type Sum = f64;
+    const FLOAT: bool = true;
+}
+
+impl<T: Summable> Summable for Option<T> {
+    type Sum = T::Sum;
+    const FLOAT: bool = T::FLOAT;
+}
+
+/// A column whose values are ordered, for [`Query::min`] and [`Query::max`]: numbers, text,
+/// `DateTime`, `Date`, `Time`, and `Option` of them.
+#[diagnostic::on_unimplemented(
+    message = "CMP0053: the values of a column of `{Self}` have no order to take the smallest or the largest of",
+    label = "not a column of numbers, text, or dates",
+    note = "fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.",
+    note = "more: balise explain CMP0053"
+)]
+pub trait Ordered: Shaped {
+    /// The value, without its `Option`.
+    type Value: Shaped + Send + 'static;
+}
+
+macro_rules! ordered {
+    ($($t:ty),*) => {$(
+        impl Ordered for $t {
+            type Value = $t;
+        }
+    )*};
+}
+
+ordered!(
+    i8, i16, i32, i64, u8, u16, u32, f64, String, DateTime, Date, Time
+);
+
+impl<T: Ordered> Ordered for Option<T> {
+    type Value = T::Value;
+}
+
 /// A query not bounded yet.
 pub struct Unbounded;
 /// A query bounded by `.limit()` or `.unbounded()`.
@@ -762,11 +828,10 @@ impl<M: Model, B> Query<M, B> {
         }
     }
 
-    /// How many rows the query matches. The only aggregate of a query yet: a sum or an
-    /// average is raw SQL, `db.sql::<T>(…)` on a table without owners. On a table whose rows
-    /// have an owner, it is `db.raw_unscoped("reason").sql::<T>(…)` with the owner's condition
-    /// written in the SQL, a sensitive decision the user approves.
-    #[doc(alias("aggregate", "total", "statistics", "stats", "avg", "average"))]
+    /// How many rows the query matches. With `.sum(db, |o| o.total_cents)`, `.avg(…)`,
+    /// `.min(…)` and `.max(…)`, the aggregates of a query: each one reads the rows the query
+    /// matches, its owner's when it has one.
+    #[doc(alias("aggregate", "total", "statistics", "stats", "count_all"))]
     #[track_caller]
     pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
@@ -775,12 +840,126 @@ impl<M: Model, B> Query<M, B> {
         count(db, sql, at)
     }
 
+    /// The sum of a column over the rows the query matches: `0` when none does, and the
+    /// empty values of an `Option` left out. Integers add up as an `i64`.
+    ///
+    /// ```ignore
+    /// let spent: i64 = Order::owned_by(&user)
+    ///     .query()
+    ///     .filter(|o| o.status.eq(OrderStatus::Paid))
+    ///     .sum(db, |o| o.total_cents)
+    ///     .await?;
+    /// ```
+    #[doc(alias("total", "aggregate", "statistics", "stats", "revenue", "SUM"))]
+    #[track_caller]
+    pub fn sum<V: Summable>(
+        self,
+        db: Db,
+        column: impl FnOnce(&M::Columns) -> Column<M, V>,
+    ) -> impl Future<Output = Result<V::Sum, Error>> + Send {
+        let at = Location::caller();
+        let column = ident(column(&M::columns()).name);
+        let select = match (db.engine(), V::FLOAT) {
+            (Engine::Postgres, false) => format!("CAST(COALESCE(SUM({column}), 0) AS bigint)"),
+            (Engine::Postgres, true) => {
+                format!("CAST(COALESCE(SUM({column}), 0) AS double precision)")
+            }
+            (Engine::Sqlite, false) => format!("COALESCE(SUM({column}), 0)"),
+            (Engine::Sqlite, true) => format!("COALESCE(TOTAL({column}), 0.0)"),
+        };
+        self.aggregate(db, select, "sum", at)
+    }
+
+    /// The average of a column over the rows the query matches, `None` when none does; the
+    /// empty values of an `Option` are left out.
+    #[doc(alias("average", "mean", "aggregate", "statistics", "stats", "AVG"))]
+    #[track_caller]
+    pub fn avg<V: Summable>(
+        self,
+        db: Db,
+        column: impl FnOnce(&M::Columns) -> Column<M, V>,
+    ) -> impl Future<Output = Result<Option<f64>, Error>> + Send {
+        let at = Location::caller();
+        let column = ident(column(&M::columns()).name);
+        let select = match db.engine() {
+            Engine::Postgres => format!("CAST(AVG({column}) AS double precision)"),
+            Engine::Sqlite => format!("AVG({column})"),
+        };
+        self.aggregate(db, select, "average", at)
+    }
+
+    /// The smallest value of a column over the rows the query matches, `None` when none
+    /// does: the earliest date, the lowest price.
+    #[doc(alias("minimum", "lowest", "earliest", "first", "aggregate", "MIN"))]
+    #[track_caller]
+    pub fn min<V: Ordered>(
+        self,
+        db: Db,
+        column: impl FnOnce(&M::Columns) -> Column<M, V>,
+    ) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send {
+        let at = Location::caller();
+        let select = format!("MIN({})", ident(column(&M::columns()).name));
+        self.aggregate(db, select, "smallest value", at)
+    }
+
+    /// The largest value of a column over the rows the query matches, `None` when none
+    /// does: the latest date, the highest price.
+    #[doc(alias("maximum", "highest", "latest", "last", "aggregate", "MAX"))]
+    #[track_caller]
+    pub fn max<V: Ordered>(
+        self,
+        db: Db,
+        column: impl FnOnce(&M::Columns) -> Column<M, V>,
+    ) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send {
+        let at = Location::caller();
+        let select = format!("MAX({})", ident(column(&M::columns()).name));
+        self.aggregate(db, select, "largest value", at)
+    }
+
     /// `SELECT count(*)` of the rows the query matches.
     fn count_sql(&self, engine: Engine) -> Sql {
+        self.select_sql(engine, "count(*)")
+    }
+
+    /// `SELECT <select>` over the rows the query matches.
+    fn select_sql(&self, engine: Engine, select: &str) -> Sql {
         let mut sql = Sql::of::<M>(engine);
         let filter = self.where_clause(&mut sql, None);
-        sql.text = format!("SELECT count(*) FROM {}{filter}", ident(M::TABLE));
+        sql.text = format!("SELECT {select} FROM {}{filter}", ident(M::TABLE));
         sql
+    }
+
+    /// The one value of `SELECT <select>` over the rows the query matches, read as `T`.
+    fn aggregate<T: Shaped>(
+        self,
+        db: Db,
+        select: String,
+        what: &'static str,
+        at: &'static Location<'static>,
+    ) -> impl Future<Output = Result<T, Error>> + Send {
+        self.accepting(at);
+        let sql = self.select_sql(db.engine(), &select);
+        async move {
+            let rows = db.fetch(Access::Read, &sql.text, &sql.params, at).await?;
+            let value = rows
+                .rows
+                .into_iter()
+                .next()
+                .and_then(|row| row.into_iter().next())
+                .unwrap_or(Stored::Null);
+            T::load(value).map_err(|reason| {
+                let message = format!("the {what} of `{}` cannot be read: {reason}", M::TABLE);
+                let fix = "Bring the database to the migrations: `balise dev` does it, or start the app again.";
+                located(
+                    Error::coded(
+                        500,
+                        balise_core::error_codes::DB0018,
+                        &[("cause", &message), ("fix", fix)],
+                    ),
+                    at,
+                )
+            })
+        }
     }
 
     /// Whether the query matches a row.

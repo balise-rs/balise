@@ -100,8 +100,8 @@ pub mod query {
     pub use balise_orm::{
         Assignments, Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
         GetPage, HasOwners, Independent, IsBounded, Key, Load, Locked, NewRow, Number, One,
-        PageIds, Params, Public, Query, RawUnscoped, Read, Row, Rows, Set, Sort, ToMany, ToOne,
-        Unbounded, Writable, Write,
+        Ordered, PageIds, Params, Public, Query, RawUnscoped, Read, Row, Rows, Set, Sort, Summable,
+        ToMany, ToOne, Unbounded, Writable, Write,
     };
 }
 

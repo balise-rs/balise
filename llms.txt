@@ -1002,7 +1002,7 @@ users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1276,10 +1276,45 @@ The first row in the query's order, or `None`: when a missing row is a normal ca
 
 `pub fn count(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::Query`
 
-How many rows the query matches. The only aggregate of a query yet: a sum or an
-average is raw SQL, `db.sql::<T>(…)` on a table without owners. On a table whose rows
-have an owner, it is `db.raw_unscoped("reason").sql::<T>(…)` with the owner's condition
-written in the SQL, a sensitive decision the user approves.
+How many rows the query matches. With `.sum(db, |o| o.total_cents)`, `.avg(…)`,
+`.min(…)` and `.max(…)`, the aggregates of a query: each one reads the rows the query
+matches, its owner's when it has one.
+
+### query::Query::sum
+
+`pub fn sum<V: Summable>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<V::Sum, Error>> + Send` · method of `query::Query`
+
+The sum of a column over the rows the query matches: `0` when none does, and the
+empty values of an `Option` left out. Integers add up as an `i64`.
+
+```
+let spent: i64 = Order::owned_by(&user)
+    .query()
+    .filter(|o| o.status.eq(OrderStatus::Paid))
+    .sum(db, |o| o.total_cents)
+    .await?;
+```
+
+### query::Query::avg
+
+`pub fn avg<V: Summable>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<Option<f64>, Error>> + Send` · method of `query::Query`
+
+The average of a column over the rows the query matches, `None` when none does; the
+empty values of an `Option` are left out.
+
+### query::Query::min
+
+`pub fn min<V: Ordered>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send` · method of `query::Query`
+
+The smallest value of a column over the rows the query matches, `None` when none
+does: the earliest date, the lowest price.
+
+### query::Query::max
+
+`pub fn max<V: Ordered>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send` · method of `query::Query`
+
+The largest value of a column over the rows the query matches, `None` when none
+does: the latest date, the highest price.
 
 ### query::Query::exists
 
@@ -1808,7 +1843,6 @@ None of these exists in Balise; write what follows instead.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
 - `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
 - `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): No handler returns a file yet: `File::store` keeps an upload under `storage.dir`, and no route serves it. Tell the user it is not supported, rather than reading `storage.dir` or storing the bytes in a column.
-- `sum()` (Diesel and SeaORM): A query counts, `.count(db)`, and has no sum yet: a total is `db.sql::<T>("SELECT …", (…,))` with `#[derive(Row)]`; on a table whose rows have an owner, `db.raw_unscoped("reason").sql::<T>(…)` with the owner's condition written in it, a sensitive decision.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
@@ -1962,6 +1996,8 @@ database.migrations = "at_startup"
 - `CMP0049` A user model without what sign-in needs
 - `CMP0050` A guard declared as it cannot be
 - `CMP0051` A task that captures the request's `db`
+- `CMP0052` A sum of values that do not add up
+- `CMP0053` A smallest or largest value of values without an order
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

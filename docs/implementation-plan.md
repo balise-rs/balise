@@ -230,13 +230,25 @@ Run the agent tasks headless on every release, on a fresh project, and have an a
 - With it, over-fetching in dev instrumentation: columns loaded that the `Output` never reads, a finding once a query can load fewer ([data.md](data.md#four-levels))
 
 ### 11.4 Features the agent evaluations ask for
-What the first evaluations found missing, where agents either stopped or worked around Balise; to be split if needed.
-- Serve a stored file: a handler returns a `StoredFile`, streamed with its stored type behind the route's guard, and the generated client gives its URL for an `<img src>`; `StoredFile::read()`
-- Aggregates on queries, `sum`, `avg`, `min`, `max`, composing with `filter` and scoped to the owner: per-user statistics without `raw_unscoped`
-- Rehearse a draft migration on data: `balise migrate try --dataset dev` loads a dataset on the last frozen schema, applies the draft, and reports the rows and the constraints that fail
-- Render a page headlessly, `balise page <path> --as <user>`, and also an MCP tool: the page's text, console errors and API calls, so that an agent checks the front end it wrote
-- Show the guard of a route next to each `all_owners` decision in `check`, `audit` and `approve`, and make an `all_owners` with no guard a warning
-- The generated TypeScript client exists from `balise new`, so that an agent reads the API a page imports before `check` or `dev` has run
+What the first evaluations found missing, where agents either stopped or worked around Balise.
+
+#### 11.4.1 Aggregates on queries
+Done !
+
+#### 11.4.2 Serve a stored file
+`StoredFile` is a model column, with `read()` and `delete()`. A handler returning a `StoredFile` streams it with its stored type, an `ETag` and `Cache-Control: private`, behind the route's guards; the generated client gives the URL of such a route for an `<img src>`. A `StoredFile` is never an `Output` field: its path stays on the server. No `Range` and no download name yet.
+
+#### 11.4.3 The guard of an `all_owners` decision
+`check`, `audit` and `approve` show the guards of the route next to each `all_owners` decision, or that it has none; an `all_owners` without a guard is a warning. Its doc says it protects in the app, not in the database.
+
+#### 11.4.4 The generated client from `balise new`
+The template holds the generated client of each of its variants (sign-in, example), which a test keeps equal to the generation, so that an agent reads the API a page imports before `check` or `dev` has run.
+
+#### 11.4.5 Rehearse a draft migration on rows
+`balise migrate freeze` first fills a temporary database at the last frozen schema with rows made from its `schema.json` (types, nulls, foreign keys), applies the draft in a transaction, and refuses to freeze when a constraint fails, saying which and why.
+
+#### 11.4.6 Render a page headlessly
+`balise page <path> --as <user>`, and an MCP tool: the page's text, its console errors and its API calls with their status. A dev-only route signs the browser in as the user; the script `balise dev` adds to pages sends the page's text once the network is idle. The browser is a `browser` service of `compose.yaml`, a headless Chromium image pinned by digest, started on the first use.
 
 ### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.
