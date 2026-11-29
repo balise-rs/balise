@@ -22,6 +22,9 @@ pub struct Escape {
     pub location: String,
     /// The reason it gives; for raw SQL, the SQL; for a finding accepted, its code first.
     pub reason: Option<String>,
+    /// For an `all_owners`, who calls it, once the app gives its routes: `behind
+    /// `admin::staff_only``, `behind no guard`, `outside a route handler`.
+    pub reach: Option<String>,
 }
 
 impl Escape {
@@ -33,8 +36,27 @@ impl Escape {
         if let Some(reason) = &self.reason {
             fields.push(("reason".into(), Value::String(reason.clone())));
         }
+        if let Some(reach) = &self.reach {
+            fields.push(("reach".into(), Value::String(reach.clone())));
+        }
         Value::Object(fields)
     }
+}
+
+/// Every escape hatch of `src/`, file by file; each `all_owners` with who calls it, from the
+/// routes the app gives.
+pub fn find_reached(root: &Path, routes: Option<&Value>) -> Vec<Escape> {
+    let mut found = find(root);
+    if let Some(routes) = routes {
+        for escape in found
+            .iter_mut()
+            .filter(|escape| escape.kind == "all_owners")
+        {
+            let function = crate::decisions::function_of(root, escape);
+            escape.reach = Some(crate::decisions::reach(&function, routes).short());
+        }
+    }
+    found
 }
 
 /// Every escape hatch of `src/`, file by file.
@@ -81,6 +103,7 @@ impl Reader<'_> {
             kind,
             location: format!("{}:{}", self.file, span.start().line),
             reason,
+            reach: None,
         });
     }
 }

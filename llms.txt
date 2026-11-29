@@ -1440,6 +1440,10 @@ another owner's rows are not there, and a `404` does not reveal them.
 Every owner's rows, deliberately: an admin screen, a job. The reason says why, and
 the audit lists it.
 
+It protects in the app, not in the database: the database's user reads every row,
+and the guards of the route that runs it decide who calls it. In a route without a
+guard, whoever calls the route reads them: `balise check` warns of it (`DEV0022`).
+
 ### query::Row::from_row
 
 `fn from_row(names: &[String], values: Vec<Stored>) -> Result<Self, String>` · method of `query::Row`
@@ -1507,6 +1511,7 @@ The rows of `owner` only.
 `pub fn all_owners(mut self, reason: &'static str) -> ToMany<F, T, B, Scoped> where T: HasOwners` · method of `query::ToMany`
 
 Every owner's rows, deliberately: the reason says why, and the audit lists it.
+The guards of the route that runs it decide who reads them, not the database.
 
 ### query::ToOne::with
 
@@ -1526,6 +1531,7 @@ The row only if it is `owner`'s: one of another owner answers `404`, as
 `pub fn all_owners(self, reason: &'static str) -> ToOne<F, T, Scoped> where T: HasOwners` · method of `query::ToOne`
 
 The row whoever owns it, deliberately: the reason says why, and the audit lists it.
+The guards of the route that runs it decide who reads it, not the database.
 
 ### query::Write::create
 
@@ -2103,6 +2109,7 @@ database.migrations = "at_startup"
 - `DEV0019` A sensitive decision pending
 - `DEV0020` The tests do not build
 - `DEV0021` pnpm cannot be run
+- `DEV0022` `all_owners` in a route without a guard
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type

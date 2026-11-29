@@ -253,3 +253,11 @@ The template holds the generated client of each of its variants (sign-in, exampl
 ### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.
 - More: [alternatives.md](alternatives.md)
+
+
+## 12. Clean-up
+
+- Check all error codes coherence and potential duplicates
+- Identify potential left over temporary ressoruces
+- Review the example project
+- ?

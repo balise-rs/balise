@@ -348,6 +348,7 @@ impl<F: Model, T: Model, S> ToOne<F, T, S> {
     }
 
     /// The row whoever owns it, deliberately: the reason says why, and the audit lists it.
+    /// The guards of the route that runs it decide who reads it, not the database.
     pub fn all_owners(self, reason: &'static str) -> ToOne<F, T, Scoped>
     where
         T: HasOwners,
@@ -518,6 +519,7 @@ impl<F: Model, T: Model, B, S> ToMany<F, T, B, S> {
     }
 
     /// Every owner's rows, deliberately: the reason says why, and the audit lists it.
+    /// The guards of the route that runs it decide who reads them, not the database.
     pub fn all_owners(mut self, reason: &'static str) -> ToMany<F, T, B, Scoped>
     where
         T: HasOwners,

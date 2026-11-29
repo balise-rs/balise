@@ -586,6 +586,10 @@ pub trait Read: Model {
 
     /// Every owner's rows, deliberately: an admin screen, a job. The reason says why, and
     /// the audit lists it.
+    ///
+    /// It protects in the app, not in the database: the database's user reads every row,
+    /// and the guards of the route that runs it decide who calls it. In a route without a
+    /// guard, whoever calls the route reads them: `balise check` warns of it (`DEV0022`).
     fn all_owners(reason: &'static str) -> Rows<Self>
     where
         Self: HasOwners,

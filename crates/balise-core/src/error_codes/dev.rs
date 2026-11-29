@@ -254,4 +254,24 @@ Another cause, a permission or a broken link, is in the message.
 Until pnpm runs, the API runs, and the page answers `HTTP0016`. pnpm missing is `DEV0016`.
 "#,
     }
+    DEV0022 {
+        title: "`all_owners` in a route without a guard",
+        message: "{what}",
+        fix: "{fix}",
+        explanation: r#"
+`all_owners(reason)` reads the rows of every owner: the database does not stop it, its user
+reads every row. What protects them is in the app: the guards of the route that runs it,
+which refuse the request before the handler. In a route without a guard, whoever calls
+the route reads them.
+
+Put a guard in the `mod.rs` of the route's module, `#[balise::guard]`, that checks who
+calls it: it runs before every route of the module. When everyone may read these rows (a
+public ranking), the decision says so: it is approved, as `.balise/policy.toml` says, with
+that reason. It is decided again if the route later loses its last guard; a guard
+replaced by another is not.
+
+An `all_owners` outside a route handler, a helper or a job, is protected by its callers'
+guards: nothing is said. Every other pending decision is `DEV0019`.
+"#,
+    }
 }

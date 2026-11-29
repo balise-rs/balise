@@ -176,7 +176,9 @@ says where.
   `Option`).
 - A model `owned_by` its users says whose rows first, then reads them the same way:
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
-  `Order::all_owners("reason").query()` for an admin screen.
+  `Order::all_owners("reason").query()` for an admin screen. Nothing in the database stops
+  `all_owners`: the guard of its route decides who reads the rows, and a route without one
+  is a warning (`DEV0022`).
 - Relations: `shop: BelongsTo<Shop>` holds the id, `order.shop.id()`; its other side,
   `orders: HasMany<Order>` on `Shop`, has no column. Load them with the rows, one query each:
   `.with(|o| o.shop)` on a query or a `get`, then `order.shop.loaded()` (`&Shop`). A

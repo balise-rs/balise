@@ -171,10 +171,11 @@ pub(crate) fn audited(
         }
         None => None,
     };
-    let handlers = match routes {
-        true => audit::handlers(root, context),
+    let routes = match routes {
+        true => audit::routes(root, context),
         false => None,
     };
+    let handlers = routes.as_ref().map(audit::handlers);
     let last = std::fs::read(root.join(audit::LAST))
         .ok()
         .and_then(|bytes| json::parse(&bytes).ok());
@@ -194,7 +195,7 @@ pub(crate) fn audited(
             scaled: scaled.as_ref().map(|(rows, run)| (*rows, run)),
             handlers: handlers.as_deref(),
             seen: report::seen(&records, since),
-            escapes: escapes::find(root),
+            escapes: escapes::find_reached(root, routes.as_ref()),
             last: last.as_ref(),
             baseline,
         },

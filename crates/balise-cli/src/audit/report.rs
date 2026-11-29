@@ -822,7 +822,15 @@ impl Audit {
                     .as_deref()
                     .map(|r| format!(": \"{r}\""))
                     .unwrap_or_default();
-                lines.push(format!("  {} at {}{reason}", escape.kind, escape.location));
+                let reach = escape
+                    .reach
+                    .as_deref()
+                    .map(|reach| format!(", {reach}"))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "  {} at {}{reason}{reach}",
+                    escape.kind, escape.location
+                ));
             }
             parts.push(lines.join("\n"));
         }
@@ -1148,11 +1156,20 @@ mod tests {
             &Run::read(RUN),
             Inputs {
                 handlers: Some(&handlers),
-                escapes: vec![Escape {
-                    kind: "unbounded",
-                    location: "src/orders/export.rs:12".into(),
-                    reason: Some("every order, once a night".into()),
-                }],
+                escapes: vec![
+                    Escape {
+                        kind: "unbounded",
+                        location: "src/orders/export.rs:12".into(),
+                        reason: Some("every order, once a night".into()),
+                        reach: None,
+                    },
+                    Escape {
+                        kind: "all_owners",
+                        location: "src/support/mod.rs:4".into(),
+                        reason: Some("support staff read every order".into()),
+                        reach: Some("behind `admin::staff_only`".into()),
+                    },
+                ],
                 ..inputs()
             },
         );
@@ -1172,7 +1189,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("Escape hatches, each an exception to keep:\n  unbounded at src/orders/export.rs:12: \"every order, once a night\""),
+            text.contains("Escape hatches, each an exception to keep:\n  unbounded at src/orders/export.rs:12: \"every order, once a night\"\n  all_owners at src/support/mod.rs:4: \"support staff read every order\", behind `admin::staff_only`"),
             "{text}"
         );
         // The hook says what blocks, not the information.

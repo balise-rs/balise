@@ -8,7 +8,8 @@
 //! pending until an approval covers it: for a budget, one of at least the same value; for a
 //! migration, one of its content; for a finding a query accepts, one given while its table's
 //! declared size was more than a tenth of what it is now; for an escape hatch, one of its
-//! reason; for a production finding or a dependency, any.
+//! reason, and for an `all_owners`, of whether its route has a guard; for a production
+//! finding or a dependency, any.
 
 use std::path::Path;
 use std::time::Duration;
@@ -36,6 +37,74 @@ pub struct Pending {
     pub value: u64,
     /// Where it is written: `budgets.toml:4`.
     pub location: String,
+    /// For an `all_owners` in a route without a guard, the route: `GET /support/orders`.
+    pub unguarded: Option<String>,
+}
+
+/// Who calls an `all_owners`: the guards of the route whose handler holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// In a route, `GET /support/orders`, behind its guards, `admin::staff_only`.
+    Guarded { route: String, guards: String },
+    /// In a route without a guard: whoever calls it.
+    Unguarded { route: String },
+    /// Outside a route handler, a helper or a job: its callers' guards protect it.
+    Outside,
+}
+
+impl Reach {
+    /// Where it is in the sentence of a decision.
+    pub fn sentence(&self) -> String {
+        match self {
+            Reach::Guarded { route, guards } => format!("in `{route}` behind {}", names(guards)),
+            Reach::Unguarded { route } => {
+                format!("in `{route}`, behind no guard: whoever calls it reads them")
+            }
+            Reach::Outside => {
+                "outside a route handler: the guards of its callers protect it".to_string()
+            }
+        }
+    }
+
+    /// Where it is, short, as the audit lists it.
+    pub fn short(&self) -> String {
+        match self {
+            Reach::Guarded { guards, .. } => format!("behind {}", names(guards)),
+            Reach::Unguarded { .. } => "behind no guard".to_string(),
+            Reach::Outside => "outside a route handler".to_string(),
+        }
+    }
+}
+
+/// `admin::staff_only, admin::two_factor` as `` `admin::staff_only`, `admin::two_factor` ``.
+fn names(guards: &str) -> String {
+    guards
+        .split(", ")
+        .map(|guard| format!("`{guard}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Who calls the code of `function`, from the routes the app gives.
+pub fn reach(function: &str, routes: &Value) -> Reach {
+    let Some(route) = array(routes, "routes")
+        .iter()
+        .find(|route| text(route, "handler") == function)
+    else {
+        return Reach::Outside;
+    };
+    let path = format!(
+        "{} {}",
+        crate::commands::routes::method(route),
+        text(route, "path")
+    );
+    match crate::commands::routes::guards(route) {
+        guards if guards.is_empty() => Reach::Unguarded { route: path },
+        guards => Reach::Guarded {
+            route: path,
+            guards,
+        },
+    }
 }
 
 /// A decision taken.
@@ -107,6 +176,7 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
                 kind: "budget",
                 value,
                 location: origin,
+                unguarded: None,
             });
         }
     }
@@ -143,6 +213,7 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
             what,
             value: rows,
             location: accepted.location.clone(),
+            unguarded: None,
         });
     }
     // A production finding accepted: decided once.
@@ -156,20 +227,40 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
             what,
             value: 0,
             location,
+            unguarded: None,
         });
     }
     // Each escape hatch, decided for its function and its reason: moved, it needs no new
-    // decision; given another reason, it does.
-    for (id, escape) in escape_ids(root) {
+    // decision; given another reason, it does. An `all_owners` is decided for whether its
+    // route has a guard too: losing its last one, it is decided again.
+    for (id, function, escape) in escape_ids(root) {
         let reason = escape.reason.clone().unwrap_or_default();
-        let value = fingerprint(&reason);
-        if covered(&id, value, true) {
+        let reach = match escape.kind {
+            "all_owners" => routes.map(|routes| reach(&function, routes)),
+            _ => None,
+        };
+        let unguarded = match &reach {
+            Some(Reach::Unguarded { route }) => Some(route.clone()),
+            _ => None,
+        };
+        let value = match unguarded {
+            Some(_) => fingerprint(&format!("{reason}\0unguarded")),
+            None => fingerprint(&reason),
+        };
+        // Without the routes, whether it has a guard is not known: either approval covers it.
+        let either = reach.is_none()
+            && escape.kind == "all_owners"
+            && covered(&id, fingerprint(&format!("{reason}\0unguarded")), true);
+        if covered(&id, value, true) || either {
             continue;
         }
         let what = match escape.kind {
-            "unbounded" => "reads every row of a query, without a limit",
-            "all_owners" => "reads the rows of every owner",
-            _ => "runs raw SQL past the owners",
+            "unbounded" => "reads every row of a query, without a limit".to_string(),
+            "all_owners" => match &reach {
+                Some(reach) => format!("reads the rows of every owner, {}", reach.sentence()),
+                None => "reads the rows of every owner".to_string(),
+            },
+            _ => "runs raw SQL past the owners".to_string(),
         };
         found.push(Pending {
             what: format!("`{}(\"{reason}\")` {what}", escape.kind),
@@ -177,6 +268,7 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
             kind: escape.kind,
             value,
             location: escape.location,
+            unguarded,
         });
     }
     for (id, what, location) in dependencies(root) {
@@ -189,6 +281,7 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
             what,
             value: 0,
             location,
+            unguarded: None,
         });
     }
     for (name, text) in breaking_migrations(root) {
@@ -203,6 +296,7 @@ pub fn pending(root: &Path, routes: Option<&Value>, accepted: &[Accepted]) -> Ve
             kind: "breaking_migration",
             value,
             location: format!("migrations/{name}/up.sql"),
+            unguarded: None,
         });
     }
     found
@@ -229,32 +323,37 @@ fn accept_ids(accepted: &[Accepted]) -> Vec<(String, &Accepted)> {
 
 /// The escape hatches that are decisions, each with its id, `support::every_order.all_owners`:
 /// its function and its type; `#2` for a second one in the same function.
-fn escape_ids(root: &Path) -> Vec<(String, crate::audit::escapes::Escape)> {
-    let mut ids: Vec<(String, crate::audit::escapes::Escape)> = Vec::new();
+fn escape_ids(root: &Path) -> Vec<(String, String, crate::audit::escapes::Escape)> {
+    let mut ids: Vec<(String, String, crate::audit::escapes::Escape)> = Vec::new();
     for escape in crate::audit::escapes::find(root) {
         if !matches!(escape.kind, "unbounded" | "all_owners" | "raw_unscoped") {
             continue;
         }
-        let (file, line) = escape
-            .location
-            .rsplit_once(':')
-            .map_or((escape.location.as_str(), 0), |(file, line)| {
-                (file, line.parse().unwrap_or(0))
-            });
-        let function = crate::check::source::function_at(root, file, line)
-            .unwrap_or_else(|| crate::check::source::module_path(file));
+        let function = function_of(root, &escape);
         let base = format!("{function}.{}", escape.kind);
         let same = ids
             .iter()
-            .filter(|(id, _)| *id == base || id.starts_with(&format!("{base}#")))
+            .filter(|(id, _, _)| *id == base || id.starts_with(&format!("{base}#")))
             .count();
         let id = match same {
             0 => base,
             n => format!("{base}#{}", n + 1),
         };
-        ids.push((id, escape));
+        ids.push((id, function, escape));
     }
     ids
+}
+
+/// The function an escape hatch is in, `support::every_order`; its module outside one.
+pub fn function_of(root: &Path, escape: &crate::audit::escapes::Escape) -> String {
+    let (file, line) = escape
+        .location
+        .rsplit_once(':')
+        .map_or((escape.location.as_str(), 0), |(file, line)| {
+            (file, line.parse().unwrap_or(0))
+        });
+    crate::check::source::function_at(root, file, line)
+        .unwrap_or_else(|| crate::check::source::module_path(file))
 }
 
 /// The dependencies of the project its template does not have, each with its id,
@@ -590,6 +689,88 @@ mod tests {
         // Another reason is another decision.
         std::fs::write(&file, code("every order, for the export")).unwrap();
         assert_eq!(pending(&root, None, &[]).len(), 2);
+    }
+
+    fn support_routes(guards: &str) -> Value {
+        balise_core::json::parse(
+            format!(
+                r#"{{"routes":[{{"handler":"support::every_order","method":"GET","path":"/support/orders","guards":[{guards}]}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn all_owners_names_the_guards_of_its_route() {
+        let root = std::env::temp_dir().join("balise-decisions-guards");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/support")).unwrap();
+        std::fs::write(
+            root.join("src/support/mod.rs"),
+            "#[get(\"/support/orders\")]\nasync fn every_order(db: Db) -> Result<Vec<OrderView>> {\n    let orders = Order::all_owners(\"support staff\").query();\n}\n\nasync fn nightly(db: Db) -> Result<()> {\n    let orders = Order::all_owners(\"the nightly export\").query();\n}\n",
+        )
+        .unwrap();
+        let guarded = support_routes(r#""admin::staff_only""#);
+        let found = pending(&root, Some(&guarded), &[]);
+        let what: Vec<(&str, &Option<String>)> = found
+            .iter()
+            .map(|p| (p.what.as_str(), &p.unguarded))
+            .collect();
+        assert_eq!(
+            what,
+            [
+                (
+                    "`all_owners(\"support staff\")` reads the rows of every owner, in `GET /support/orders` behind `admin::staff_only`",
+                    &None
+                ),
+                (
+                    "`all_owners(\"the nightly export\")` reads the rows of every owner, outside a route handler: the guards of its callers protect it",
+                    &None
+                ),
+            ]
+        );
+        let unguarded = support_routes("");
+        let found = pending(&root, Some(&unguarded), &[]);
+        assert_eq!(
+            found[0].what,
+            "`all_owners(\"support staff\")` reads the rows of every owner, in `GET /support/orders`, behind no guard: whoever calls it reads them"
+        );
+        assert_eq!(found[0].unguarded.as_deref(), Some("GET /support/orders"));
+
+        // Approved behind a guard: another guard keeps it; no guard is decided again.
+        let guarded_value = pending(&root, Some(&guarded), &[])[0].value;
+        record(
+            &root,
+            &Approval {
+                id: "support::every_order.all_owners".into(),
+                kind: "all_owners".into(),
+                value: guarded_value,
+                reason: "the support screen".into(),
+                author: "human:ann".into(),
+                date: "2026-11-29".into(),
+            },
+        )
+        .unwrap();
+        let other = support_routes(r#""admin::support_only""#);
+        assert_eq!(pending(&root, Some(&other), &[]).len(), 1);
+        assert_eq!(pending(&root, None, &[]).len(), 1);
+        let again = pending(&root, Some(&unguarded), &[]);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0].id, "support::every_order.all_owners");
+
+        // Approved without a guard, as a public ranking would be.
+        record(
+            &root,
+            &Approval {
+                value: again[0].value,
+                reason: "everyone may read them".into(),
+                ..approvals(&root)[0].clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(pending(&root, Some(&unguarded), &[]).len(), 1);
+        assert_eq!(pending(&root, None, &[]).len(), 1);
     }
 
     #[test]

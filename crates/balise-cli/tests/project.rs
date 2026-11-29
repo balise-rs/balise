@@ -1103,6 +1103,49 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+
+    // The rows of every owner, in a route without a guard: whoever calls it reads them.
+    std::fs::create_dir_all(root.join("src/support")).unwrap();
+    let support = |guard: &str| {
+        format!(
+            "use balise::prelude::*;\n\nuse crate::orders::model::Order;\nuse crate::users::model::CurrentUser;\n{guard}\n#[get(\"/support/orders\")]\nasync fn every_order(db: Db, _user: CurrentUser) -> Result<NoContent> {{\n    Order::all_owners(\"support staff read every order\")\n        .query()\n        .count(db)\n        .await?;\n    Ok(NoContent)\n}}\n"
+        )
+    };
+    std::fs::write(root.join("src/support/mod.rs"), support("")).unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod support;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["check", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    let checked = json_of(&out);
+    let unguarded: Vec<&Value> = items(&checked, "diagnostics")
+        .iter()
+        .filter(|d| field(d, "code") == Some(&Value::String("DEV0022".into())))
+        .collect();
+    let [unguarded] = unguarded.as_slice() else {
+        panic!("{out}")
+    };
+    assert_eq!(
+        field(unguarded, "message"),
+        Some(&Value::String("`all_owners(\"support staff read every order\")` reads the rows of every owner, in `GET /api/support/orders`, behind no guard: whoever calls it reads them".into())),
+        "{out}"
+    );
+    // Behind a guard, it waits for the user, as `all_owners` does.
+    let guard = "\n#[balise::guard]\nasync fn staff_only(_user: CurrentUser) -> Result<()> {\n    Ok(())\n}\n";
+    std::fs::write(root.join("src/support/mod.rs"), support(guard)).unwrap();
+    let (out, code) = balise(&root, &["check", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    let checked = json_of(&out);
+    assert!(!out.contains("DEV0022"), "{out}");
+    assert_eq!(
+        items(&checked, "waiting"),
+        [Value::String("support::every_order.all_owners".into())]
+    );
+    let (out, code) = balise(&root, &["approve"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("in `GET /api/support/orders` behind `support::staff_only`"),
+        "{out}"
+    );
 }
 
 /// Without the ORM, a resource has no model: a route that lists, and its test.

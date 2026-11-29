@@ -242,16 +242,18 @@ fn errors(stderr: &str) -> String {
     }
 }
 
-/// The handlers of the app's routes, which the tests should call; none when the app cannot
+/// The routes the app gives, whose handlers the tests should call; none when the app cannot
 /// say.
-pub fn handlers(root: &Path, context: &mut Context) -> Option<Vec<String>> {
+pub fn routes(root: &Path, context: &mut Context) -> Option<Value> {
     let routes = crate::app::ask(context, root, "audit", &["routes"]).ok()?;
-    let routes = routes.json("audit").ok()?;
-    Some(
-        array(&routes, "routes")
-            .iter()
-            .filter_map(|route| text(route, "handler"))
-            .map(str::to_string)
-            .collect(),
-    )
+    routes.json("audit").ok()
+}
+
+/// The handlers of `routes`.
+pub fn handlers(routes: &Value) -> Vec<String> {
+    array(routes, "routes")
+        .iter()
+        .filter_map(|route| text(route, "handler"))
+        .map(str::to_string)
+        .collect()
 }

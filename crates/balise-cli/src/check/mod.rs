@@ -17,7 +17,7 @@ pub(crate) mod source;
 use std::path::Path;
 use std::process::Command;
 
-use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011, DEV0015, DEV0019};
+use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011, DEV0015, DEV0019, DEV0022};
 use balise_core::json::{self, Number, Value};
 
 use crate::baseline::Source;
@@ -210,27 +210,35 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     let mut waiting = Vec::new();
     for pending in crate::decisions::pending(root, routes.as_ref(), &accepted) {
         let who = crate::decisions::who(root, pending.kind);
-        if who == "human" && !ci {
+        // A route without a guard is the agent's to fix, whoever approves.
+        if who == "human" && !ci && pending.unguarded.is_none() {
             waiting.push(pending.id.clone());
             continue;
         }
-        let fix = match who {
-            "agent" => format!(
+        let fix = match (who, &pending.unguarded) {
+            ("agent", None) => format!(
                 "Decide it: `balise approve {} --reason \"…\"` with why it is right, or change the code so that there is nothing to decide.",
                 pending.id
             ),
-            _ => "Ask the user to run `balise approve` in their terminal, or change the code so that there is nothing to decide.".to_string(),
+            (_, None) => "Ask the user to run `balise approve` in their terminal, or change the code so that there is nothing to decide.".to_string(),
+            ("agent", Some(route)) => format!(
+                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), approve it: `balise approve {} --reason \"…\"` with why.",
+                pending.id
+            ),
+            (_, Some(route)) => format!(
+                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), ask the user to run `balise approve` in their terminal."
+            ),
         };
         let severity = match ci {
             true => Severity::Error,
             false => Severity::Warning,
         };
-        let mut diagnostic = Diagnostic::coded(
-            severity,
-            DEV0019,
-            &[("what", &pending.what)],
-            &[("fix", &fix)],
-        );
+        let code = match pending.unguarded {
+            Some(_) => DEV0022,
+            None => DEV0019,
+        };
+        let mut diagnostic =
+            Diagnostic::coded(severity, code, &[("what", &pending.what)], &[("fix", &fix)]);
         let (file, line) = pending
             .location
             .rsplit_once(':')
