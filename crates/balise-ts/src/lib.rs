@@ -49,11 +49,9 @@ pub enum Framework {
 pub fn generate(description: &Value, framework: Option<Framework>) -> Result<Vec<File>, Clash> {
     let api = Api::read(description);
     api.clashes()?;
-    let mut files = vec![
-        File {
-            name: "client.ts",
-            text: RUNTIME.to_string(),
-        },
+    let mut runtime = runtime(framework).into_iter();
+    let mut files: Vec<File> = runtime.next().into_iter().collect();
+    files.extend([
         File {
             name: "types.ts",
             text: api.types(),
@@ -74,14 +72,25 @@ pub fn generate(description: &Value, framework: Option<Framework>) -> Result<Vec
             name: "index.ts",
             text: api.index(),
         },
-    ];
+    ]);
+    files.extend(runtime);
+    Ok(files)
+}
+
+/// The files of the client that are the same for every API: the runtime, and the hooks of
+/// `framework`.
+pub fn runtime(framework: Option<Framework>) -> Vec<File> {
+    let mut files = vec![File {
+        name: "client.ts",
+        text: RUNTIME.to_string(),
+    }];
     if framework == Some(Framework::React) {
         files.push(File {
             name: "react.ts",
             text: REACT.to_string(),
         });
     }
-    Ok(files)
+    files
 }
 
 /// A route as the client names it: `orders.get`, for `GET /api/orders/{id}`.

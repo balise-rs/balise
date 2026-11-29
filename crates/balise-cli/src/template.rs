@@ -82,6 +82,8 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<(String, Vec<u8>)> = files::FILES
         .iter()
         .filter(|(path, _)| choices.example || !path.starts_with("src/orders/"))
+        // The client of each variant, written below.
+        .filter(|(path, _)| !path.starts_with("client/"))
         // The users and their routes, with the files of their way to sign in; the orders,
         // owned with them.
         .filter_map(|(path, content)| variant_path(path, choices).map(|path| (path, *content)))
@@ -120,6 +122,39 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         })
         .collect();
     files.extend(draft(choices));
+    files.extend(client(choices));
+    files
+}
+
+/// The client a project with a front end starts with, in `frontend/src/balise/`: the files
+/// generated for the API of its variant, kept in `client/<variant>/`, which a test keeps
+/// equal to what `balise check` generates, then the runtime.
+fn client(choices: &Choices) -> Vec<(String, Vec<u8>)> {
+    let framework = match choices.front {
+        None => return Vec::new(),
+        Some("react") => Some(balise_ts::Framework::React),
+        Some(_) => None,
+    };
+    let auth = choices.auth.unwrap_or("bare");
+    let variant = match (choices.auth, choices.example) {
+        (None, true) => "example".to_string(),
+        (_, true) => format!("{auth}-example"),
+        (_, false) => auth.to_string(),
+    };
+    let folder = format!("client/{variant}/");
+    let mut files: Vec<(String, Vec<u8>)> = files::FILES
+        .iter()
+        .filter_map(|(path, content)| {
+            let name = path.strip_prefix(&folder)?;
+            Some((format!("{}/{name}", balise_ts::DIR), content.to_vec()))
+        })
+        .collect();
+    files.extend(balise_ts::runtime(framework).into_iter().map(|file| {
+        (
+            format!("{}/{}", balise_ts::DIR, file.name),
+            file.text.into_bytes(),
+        )
+    }));
     files
 }
 
@@ -517,7 +552,34 @@ mod tests {
         assert!(
             !react
                 .iter()
-                .any(|(path, _)| path.starts_with("frontend/react"))
+                .any(|(path, _)| path.starts_with("frontend/react") || path.starts_with("client/"))
+        );
+        // The client of its API, from the start: its variant's files, then the runtime.
+        let client: Vec<&str> = react
+            .iter()
+            .filter_map(|(path, _)| path.strip_prefix("frontend/src/balise/"))
+            .collect();
+        assert_eq!(
+            client,
+            [
+                "index.ts",
+                "routes.ts",
+                "rules.ts",
+                "shapes.ts",
+                "types.ts",
+                "client.ts",
+                "react.ts"
+            ]
+        );
+        let routes = file(&react, "frontend/src/balise/routes.ts").unwrap();
+        assert!(routes.contains("export const orders = {"), "{routes}");
+        let bare = files(Some("react"), false);
+        let routes = file(&bare, "frontend/src/balise/routes.ts").unwrap();
+        assert!(!routes.contains("export const orders = {"), "{routes}");
+        assert!(
+            !files(None, true)
+                .iter()
+                .any(|(path, _)| path.starts_with("frontend/"))
         );
         let package = file(&react, "frontend/package.json").unwrap();
         assert!(package.contains("\"name\": \"shop-frontend\""), "{package}");

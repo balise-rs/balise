@@ -46,6 +46,7 @@ cargo hack check --feature-powerset --depth 2
 
 - Stable toolchain only.
 - If the public API changes: update `docs/application.md`, then regenerate the index of `balise search` and `llms.txt`, which tests keep equal to the source: `UPDATE_API_INDEX=1 cargo test -p balise-cli`.
+- If the API of the template changes (its routes, or what Balise adds to them): regenerate the client of each of its variants, which a test keeps equal to the generation: `UPDATE_TEMPLATE_CLIENT=1 cargo test -p balise-cli --test project a_new_project_starts_with_the_client`.
 - If a command or a rule for agents changes: update the generated `AGENTS.md` (`crates/balise-cli/template/AGENTS.md.tpl`); tests fail until it names every command for agents and every rule of `clippy.toml`.
 - If the change touches macros or public generics: run the compile-time benchmark and report the difference in the description.
 

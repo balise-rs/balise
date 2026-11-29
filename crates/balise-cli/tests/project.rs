@@ -642,6 +642,60 @@ fn formatted(root: &Path) {
     );
 }
 
+/// A new project with a front end starts with its client, so that an agent reads the API a
+/// page imports before anything runs: `balise check` generates the same.
+/// `UPDATE_TEMPLATE_CLIENT=1` writes what it generates into the template instead.
+#[test]
+fn a_new_project_starts_with_the_client_of_its_api() {
+    let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("template/client");
+    let update = std::env::var_os("UPDATE_TEMPLATE_CLIENT").is_some();
+    let variants: [(&str, &[&str]); 6] = [
+        ("bare", &["--no-example"]),
+        ("example", &[]),
+        ("email", &["--auth", "email", "--no-example"]),
+        ("email-example", &["--auth", "email"]),
+        ("username", &["--auth", "username", "--no-example"]),
+        ("username-example", &["--auth", "username"]),
+    ];
+    let mut differ = Vec::new();
+    for (variant, options) in variants {
+        let mut options = options.to_vec();
+        options.extend(["--front", "react", "--db", "sqlite"]);
+        let root = new_project(&format!("client_{}", variant.replace('-', "_")), &options);
+        let dir = root.join("frontend/src/balise");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let names = [
+            "client.ts",
+            "types.ts",
+            "shapes.ts",
+            "rules.ts",
+            "routes.ts",
+            "index.ts",
+            "react.ts",
+        ];
+        let before: Vec<Option<String>> = names.iter().map(|name| read(name)).collect();
+        let (out, code) = balise(&root, &["check"], false);
+        assert_eq!(code, 0, "{variant}: {out}");
+        for (name, before) in names.iter().zip(before) {
+            let after = read(name);
+            if after == before {
+                continue;
+            }
+            differ.push(format!("{variant}/{name}"));
+            if update && !matches!(*name, "client.ts" | "react.ts") {
+                let folder = template.join(variant);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join(name), after.unwrap_or_default()).unwrap();
+            }
+        }
+    }
+    assert!(
+        update || differ.is_empty(),
+        "the client of the template differs from the generated one ({}): run `UPDATE_TEMPLATE_CLIENT=1 cargo test -p balise-cli --test project a_new_project_starts_with_the_client`",
+        differ.join(", ")
+    );
+}
+
 /// A generated resource compiles, is formatted, passes its tests, and goes with `remove`,
 /// which leaves every file as it was.
 #[test]
@@ -1396,7 +1450,11 @@ fn a_react_front_end_builds() {
     // them, TypeScript does not run.
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("index.ts, react.ts\n"), "{out}");
+    // The client the project starts with: only what the API changed is written again.
+    assert!(
+        out.contains("routes.ts, index.ts\n") && !out.contains("react.ts"),
+        "{out}"
+    );
     assert!(
         out.contains(
             "note: TypeScript was not run on the front end: its packages are not installed"

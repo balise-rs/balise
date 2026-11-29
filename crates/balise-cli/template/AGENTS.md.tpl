@@ -284,8 +284,9 @@ says where.
 - `frontend/` is a React app (Vite, TypeScript, react-router). `balise dev` serves it with
   the API on one origin: the pages at `/`, the API under `/api`. It installs its packages
   and runs `pnpm dev`, whose lines are in the logs, starting with `Front end:`.
-- `frontend/src/balise/` is the client of the API, generated from its Rust types by
-  `balise dev` after each build and by `balise check`: never edit it, and call the API
+- `frontend/src/balise/` is the client of the API, generated from its Rust types: there
+  from the start, then written again by `balise dev` after each build and by `balise check`,
+  when the API changes. Never edit it, and call the API
   through it only, never with `fetch` (`balise check` refuses it, `WEB0001`). Only what the
   client cannot do is written by hand, with the reason on the line above:
   `// balise:allow WEB0001 <what the client cannot do>`. A type of the client that lacks a

@@ -239,10 +239,10 @@ Done !
 Done !
 
 #### 11.4.3 The guard of an `all_owners` decision
-`check`, `audit` and `approve` show the guards of the route next to each `all_owners` decision, or that it has none; an `all_owners` without a guard is a warning. Its doc says it protects in the app, not in the database.
+Done !
 
 #### 11.4.4 The generated client from `balise new`
-The template holds the generated client of each of its variants (sign-in, example), which a test keeps equal to the generation, so that an agent reads the API a page imports before `check` or `dev` has run.
+Done !
 
 #### 11.4.5 Rehearse a draft migration on rows
 `balise migrate freeze` first fills a temporary database at the last frozen schema with rows made from its `schema.json` (types, nulls, foreign keys), applies the draft in a transaction, and refuses to freeze when a constraint fails, saying which and why.
@@ -259,5 +259,5 @@ Close every remaining entry with its measurement and update the design documents
 
 - Check all error codes coherence and potential duplicates
 - Identify potential left over temporary ressoruces
-- Review the example project
+- Review the template and example project
 - ?
