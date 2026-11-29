@@ -135,10 +135,20 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             &[],
         ));
     }
+    // Rehearsed on rows first, once a frozen migration has a database with rows to keep:
+    // a constraint that fails stops the freeze.
+    let rehearsed = match found.frozen.is_empty() {
+        true => Vec::new(),
+        false => rehearse(context, &root)?,
+    };
     // A fresh read: the draft was just written.
     let found = migrations::read(&root)?;
     let name = migrations::freeze(&root, &found, &rewrite, parsed.has("--breaking"))?;
     let mut report = report(&rewrite, Some(&name), false, p);
+    for line in rehearsed {
+        report.text.push('\n');
+        report.text.push_str(&line);
+    }
     // A breaking migration is a decision, whatever runs this command.
     if parsed.has("--breaking") {
         let who = match crate::decisions::who(&root, "breaking_migration") {
@@ -150,6 +160,52 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         ));
     }
     Ok(report)
+}
+
+/// The draft rehearsed by the app on rows made from the last frozen schema (`DB0047` when a
+/// constraint fails): what it says of them.
+fn rehearse(context: &mut Context, root: &std::path::Path) -> Result<Vec<String>, Failure> {
+    let command = "migrate freeze";
+    let args = &["rehearse-draft"];
+    let in_container = project::uses_postgres(root) && std::env::var_os("DATABASE_URL").is_none();
+    // Without Docker nor `DATABASE_URL`, no PostgreSQL to rehearse on.
+    if in_container && !context.machine.installed("docker") {
+        return Ok(vec![
+            "Not rehearsed on rows: PostgreSQL is reached through Docker or `DATABASE_URL`, and neither is there.".to_string(),
+        ]);
+    }
+    let answer = match in_container {
+        true => app::ask_in_container(context, root, command, args, true)?,
+        false => app::ask(context, root, command, args)?,
+    };
+    let value = answer.json(command)?;
+    let text = |value: &Value, key: &str| {
+        crate::value::get(value, key)
+            .and_then(crate::commands::routes::as_text)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let rows = crate::value::number(&value, "rows");
+    let mut lines = vec![match crate::value::get(&value, "stopped") {
+        None => format!(
+            "Rehearsed on {rows} rows made from the last frozen schema: no constraint fails."
+        ),
+        Some(stopped) => format!(
+            "Rehearsed on {rows} rows made from the last frozen schema, until {}/{}/up.sql:{}, where a made-up value failed: {}. The rows of a deployed database may not look like them: check that this step handles yours.",
+            migrations::DIR,
+            migrations::DRAFT,
+            crate::value::number(stopped, "line"),
+            text(stopped, "cause")
+        ),
+    }];
+    for fewer in crate::value::array(&value, "fewer") {
+        lines.push(format!(
+            "  `{}` holds fewer rows: {}",
+            text(fewer, "table"),
+            text(fewer, "cause")
+        ));
+    }
+    Ok(lines)
 }
 
 /// `DB0007`: what is left to write in a migration.

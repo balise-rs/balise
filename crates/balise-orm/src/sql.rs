@@ -237,7 +237,7 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
             .map(|column| ident(&column.name))
             .collect();
         let copied = copied.join(", ");
-        let scratch = format!("_balise_new_{name}");
+        let scratch = format!("{REBUILT}{name}");
         rebuilds.push(create(table, &scratch, false));
         rebuilds.push(format!(
             "INSERT INTO {} ({copied}) SELECT {copied} FROM {};",
@@ -434,6 +434,9 @@ fn rename_constraint(table: &str, from: &str, to: &str) -> String {
 }
 
 /// A table or column name as SQL reads it: quoted only when it is a keyword of PostgreSQL or
+/// The prefix of the table SQLite fills when it rebuilds one: `_balise_new_orders`.
+pub(crate) const REBUILT: &str = "_balise_new_";
+
 /// SQLite, or not plain lowercase, so that migrations stay as readable as hand-written SQL.
 pub fn ident(name: &str) -> String {
     let plain = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')

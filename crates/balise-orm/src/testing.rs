@@ -26,6 +26,7 @@ use crate::apply::{self, Migrations};
 use crate::database::{Address, Connection};
 pub use crate::db::on_database;
 use crate::db::{self, Db};
+pub use crate::rehearse::{Rehearsal, rehearse};
 use crate::schema::{Engine, tables};
 use crate::settings::URL;
 use crate::snapshot::Snapshot;
@@ -383,8 +384,28 @@ pub async fn check_draft(config: &Config, files: &Files) -> Result<(), Event> {
     let Some(draft) = &migrations.draft else {
         return Ok(());
     };
+    let (address, copy) = scratch(config, engine, "draft").await?;
+    let checked = async {
+        let db = Connection::open(&address, engine).await?;
+        for frozen in &migrations.frozen {
+            apply::run(&db, frozen.name, frozen.sql).await?;
+        }
+        check_parts(&db, draft.sql).await
+    }
+    .await;
+    copy.drop().await;
+    checked
+}
+
+/// A database of its own for `label`, without tables, dropped by [`Scratch::drop`]: on
+/// PostgreSQL, one of the server of `DATABASE_URL`; on SQLite, a file of the temporary folder.
+pub(crate) async fn scratch(
+    config: &Config,
+    engine: Engine,
+    label: &str,
+) -> Result<(Address, Scratch), Event> {
     let number = COPIES.fetch_add(1, Ordering::Relaxed);
-    let name = format!("balise_test_draft_{}_{number}", std::process::id());
+    let name = format!("balise_test_{label}_{}_{number}", std::process::id());
     let (address, copy) = match engine {
         Engine::Postgres => {
             let Some(server) = config.module(URL).map(str::to_string) else {
@@ -394,7 +415,7 @@ pub async fn check_draft(config: &Config, files: &Files) -> Result<(), Event> {
             admin
                 .batch(&format!("CREATE DATABASE {}", quoted(&name)))
                 .await
-                .map_err(|cause| failed("the database of the draft", cause))?;
+                .map_err(|cause| failed(&format!("the database of the {label}"), cause))?;
             let _ = admin
                 .batch(&format!(
                     "COMMENT ON DATABASE {} IS {}",
@@ -420,16 +441,16 @@ pub async fn check_draft(config: &Config, files: &Files) -> Result<(), Event> {
             (Address::Sqlite(path.clone()), Copy::Sqlite { path })
         }
     };
-    let checked = async {
-        let db = Connection::open(&address, engine).await?;
-        for frozen in &migrations.frozen {
-            apply::run(&db, frozen.name, frozen.sql).await?;
-        }
-        check_parts(&db, draft.sql).await
+    Ok((address, Scratch(copy)))
+}
+
+/// A database of [`scratch`].
+pub(crate) struct Scratch(Copy);
+
+impl Scratch {
+    pub(crate) async fn drop(self) {
+        self.0.drop().await;
     }
-    .await;
-    copy.drop().await;
-    checked
 }
 
 /// `check-draft`, a command of a dev build for `balise check`: [`check_draft`], on a runtime
@@ -480,7 +501,7 @@ async fn check_parts(db: &Connection, sql: &str) -> Result<(), Event> {
 
 /// The cause without the SQL SQLite repeats in it, `… in <sql> at offset 44`, and the line
 /// that offset is on.
-fn located(cause: &str, part: &str, line: usize) -> (String, usize) {
+pub(crate) fn located(cause: &str, part: &str, line: usize) -> (String, usize) {
     let Some((message, rest)) = cause.split_once(&format!(" in {part}")) else {
         return (cause.to_string(), line);
     };
@@ -495,7 +516,7 @@ fn located(cause: &str, part: &str, line: usize) -> (String, usize) {
 
 /// The parts of a migration's SQL, each with the line of its header: `-- generated`, a data
 /// step, the SQL written by hand. What comes before the first is its header's comments.
-fn parts(sql: &str) -> Vec<(usize, String)> {
+pub(crate) fn parts(sql: &str) -> Vec<(usize, String)> {
     let mut parts: Vec<(usize, String)> = Vec::new();
     for (i, line) in sql.lines().enumerate() {
         let header = ["-- generated", "-- data: ", "-- sql: "]

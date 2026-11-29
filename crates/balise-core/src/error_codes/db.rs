@@ -671,4 +671,30 @@ The path is read on the machine, or in the container, where the app runs: in an 
 the file there (a secret, or a volume).
 "#,
     }
+    DB0047 {
+        title: "The draft migration fails on existing rows",
+        message: "The draft migration fails on rows, at `{location}`: a {constraint} constraint refuses them ({cause})",
+        fix: "{fix} Then `balise migrate freeze` again: nothing was frozen.",
+        explanation: r#"
+An empty database accepts what one with rows refuses. Before it freezes the draft, `balise
+migrate freeze` rehearses it: a database of its own at the last frozen migration, two rows in
+each table made from its `schema.json`, then the draft, in a transaction rolled back. The
+first row has `NULL` in every column that allows it; the values differ from one row to the
+other, and hold the rules of their columns.
+
+What a deployed database would refuse is refused here: a data step that leaves a row out
+before `SET NOT NULL`, a unique key on values that repeat, a reference to a row that does not
+exist, a rule a row breaks:
+
+    -- data: orders.note
+    UPDATE orders SET note = 'none' WHERE status = 'paid';   -- the other rows stay NULL
+
+    -- data: orders.note
+    UPDATE orders SET note = 'none' WHERE note IS NULL;      -- every row
+
+Anything else that fails on these rows, a cast of a made-up value, is said and does not stop
+the freeze: the rows of a real database may not look like them. The first migration is not
+rehearsed: nothing is deployed with rows to keep.
+"#,
+    }
 }

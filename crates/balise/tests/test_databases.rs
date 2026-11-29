@@ -6,7 +6,7 @@ use balise::__private::orm::Engine;
 use balise::prelude::*;
 use balise_core::config::load::Files;
 use balise_core::config::{Config, Environment, Migration};
-use balise_orm::testing::{TestDatabase, check_draft};
+use balise_orm::testing::{TestDatabase, check_draft, rehearse};
 
 #[derive(Model, Debug)]
 #[model(public)]
@@ -214,5 +214,118 @@ async fn the_sql_written_in_a_draft_is_run_without_rows() {
         assert!(error.message.contains("nam"), "{}", error.message);
         files.migrations = Box::leak(Box::new([frozen(), draft("UPDATE shops SET city = name;")]));
         check_draft(&config, &files).await.unwrap();
+    }
+}
+
+/// The draft that makes `shops.city` required, with its data step and the SQL written by hand,
+/// rendered as `balise migrate` renders it.
+fn required_city(engine: Engine, step: &str, by_hand: Option<&str>) -> Migration {
+    use balise_orm::snapshot::{Snapshot, SnapshotColumn};
+    use balise_orm::{diff, migration, sql, tables};
+    let before = Snapshot::of(engine, &tables(engine).unwrap());
+    let mut after = before.clone();
+    let shops = after.tables.iter_mut().find(|t| t.name == "shops").unwrap();
+    shops.columns.push(SnapshotColumn {
+        name: "city".into(),
+        sql: match engine {
+            Engine::Postgres => "text".into(),
+            Engine::Sqlite => "TEXT".into(),
+        },
+        nullable: false,
+        check: None,
+        constraint: None,
+        default: None,
+        references: None,
+        on_delete: None,
+    });
+    let changes = diff::diff(&before, &after, &[]).unwrap().changes;
+    let steps = sql::steps(&changes, &before, &after);
+    let parsed = migration::Parsed {
+        data: vec![("shops.city".into(), format!("{step}\n"))],
+        sql: by_hand.map(|sql| format!("{sql}\n")),
+        ..Default::default()
+    };
+    let text = migration::render(&["Draft."], &[], false, &steps, &parsed);
+    Migration {
+        name: "draft",
+        sql: Box::leak(text.into_boxed_str()),
+        schema: Box::leak(after.to_json().into_boxed_str()),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_draft_is_rehearsed_on_rows_before_it_is_frozen() {
+    for (engine, url) in engines() {
+        let config = config(engine, url.as_deref());
+        let mut files = files(engine);
+        let first = &files.migrations[0];
+        let frozen = || Migration {
+            name: first.name,
+            sql: first.sql,
+            schema: first.schema,
+        };
+        // A data step that leaves a row out: an empty database lets it through.
+        let partial = required_city(
+            engine,
+            "UPDATE shops SET city = name WHERE name = 'none';",
+            None,
+        );
+        files.migrations = Box::leak(Box::new([frozen(), partial]));
+        check_draft(&config, &files).await.unwrap();
+        let error = rehearse(&config, &files).await.unwrap_err();
+        assert_eq!(
+            error.code.map(|c| c.code()),
+            Some("DB0047"),
+            "{engine:?}: {error:?}"
+        );
+        assert!(
+            error.message.contains("a not null constraint refuses them"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .location
+                .as_deref()
+                .is_some_and(|l| l.starts_with("migrations/draft/up.sql:")),
+            "{error:?}"
+        );
+
+        // A unique key on values the data step makes the same.
+        let same = required_city(
+            engine,
+            "UPDATE shops SET city = 'Paris';",
+            Some("CREATE UNIQUE INDEX shops_city_key ON shops (city);"),
+        );
+        files.migrations = Box::leak(Box::new([frozen(), same]));
+        let error = rehearse(&config, &files).await.unwrap_err();
+        assert!(
+            error.message.contains("a unique constraint"),
+            "{engine:?}: {}",
+            error.message
+        );
+
+        // Every table filled, Balise's among them: two rows each.
+        let filled = required_city(engine, "UPDATE shops SET city = name;", None);
+        files.migrations = Box::leak(Box::new([frozen(), filled]));
+        let rehearsal = rehearse(&config, &files).await.unwrap();
+        assert!(rehearsal.ran, "{engine:?}");
+        assert_eq!(
+            rehearsal.rows,
+            2 * balise_orm::tables(engine).unwrap().len(),
+            "{engine:?}: {rehearsal:?}"
+        );
+        assert!(
+            rehearsal.fewer.is_empty() && rehearsal.stopped.is_none(),
+            "{rehearsal:?}"
+        );
+
+        // Without a frozen migration, nothing has rows to keep.
+        files.migrations = Box::leak(Box::new([required_city(
+            engine,
+            "UPDATE shops SET city = name;",
+            None,
+        )]));
+        assert!(!rehearse(&config, &files).await.unwrap().ran);
     }
 }

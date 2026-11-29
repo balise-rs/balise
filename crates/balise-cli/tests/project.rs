@@ -435,6 +435,59 @@ fn migrations_follow_the_models() {
     assert!(out.starts_with("CLI0002: "), "{out}");
 }
 
+/// A draft is rehearsed on rows before it is frozen: a data step that leaves rows out fails
+/// there, not at the deploy.
+#[test]
+fn a_draft_that_fails_on_rows_is_not_frozen() {
+    let root = new_project("rehearse", &["--no-example", "--db", "sqlite"]);
+    with_models(&root, "sqlite", "    pub name: String,\n");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("Rehearsed"), "nothing frozen had rows: {out}");
+
+    with_models(
+        &root,
+        "sqlite",
+        "    pub name: String,\n    pub city: String,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = root.join("migrations/draft/up.sql");
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    let write =
+        "-- write: an UPDATE that fills `shops.city` on the existing rows, then delete this line";
+    assert!(sql.contains(write), "{sql}");
+    std::fs::write(
+        &draft,
+        sql.replace(write, "UPDATE shops SET city = name WHERE name = 'Lyon';"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["migrate", "freeze", "--breaking"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("DB0047: The draft migration fails on rows, at `migrations/draft/up.sql:"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "`: a not null constraint refuses them (NOT NULL constraint failed: shops.city)\n"
+        ),
+        "{out}"
+    );
+    assert!(!root.join("migrations/0002_add_shops_city").exists());
+
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    std::fs::write(&draft, sql.replace(" WHERE name = 'Lyon';", ";")).unwrap();
+    let (out, code) = balise(&root, &["migrate", "freeze", "--breaking"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(
+            "\nRehearsed on 2 rows made from the last frozen schema: no constraint fails."
+        ),
+        "{out}"
+    );
+}
+
 /// `balise rename` renames the field in its model and records the rename in the draft; the
 /// uses of the old name left in the code are reported with the new one.
 #[test]

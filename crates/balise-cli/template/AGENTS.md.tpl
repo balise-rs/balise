@@ -234,7 +234,8 @@ says where.
   table that replaces it. `balise check` runs what you write
   against a database of the migrations, and points at the line that fails.
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
-  edited afterwards. A breaking change (`DB0008`) is the user's decision: tell them.
+  edited afterwards. It first runs the draft on rows: a data step that leaves some out is
+  refused (`DB0047`). A breaking change (`DB0008`) is the user's decision: tell them.
 - Until a migration is frozen, no database outside dev has the tables: the draft creates
   each one whole, a rename or a new required field has no rows to keep, and the dev rows
   are rebuilt. A change to keep the rows of a deployed database starts from a migration

@@ -2076,6 +2076,7 @@ database.migrations = "at_startup"
 - `DB0044` The database's certificate is not trusted
 - `DB0045` The database does not speak TLS
 - `DB0046` The database's authority cannot be read
+- `DB0047` The draft migration fails on existing rows
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` A package that runs a script when installed

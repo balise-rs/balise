@@ -245,7 +245,7 @@ Done !
 Done !
 
 #### 11.4.5 Rehearse a draft migration on rows
-`balise migrate freeze` first fills a temporary database at the last frozen schema with rows made from its `schema.json` (types, nulls, foreign keys), applies the draft in a transaction, and refuses to freeze when a constraint fails, saying which and why.
+Done !
 
 #### 11.4.6 Render a page headlessly
 `balise page <path> --as <user>`, and an MCP tool: the page's text, its console errors and its API calls with their status. A dev-only route signs the browser in as the user; the script `balise dev` adds to pages sends the page's text once the network is idle. The browser is a `browser` service of `compose.yaml`, a headless Chromium image pinned by digest, started on the first use.

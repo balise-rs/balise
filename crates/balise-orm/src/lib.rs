@@ -27,6 +27,8 @@ mod owner;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod pool;
 mod query;
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+mod rehearse;
 mod relation;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod report;
@@ -142,6 +144,14 @@ balise_core::__register_app_command!(
     balise_core::registry::AppCommand {
         name: "check-draft",
         run: testing::check_draft_command,
+    }
+);
+#[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+balise_core::__register_app_command!(
+    REHEARSE_DRAFT_COMMAND,
+    balise_core::registry::AppCommand {
+        name: "rehearse-draft",
+        run: rehearse::command,
     }
 );
 
