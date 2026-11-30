@@ -513,6 +513,7 @@ mod tests {
                 "why",
                 "logs",
                 "mails",
+                "page",
                 "trace",
                 "config",
                 "explain",

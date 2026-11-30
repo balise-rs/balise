@@ -96,6 +96,27 @@ pub async fn test_session(db: Db, user: &impl FromParam) -> Result<(String, Stri
     Ok((cookie_name().to_string(), token))
 }
 
+/// What `balise page --as` runs in a dev build: a session of the user of `U` whose
+/// identifier this is, as the `Set-Cookie` value that carries it; without one, the value
+/// that ends the browser's session. `DEV0025` when no user has it.
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub async fn dev_sign_in<U: crate::AuthUser>(identifier: Option<String>) -> Result<String, Error> {
+    let Some(identifier) = identifier else {
+        return Ok(session_cookie(None));
+    };
+    let db = <Db as FromTask>::from_task().await?;
+    let Some(user) = U::find(db, crate::normalize(&identifier)).await? else {
+        return Err(Error::coded(
+            404,
+            balise_core::error_codes::DEV0025,
+            &[("value", &identifier), ("identifier", U::IDENTIFIER)],
+        ));
+    };
+    let token = insert_session(db, balise_orm::Model::row_id(&user).to_param()).await?;
+    Ok(session_cookie(Some(&token)))
+}
+
 /// The cookie of a session, or the one that removes it.
 fn session_cookie(token: Option<&str>) -> String {
     match token {

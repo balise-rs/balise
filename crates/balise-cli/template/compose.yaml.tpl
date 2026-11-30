@@ -15,7 +15,13 @@ services:
       db:
         condition: service_healthy
 {{/if}}    user: ${BALISE_DEV_USER:?run `balise dev` once, which writes it in .env}
-    ports:
+{{#if front}}    networks:
+      default:
+        # The name `balise page`'s browser calls it by: `app` alone is a domain browsers
+        # open over HTTPS only (`.app` is on their HSTS preload list).
+        aliases:
+          - dev-app
+{{/if}}    ports:
       - 127.0.0.1:${BALISE_DEV_PORT:?run `balise dev` once, which writes it in .env}:${BALISE_DEV_PORT}
     environment:
       - CLICOLOR_FORCE
@@ -48,6 +54,16 @@ services:
       retries: 30
     volumes:
       - db:/var/lib/postgresql
+{{/if}}{{#if front}}
+  # The headless browser of `balise page`, started at its first use: it opens the app's
+  # pages, `http://dev-app:<port>`, or those of `balise dev --native` on this machine. Its
+  # port, for the CLI only, is one Docker chooses, on 127.0.0.1.
+  browser:
+    image: chromedp/headless-shell:158.0.8127.37@sha256:8c574e39f0db5c1d9efe7c472c6e0fcfc1d91ac0be70eb1dead0f2d52cf104cc
+    ports:
+      - 127.0.0.1::9222
+    extra_hosts:
+      - host.docker.internal:host-gateway
 {{/if}}
 volumes:
   target:

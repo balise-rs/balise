@@ -23,6 +23,9 @@ mod user;
 pub use current::Current;
 pub use password::hash_password;
 pub use session::Sessions;
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub use session::dev_sign_in;
 #[doc(hidden)]
 pub use session::{SessionUser, test_session};
 pub use settings::password_at_sign_up;

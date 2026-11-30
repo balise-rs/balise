@@ -341,6 +341,41 @@ pub fn binary_commands() -> &'static [BinaryCommand] {
     &BINARY_COMMANDS
 }
 
+/// What `balise page --as` opens in a dev build: a session of the user whose identifier this
+/// is, or, without one, the end of the browser's session. The `auth` module registers it
+/// for the app's user model. It gives the `Set-Cookie` value that carries it.
+#[cfg(feature = "dev")]
+pub struct DevSignIn {
+    pub run: fn(Option<String>) -> DevSignInFuture,
+}
+
+#[cfg(feature = "dev")]
+pub type DevSignInFuture =
+    Pin<Box<dyn Future<Output = Result<String, crate::error::Error>> + Send>>;
+
+#[doc(hidden)]
+#[cfg(feature = "dev")]
+#[linkme::distributed_slice]
+pub static DEV_SIGN_INS: [DevSignIn];
+
+/// The sign-in of the app's user model, when the app has one.
+#[cfg(feature = "dev")]
+pub fn dev_sign_in() -> Option<&'static DevSignIn> {
+    DEV_SIGN_INS.first()
+}
+
+/// Registers the sign-in of `balise page --as`. Used by `#[auth::user]`, never written by hand.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_dev_sign_in {
+    ($run:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::DEV_SIGN_INS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static __BALISE_DEV_SIGN_IN: $crate::registry::DevSignIn =
+            $crate::registry::DevSignIn { run: $run };
+    };
+}
+
 /// Where production findings are kept, by an optional module: the ORM's table. Called every
 /// minute with what was counted since; on an error, the cause, and they are counted again for
 /// the next time.

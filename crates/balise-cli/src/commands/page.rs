@@ -1,0 +1,543 @@
+//! `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
+//! browser, on the app `balise dev` runs, and what it showed: its text, its console errors,
+//! and its calls to the API with their status. The browser is the `browser` service of
+//! `compose.yaml`, started at the first use; the page's own script, added by `balise dev`,
+//! says once the page has settled.
+
+use std::fmt::Write as _;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use balise_core::error_codes::{self, CLI0004, DEV0023, DEV0024, DEV0027, EXT0001};
+use balise_core::json::{Number, Value};
+use balise_core::text::format_duration;
+
+use crate::args::{Arg, Opt, Parsed};
+use crate::dev::docker::Compose;
+use crate::value::{get, number, text};
+use crate::{Command, Context, Failure, Report, journal, missing, project};
+
+pub const COMMAND: Command = Command {
+    name: "page",
+    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its console errors, and its calls to the API with their status. `--as` signs in as a user of the dev database.",
+    arguments: "<path>",
+    options: &[Opt::value(
+        "--as",
+        "identifier",
+        &[],
+        "the email or username of the user to sign in as, without a password; without it, a visitor",
+    )],
+    for_agents: true,
+    tool: Some(&[Arg::required(
+        "path",
+        "the page's path, as the browser's address bar shows it: `/orders/42`",
+    )]),
+    exclusive: &[],
+    writes: false,
+    run,
+};
+
+/// The page's text shown, at most: more is cut, and said.
+const MAX_TEXT: usize = 8000;
+
+/// How long the CLI waits past `page.timeout`: the page's script sends what it saw just
+/// before it, and the journal takes a moment.
+const MARGIN: Duration = Duration::from_secs(3);
+
+/// How long the browser's port takes to answer once its container runs.
+const BROWSER_START: Duration = Duration::from_secs(10);
+
+fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
+    let Some(path) = parsed.positionals.first() else {
+        return Err(missing("page", "the page's path", "balise page /orders"));
+    };
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err(Failure::usage(
+            CLI0004,
+            &[
+                ("value", path),
+                ("option", "<path>"),
+                (
+                    "expected",
+                    "a path of the app that starts with `/`, such as `/orders`",
+                ),
+            ],
+            &[],
+        ));
+    }
+    let user = parsed.value("--as");
+    let root = project::require(&context.cwd, "page")?;
+    if !crate::dev::front::wanted(&root) {
+        return Err(Failure::problem(DEV0024, &[], &[]));
+    }
+    let variables: Vec<(String, String)> = std::env::vars().collect();
+    let config = project::loaded(&root, &variables)
+        .map_err(|mut events| Failure::from_event(events.remove(0)))?;
+    let mut compose = Compose::new(&root, context.machine, false)?;
+    // In the app's container, which the browser reaches by its name; else on this machine,
+    // `balise dev --native`.
+    let app = match compose.running(context.machine)? {
+        true => {
+            compose.attach(context.machine);
+            format!("http://dev-app:{}", compose.port())
+        }
+        false if listens(compose.port()) => {
+            format!("http://host.docker.internal:{}", compose.port())
+        }
+        false => return Err(Failure::problem(DEV0023, &[], &[])),
+    };
+    let browser = compose.browser_up(context.machine)?;
+    wait_for_browser(&browser)?;
+
+    let token = token();
+    let pages = root
+        .join(balise_core::journal::DIR)
+        .join(balise_core::journal::PAGES);
+    let asked = pages.join(format!("{token}.json"));
+    let mut request = vec![
+        ("to".to_string(), Value::String(path.clone())),
+        (
+            "settle_ms".to_string(),
+            Value::Number(Number::Unsigned(config.page_timeout.as_millis() as u64)),
+        ),
+    ];
+    if let Some(user) = user {
+        request.push(("as".to_string(), Value::String(user.to_string())));
+    }
+    let mut body = String::new();
+    balise_core::json::write_value(&mut body, &Value::Object(request));
+    std::fs::create_dir_all(&pages)
+        .and_then(|()| std::fs::write(&asked, body))
+        .map_err(|error| unexpected(&format!("cannot write {}: {error}", asked.display())))?;
+
+    let enter = format!("{app}/__balise/page/enter?token={token}");
+    let opened = http(&browser, "PUT", &format!("/json/new?{enter}"));
+    let tab = opened
+        .as_deref()
+        .and_then(|body| balise_core::json::parse(body.as_bytes()).ok())
+        .and_then(|tab| text(&tab, "id").map(str::to_string));
+    let Some(tab) = tab else {
+        let _ = std::fs::remove_file(&asked);
+        return Err(unexpected("the headless browser did not open a tab"));
+    };
+    let found = wait_for_report(&root, &token, config.page_timeout + MARGIN);
+    let _ = http(&browser, "GET", &format!("/json/close/{tab}"));
+    // Never read: the page did not even start.
+    let unread = std::fs::remove_file(&asked).is_ok();
+    let Some(found) = found else {
+        let cause = match unread {
+            true => "the app never received the browser",
+            false => "the page never reported: it did not load, or its scripts failed first",
+        };
+        return Err(Failure::problem(
+            DEV0027,
+            &[
+                ("page", path),
+                ("timeout", &format_duration(config.page_timeout)),
+                ("cause", cause),
+            ],
+            &[(
+                "fix",
+                "Read `balise logs`: the front end's dev server, or the app, says why the page did not load.",
+            )],
+        ));
+    };
+    if let Some(failed) = get(&found, "failed") {
+        return Err(from_event(failed));
+    }
+    if get(&found, "settled") == Some(&Value::Bool(false)) {
+        let waiting: Vec<String> = calls(&found)
+            .filter(|call| get(call, "status").is_none_or(|s| *s == Value::Null))
+            .filter(|call| get(call, "cancelled") != Some(&Value::Bool(true)))
+            .map(|call| {
+                format!(
+                    "`{} {}`",
+                    text(call, "method").unwrap_or("GET"),
+                    text(call, "path").unwrap_or_default()
+                )
+            })
+            .collect();
+        let (cause, fix) = match waiting.is_empty() {
+            true => match grouped(calls(&found).map(|call| (call_line(call), None)))
+                .into_iter()
+                .max_by_key(|(_, _, times)| *times)
+            {
+                Some((line, _, times)) => {
+                    let call = line.split(" → ").next().unwrap_or_default().to_string();
+                    (
+                        format!("it kept calling, `{call}` {times} times"),
+                        format!(
+                            "Find what calls `{call}` again and again: a hook whose key or options change at each render, or a timer. A page that polls on purpose settles in its tests, not here."
+                        ),
+                    )
+                }
+                None => (
+                    "it was still loading".to_string(),
+                    "Read `balise logs`: a script of the page may still be loading, from the front end's dev server.".to_string(),
+                ),
+            },
+            false => (
+                format!("{} waiting", waiting.join(", ")),
+                format!(
+                    "Find why {} does not answer: `balise logs` has its request. A page slow on this machine, and not wrong, gets a longer `page.timeout` in `balise.toml`.",
+                    waiting[0]
+                ),
+            ),
+        };
+        let mut failure = Failure::problem(
+            DEV0027,
+            &[
+                ("page", path),
+                ("timeout", &format_duration(config.page_timeout)),
+                ("cause", &cause),
+            ],
+            &[("fix", &fix)],
+        );
+        failure.message = format!("{}\n\n{}", failure.message, show(&found, path, user));
+        return Err(failure);
+    }
+    Ok(Report::new(
+        show(&found, path, user),
+        data(&found, path, user),
+    ))
+}
+
+/// The page as an agent reads it: who saw it, its text, its errors, its calls.
+fn show(found: &Value, path: &str, user: Option<&str>) -> String {
+    let mut out = match user {
+        Some(user) => format!("{path}, signed in as {user}"),
+        None => format!("{path}, as a visitor"),
+    };
+    let (shown, cut) = page_text(found);
+    out.push_str("\n\nText:\n");
+    match shown.trim() {
+        "" => out.push_str("  (none)\n"),
+        shown => {
+            for line in shown.lines().filter(|line| !line.trim().is_empty()) {
+                let _ = writeln!(out, "  {}", line.trim_end());
+            }
+        }
+    }
+    if cut > 0 {
+        let _ = writeln!(out, "  … {cut} more characters");
+    }
+    let errors: Vec<&Value> = match get(found, "errors") {
+        Some(Value::Array(errors)) => errors.iter().collect(),
+        _ => Vec::new(),
+    };
+    match errors.len() {
+        0 => out.push_str("\nConsole errors: none\n"),
+        count => {
+            let _ = writeln!(out, "\nConsole errors ({count}):");
+            let lines = errors.iter().map(|error| {
+                let message = text(error, "message").unwrap_or_default();
+                match text(error, "location") {
+                    Some(location) => (format!("{message}, at {location}"), None),
+                    None => (message.to_string(), None),
+                }
+            });
+            for (line, _, times) in grouped(lines) {
+                let _ = writeln!(out, "  {line}{}", repeated(times));
+            }
+        }
+    }
+    let calls: Vec<&Value> = calls(found).collect();
+    match calls.len() {
+        0 => out.push_str("\nAPI calls: none"),
+        count => {
+            let _ = write!(out, "\nAPI calls ({count}):");
+            let lines = calls
+                .iter()
+                .map(|call| (call_line(call), text(call, "request_id")));
+            for (line, request_id, times) in grouped(lines) {
+                let _ = write!(out, "\n  {line}{}", repeated(times));
+                if let Some(id) = request_id {
+                    let _ = write!(out, ", `balise trace {id}`");
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A call as it is shown: `GET /api/orders → 401 AUTH0004`.
+fn call_line(call: &Value) -> String {
+    let status = match get(call, "status") {
+        Some(Value::Number(_)) if number(call, "status") == 0 => "failed, no answer".to_string(),
+        Some(Value::Number(_)) => number(call, "status").to_string(),
+        _ if get(call, "cancelled") == Some(&Value::Bool(true)) => {
+            "cancelled by the page".to_string()
+        }
+        _ => "waiting".to_string(),
+    };
+    let mut line = format!(
+        "{} {} → {status}",
+        text(call, "method").unwrap_or("GET"),
+        text(call, "path").unwrap_or_default()
+    );
+    if let Some(code) = text(call, "code") {
+        let _ = write!(line, " {code}");
+    }
+    line
+}
+
+/// The same lines once, in the order they first came, each with the `request_id` of its
+/// last time and how many times it came: React runs a page's effects twice in dev.
+fn grouped<'a>(
+    lines: impl Iterator<Item = (String, Option<&'a str>)>,
+) -> Vec<(String, Option<&'a str>, usize)> {
+    let mut out: Vec<(String, Option<&str>, usize)> = Vec::new();
+    for (line, request_id) in lines {
+        match out.iter_mut().find(|(seen, _, _)| *seen == line) {
+            Some(seen) => {
+                seen.2 += 1;
+                seen.1 = request_id.or(seen.1);
+            }
+            None => out.push((line, request_id, 1)),
+        }
+    }
+    out
+}
+
+fn repeated(times: usize) -> String {
+    match times {
+        1 => String::new(),
+        times => format!(" ×{times}"),
+    }
+}
+
+fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
+    let (shown, cut) = page_text(found);
+    let kept = |key: &str| get(found, key).cloned().unwrap_or(Value::Array(Vec::new()));
+    Value::Object(vec![
+        ("page".into(), Value::String(path.to_string())),
+        (
+            "as".into(),
+            user.map_or(Value::Null, |user| Value::String(user.to_string())),
+        ),
+        ("text".into(), Value::String(shown)),
+        (
+            "text_cut".into(),
+            Value::Number(Number::Unsigned(cut as u64)),
+        ),
+        ("errors".into(), kept("errors")),
+        ("calls".into(), kept("calls")),
+    ])
+}
+
+/// The page's text, at most [`MAX_TEXT`] characters, and how many more it has.
+fn page_text(found: &Value) -> (String, usize) {
+    let all = text(found, "text").unwrap_or_default();
+    let count = all.chars().count();
+    match count > MAX_TEXT {
+        true => (all.chars().take(MAX_TEXT).collect(), count - MAX_TEXT),
+        false => (all.to_string(), 0),
+    }
+}
+
+fn calls(found: &Value) -> impl Iterator<Item = &Value> {
+    match get(found, "calls") {
+        Some(Value::Array(calls)) => calls.as_slice(),
+        _ => &[],
+    }
+    .iter()
+}
+
+/// The failure the app recorded: a user unknown, no user model.
+fn from_event(event: &Value) -> Failure {
+    let code = text(event, "code").and_then(error_codes::find);
+    match code {
+        Some(code) => Failure {
+            code,
+            message: text(event, "message").unwrap_or_default().to_string(),
+            fix: text(event, "fix").unwrap_or_default().to_string(),
+            exit: 1,
+        },
+        None => unexpected(text(event, "message").unwrap_or("the rendering failed")),
+    }
+}
+
+fn unexpected(cause: &str) -> Failure {
+    Failure::problem(EXT0001, &[("cause", cause)], &[])
+}
+
+/// The journal's record of the rendering `token`, once the page sent it.
+fn wait_for_report(root: &Path, token: &str, timeout: Duration) -> Option<Value> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let found = journal::read(root)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|record| record.kind() == "page" && text(&record.value, "token") == Some(token));
+        if let Some(record) = found {
+            return Some(record.value);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Waits until the browser's port answers, once its container runs.
+fn wait_for_browser(address: &str) -> Result<(), Failure> {
+    let deadline = Instant::now() + BROWSER_START;
+    while Instant::now() < deadline {
+        if http(address, "GET", "/json/version").is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(unexpected(&format!(
+        "the headless browser does not answer on {address}"
+    )))
+}
+
+/// Whether something listens on this machine's `port`: the app of `balise dev --native`.
+fn listens(port: u16) -> bool {
+    let address = (Ipv4Addr::LOCALHOST, port).into();
+    TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
+}
+
+/// One request to the browser's port, `127.0.0.1:49153`: the body of its answer, when it
+/// is a success.
+fn http(address: &str, method: &str, path: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(address).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let host = address.split(':').next().unwrap_or("127.0.0.1");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    // Read up to the length the head gives: the browser may keep the connection open.
+    let mut answer = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        if let Some(end) = answer.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&answer[..end]).to_string();
+            let length = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            });
+            if length.is_some_and(|length| answer.len() >= end + 4 + length) {
+                break;
+            }
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => answer.extend_from_slice(&buffer[..read]),
+        }
+    }
+    let answer = String::from_utf8_lossy(&answer);
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    let status = head.split(' ').nth(1)?;
+    status.starts_with('2').then(|| body.to_string())
+}
+
+/// 128 bits for the rendering's token, from the seeds the standard library draws from the
+/// system for its hash maps: a token another page of this machine cannot guess.
+fn token() -> String {
+    let mut out = String::new();
+    for round in 0..2u64 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(round);
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_nanos()),
+        );
+        let _ = write!(out, "{:016x}", hasher.finish());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(json: &str) -> Value {
+        balise_core::json::parse(json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_token_is_32_hexadecimal_digits_never_the_same() {
+        let (one, two) = (token(), token());
+        assert_eq!(one.len(), 32);
+        assert!(one.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(one, two);
+    }
+
+    #[test]
+    fn a_page_shows_its_text_errors_and_calls() {
+        let page = found(
+            r#"{"kind":"page","token":"t","settled":true,"text":"Orders\n\nNo order yet\n","errors":[{"message":"x is undefined","location":"frontend/src/pages/Orders.tsx:12"}],"calls":[{"method":"GET","path":"/api/orders","status":200},{"method":"POST","path":"/api/orders","status":403,"code":"AUTH0002","request_id":"req_1"}]}"#,
+        );
+        assert_eq!(
+            show(&page, "/orders", Some("ann@example.com")),
+            "/orders, signed in as ann@example.com\n\nText:\n  Orders\n  No order yet\n\nConsole errors (1):\n  x is undefined, at frontend/src/pages/Orders.tsx:12\n\nAPI calls (2):\n  GET /api/orders → 200\n  POST /api/orders → 403 AUTH0002, `balise trace req_1`"
+        );
+        let empty =
+            found(r#"{"kind":"page","token":"t","settled":true,"text":"","errors":[],"calls":[]}"#);
+        assert_eq!(
+            show(&empty, "/", None),
+            "/, as a visitor\n\nText:\n  (none)\n\nConsole errors: none\n\nAPI calls: none"
+        );
+    }
+
+    #[test]
+    fn what_comes_again_is_shown_once_with_its_count() {
+        let page = found(
+            r#"{"text":"x","errors":[{"message":"boom","location":"frontend/src/a.tsx:3"},{"message":"boom","location":"frontend/src/a.tsx:3"}],"calls":[{"method":"GET","path":"/api/me","cancelled":true},{"method":"GET","path":"/api/orders","status":401,"code":"AUTH0004","request_id":"req_1"},{"method":"GET","path":"/api/orders","status":401,"code":"AUTH0004","request_id":"req_2"},{"method":"GET","path":"/api/me"}]}"#,
+        );
+        let shown = show(&page, "/", None);
+        assert!(
+            shown.ends_with("Console errors (2):\n  boom, at frontend/src/a.tsx:3 ×2\n\nAPI calls (4):\n  GET /api/me → cancelled by the page\n  GET /api/orders → 401 AUTH0004 ×2, `balise trace req_2`\n  GET /api/me → waiting"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_long_text_is_cut_and_said() {
+        let long = "a".repeat(MAX_TEXT + 5);
+        let page = found(&format!(r#"{{"text":"{long}"}}"#));
+        let (shown, cut) = page_text(&page);
+        assert_eq!((shown.len(), cut), (MAX_TEXT, 5));
+        assert!(show(&page, "/", None).contains("  … 5 more characters\n"));
+    }
+
+    #[test]
+    fn a_failure_the_app_recorded_keeps_its_code() {
+        let failure = from_event(&found(
+            r#"{"level":"error","code":"DEV0025","message":"`balise page --as bob`: no user has this email","fix":"Use the email of a user."}"#,
+        ));
+        assert_eq!(failure.code.code(), "DEV0025");
+        assert_eq!(failure.fix, "Use the email of a user.");
+    }
+
+    #[test]
+    fn the_browser_port_answers_with_its_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for (body, status) in [("{\"id\":\"T1\"}", "200 OK"), ("", "404 Not Found")] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        assert_eq!(
+            http(&address, "PUT", "/json/new?http://app:3000/").as_deref(),
+            Some("{\"id\":\"T1\"}")
+        );
+        assert_eq!(http(&address, "GET", "/json/close/T1"), None);
+    }
+}

@@ -443,7 +443,8 @@ pub mod __private {
     };
     #[cfg(feature = "dev")]
     pub use balise_core::{
-        __register_app_errors, __register_guard_description, __register_route_description,
+        __register_app_errors, __register_dev_sign_in, __register_guard_description,
+        __register_route_description,
     };
     #[cfg(any(feature = "dev", feature = "test"))]
     pub use balise_core::{fake, wire};
@@ -459,6 +460,8 @@ pub mod __private {
     /// What `#[auth::user]` writes names.
     #[cfg(feature = "auth")]
     pub mod auth {
+        #[cfg(feature = "dev")]
+        pub use balise_auth::dev_sign_in;
         pub use balise_auth::{AuthUser, authenticate, check_links, invalid_link, link, redeem};
     }
 

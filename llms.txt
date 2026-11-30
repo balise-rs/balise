@@ -1921,6 +1921,8 @@ log.level = "info"
   `trace`, `debug`, `info`, `warn` or `error`; variable BALISE_LOG_LEVEL
 build.output = "image"
   `image` or `binary`; variable BALISE_BUILD_OUTPUT
+page.timeout = "15s"
+  a duration such as `15s` or `500ms`; variable BALISE_PAGE_TIMEOUT
 database.url = (not set)
   a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
 database.engine = (not set)
@@ -2111,6 +2113,11 @@ database.migrations = "at_startup"
 - `DEV0020` The tests do not build
 - `DEV0021` pnpm cannot be run
 - `DEV0022` `all_owners` in a route without a guard
+- `DEV0023` `balise dev` is not running
+- `DEV0024` The project has no front end
+- `DEV0025` No user to sign in as
+- `DEV0026` `--as` without a user model
+- `DEV0027` The page did not settle
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -2204,6 +2211,7 @@ database.migrations = "at_startup"
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
+- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its console errors, and its calls to the API with their status. `--as` signs in as a user of the dev database.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
 - `balise explain <CODE> | api [section]`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.

@@ -248,7 +248,7 @@ Done !
 Done !
 
 #### 11.4.6 Render a page headlessly
-`balise page <path> --as <user>`, and an MCP tool: the page's text, its console errors and its API calls with their status. A dev-only route signs the browser in as the user; the script `balise dev` adds to pages sends the page's text once the network is idle. The browser is a `browser` service of `compose.yaml`, a headless Chromium image pinned by digest, started on the first use.
+Done !
 
 ### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.

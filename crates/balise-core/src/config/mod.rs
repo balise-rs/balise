@@ -44,6 +44,9 @@ pub struct Config {
     pub log_level: Level,
     /// What `balise build` makes. Read by the CLI; the app never uses it.
     pub build_output: BuildOutput,
+    /// How long `balise page` waits for a page to settle. Read by the CLI; the app never
+    /// uses it.
+    pub page_timeout: Duration,
     /// The settings of optional modules, by key, as their setting wrote them: `database`.
     pub modules: Vec<(&'static str, String)>,
 }
@@ -173,6 +176,7 @@ impl Config {
             },
             log_level: Level::Info,
             build_output: BuildOutput::Image,
+            page_timeout: Duration::from_secs(15),
             modules: Vec::new(),
         }
     }
@@ -542,6 +546,20 @@ pub const SETTINGS: &[Setting] = &[
             true
         },
         value: |config| Some(config.build_output.name().to_string()),
+    },
+    Setting {
+        key: "page.timeout",
+        kind: Kind::Safe,
+        expected: "a duration such as `15s` or `500ms`",
+        also: &[],
+        apply: |config, raw| match raw.text().and_then(crate::text::parse_duration) {
+            Some(timeout) if !timeout.is_zero() => {
+                config.page_timeout = timeout;
+                true
+            }
+            _ => false,
+        },
+        value: |config| Some(toml_duration(config.page_timeout)),
     },
 ];
 

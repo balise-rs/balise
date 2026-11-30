@@ -294,6 +294,10 @@ says where.
   field follows its Rust type: change the Rust type.
 - You do not see the browser: what a page throws is in `balise logs` (`WEB0002`), at its
   line in `frontend/src/`, and each call to the API says the page that made it (`page`).
+  To see a page as a user sees it, `balise page /orders --as <user>` renders it in a
+  headless browser, signed in as a user of the dev database (`--as` left out: a visitor):
+  its text, its console errors at their line, and its calls with their status. Run it
+  after a change of a page, before saying it works.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
   (`DEP0001` to `DEP0003`), follow the fix; never lower these settings yourself: it is the
@@ -392,4 +396,7 @@ Investigate through Balise, never inside its dependencies:
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their
   links to follow;
+- `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
+  browser, signed in as a user of the dev database or as a visitor: its text, console
+  errors and calls to the API, each failed one with its `request_id`;
 - `balise config check --env prod`: the configuration, without starting the app.

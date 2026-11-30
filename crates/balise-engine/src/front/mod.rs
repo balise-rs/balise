@@ -4,6 +4,7 @@
 //! get a script of Balise's, which reports their errors ([`browser`]).
 
 mod browser;
+mod page;
 mod source_map;
 
 pub use browser::page;
@@ -41,6 +42,13 @@ pub async fn forward(port: u16, base: &str, request: Request<Incoming>) -> Respo
         (&Method::POST, browser::REPORTS) => {
             return browser::report(port, request).await.map(BodyExt::boxed);
         }
+        (&Method::GET, page::ENTER) => {
+            let query = request.uri().query().unwrap_or_default();
+            return page::enter(query).await.map(BodyExt::boxed);
+        }
+        (&Method::POST, page::REPORT) => {
+            return page::report(port, request).await.map(BodyExt::boxed);
+        }
         _ => {}
     }
     let request_id = String::new();
@@ -68,6 +76,12 @@ async fn pass(port: u16, mut request: Request<Incoming>) -> Result<Response<Full
         .await
         .map_err(|error| error.to_string())?;
     tokio::spawn(connection.with_upgrades());
+    // The dev server's host, whatever the browser called the app: dev servers refuse a host
+    // they do not know (Vite's `server.allowedHosts`), such as the app's name in compose,
+    // where `balise page`'s browser reaches it.
+    if let Ok(host) = format!("localhost:{port}").parse() {
+        request.headers_mut().insert(HOST, host);
+    }
     let upgrade = request
         .headers()
         .contains_key(UPGRADE)

@@ -16,6 +16,7 @@ pub mod logs;
 pub mod mails;
 pub mod migrate;
 pub mod new;
+pub mod page;
 pub mod policy;
 pub mod remove;
 pub mod rename;

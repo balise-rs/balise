@@ -274,4 +274,70 @@ An `all_owners` outside a route handler, a helper or a job, is protected by its 
 guards: nothing is said. Every other pending decision is `DEV0019`.
 "#,
     }
+    DEV0023 {
+        title: "`balise dev` is not running",
+        message: "`balise page` renders the pages `balise dev` serves: it is not running",
+        fix: "Start it in the background, `balise dev start`, then render the page again.",
+        explanation: r#"
+`balise page` opens the page in a headless browser, the `browser` service of `compose.yaml`,
+on the app `balise dev` runs: in its container, or on this machine with `--native`. Neither
+answers on the port of `balise.toml`.
+
+`balise dev start` runs it in the background and waits until it answers.
+"#,
+    }
+    DEV0024 {
+        title: "The project has no front end",
+        message: "`balise page` renders the pages of `frontend/`: the project has none, no `dev` script in `frontend/package.json`",
+        fix: "Without pages, call the API: its routes are in `balise routes`, and a test calls them with `app.get(\"/orders\")`.",
+        explanation: r#"
+`balise page` renders a page of the front end, served by `balise dev` from `frontend/`,
+with the script Balise adds to pages in dev. The project has no front end: no
+`frontend/package.json` with a `dev` script, which `balise new --front react` creates.
+
+What the API answers does not need a browser: a test calls the routes and reads their
+responses, and `balise trace` shows what happened to a request.
+"#,
+    }
+    DEV0025 {
+        title: "No user to sign in as",
+        message: "`balise page --as {value}`: no user has this {identifier}",
+        fix: "Use the {identifier} of a user of the dev database: those of the dataset `dev`, in `src/seeds/`, loaded again by `balise seed dev`, or one that signed up on the page.",
+        explanation: r#"
+`balise page --as` signs the headless browser in as a user of the dev database, found by
+what users sign in with, their email or username, without its password. No user has the
+one given: it was never created, or the database was emptied since.
+
+The dataset `dev` creates users, and `balise seed dev` loads it again.
+"#,
+    }
+    DEV0026 {
+        title: "`--as` without a user model",
+        message: "`balise page --as {value}`: the app has no user model to sign in with",
+        fix: "Render the page without `--as`, as a visitor. Users come with the `auth` module, and a model marked `#[auth::user]`.",
+        explanation: r#"
+`balise page --as` signs the headless browser in as a user of the app: it opens a session
+for the model marked `#[auth::user]`, as its sign-in route would. The app has none: it
+was built without the `auth` module, or no model is marked.
+
+Without `--as`, the page is rendered without a session, as a visitor sees it.
+"#,
+    }
+    DEV0027 {
+        title: "The page did not settle",
+        message: "`{page}` did not settle in {timeout}: {cause}",
+        fix: "{fix}",
+        explanation: r#"
+`balise page` waits until the page is loaded and its calls are answered, with no call for
+half a second: the page has settled, and its text is read. It did not within
+`page.timeout` (15 s by default, in `balise.toml`).
+
+A call still waiting is named, with what the page showed meanwhile: a route that never
+answers, or a page that calls again and again (a hook whose key changes at each render).
+A page that never reported did not load: the front end's dev server does not answer
+(`balise logs` says why), or its script failed before Balise's.
+
+A page that is slow on this machine, and not wrong, gets a longer `page.timeout`.
+"#,
+    }
 }

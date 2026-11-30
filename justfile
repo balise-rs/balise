@@ -27,6 +27,11 @@ test-frontend *args:
 test-build *args:
     TEST_BALISE_DOCKER=1 cargo test -p balise-cli --test build -- {{args}}
 
+# `balise page` on a new project in `balise dev`, its pages rendered in the headless browser.
+# Needs Docker and the network
+test-browser *args:
+    TEST_BALISE_BROWSER=1 cargo test -p balise-cli --test browser -- {{args}}
+
 # The names of the most downloaded npm packages and crates, which `balise add` compares
 # names with. Needs curl and the network
 popular:

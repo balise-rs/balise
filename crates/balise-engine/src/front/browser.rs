@@ -131,7 +131,7 @@ fn status(status: StatusCode) -> Response<Full<Bytes>> {
 /// The first frame of a stack in the app's own modules: its path on the dev server, line
 /// and column. Chrome writes `at f (http://host/src/a.tsx?t=1:12:9)`, Firefox and Safari
 /// `f@http://host/src/a.tsx:12:9`.
-fn first_frame(stack: &str) -> Option<(&str, usize, usize)> {
+pub(super) fn first_frame(stack: &str) -> Option<(&str, usize, usize)> {
     stack.lines().find_map(|line| {
         let url = &line[line.find("://")? + 3..];
         let url = url.trim_end().trim_end_matches(')');

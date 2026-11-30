@@ -27,6 +27,9 @@ const STOP_MARGIN: Duration = Duration::from_secs(5);
 const SERVICE: &str = "app";
 /// The service of the dev database, on PostgreSQL.
 const DATABASE: &str = "db";
+/// The headless browser of `balise page`, and the port of its DevTools.
+const BROWSER: &str = "browser";
+const BROWSER_PORT: &str = "9222";
 
 /// The project's dev environment in Docker.
 pub struct Compose {
@@ -310,6 +313,26 @@ impl Compose {
             .current_dir(&self.root)
             .envs(self.variables.iter().map(|(name, value)| (name, value)));
         Ok((name, command))
+    }
+
+    /// The app's port: the one the running container publishes, once [`Compose::attach`]ed.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Starts the headless browser of `balise page` when it does not run, and gives where
+    /// its port answers on this machine: `127.0.0.1:49153`.
+    pub fn browser_up(&self, machine: &dyn Machine) -> Result<String, Failure> {
+        self.run(&["up", "--detach", "--wait", BROWSER], true)?;
+        let args = ["compose", "port", BROWSER, BROWSER_PORT];
+        let text = machine
+            .output("docker", &args, &self.root, &self.variables)
+            .map_err(|cause| failed("port", &cause))?;
+        text.lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| failed("port", "the browser publishes no port"))
     }
 
     /// Starts the dev database, and waits until it accepts connections.

@@ -19,6 +19,9 @@ pub const DIR: &str = ".balise/dev";
 pub const FILE: &str = "journal.jsonl";
 pub const PREVIOUS: &str = "journal.1.jsonl";
 pub const MAX_SIZE: u64 = 4 * 1024 * 1024;
+/// The folder of the journal's where `balise page` leaves what a rendering asks, a file per
+/// rendering named by its token, which the app reads and removes.
+pub const PAGES: &str = "pages";
 
 /// The variable that names the file a test run of `balise audit` writes, from the project.
 pub const AUDIT: &str = "BALISE_AUDIT";
@@ -27,7 +30,7 @@ pub const AUDIT: &str = "BALISE_AUDIT";
 pub const AUDIT_SCALE: &str = "BALISE_AUDIT_SCALE";
 
 #[cfg(feature = "dev")]
-pub use writer::{audit, auditing, event, open, read, record, route, testing};
+pub use writer::{audit, auditing, event, folder, open, read, record, route, testing};
 
 #[cfg(feature = "dev")]
 mod writer {
@@ -92,6 +95,15 @@ mod writer {
     /// The test that runs on this thread from now, during an audit; `None` once it ends.
     pub fn testing(name: Option<&'static str>) {
         TEST.with(|test| test.set(name));
+    }
+
+    /// The journal's folder in the project, once it is open; not during an audit.
+    pub fn folder() -> Option<PathBuf> {
+        let journal = JOURNAL.get()?.lock().unwrap_or_else(|e| e.into_inner());
+        match journal.audit {
+            true => None,
+            false => journal.path.parent().map(Path::to_path_buf),
+        }
     }
 
     /// Records what a module keeps in the journal: `{"kind":"mail",…}`.

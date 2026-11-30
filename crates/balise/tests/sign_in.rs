@@ -273,6 +273,42 @@ async fn a_member_signs_in_by_username() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn balise_page_signs_in_as_a_user_without_a_password() {
+    let _one = ONE.lock().await;
+    // Each user model registers its sign-in: an app has one.
+    assert_eq!(balise_core::registry::DEV_SIGN_INS.len(), 2);
+    for (engine, url) in databases("page") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server(Config::defaults(Environment::Test));
+        let ann = new_user(db, "ann@example.com", "correct horse", true).await;
+
+        let sign_in = balise::__private::auth::dev_sign_in::<User>;
+        let cookie = sign_in(Some(" Ann@Example.com ".into())).await.unwrap();
+        assert!(
+            cookie.starts_with("balise_session="),
+            "{engine:?}: {cookie}"
+        );
+        let session = cookie.split(';').next().unwrap();
+        let me = call(&app, "GET", "/users/me", session, "").await;
+        let body = String::from_utf8(me.body).unwrap();
+        assert!(body.contains(&ann.id.to_string()), "{body}");
+
+        let nobody = sign_in(Some("eve@example.com".into())).await.unwrap_err();
+        let event = nobody.event();
+        assert_eq!(event.code.map(|code| code.code()), Some("DEV0025"));
+        assert_eq!(
+            event.message,
+            "`balise page --as eve@example.com`: no user has this email"
+        );
+
+        // A visitor: the session the browser had ends.
+        let visitor = sign_in(None).await.unwrap();
+        assert!(visitor.starts_with("balise_session=; "), "{visitor}");
+        assert!(visitor.contains("Max-Age=0"), "{visitor}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn failures_lock_an_identifier_out_but_not_its_known_devices() {
     let _one = ONE.lock().await;
     for (engine, url) in databases("lockout") {

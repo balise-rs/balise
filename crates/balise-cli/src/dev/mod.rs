@@ -5,7 +5,7 @@
 pub(crate) mod app;
 mod build;
 pub mod docker;
-mod front;
+pub mod front;
 pub mod ready;
 mod signal;
 mod watch;

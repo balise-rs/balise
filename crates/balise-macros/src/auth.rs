@@ -194,6 +194,13 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         #vis type CurrentUser = ::balise::auth::Current<#name>;
 
         #links
+
+        // `balise page --as`, in a dev build: a session of this model's user.
+        #private::dev! {
+            #private::__register_dev_sign_in!(|identifier| {
+                ::std::boxed::Box::pin(#private::auth::dev_sign_in::<#name>(identifier))
+            });
+        }
     })
 }
 
