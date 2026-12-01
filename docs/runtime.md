@@ -36,13 +36,14 @@ The app, PostgreSQL and the load run on cores of their own, so that they do not 
 ```
 runtime-bench [--project DIR] [--rows N,...] [--only SCENARIO,...] [--runs N] [--rate N]
               [--baseline FILE] [--out FILE] [--profile] [--postgres-setting NAME=VALUE]...
-              [--binary FILE]
+              [--binary FILE] [--latency MS]
 ```
 
 - `--baseline` compares with the results of an earlier run, `--out` writes them.
 - `--profile` says, instead of the measures, where the time of a request alone goes: what the visitor waits, what the app took, what PostgreSQL took for each statement.
 - `--postgres-setting synchronous_commit=off` takes the disk's flush out of each commit, the same for each variant: on the benchmark's machine, it is 1.7 ms of the 1.9 ms of a write, and would hide what differs.
 - `--binary` starts another server in place of the project's, on the same database.
+- `--latency 0.5` adds 0.5 ms to each round trip between the app and PostgreSQL, as a network does: a proxy holds each answer of PostgreSQL that long. The dataset is loaded without it.
 
 ### Noise
 
@@ -122,7 +123,7 @@ On 1,000 orders, the same within 3 %. A write still waits for the disk's flush: 
 
 | Lead | Measured | Outcome |
 | --- | --- | --- |
-| `BEGIN` sent with the first statement | 1 to 3 % on writes, within the noise | not kept ([alternatives](alternatives.md)) |
+| `BEGIN` sent with the first statement | 1 to 3 % on writes, within the noise; with `--latency 0.5` (a round trip of 0.7 ms through the proxy), on 1,000 orders without the flush, `order_create` alone 2.90 to 2.32 ms, at most 3,600 to 4,700/s, `order_update` 3.61 to 2.99 ms, 2,900 to 3,600/s, `order_get` unchanged | kept 2026-11-30 ([alternatives](alternatives.md)) |
 | No session read (an upper bound for sessions kept in cookies) | `order_get` alone 0.066 to 0.052 ms, at most +38 %; `order_refused` −28 % | A kept for now: sessions in cookies save the read only if a revocation may wait ([alternatives](alternatives.md)) |
 | glibc with its own allocator | latency 3 to 10 % better, throughput 12 to 19 % worse on two scenarios, memory −20 % | A kept |
 | glibc with mimalloc | latency 6 to 15 % better, throughput 1 to 10 % better, memory +5 % | not kept: a few µs, against a binary that no longer starts on every Linux ([alternatives](alternatives.md)) |
@@ -202,3 +203,13 @@ The policy through a relation runs its `EXISTS` for each line: the query of the 
 
 A request on a connection killed fails with `DB0018`, the next ones take another: the same with both pools, the errors written by Balise.
 
+**Multipart**: Balise's parser against multer, each reading parts and their content, built for the comparison then removed; a body given by chunks of 16 or 64 KB, as a connection gives it, a median of seven:
+
+| Body | Balise | multer |
+| --- | --- | --- |
+| A file of 50 MB | 17 ms, 2.9 GB/s | 20 ms, 2.5 GB/s |
+| A file of 1 MB | 0.29 ms | 0.06 ms |
+| 50 MB made of `\r\n--` and most of the boundary | 36 ms, 1.4 GB/s | 20 ms, 2.5 GB/s |
+| 10,000 text fields | 2.4 ms (10.6 ms with chunks of 64 KB, before reading at an offset) | 3.7 ms |
+
+Both read faster than a network of 10 Gb/s brings a body. Of 200,000 bodies damaged in one to three places, both read 54,347 the same and refuse 118,923; the others break RFC 7578: Balise refuses a part without a name or that is not `form-data`, multer refuses headers that are not ASCII. A part with two `Content-Disposition` was read by its last, by multer by its first: what a proxy in front reads one way and the app another, now refused.

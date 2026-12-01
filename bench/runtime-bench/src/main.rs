@@ -5,13 +5,15 @@
 //! ```text
 //! runtime-bench [--project DIR] [--cli FILE] [--repository DIR] [--rows N,...]
 //!               [--only SCENARIO,...] [--runs N] [--rate N] [--baseline FILE] [--out FILE]
-//!               [--profile] [--postgres-setting NAME=VALUE]... [--binary FILE]
+//!               [--profile] [--postgres-setting NAME=VALUE]... [--binary FILE] [--latency MS]
 //! ```
 //!
 //! `--profile` says where the time of a request alone goes instead: the app, and each
 //! statement in PostgreSQL. `--postgres-setting synchronous_commit=off` takes the disk's
-//! flush out of each write, the same for every variant compared.
+//! flush out of each write, the same for every variant compared. `--latency 0.5` adds 0.5 ms
+//! to each round trip between the app and PostgreSQL, as a network does.
 
+mod latency;
 mod load;
 mod setup;
 
@@ -24,7 +26,7 @@ use std::time::Duration;
 
 use load::{Client, Request, Requests};
 
-const USAGE: &str = "runtime-bench [--project DIR] [--cli FILE] [--repository DIR] [--rows N,...] [--only SCENARIO,...] [--runs N] [--rate N] [--baseline FILE] [--out FILE] [--profile] [--postgres-setting NAME=VALUE]... [--binary FILE]";
+const USAGE: &str = "runtime-bench [--project DIR] [--cli FILE] [--repository DIR] [--rows N,...] [--only SCENARIO,...] [--runs N] [--rate N] [--baseline FILE] [--out FILE] [--profile] [--postgres-setting NAME=VALUE]... [--binary FILE] [--latency MS]";
 
 const SCENARIOS: &[&str] = &[
     "health",
@@ -72,6 +74,8 @@ struct Args {
     postgres_settings: Vec<String>,
     /// Another server to start in place of the project's binary, on the same database.
     binary: Option<PathBuf>,
+    /// Milliseconds added to each round trip to PostgreSQL, as a network adds them.
+    latency: Option<f64>,
 }
 
 fn main() -> ExitCode {
@@ -99,6 +103,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         profile: false,
         postgres_settings: Vec::new(),
         binary: None,
+        latency: None,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -121,6 +126,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--profile" => parsed.profile = true,
             "--postgres-setting" => parsed.postgres_settings.push(value()?),
             "--binary" => parsed.binary = Some(value()?.into()),
+            "--latency" => {
+                let text = value()?;
+                let ms = text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|ms| *ms > 0.0)
+                    .ok_or(format!("{text}: milliseconds, such as 0.5"))?;
+                parsed.latency = Some(ms);
+            }
             _ => return Err(format!("usage: {USAGE}")),
         }
     }
@@ -149,6 +163,10 @@ fn run(args: Args) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let postgres = setup::Postgres::start(&args.postgres_settings)?;
+    if let Some(ms) = args.latency {
+        let port = setup::POSTGRES_PORT.parse().expect("a port");
+        latency::start(port, Duration::from_secs_f64(ms / 1000.0))?;
+    }
     // Each run's values of each result, then their median.
     let mut runs: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for &rows in &args.rows {
@@ -158,7 +176,15 @@ fn run(args: Args) -> Result<(), String> {
         println!("# {rows} orders");
         setup::fill(&project, &postgres, &database, &url, rows)?;
         let folder = args.project.with_file_name(format!("run-{volume}"));
-        let app = setup::App::start(&project, &url, &folder)?;
+        // The app alone goes through the latency: the dataset is loaded without it.
+        let served = match args.latency {
+            Some(_) => url.replace(
+                &format!(":{}/", setup::POSTGRES_PORT),
+                &format!(":{}/", latency::PORT),
+            ),
+            None => url.clone(),
+        };
+        let app = setup::App::start(&project, &served, &folder)?;
         let prepared = runtime.block_on(prepare())?;
         setup::lines(&postgres, &database)?;
         postgres.sql(&database, "VACUUM ANALYZE order_lines")?;

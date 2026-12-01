@@ -387,6 +387,10 @@ impl Part {
                 return Err(malformed("a part has a header without `:`"));
             };
             match name.trim().to_ascii_lowercase().as_str() {
+                // Two would be read differently by a proxy in front that reads the other.
+                "content-disposition" if disposition.is_some() => {
+                    return Err(malformed("a part has two `Content-Disposition` headers"));
+                }
                 "content-disposition" => disposition = Some(value.trim().to_string()),
                 "content-type" => {
                     let essence = value.split(';').next().unwrap_or_default();
@@ -430,7 +434,10 @@ impl Part {
 /// Finds parts in the body, keeping in memory only what has not been handed out yet.
 struct Parser<'a> {
     body: &'a mut RequestBody,
+    /// What was received, read up to `start`: the bytes before it are dropped at the next
+    /// chunk, not one part at a time, which would move the rest of the chunk each time.
     buffer: Vec<u8>,
+    start: usize,
     /// `\r\n--boundary`: what ends each part's content.
     delimiter: Vec<u8>,
     /// Whether the current part's content is finished.
@@ -444,9 +451,22 @@ impl<'a> Parser<'a> {
             // The first boundary has no line break before it: one is added, so that every
             // boundary looks the same.
             buffer: b"\r\n".to_vec(),
+            start: 0,
             delimiter: format!("\r\n--{boundary}").into_bytes(),
             part_done: true,
         }
+    }
+
+    /// What is received and not read yet.
+    fn rest(&self) -> &[u8] {
+        &self.buffer[self.start..]
+    }
+
+    /// The next `length` bytes, read.
+    fn take(&mut self, length: usize) -> Vec<u8> {
+        let piece = self.rest()[..length].to_vec();
+        self.start += length;
+        piece
     }
 
     /// Adds the next chunk; `false` at the end of the body. Each one is followed by a yield
@@ -455,6 +475,8 @@ impl<'a> Parser<'a> {
     async fn fill(&mut self) -> Result<bool, Error> {
         match self.body.chunk().await? {
             Some(chunk) => {
+                self.buffer.drain(..self.start);
+                self.start = 0;
                 self.buffer.extend_from_slice(&chunk);
                 tokio::task::yield_now().await;
                 Ok(true)
@@ -466,14 +488,12 @@ impl<'a> Parser<'a> {
     /// Discards what comes before the first boundary.
     async fn skip_preamble(&mut self) -> Result<(), Error> {
         loop {
-            if let Some(at) = find(&self.buffer, &self.delimiter) {
-                self.buffer.drain(..at + self.delimiter.len());
+            if let Some(at) = find(self.rest(), &self.delimiter) {
+                self.start += at + self.delimiter.len();
                 return Ok(());
             }
             let keep = self.delimiter.len() - 1;
-            if self.buffer.len() > keep {
-                self.buffer.drain(..self.buffer.len() - keep);
-            }
+            self.start += self.rest().len().saturating_sub(keep);
             if !self.fill().await? {
                 return Err(malformed("the body has no boundary"));
             }
@@ -487,34 +507,34 @@ impl<'a> Parser<'a> {
         loop {
             // Whitespace may follow a boundary.
             let blank = self
-                .buffer
+                .rest()
                 .iter()
                 .take_while(|b| **b == b' ' || **b == b'\t')
                 .count();
-            self.buffer.drain(..blank);
-            if self.buffer.len() >= 2 {
+            self.start += blank;
+            if self.rest().len() >= 2 {
                 break;
             }
             if !self.fill().await? {
                 return Err(malformed("the body ends after a boundary"));
             }
         }
-        if self.buffer.starts_with(b"--") {
+        if self.rest().starts_with(b"--") {
             return Ok(None);
         }
-        if !self.buffer.starts_with(b"\r\n") {
+        if !self.rest().starts_with(b"\r\n") {
             return Err(malformed("a boundary is not followed by a line break"));
         }
         // The line break after the boundary starts the search, so that a part without
         // headers is `\r\n\r\n`.
         loop {
-            if let Some(at) = find(&self.buffer, b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&self.buffer[2.min(at)..at]).into_owned();
-                self.buffer.drain(..at + 4);
+            if let Some(at) = find(self.rest(), b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&self.rest()[2.min(at)..at]).into_owned();
+                self.start += at + 4;
                 self.part_done = false;
                 return Ok(Some(headers));
             }
-            if self.buffer.len() > MAX_PART_HEADERS {
+            if self.rest().len() > MAX_PART_HEADERS {
                 return Err(malformed("the headers of a part are too long"));
             }
             if !self.fill().await? {
@@ -529,16 +549,16 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         loop {
-            if let Some(at) = find(&self.buffer, &self.delimiter) {
-                let piece: Vec<u8> = self.buffer.drain(..at).collect();
-                self.buffer.drain(..self.delimiter.len());
+            if let Some(at) = find(self.rest(), &self.delimiter) {
+                let piece = self.take(at);
+                self.start += self.delimiter.len();
                 self.part_done = true;
                 return Ok(Some(piece));
             }
             // The end of the buffer may be the start of a boundary: it is kept.
             let keep = self.delimiter.len() - 1;
-            if self.buffer.len() > keep {
-                let piece = self.buffer.drain(..self.buffer.len() - keep).collect();
+            if self.rest().len() > keep {
+                let piece = self.take(self.rest().len() - keep);
                 return Ok(Some(piece));
             }
             if !self.fill().await? {
@@ -759,6 +779,122 @@ mod tests {
         let _ = <File as FileField>::read;
     }
 
+    /// Deterministic random numbers (xorshift): the same bodies on every run.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n.max(1) as u64) as usize
+        }
+    }
+
+    /// A valid body damaged in one to three places: bytes cut, inserted, repeated or
+    /// changed, the pieces of the syntax most of all.
+    fn damaged(valid: &[u8], random: &mut Random) -> Vec<u8> {
+        const PIECES: &[&[u8]] = &[
+            b"\r\n",
+            b"\r\n\r\n",
+            b"--XyZ",
+            b"\r\n--XyZ",
+            b"\r\n--XyZ--",
+            b"--",
+            b"\r",
+            b"\"",
+            b";",
+            b"Content-Disposition: form-data; name=\"photo\"; filename=\"x.png\"\r\n\r\n",
+            b"filename*=UTF-8''%FF%",
+            b"\x89PNG\r\n\x1a\n",
+            b"\xff\xfe\x80",
+        ];
+        let mut body = valid.to_vec();
+        for _ in 0..1 + random.below(3) {
+            let at = random.below(body.len() + 1);
+            match random.below(6) {
+                0 => body.truncate(at),
+                1 => {
+                    let end = (at + 1 + random.below(40)).min(body.len());
+                    body.drain(at..end);
+                }
+                2 => {
+                    let piece = PIECES[random.below(PIECES.len())];
+                    body.splice(at..at, piece.iter().copied());
+                }
+                3 if at < body.len() => body[at] = random.below(256) as u8,
+                4 => {
+                    let end = (at + random.below(200)).min(body.len());
+                    let copy = body[at..end].to_vec();
+                    body.splice(at..at, copy);
+                }
+                _ => {
+                    let noise: Vec<u8> = (0..random.below(64))
+                        .map(|_| random.below(256) as u8)
+                        .collect();
+                    body.splice(at..at, noise);
+                }
+            }
+        }
+        body
+    }
+
+    #[test]
+    fn a_damaged_body_is_refused_with_a_code_and_leaves_no_file() {
+        let uploads = || -> std::collections::BTreeSet<std::ffi::OsString> {
+            std::fs::read_dir(file::uploads())
+                .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+                .unwrap_or_default()
+        };
+        let before = uploads();
+        let mut png = PNG.to_vec();
+        png.extend_from_slice(&[7; 300]);
+        let valid = [
+            form(&[
+                ("title", None, b"Holidays"),
+                ("photo", Some("beach.png"), &png),
+                (
+                    "rows",
+                    Some("a.csv"),
+                    "nom,prix\n\u{e9}t\u{e9},3\n".as_bytes(),
+                ),
+                ("rows", Some("b.csv"), b"x\n"),
+            ]),
+            form(&[("photo", Some(""), b""), ("note", None, b"")]),
+        ];
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        let (mut accepted, mut refused) = (0, 0);
+        for round in 0..5_000 {
+            let body = damaged(&valid[round % valid.len()], &mut random);
+            let chunk = [1, 2, 5, 17, 64, 1000, 65_536][random.below(7)];
+            match read_form(body.clone(), chunk) {
+                Ok(fields) => {
+                    accepted += 1;
+                    drop(fields);
+                }
+                Err(error) => {
+                    refused += 1;
+                    assert!(
+                        matches!(error.status(), 400 | 413 | 415),
+                        "{} for {:?}",
+                        error.code(),
+                        String::from_utf8_lossy(&body)
+                    );
+                }
+            }
+        }
+        assert!(accepted > 500 && refused > 500, "{accepted} {refused}");
+        // Other tests write files at the same time, and delete them at once.
+        for _ in 0..20 {
+            if uploads().is_subset(&before) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let left: Vec<_> = uploads().difference(&before).cloned().collect();
+        panic!("files left behind: {left:?}");
+    }
+
     #[test]
     fn parameters_are_read_quoted_or_not() {
         assert_eq!(
@@ -777,6 +913,11 @@ mod tests {
         assert_eq!(
             (part.name.as_str(), part.filename.as_deref()),
             ("doc", Some("été.txt"))
+        );
+        let twice = "Content-Disposition: form-data; name=\"a\"\r\nContent-Disposition: form-data; name=\"b\"";
+        assert_eq!(
+            Part::parse(twice).err().map(|error| error.message().to_string()),
+            Some("The request body is not valid multipart/form-data: a part has two `Content-Disposition` headers".into())
         );
     }
 }

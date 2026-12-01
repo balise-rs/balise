@@ -63,6 +63,9 @@ pub(crate) struct State {
 /// An open transaction and its connection. Dropped before its end, it rolls back.
 pub(crate) struct Transaction {
     held: Option<Held>,
+    /// On PostgreSQL, `BEGIN` is not sent yet: it goes with the first statement, in its
+    /// round trip.
+    pub pending: bool,
 }
 
 pub(crate) enum Held {
@@ -119,7 +122,24 @@ impl Transaction {
             Held::Sqlite(_) => "BEGIN IMMEDIATE",
         };
         held.link().batch(sql).await?;
-        Ok(Transaction { held: Some(held) })
+        Ok(Transaction {
+            held: Some(held),
+            pending: false,
+        })
+    }
+
+    /// A transaction whose `BEGIN` goes with its first statement: on PostgreSQL, a round
+    /// trip less for each request that writes. SQLite, in the process, begins at once.
+    pub async fn begin_with_first(held: Held) -> Result<Transaction, Failure> {
+        match held {
+            #[cfg(feature = "postgres")]
+            Held::Postgres(_) => Ok(Transaction {
+                held: Some(held),
+                pending: true,
+            }),
+            #[allow(unreachable_patterns)]
+            held => Transaction::begin(held).await,
+        }
     }
 
     pub fn link(&self) -> Link<'_> {

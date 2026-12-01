@@ -3,7 +3,7 @@
 //! Notifications from the system do not always cross the mount between a machine and a
 //! Docker container; reading the dates always works, and costs little for a project.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -14,7 +14,7 @@ const FILES: &[&str] = &["Cargo.toml", "balise.toml", "budgets.toml", "build.rs"
 /// The state of the watched files, to compare with the next one.
 pub struct Watcher {
     root: PathBuf,
-    files: BTreeMap<PathBuf, (SystemTime, u64)>,
+    files: HashMap<PathBuf, (SystemTime, u64)>,
 }
 
 impl Watcher {
@@ -62,8 +62,8 @@ pub fn newest(root: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn scan(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
-    let mut files = BTreeMap::new();
+fn scan(root: &Path) -> HashMap<PathBuf, (SystemTime, u64)> {
+    let mut files = HashMap::new();
     let mut paths: Vec<PathBuf> = FILES.iter().map(|name| root.join(name)).collect();
     collect(&root.join("src"), &mut paths);
     collect(&root.join("migrations"), &mut paths);
@@ -81,10 +81,16 @@ fn collect(dir: &Path, paths: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        match path.is_dir() {
-            true => collect(&path, paths),
-            false => paths.push(path),
+        // The type the directory gives, without reading each file's metadata a second time;
+        // a link is read through, as its target.
+        let directory = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+            Ok(kind) => kind.is_dir(),
+            Err(_) => false,
+        };
+        match directory {
+            true => collect(&entry.path(), paths),
+            false => paths.push(entry.path()),
         }
     }
 }

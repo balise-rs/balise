@@ -652,7 +652,7 @@ For relations, `.with()` stays the way: these helpers are for what has no foreig
 
 Every request runs in a transaction that opens lazily:
 
-- it opens at the first write, or at the first `.for_update()`, and the request's reads go through it from then on, so they see its writes;
+- it opens at the first write, or at the first `.for_update()`, and the request's reads go through it from then on, so they see its writes; on PostgreSQL, its `BEGIN` is sent with that first statement, in the same round trip;
 - it commits when the handler returns `Ok`, before the response is sent, and rolls back when it returns an error, panics or runs out of time; a commit that fails answers `DB0024` instead of the handler's response;
 - a handler that only reads never opens one.
 

@@ -367,14 +367,15 @@ impl Db {
         }
         let mut state = scope.state.lock().await;
         if state.transaction.is_none() && access != Access::Read {
-            state.transaction = Some(begin(database, at).await?);
+            state.transaction = Some(begin(database, true, at).await?);
         }
         #[cfg(feature = "dev")]
         if state.transaction.is_some() {
             crate::instrument::resumed(&mut state.quiet, scope.what, Some(at));
         }
-        let outcome = match &state.transaction {
+        let outcome = match &mut state.transaction {
             Some(transaction) => {
+                let pending = std::mem::take(&mut transaction.pending);
                 let link = transaction.link();
                 #[cfg(feature = "postgres")]
                 if access == Access::Lock
@@ -382,7 +383,17 @@ impl Db {
                 {
                     scope::locks::record(pid, at);
                 }
-                statement.on(link, at).await
+                match pending {
+                    // Sent together, answered together: `BEGIN` runs first. It fails only
+                    // with its connection, which the statement then cannot reach either.
+                    true => {
+                        let (begun, outcome) =
+                            both(link.batch("BEGIN"), statement.on(link, at)).await;
+                        begun.map_err(|failure| not_begun(failure, at))?;
+                        outcome
+                    }
+                    false => statement.on(link, at).await,
+                }
             }
             None => free(database, access, statement, at).await,
         };
@@ -444,7 +455,7 @@ impl Db {
         let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
         let mut state = scope.state.lock().await;
         if state.transaction.is_none() {
-            state.transaction = Some(begin(&database, at).await?);
+            state.transaction = Some(begin(&database, false, at).await?);
         }
         state.savepoints += 1;
         let name = format!("balise_{}", state.savepoints);
@@ -812,9 +823,14 @@ pub(crate) async fn write_batch(sql: impl Fn(Engine) -> String) -> Result<(), St
     }
 }
 
-/// Opens a transaction on a connection of its own: the writer on SQLite.
+/// Opens a transaction on a connection of its own: the writer on SQLite. `with_first`: its
+/// `BEGIN` goes with the statement that follows, on PostgreSQL.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn begin(database: &Database, at: &'static Location<'static>) -> Result<Transaction, Error> {
+async fn begin(
+    database: &Database,
+    with_first: bool,
+    at: &'static Location<'static>,
+) -> Result<Transaction, Error> {
     let held = match database {
         #[cfg(feature = "postgres")]
         Database::Postgres(pool) => {
@@ -825,14 +841,50 @@ async fn begin(database: &Database, at: &'static Location<'static>) -> Result<Tr
             Held::Sqlite(writer.get().await.map_err(|why| unavailable(why, at))?)
         }
     };
-    Transaction::begin(held).await.map_err(|failure| {
-        let fix = "Read the cause: the database names what it could not run.";
-        located(
-            Error::coded(500, DB0018, &[("cause", &failure.cause), ("fix", fix)]),
-            at,
-        )
-        .with_cause(failure.cause)
+    let begun = match with_first {
+        true => Transaction::begin_with_first(held).await,
+        false => Transaction::begin(held).await,
+    };
+    begun.map_err(|failure| not_begun(failure, at))
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn not_begun(failure: Failure, at: &'static Location<'static>) -> Error {
+    let fix = "Read the cause: the database names what it could not run.";
+    located(
+        Error::coded(500, DB0018, &[("cause", &failure.cause), ("fix", fix)]),
+        at,
+    )
+    .with_cause(failure.cause)
+}
+
+/// Runs two futures together, each to its end: requests sent on one connection one after
+/// the other, without waiting for the first's answer.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn both<A: Future, B: Future>(first: A, second: B) -> (A::Output, B::Output) {
+    use std::task::Poll;
+    let (mut first, mut second) = (std::pin::pin!(first), std::pin::pin!(second));
+    let (mut a, mut b) = (None, None);
+    std::future::poll_fn(|cx| {
+        if a.is_none()
+            && let Poll::Ready(value) = first.as_mut().poll(cx)
+        {
+            a = Some(value);
+        }
+        if b.is_none()
+            && let Poll::Ready(value) = second.as_mut().poll(cx)
+        {
+            b = Some(value);
+        }
+        match (a.take(), b.take()) {
+            (Some(a), Some(b)) => Poll::Ready((a, b)),
+            (one, other) => {
+                (a, b) = (one, other);
+                Poll::Pending
+            }
+        }
     })
+    .await
 }
 
 /// Runs the inserts of `db.independent()` that waited for a transaction to end.

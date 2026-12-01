@@ -95,6 +95,9 @@ Leads measured, each against its own baseline, settled in the [log of alternativ
 | `multer`'s dependencies | none beyond the noise on cold builds (within 2%) |
 | `cargo check` instead of clippy in `balise check` | 0.07 to 0.13 s less per check after an edit (6 to 10%) |
 | cargo-chef instead of the caches of BuildKit, `docker build` alone | 23 s cold against 19.8 s, 6.5 s after an edit against 5.5 s, 23.7 s after a new dependency against 6.3 s; in CI without kept caches, 6.5 s against 19.8 s, plus importing the layer of dependencies |
+| The same in CI, measured 2026-11-30: a builder without cache for each build, as a new runner, its layers exported and imported (`--cache-to`, `--cache-from`) | after an edit, 18 s against 32 s, the steps before cargo imported in both; the caches of BuildKit are not exported, the dependencies built again (22.3 s); cargo-chef's layer of dependencies is 152 MB compressed, read and extracted in 2.5 s from a local disk |
+| sqlx 0.9 in place of tokio-postgres and rusqlite: the drivers, TLS and Tokio alone, built cold with the template's profiles | 31.9 s against 28.4 s, 37.5 s against 35.4 s in release; 151 crates against 88; SQLite's C takes most of both |
+| The supervisor's pass over the files, which it makes every 100 ms | 0.5 ms for 400 files, 3.5 ms for 4,000, 49 ms for 40,000, the same through a mount into a container (Linux); 8.7 ms for 4,000 before reading each entry's type from its directory, without a `stat` more |
 | The `dev` feature (descriptions, fakes, instrumentation) | 0.035 s per clippy and 0.06 s per build after an edit, 3 to 4% of a `balise check` or a reload |
 
 Where the time of the loop went, after an edit of a handler body, and what changed:

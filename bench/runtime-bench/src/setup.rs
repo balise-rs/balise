@@ -16,7 +16,7 @@ pub const POSTGRES_CPUS: &str = "8-15";
 pub const LOAD_CPUS: &str = "16-23";
 
 const POSTGRES: &str = "runtime-bench-postgres";
-const POSTGRES_PORT: &str = "55434";
+pub const POSTGRES_PORT: &str = "55434";
 pub const APP_PORT: u16 = 3458;
 
 /// The project, its production binary, and its dev binary, which loads the dataset `dev`.
