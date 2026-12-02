@@ -874,4 +874,22 @@ that keeps its owner until it is given back:
     sudo chown -R "$(id -u):$(id -g)" target
 "#,
     }
+    CMP0055 {
+        title: "A model without `updated_at`",
+        message: "`{model}` has no `updated_at`, which tells whether a row changed since it was read",
+        fix: "Add `pub updated_at: DateTime` to `{model}`: Balise sets it at each write, and `balise dev` adds its column.",
+        explanation: r#"
+`row.unchanged_since(read)` compares the `updated_at` a page read with the row's, which
+Balise sets at every write. A model without it has nothing to compare:
+
+    #[derive(Model)]
+    #[model(public)]
+    pub struct Order {
+        pub id: OrderId,
+        pub note: Option<String>,
+        pub created_at: DateTime,
+        pub updated_at: DateTime,
+    }
+"#,
+    }
 }

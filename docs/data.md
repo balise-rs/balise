@@ -683,6 +683,31 @@ order.update(db, |o| o.status = OrderStatus::Cancelled).await?;
 - Two requests that lock two rows in opposite orders deadlock; PostgreSQL detects it and Balise reports it with its own code, `DB0025`, the line of the other request's `.for_update()` and the fix (lock in a fixed order, or lock fewer rows).
 - Writes through a query (`query().filter(…).update(…)`, atomic counters) need no lock: they are atomic already.
 
+### Two people editing one row
+
+A lock orders two writes; it does not see that the second comes from an older copy. Two people open the same order in a form, the first saves, the second saves next and erases the first one's change without knowing. The page sends back the `updated_at` it was given, and the handler compares it under the lock:
+
+```rust
+#[derive(Input)]
+#[input(model = Order)]
+pub struct UpdateOrder {
+    pub note: Patch<String>,
+    /// The `updated_at` of the order as the page read it.
+    pub updated_at: DateTime,
+}
+
+let order = Order::get(db, id).for_update().await?;
+order.unchanged_since(input.updated_at)?;   // DB0049, a 409, if someone saved in between
+let order = order.update(db, |o| input.apply_to(o)).await?;
+```
+
+- `apply_to` sets only the `Patch` fields: the input's `updated_at` is compared, never written.
+- Every route with a `Db` lists `DB0049` among its errors, as it lists `DB0042`.
+- Balise sets `updated_at` at every write, bulk updates included: no route can forget to move it. Only `db.sql(…)` writes around it.
+- A model without `updated_at` cannot call it: `CMP0055`, which says to add the field.
+- The output gives `updated_at` with the row; after a save, `useForm` holds the row the route returned, so the same person saves twice without a refusal ([web.md](web.md#forms)). On a 409, the page shows the row as it is now and the person decides.
+- Only rows that several people edit from a form need it. A row of one owner does not, nor a row written by code under its lock, which reads it as it is.
+
 ### Writes that survive the request
 
 Some writes must be kept even when the request fails: failed sign-in attempts, rate-limit counters, an audit log. `db.independent()` gives a handle whose inserts are not part of the request's transaction:

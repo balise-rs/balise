@@ -40,7 +40,11 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("data", "models, the database, relations and owners"),
     (
         "query",
-        "the queries of models: filters, sorts, pages, relations, writes",
+        "the queries of models: filters, sorts, pages, relations",
+    ),
+    (
+        "write",
+        "the writes of rows: create, upsert, update, delete, locked rows",
     ),
     (
         "test",

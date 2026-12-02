@@ -353,7 +353,7 @@ export interface FormResult<R extends AnyRoute> {
   isPending: boolean;
   values: Partial<BodyOf<R>>;
   setValue: (path: FieldPath<BodyOf<R>>, value: unknown) => void;
-  /** Back to the first values, without errors. */
+  /** Back to the first values, or to those of the last save of a row, without errors. */
   reset: () => void;
 }
 
@@ -364,13 +364,17 @@ type WithBody<R> = R & (NonNullable<ArgsOf<R>> extends { body: unknown } ? unkno
  * A form that sends a route's body, `useForm(orders.create, { onSuccess })`: each field with
  * `form.field("quantity")`, its errors in `form.errors.quantity`. It checks the values with
  * the API's rules before sending, and places the API's refusals under their fields; once
- * sent, the reads of its resource are stale, as after `useMutation`.
+ * sent, the reads of its resource are stale, as after `useMutation`. `values` is read once;
+ * after a save by a `PATCH` or `PUT` route, the form holds the row the route returned, its
+ * fields the body shares: its `updated_at`, which the next save sends back, with them.
  */
 export function useForm<R extends AnyRoute>(
   route: WithBody<R>,
   ...[options]: ParamsOf<R> extends undefined ? [options?: FormOptions<R>] : [options: FormOptions<R>]
 ): FormResult<R> {
-  const first = (options?.values ?? {}) as Record<string, unknown>;
+  const [first] = useState(() => (options?.values ?? {}) as Record<string, unknown>);
+  // What `reset` goes back to: the first values, then those of the last save of a row.
+  const base = useRef(first);
   const [values, setValues] = useState<Record<string, unknown>>(first);
   // The values as last set, for two changes before the next render.
   const latest = useRef(values);
@@ -381,7 +385,24 @@ export function useForm<R extends AnyRoute>(
   const [refused, setRefused] = useState<Record<string, FieldError>>({});
   // Its types are the hook's: the mutation's are those of any route.
   const mutation = useMutation(route as unknown as AnyRoute, {
-    onSuccess: (data) => options?.onSuccess?.(data as DataOf<R>),
+    onSuccess: (data) => {
+      // A row saved: the form holds it as the route returned it, to save it again.
+      const row = data as Record<string, unknown> | null | undefined;
+      if ((route.method === "PATCH" || route.method === "PUT") && route.body !== null && typeof row === "object" && row !== null) {
+        const saved = { ...latest.current };
+        for (const name of Object.keys(route.body.rules)) {
+          if (!(name in row)) continue;
+          // An empty field is absent, as the form sends it.
+          if (row[name] === null) delete saved[name];
+          else saved[name] = row[name];
+        }
+        base.current = saved;
+        latest.current = saved;
+        setValues(saved);
+        setTyped({});
+      }
+      options?.onSuccess?.(data as DataOf<R>);
+    },
     onError: (error) => {
       setRefused(error.fields);
       options?.onError?.(error as ErrorOf<R>);
@@ -456,8 +477,8 @@ export function useForm<R extends AnyRoute>(
   };
 
   const reset = () => {
-    latest.current = first;
-    setValues(first);
+    latest.current = base.current;
+    setValues(base.current);
     setTyped({});
     setSubmitted(false);
     setChecked({});

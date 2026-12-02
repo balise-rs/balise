@@ -89,7 +89,7 @@ fn entries() -> Vec<Entry> {
     let mut sections = Vec::new();
     let mut current = String::new();
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("// Section: ") {
+        if let Some(rest) = line.trim_start().strip_prefix("// Section: ") {
             current = rest.split('.').next().unwrap_or_default().to_string();
         }
         sections.push(current.clone());
@@ -111,16 +111,25 @@ fn entries() -> Vec<Entry> {
             .get(line.saturating_sub(1))
             .cloned()
             .unwrap_or_default();
-        add(item, &facade, &prelude, &mut entries);
+        add(item, &facade, &prelude, &sections, &mut entries);
+        // A `// Section:` line inside a module gave the names below it their own.
         for entry in &mut entries[before..] {
-            entry.section = section.clone();
+            if entry.section.is_empty() {
+                entry.section = section.clone();
+            }
         }
     }
     entries
 }
 
 /// The entries of one item of the facade, its methods and members with it.
-fn add(item: &Item, facade: &syn::File, prelude: &[String], entries: &mut Vec<Entry>) {
+fn add(
+    item: &Item,
+    facade: &syn::File,
+    prelude: &[String],
+    sections: &[String],
+    entries: &mut Vec<Entry>,
+) {
     {
         match item {
             Item::Use(item) if is_pub(&item.vis) => {
@@ -185,11 +194,25 @@ fn add(item: &Item, facade: &syn::File, prelude: &[String], entries: &mut Vec<En
                         _ => None,
                     })
                     .collect();
-                let used: Vec<(String, Vec<String>)> = items
+                // Each name with the section of its line, which a `// Section:` line inside
+                // the module changes for the names below it.
+                let module_section = &sections[module.span().start().line.saturating_sub(1)];
+                let used: Vec<(String, Vec<String>, String)> = items
                     .unwrap_or_default()
                     .iter()
                     .filter_map(|item| match item {
-                        Item::Use(item) => Some(uses(&item.tree, Vec::new())),
+                        Item::Use(item) => {
+                            let line = item.span().start().line.saturating_sub(1);
+                            let section = match sections.get(line) {
+                                Some(section) if section != module_section => section.clone(),
+                                _ => String::new(),
+                            };
+                            Some(
+                                uses(&item.tree, Vec::new())
+                                    .into_iter()
+                                    .map(move |(name, target)| (name, target, section.clone())),
+                            )
+                        }
                         _ => None,
                     })
                     .flatten()
@@ -197,7 +220,7 @@ fn add(item: &Item, facade: &syn::File, prelude: &[String], entries: &mut Vec<En
                 let mut module_methods = Vec::new();
                 let members = used
                     .iter()
-                    .map(|(inner, target)| {
+                    .map(|(inner, target, section)| {
                         let is_macro = target.last().is_some_and(|t| macros.contains(t));
                         if is_macro {
                             return format!("{name}::{inner}!");
@@ -205,11 +228,12 @@ fn add(item: &Item, facade: &syn::File, prelude: &[String], entries: &mut Vec<En
                         // `query::Query`: its methods are found as `query::Query::filter`.
                         let found = resolve(target, inner);
                         if matches!(found.kind, "struct" | "enum" | "trait") {
-                            module_methods.extend(methods(
-                                &found.src,
-                                &found.ident,
-                                &format!("{name}::{inner}"),
-                            ));
+                            let mut methods =
+                                methods(&found.src, &found.ident, &format!("{name}::{inner}"));
+                            for method in &mut methods {
+                                method.section = section.clone();
+                            }
+                            module_methods.extend(methods);
                         }
                         format!("{name}::{inner}")
                     })

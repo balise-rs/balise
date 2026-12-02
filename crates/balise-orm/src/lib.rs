@@ -62,8 +62,8 @@ pub use factory::{Fake, FakeModel};
 pub use fill::{FILLERS, Filler, fill, fill_rows};
 pub use id::Id;
 pub use model::{
-    FieldInfo, IndexInfo, LARGE_TABLE, MODELS, Model, ModelInfo, Owned, Ownership, field, models,
-    owned, ranked,
+    FieldInfo, IndexInfo, LARGE_TABLE, MODELS, Model, ModelInfo, Owned, Ownership, Stamped, field,
+    models, owned, ranked,
 };
 pub use owner::Owner;
 pub use query::{

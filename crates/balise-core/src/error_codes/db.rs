@@ -716,4 +716,37 @@ not there either.
     }
 "#,
     }
+    DB0049 {
+        title: "The row changed since it was read",
+        message: "This {model} changed since it was read: read as of {read}, written again at {written}",
+        fix: "Show the {model} as it is now, then let the person save again: a new read gives its `updated_at`.",
+        explanation: r#"
+Two people open the same row in a form. The first saves; the second, whose page still holds
+the row as it was, saves next and would erase the first one's change without knowing. A lock
+does not see it: it orders the two writes, and the second is a correct write of an old copy.
+
+The page sends back the `updated_at` it was given with the row, and the handler compares it,
+under the lock, before writing. Balise sets `updated_at` at every write, bulk updates too:
+
+    #[derive(Input)]
+    #[input(model = Order)]
+    pub struct UpdateOrder {
+        pub note: Patch<String>,
+        /// The `updated_at` of the order as the page read it.
+        pub updated_at: DateTime,
+    }
+
+    let order = Order::get(db, id).for_update().await?;
+    order.unchanged_since(input.updated_at)?;   // DB0049, a 409, if someone saved in between
+    let order = order.update(db, |o| input.apply_to(o)).await?;
+
+`apply_to` sets only the `Patch` fields: the input's `updated_at` is compared, never written.
+The output gives `updated_at` with the row. After a save, `useForm` holds the row the route
+returned, its new `updated_at` with it: the same person saves twice without a refusal. On a
+409 the page shows the row as it is now, and the person decides.
+
+Only rows that several people edit from a form need it: a row of one owner, or one written by
+code under its lock, which reads it as it is, does not.
+"#,
+    }
 }

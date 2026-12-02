@@ -98,10 +98,13 @@ pub mod auth {
 pub mod query {
     pub use balise_orm::accept::Acceptable;
     pub use balise_orm::{
-        Assignments, Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
-        GetPage, HasOwners, Independent, IsBounded, Key, Load, Locked, NewRow, Number, One,
-        Ordered, PageIds, Params, Public, Query, RawUnscoped, Read, Row, Rows, Set, Sort, Summable,
-        ToMany, ToOne, Unbounded, Writable, Write,
+        Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany, GetPage, HasOwners,
+        IsBounded, Load, One, Ordered, PageIds, Params, Public, Query, RawUnscoped, Read, Row,
+        Rows, Sort, Summable, ToMany, ToOne, Unbounded,
+    };
+    // Section: write. The writes of rows, in the same module: `balise::query::Locked`.
+    pub use balise_orm::{
+        Assignments, Independent, Key, Locked, NewRow, Number, Set, Stamped, Writable, Write,
     };
 }
 
@@ -473,8 +476,8 @@ pub mod __private {
         pub use balise_orm::{
             __register_filler, __register_model, BelongsTo, Column, Condition, Db, FieldInfo, Free,
             HasMany, HasOwners, Id, IndexInfo, Locked, Model, ModelInfo, NewRow, Owned, Owner,
-            Ownership, Parent, Public, Read, Relation, Row, ToMany, ToOne, Unbounded, Unscoped,
-            Via, field, owned, row_column,
+            Ownership, Parent, Public, Read, Relation, Row, Stamped, ToMany, ToOne, Unbounded,
+            Unscoped, Via, field, owned, row_column,
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};

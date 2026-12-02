@@ -14,7 +14,7 @@ use std::ops::Deref;
 use std::panic::Location;
 
 use balise_core::error::Error;
-use balise_core::error_codes::DB0042;
+use balise_core::error_codes::{DB0042, DB0049};
 use balise_core::shape::{Shaped, Stored};
 use balise_core::time::DateTime;
 
@@ -114,6 +114,56 @@ impl<M: Model> Locked<M> {
                 None => Err(gone::<M>(&before[0], at)),
             }
         }
+    }
+
+    /// Refuses to write a row that changed since a page read it: two people editing the same
+    /// row, the second from an older copy. `read` is the `updated_at` the page was given and
+    /// sends back; another time is `DB0049`, a 409. The lock keeps the row as checked until the
+    /// write: `row.unchanged_since(input.updated_at)?;` then `row.update(db, …)`.
+    #[doc(alias(
+        "optimistic",
+        "optimistic_lock",
+        "optimistic_locking",
+        "concurrent",
+        "concurrency",
+        "overwrite",
+        "version",
+        "versioned",
+        "stale",
+        "conflict",
+        "lost_update",
+        "concurrent_edit",
+        "if_match",
+        "etag",
+        "lock_version"
+    ))]
+    #[track_caller]
+    pub fn unchanged_since(&self, read: DateTime) -> Result<(), Error>
+    where
+        M: crate::model::Stamped,
+    {
+        let at = Location::caller();
+        let i = M::UPDATED_AT.expect("a stamped model has `updated_at`");
+        let now = self.row.to_row().swap_remove(i);
+        if now == read.store() {
+            return Ok(());
+        }
+        let written = match now {
+            Stored::DateTime(time) => time.to_string(),
+            other => format!("{other:?}"),
+        };
+        Err(located(
+            Error::coded(
+                409,
+                DB0049,
+                &[
+                    ("model", M::NAME),
+                    ("read", &read.to_string()),
+                    ("written", &written),
+                ],
+            ),
+            at,
+        ))
     }
 
     /// Deletes the row.

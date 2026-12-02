@@ -127,6 +127,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut new_fields = Vec::new();
     let mut new_values = Vec::new();
     let mut updated_at = quote!(::core::option::Option::None);
+    let mut stamped = None;
     let mut user_field = None;
     // The field of the owner, `user: BelongsTo<User>` with `owned_by = User`: a new row takes
     // an `Owner`, from the current user, never an id an input carried.
@@ -382,6 +383,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             "created_at" | "updated_at" => {
                 if field_name == "updated_at" {
                     updated_at = quote!(::core::option::Option::Some(#index));
+                    stamped = Some(quote!(impl #private::orm::Stamped for #name {}));
                 }
                 new_values.push(quote! { #ident: __balise_now })
             }
@@ -808,6 +810,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     Ok(quote! {
         #[doc = #id_doc]
         #vis type #id_alias = #private::orm::Id<#name>;
+
+        #stamped
 
         impl #private::orm::Model for #name {
             const TABLE: &'static str = #table;

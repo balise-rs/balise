@@ -10,9 +10,9 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section, and the
-  names of other frameworks; `balise explain api http` (`app`, `data`, `query`, `test`) a
-  section whole, each name with its signature and doc. Read the list once before writing
-  code that uses Balise, and a section before using its names.
+  names of other frameworks; `balise explain api http` (`app`, `data`, `query`, `write`,
+  `test`) a section whole, each name with its signature and doc. Read the list once before
+  writing code that uses Balise, and a section before using its names.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
@@ -206,7 +206,10 @@ says where.
   `NewShop { … }.with_<field>(value)`. Insert or update on a unique key:
   `Shop::upsert(db, NewShop { … }, |s| s.name)`. Change or delete a row once locked:
   `let shop = Shop::get(db, id).for_update().await?;` then `shop.update(db, |s| s.name = name)`
-  or `shop.delete(db)`; a patch input: `shop.update(db, |s| input.apply_to(s))`.
+  or `shop.delete(db)`; a patch input: `shop.update(db, |s| input.apply_to(s))`. A row
+  several people edit from a form: its input also takes the `updated_at` the page read, and
+  `shop.unchanged_since(input.updated_at)?` refuses a save from an older copy before the
+  update (`balise explain DB0049`).
 - Counters and bulk changes in SQL, without a lock:
   `Shop::query().filter(|s| s.id.eq(id)).update(db, |s| s.visits.increment(1))`.
   What is taken only when there is enough, a stock or a balance, is one such query with its

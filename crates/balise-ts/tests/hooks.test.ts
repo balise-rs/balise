@@ -227,8 +227,33 @@ test("a form sends its values, with the route's path parameters, then says it is
   await waitFor(() => assert.deepEqual(done, [5]));
   // An empty field is absent.
   assert.deepEqual(body, { quantity: 5 });
+  // The form holds the row as saved: reset goes back to it.
+  act(() => result.current.field("quantity").onChange(typed("7")));
   act(() => result.current.reset());
-  assert.equal(result.current.values.quantity, 1);
+  assert.equal(result.current.values.quantity, 5);
+});
+
+test("a form holds the row its save returned, and sends it back at the next save", async () => {
+  const bodies: unknown[] = [];
+  let saved = 0;
+  configure({
+    origin: "http://app.test",
+    fetch: (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      saved += 1;
+      // The API returns the row as written: another quantity than sent, as a rule may.
+      return new Response(JSON.stringify(order(10 * saved)), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  const { result } = renderHook(() => useForm(orders.update, { params: { id }, values: { quantity: 1 } }), { wrapper });
+  act(() => result.current.field("quantity").onChange(typed("2")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.values.quantity, 10));
+  assert.equal(result.current.field("quantity").value, "10");
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(saved, 2));
+  // Only the fields of the body: the row's others stay out.
+  assert.deepEqual(bodies, [{ quantity: 2 }, { quantity: 10 }]);
 });
 
 test("the API's refusals are under their fields, and leave a field as it changes", async () => {

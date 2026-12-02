@@ -12,7 +12,7 @@ export { validate };
 
 export const auth = {
   /** POST /api/auth/confirm · src/auth/mod.rs:87 */
-  confirm: route<{ body: ConfirmEmail }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  confirm: route<{ body: ConfirmEmail }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/confirm",
@@ -24,7 +24,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** GET /api/auth/me · src/auth/mod.rs:121 */
-  me: route<{}, CurrentUserView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  me: route<{}, CurrentUserView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0500" | (string & {})>({
     resource: "auth",
     method: "GET",
     path: "/api/auth/me",
@@ -36,7 +36,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/password-reset · src/auth/mod.rs:127 */
-  requestPasswordReset: route<{ body: RequestPasswordReset }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "MAIL0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  requestPasswordReset: route<{ body: RequestPasswordReset }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "MAIL0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/password-reset",
@@ -48,7 +48,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/password-reset/confirm · src/auth/mod.rs:150 */
-  resetPassword: route<{ body: ResetPassword }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  resetPassword: route<{ body: ResetPassword }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/password-reset/confirm",
@@ -72,7 +72,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-in · src/auth/mod.rs:107 */
-  signIn: route<{ body: SignIn }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  signIn: route<{ body: SignIn }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-in",
@@ -96,7 +96,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-up · src/auth/mod.rs:31 */
-  signUp: route<{ body: SignUp }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "MAIL0001" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  signUp: route<{ body: SignUp }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "MAIL0001" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-up",

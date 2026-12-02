@@ -217,6 +217,64 @@ async fn rows_are_created_updated_and_deleted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_row_saved_from_an_older_copy_is_refused() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("unchanged") {
+        let db = test_database(engine, &url).await.unwrap();
+        let tea = Product::create(db, new_product("Tea", 3)).await.unwrap();
+        let (id, read) = (tea.id, tea.updated_at);
+
+        // The first save is from the row as it is: it passes, and moves `updated_at`.
+        let saved = db
+            .transaction(async move |db| {
+                let tea = Product::get(db, id).for_update().await?;
+                tea.unchanged_since(read)?;
+                tea.update(db, |p| p.note = Some("first".to_string())).await
+            })
+            .await
+            .unwrap();
+        assert!(saved.updated_at > read);
+
+        // The second is from the same older copy: refused, nothing written.
+        let error = db
+            .transaction(async move |db| {
+                let tea = Product::get(db, id).for_update().await?;
+                tea.unchanged_since(read)?;
+                tea.update(db, |p| p.note = Some("second".to_string()))
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert_eq!((error.code(), error.status()), ("DB0049", 409));
+        assert!(
+            error
+                .to_string()
+                .contains("product changed since it was read")
+        );
+        assert_eq!(
+            Product::get(db, id).await.unwrap().note.as_deref(),
+            Some("first")
+        );
+
+        // A bulk update moves it too.
+        Product::query()
+            .filter(|p| p.id.eq(id))
+            .update(db, |p| p.stock.increment(1))
+            .await
+            .unwrap();
+        let read = saved.updated_at;
+        let error = db
+            .transaction(async move |db| {
+                let tea = Product::get(db, id).for_update().await?;
+                tea.unchanged_since(read)
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0049");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_transaction_keeps_all_or_nothing() {
     let _one = ONE.lock().await;
     for (engine, url) in databases("transactions") {

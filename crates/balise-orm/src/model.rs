@@ -93,6 +93,16 @@ pub trait Owned: Model {
     fn owner_filter(owner: Stored) -> Condition;
 }
 
+/// A model with an `updated_at` field, which every write sets: what a page read of a row
+/// tells whether it changed since, `row.unchanged_since(read)`.
+#[diagnostic::on_unimplemented(
+    message = "CMP0055: `{Self}` has no `updated_at`, which tells whether a row changed since it was read",
+    label = "no `updated_at`",
+    note = "fix: Add `pub updated_at: DateTime` to `{Self}`: Balise sets it at each write, and `balise dev` adds its column.",
+    note = "more: balise explain CMP0055"
+)]
+pub trait Stamped: Model {}
+
 /// Checks at compile time that `T` is owned. Called by the code the derive writes.
 #[doc(hidden)]
 pub fn owned<T: Owned>() {}

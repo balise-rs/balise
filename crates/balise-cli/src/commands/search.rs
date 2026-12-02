@@ -241,6 +241,8 @@ fn camel_spaced(name: &str) -> String {
 /// word of their doc that starts like it (`paginate` finds `page`).
 fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
     let query = query.to_ascii_lowercase();
+    // An alias of words, `optimistic_locking`, as an agent types it: `optimistic locking`.
+    let joined = query.replace([' ', '-'], "_");
     let mut scored: Vec<(usize, &Item)> = items
         .iter()
         .filter_map(|item| {
@@ -248,7 +250,7 @@ fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
             let score = if item
                 .aliases
                 .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(&query))
+                .any(|alias| alias.eq_ignore_ascii_case(&joined))
             {
                 4
             } else if query.len() >= 3 && name.contains(&query)
@@ -433,6 +435,19 @@ mod tests {
     }
 
     /// The rules of a field are in the doc of `Input`: a search for one finds it.
+    /// An alias of several words is found as an agent types it, with spaces or hyphens.
+    #[test]
+    fn an_alias_of_words_is_found_with_spaces() {
+        for query in ["optimistic locking", "lost-update", "concurrent edit"] {
+            let (result, text) = search(query);
+            assert_eq!(result, "related", "{query}");
+            assert!(
+                text.contains("\n1. query::Locked::unchanged_since · method of `query::Locked`\n"),
+                "{query}: {text}"
+            );
+        }
+    }
+
     #[test]
     fn a_rule_finds_the_derive_that_declares_it() {
         for rule in ["length", "one_of", "max_size"] {

@@ -13,7 +13,7 @@ export { validate };
 
 export const orders = {
   /** GET /api/orders · src/orders/mod.rs:13 */
-  list: route<{ query?: OrderFilters & CursorQuery }, Page<OrderView>, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0015" | "HTTP0500" | "VAL0001" | (string & {})>({
+  list: route<{ query?: OrderFilters & CursorQuery }, Page<OrderView>, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0500" | "VAL0001" | (string & {})>({
     resource: "orders",
     method: "GET",
     path: "/api/orders",
@@ -25,7 +25,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/orders · src/orders/mod.rs:27 */
-  create: route<{ body: CreateOrder }, OrderView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  create: route<{ body: CreateOrder }, OrderView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "orders",
     method: "POST",
     path: "/api/orders",
@@ -37,7 +37,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** GET /api/orders/{id} · src/orders/mod.rs:22 */
-  get: route<{ params: { id: OrderId } }, OrderView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0010" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  get: route<{ params: { id: OrderId } }, OrderView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0015" | "HTTP0500" | (string & {})>({
     resource: "orders",
     method: "GET",
     path: "/api/orders/{id}",
@@ -49,7 +49,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** PATCH /api/orders/{id} · src/orders/mod.rs:43 */
-  update: route<{ params: { id: OrderId }; body: UpdateOrder }, OrderView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0010" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "ORD0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  update: route<{ params: { id: OrderId }; body: UpdateOrder }, OrderView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "ORD0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "orders",
     method: "PATCH",
     path: "/api/orders/{id}",
@@ -61,7 +61,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** DELETE /api/orders/{id} · src/orders/mod.rs:52 */
-  delete: route<{ params: { id: OrderId } }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "HTTP0010" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  delete: route<{ params: { id: OrderId } }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0015" | "HTTP0500" | (string & {})>({
     resource: "orders",
     method: "DELETE",
     path: "/api/orders/{id}",

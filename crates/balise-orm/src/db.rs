@@ -171,7 +171,7 @@ impl FromRequest for Db {
 #[cfg(feature = "dev")]
 impl balise_core::describe::DescribeParam for Db {
     fn describe(route: &mut balise_core::describe::RouteBuilder) {
-        use balise_core::error_codes::{DB0019, DB0027, DB0028, DB0029, DB0030, DB0042};
+        use balise_core::error_codes::{DB0019, DB0027, DB0028, DB0029, DB0030, DB0042, DB0049};
         route.param(balise_core::describe::Place::Service, "Db", None);
         for (status, code) in [
             (404, DB0042),
@@ -179,6 +179,7 @@ impl balise_core::describe::DescribeParam for Db {
             (422, DB0028),
             (409, DB0029),
             (422, DB0030),
+            (409, DB0049),
             (503, DB0019),
         ] {
             route.raises(status, code, "Db");

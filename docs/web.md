@@ -115,7 +115,8 @@ const form = useForm(orders.create, { values: { quantity: 1 }, onSuccess: (order
 
 - `field(path)` gives `name`, `value` (`checked` for a checkbox) and `onChange`, to spread on an input, a `select` or a `textarea`; nested fields are paths, `field("address.zipCode")`, typed. The value is read as its field holds it: a number, a boolean, a file, files; an empty input is absent, so that a required field is `VAL0004`, as in the API. A list of inputs is set with `setValue("lines", …)`.
 - `submit` checks every value, with the rules and the file limits; nothing is said before. Once tried, a field is checked again as it changes, and an error of the API leaves its field once the field changes.
-- `errors.quantity` is `{ code, message }`, as `error.fields.quantity` of the other hooks; `error` is an error of the API that belongs to no field. Path parameters are `params`, as in every hook; first values `values`; `reset()` goes back to them.
+- `errors.quantity` is `{ code, message }`, as `error.fields.quantity` of the other hooks; `error` is an error of the API that belongs to no field. Path parameters are `params`, as in every hook; first values `values`, read once; `reset()` goes back to them.
+- After a save by a `PATCH` or `PUT` route, the form holds the row the route returned, the fields its body shares, and `reset()` goes back to those: the next save sends the row as it is now, its `updated_at` with it ([data.md](data.md#two-people-editing-one-row)). A `POST` keeps the form as it was.
 - Once sent, the reads of the resource are stale, as after `useMutation`.
 - The client knows what each field holds (`kind` in its rules), and a file the route would refuse is refused under its field, `FILE0001` to `FILE0003`.
  

@@ -1032,7 +1032,7 @@ users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Assignments`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::Independent`, `balise::query::IsBounded`, `balise::query::Key`, `balise::query::Load`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::One`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Set`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::One`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1199,31 +1199,6 @@ The number of rows of the whole list as the database estimates it, in `total`, w
 `total_estimated`: for a large table, where counting reads every row. On PostgreSQL, it
 is the planner's estimate for the query, without reading the rows; SQLite has none,
 and counts.
-
-### query::Independent::create
-
-`pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send` · method of `query::Independent`
-
-Inserts a row outside the request's transaction, and returns it as written.
-
-### query::Locked::update
-
-`pub fn update(self, db: Db, change: impl FnOnce(&mut M)) -> impl Future<Output = Result<M, Error>> + Send` · method of `query::Locked`
-
-Changes fields of the row, with plain assignments: `|o| o.status = Status::Paid`.
-Only what changed is written, `updated_at` with it; the row as written is returned.
-
-### query::Locked::delete
-
-`pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send` · method of `query::Locked`
-
-Deletes the row.
-
-### query::NewRow::into_model
-
-`fn into_model(self) -> Self::Model` · method of `query::NewRow`
-
-The row it makes: a new id, the timestamps of now.
 
 ### query::One::for_update
 
@@ -1532,6 +1507,40 @@ The row only if it is `owner`'s: one of another owner answers `404`, as
 
 The row whoever owns it, deliberately: the reason says why, and the audit lists it.
 The guards of the route that runs it decide who reads it, not the database.
+
+### query::Independent::create
+
+`pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send` · method of `query::Independent`
+
+Inserts a row outside the request's transaction, and returns it as written.
+
+### query::Locked::update
+
+`pub fn update(self, db: Db, change: impl FnOnce(&mut M)) -> impl Future<Output = Result<M, Error>> + Send` · method of `query::Locked`
+
+Changes fields of the row, with plain assignments: `|o| o.status = Status::Paid`.
+Only what changed is written, `updated_at` with it; the row as written is returned.
+
+### query::Locked::unchanged_since
+
+`pub fn unchanged_since(&self, read: DateTime) -> Result<(), Error> where M: crate::model::Stamped` · method of `query::Locked`
+
+Refuses to write a row that changed since a page read it: two people editing the same
+row, the second from an older copy. `read` is the `updated_at` the page was given and
+sends back; another time is `DB0049`, a 409. The lock keeps the row as checked until the
+write: `row.unchanged_since(input.updated_at)?;` then `row.update(db, …)`.
+
+### query::Locked::delete
+
+`pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send` · method of `query::Locked`
+
+Deletes the row.
+
+### query::NewRow::into_model
+
+`fn into_model(self) -> Self::Model` · method of `query::NewRow`
+
+The row it makes: a new id, the timestamps of now.
 
 ### query::Write::create
 
@@ -2037,6 +2046,7 @@ database.migrations = "at_startup"
 - `CMP0052` A sum of values that do not add up
 - `CMP0053` A smallest or largest value of values without an order
 - `CMP0054` Cargo cannot write in `target/`
+- `CMP0055` A model without `updated_at`
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -2081,6 +2091,7 @@ database.migrations = "at_startup"
 - `DB0046` The database's authority cannot be read
 - `DB0047` The draft migration fails on existing rows
 - `DB0048` A test's code ran outside its database
+- `DB0049` The row changed since it was read
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` A package that runs a script when installed
