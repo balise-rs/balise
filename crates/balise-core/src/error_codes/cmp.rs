@@ -413,6 +413,12 @@ id, typed with the alias the derive writes:
 
 A model is never returned by a handler, and never derives `Output`: its view does, with
 `#[output(from = Order)]`, so that a field such as `password_hash` is never sent by mistake.
+
+A model without owners, a public one, has nothing for `owned_through` to go through, and its
+factory takes no `.owned_by(…)`. A field that refers to a user without making them the owner,
+the owner of a shop everyone reads, is set like any other reference:
+
+    Shop::fake().set(|s| s.owner = ann.id.into()).create(db).await?;
 "#,
     }
     CMP0030 {

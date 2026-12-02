@@ -20,7 +20,7 @@ note: required by a bound in `owned_by`
    |         Self: HasOwners,
    |               ^^^^^^^^^ required by this bound in `Read::owned_by`
 
-error[E0277]: CMP0029: `Shop` has no owner, so a model cannot be owned through it
+error[E0277]: CMP0029: `Shop` has no owner: its rows are everyone's, or it declares none
   --> tests/ui-orm/query_public_owner.rs:16:5
    |
 16 |     Shop::owned_by(Owner::trusted(user, "the session's user"))
@@ -31,5 +31,5 @@ help: the trait `balise::__private::orm::Owned` is not implemented for `Shop`
    |
 11 | pub struct Shop {
    | ^^^^^^^^^^^^^^^
-   = note: fix: `owned_through` names a field to a model that declares `owned_by` or `owned_through`; otherwise, declare `owned_by = User` with a `BelongsTo<User>` field.
+   = note: fix: The rows of a public model have no owner to choose: drop `.owned_by(…)`, and set a field that refers to a user as any reference, `user.id.into()`. To give `Shop` owners, declare `owned_by = User` with a `BelongsTo<User>` field; `owned_through` names a field to a model that has owners.
    = note: more: balise explain CMP0029

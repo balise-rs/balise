@@ -226,8 +226,6 @@ Done !
 ### 11.3 Agent evaluations on every release
 Run the agent tasks headless on every release, on a fresh project, and have an agent read the transcripts; invented names feed the traps. Metrics compared between releases only once runs are numerous enough to mean something.
 - More: [agent-experience.md](agent-experience.md#evaluating-the-agent-experience)
-- Loading driven by `Output` (`ShopView::query()`), built when the evaluations show agents forgetting `.with()` or loading too much ([data.md](data.md#loading-driven-by-the-output-experimental))
-- With it, over-fetching in dev instrumentation: columns loaded that the `Output` never reads, a finding once a query can load fewer ([data.md](data.md#four-levels))
 
 ### 11.4 Features the agent evaluations ask for
 What the first evaluations found missing, where agents either stopped or worked around Balise.
@@ -255,6 +253,18 @@ Done !
 
 #### 11.4.8 Factories that meet `check` rules
 A factory meets the rules of each field, not a `check` that ties several fields together (`DB0030`, then `.set` in every test). Satisfy the `check`, or let the model give a field's fake value (`#[field(fake = …)]`).
+
+#### 11.4.9 Computed fields in an `Output`
+A field of a view that is not a field of its model, `has_photo` from `photo: Option<StoredFile>`: agents dropped `#[output(from = …)]` for a hand-written `From`, and every new field was then added in two places.
+
+#### 11.4.10 The owner of a parent reads its children
+A shop's owner reads the orders placed in their shop, each order still its customer's: a scope through a relation, `Order::through(|o| o.shop).owned_by(&user)`, instead of `all_owners` and a check by hand that a person approves (`DEV0022`). Every shop-owner run ended there.
+
+#### 11.4.11 Everyone reads, the owner writes
+`#[model(public)]` with an owner: rows everyone reads, which only their owner changes, and `balise generate resource --public --owner`. Agents chose `--public` and repeated the owner's check by hand in each route that writes, each with an error of its own.
+
+#### 11.4.12 Owned relations in messages and search
+`CMP0039` shows only a `HasMany` in its fix, not how to load a `BelongsTo` to an owned model, and `owned_through` has no entry of `balise search` of its own.
 
 ### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.

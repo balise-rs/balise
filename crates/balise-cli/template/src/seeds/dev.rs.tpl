@@ -13,7 +13,8 @@ use crate::users::model::{NewUser, User};
 async fn dev(db: Db) -> Result<()> {
     // One line per model, between the marks of its resource, which `balise remove resource`
     // takes away with it. `balise generate resource` writes its lines above
-    // `balise:generate rows`.
+    // `balise:generate rows`. A block that uses the rows of another comes after it: move the
+    // block of a new parent above those of the rows that refer to it.
 {{#if email}}    // Who to sign in as: ann@example.com, with the password `password`.
     let ann = User::create(
         db,

@@ -1191,7 +1191,10 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
 /// written by a signed-in user. Each compiles, passes its tests, and leaves its index.
 #[test]
 fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
-    let root = new_project("generate_users", &["--db", "sqlite", "--auth", "username"]);
+    let root = new_project(
+        "generate_users",
+        &["--db", "sqlite", "--auth", "username", "--front", "react"],
+    );
     let (out, code) = balise(&root, &["generate", "resource", "notes"], false);
     assert_eq!(code, 2, "{out}");
     assert!(
@@ -1226,12 +1229,33 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
         3,
         "{routes}"
     );
+    // The pages whose routes need a user send a signed-out visitor to sign in: every page
+    // of the notes, the form of the products. The import is kept outside both resources.
+    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    assert!(
+        app.contains("<Route path=\"/notes\" element={<RequireUser><NoteList /></RequireUser>} />"),
+        "{app}"
+    );
+    assert!(
+        app.contains("<Route path=\"/products\" element={<ProductList />} />\n        <Route path=\"/products/new\" element={<RequireUser><ProductForm /></RequireUser>} />"),
+        "{app}"
+    );
+    assert_eq!(app.matches("import { RequireUser }").count(), 1, "{app}");
+    assert!(
+        !app.contains("// balise:notes\nimport { RequireUser }"),
+        "{app}"
+    );
 
     let (out, code) = balise(&root, &["migrate"], false);
     assert_eq!(code, 0, "{out}");
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.ends_with("✓ 0 errors · 0 warnings"), "{out}");
+    // TypeScript runs once the packages of the front end are installed.
+    assert!(
+        out.ends_with("✓ 0 errors · 0 warnings")
+            || out.ends_with("✓ 0 errors · 0 warnings · front end not checked"),
+        "{out}"
+    );
     formatted(&root);
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");

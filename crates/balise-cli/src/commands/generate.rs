@@ -400,19 +400,46 @@ fn plan(
                 format!("import {{ {model}{page} }} from \"./pages/{resource}/{model}{page}\";")
             })
             .collect();
+        // A page whose routes need a user sends a signed-out visitor to sign in, as the
+        // example's: every page of an owned resource, the form of one signed-in users write.
+        let signed_in = |page: &str| match access {
+            Access::Owned => true,
+            Access::Signed => page == "Form",
+            Access::Open => false,
+        };
+        let element = |page: &str| match signed_in(page) {
+            true => format!("<RequireUser><{model}{page} /></RequireUser>"),
+            false => format!("<{model}{page} />"),
+        };
         let mut routes = vec![format!(
-            "<Route path=\"/{resource}\" element={{<{model}List />}} />"
+            "<Route path=\"/{resource}\" element={{{}}} />",
+            element("List")
         )];
         if orm {
             routes.push(format!(
-                "<Route path=\"/{resource}/new\" element={{<{model}Form />}} />"
+                "<Route path=\"/{resource}/new\" element={{{}}} />",
+                element("Form")
             ));
             routes.push(format!(
-                "<Route path=\"/{resource}/:id\" element={{<{model}Detail />}} />"
+                "<Route path=\"/{resource}/:id\" element={{{}}} />",
+                element("Detail")
             ));
         }
         let app = root.join("frontend/src/App.tsx");
         let text = read(root, &app)?;
+        // Outside the resource's marks: another resource may use it, and keeps it.
+        let text = match kept.iter().any(|page| signed_in(page))
+            && !text.contains("import { RequireUser }")
+        {
+            true => above(
+                root,
+                &app,
+                &text,
+                IMPORTS,
+                &["import { RequireUser } from \"./pages/auth/RequireUser\";".to_string()],
+            )?,
+            false => text,
+        };
         let text = above(
             root,
             &app,

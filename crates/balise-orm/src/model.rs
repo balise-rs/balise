@@ -81,9 +81,9 @@ pub enum Ownership {
 
 /// A model whose rows have an owner: `owned_by` or `owned_through`.
 #[diagnostic::on_unimplemented(
-    message = "CMP0029: `{Self}` has no owner, so a model cannot be owned through it",
+    message = "CMP0029: `{Self}` has no owner: its rows are everyone's, or it declares none",
     label = "not owned",
-    note = "fix: `owned_through` names a field to a model that declares `owned_by` or `owned_through`; otherwise, declare `owned_by = User` with a `BelongsTo<User>` field.",
+    note = "fix: The rows of a public model have no owner to choose: drop `.owned_by(…)`, and set a field that refers to a user as any reference, `user.id.into()`. To give `{Self}` owners, declare `owned_by = User` with a `BelongsTo<User>` field; `owned_through` names a field to a model that has owners.",
     note = "more: balise explain CMP0029"
 )]
 pub trait Owned: Model {

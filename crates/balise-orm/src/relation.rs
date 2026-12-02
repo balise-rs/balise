@@ -84,6 +84,14 @@ impl<T> From<Id<T>> for BelongsTo<T> {
     }
 }
 
+/// A reference to a user that is not the row's owner, `shop.owner = user.owner().into()`:
+/// the same id as `user.id.into()`.
+impl<T: Model> From<Owner<T>> for BelongsTo<T> {
+    fn from(owner: Owner<T>) -> BelongsTo<T> {
+        BelongsTo::from(owner.id())
+    }
+}
+
 // Written by hand: a derive would require `T` to implement each trait too.
 impl<T> Clone for BelongsTo<T> {
     fn clone(&self) -> BelongsTo<T> {

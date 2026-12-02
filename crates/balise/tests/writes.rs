@@ -136,6 +136,14 @@ fn owner(id: UserId) -> Owner<User> {
     Owner::trusted(id, "the user of the test")
 }
 
+/// An owner fills a reference to a user that is not the row's owner, as its id does.
+#[test]
+fn an_owner_is_a_reference_to_its_user() {
+    let id = UserId::new();
+    let reference: BelongsTo<User> = owner(id).into();
+    assert_eq!(reference.id(), id);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_are_created_updated_and_deleted() {
     let _one = ONE.lock().await;
