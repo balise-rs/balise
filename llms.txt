@@ -2036,6 +2036,7 @@ database.migrations = "at_startup"
 - `CMP0051` A task that captures the request's `db`
 - `CMP0052` A sum of values that do not add up
 - `CMP0053` A smallest or largest value of values without an order
+- `CMP0054` Cargo cannot write in `target/`
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -2079,6 +2080,7 @@ database.migrations = "at_startup"
 - `DB0045` The database does not speak TLS
 - `DB0046` The database's authority cannot be read
 - `DB0047` The draft migration fails on existing rows
+- `DB0048` A test's code ran outside its database
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` A package that runs a script when installed

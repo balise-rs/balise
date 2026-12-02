@@ -94,7 +94,11 @@ fn last_outcome(records: &[&Record]) -> (Outcome, u64) {
         match text(event, "code") {
             Some(code) if code == DEV0002.code() => {
                 let errors = DEV0002.message().split('{').next().unwrap_or_default();
-                let errors = message.trim_start_matches(errors).to_string();
+                let mut errors = message.trim_start_matches(errors).to_string();
+                // The compiler's lines, which the event carries as its cause.
+                if let Some(lines) = text(event, "cause") {
+                    errors = format!("{errors}:\n  {}", lines.replace('\n', "\n  "));
+                }
                 return (Outcome::BuildFailed(errors), record.ms());
             }
             Some(code) if code == DEV0001.code() => {
@@ -171,6 +175,32 @@ mod tests {
             State::Answers { .. } => "answers".into(),
             State::Building => "building".into(),
         }
+    }
+
+    /// The compiler's errors, which the supervisor writes as the event's cause, are said
+    /// with it: an agent reads them in `dev status`, never in the container's output.
+    #[test]
+    fn a_failed_build_says_its_errors() {
+        let root = journal("errors", &[("info", "", "Building shop")]);
+        let file = root
+            .join(balise_core::journal::DIR)
+            .join(balise_core::journal::FILE);
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str(
+            r#"
+{"kind":"event","ms":1001,"text":"","event":{"level":"warn","code":"DEV0002","message":"The build failed with 1 error","cause":"src/rates.rs:4:5: error[E0425]: cannot find value `rate`"}}"#,
+        );
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(
+            failure(state(&root, 0, &|| false))
+                .lines()
+                .take(2)
+                .collect::<Vec<_>>(),
+            [
+                "DEV0011: The app does not build: 1 error:",
+                "  src/rates.rs:4:5: error[E0425]: cannot find value `rate`"
+            ]
+        );
     }
 
     #[test]

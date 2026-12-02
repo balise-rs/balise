@@ -142,7 +142,21 @@ fn scoped() -> Result<Db, Error> {
             return Ok(Db { scope, database });
         }
     }
-    Err(Error::coded(500, DB0021, &[]))
+    Err(missing())
+}
+
+/// No database where one is read: the app has none (`DB0021`), or, in a test, the code runs
+/// outside the test's requests and tasks (`DB0048`).
+fn missing() -> Error {
+    #[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
+    {
+        let databases = DATABASES.read().unwrap_or_else(|e| e.into_inner());
+        let app = databases.first().is_some_and(Option::is_some);
+        if !app && databases.iter().skip(1).any(Option::is_some) {
+            return Error::coded(500, balise_core::error_codes::DB0048, &[]);
+        }
+    }
+    Error::coded(500, DB0021, &[])
 }
 
 impl FromRequest for Db {
@@ -758,7 +772,7 @@ pub(crate) fn located(error: Error, at: &'static Location<'static>) -> Error {
 }
 
 fn no_database(at: &'static Location<'static>) -> Error {
-    located(Error::coded(500, DB0021, &[]), at)
+    located(missing(), at)
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

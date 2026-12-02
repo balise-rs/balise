@@ -26,4 +26,22 @@ enum Twice {
     B,
 }
 
+#[derive(AppError)]
+enum Path {
+    #[error(
+        status = 409,
+        code = "ORD0004",
+        message = "No photo for order {order}",
+        fix = "Send one with `PUT /orders/{id}/photo` first."
+    )]
+    NoPhoto { order: String },
+    #[error(
+        status = 409,
+        code = "ORD0005",
+        message = "No photo",
+        fix = "Send one with `PUT /orders/{{id}}/photo` first."
+    )]
+    Doubled,
+}
+
 fn main() {}

@@ -27,3 +27,23 @@ async fn sign_out(sessions: Sessions) -> Result<NoContent> {
 async fn me(user: SessionUser) -> Result<Me> {
     Ok(Me { user: user.0 })
 }
+
+#[derive(AppError)]
+pub enum AccountError {
+    #[error(
+        status = 403,
+        code = "ACC0001",
+        message = "This account is another user's",
+        fix = "Sign in as its user."
+    )]
+    NotYours,
+}
+
+/// A channel reading the session: its handler runs on the test's database.
+#[channel("/accounts/{user}/live")]
+async fn live(user: Path<String>, me: SessionUser) -> Result<Channel<Me>> {
+    match me.0.as_deref() == Some(user.as_str()) {
+        true => Ok(Channel::open()),
+        false => Err(AccountError::NotYours.into()),
+    }
+}

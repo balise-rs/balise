@@ -123,6 +123,17 @@ async fn each_test_has_a_database_of_its_own() {
     }
 }
 
+/// Outside a test's requests and tasks, no database: not the driver's fault, `DB0048`.
+#[tokio::test(flavor = "current_thread")]
+async fn code_outside_a_test_s_requests_has_no_database() {
+    use balise_core::task::FromTask;
+    let (config, files) = (config(Engine::Sqlite, None), files(Engine::Sqlite));
+    let test = TestDatabase::open(&config, &files).await.unwrap();
+    let outside = <Db as FromTask>::from_task().await.unwrap_err();
+    assert_eq!(outside.code(), "DB0048");
+    test.close().await;
+}
+
 #[derive(Row)]
 struct Count {
     n: i64,

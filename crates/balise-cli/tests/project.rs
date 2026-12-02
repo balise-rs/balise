@@ -66,6 +66,23 @@ fn balise(cwd: &Path, args: &[&str], interactive: bool) -> (String, u8) {
     run(&args, &mut context)
 }
 
+/// `balise audit --hook` at `cwd`: what it says to the agent, and its exit code.
+fn hook(cwd: &Path) -> (String, u8) {
+    let args = ["audit".to_string(), "--hook".to_string()];
+    let mut input: &[u8] = b"";
+    let mut said = Vec::new();
+    let mut context = Context {
+        cwd: cwd.to_path_buf(),
+        interactive: false,
+        input: &mut input,
+        output: &mut said,
+        color: false,
+        machine: &Rust,
+    };
+    let (_, code) = run(&args, &mut context);
+    (String::from_utf8(said).unwrap(), code)
+}
+
 /// A new project with the example, named after the test, in a target folder shared by the
 /// tests so that Balise compiles once.
 fn project(test: &str) -> PathBuf {
@@ -795,7 +812,9 @@ fn a_generated_resource_works_and_leaves_with_its_removal() {
     let (out, code) = balise(&root, &["generate", "resource", "people"], false);
     assert_eq!(code, 2, "{out}");
     assert!(
-        out.contains("fix: Give it: `balise generate resource people --model Person`."),
+        out.contains(
+            "give its model: `balise generate resource people --model …` (`--model Person` for `people`)."
+        ),
         "{out}"
     );
     let (out, code) = balise(&root, &["generate", "model", "shop"], false);
@@ -806,7 +825,14 @@ fn a_generated_resource_works_and_leaves_with_its_removal() {
     assert_eq!(code, 0, "{out}");
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!(code, 0, "{out}");
-    assert!(out.ends_with("✓ 0 errors · 0 warnings"), "{out}");
+    // TypeScript runs with the front end's packages, installed only where the suite has them.
+    let last = out.lines().last().unwrap_or_default();
+    assert!(
+        last.strip_suffix(" · front end not checked")
+            .unwrap_or(last)
+            == "✓ 0 errors · 0 warnings",
+        "{out}"
+    );
     formatted(&root);
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
@@ -1236,6 +1262,13 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
         Some(&Value::String("`all_owners(\"support staff read every order\")` reads the rows of every owner, in `GET /api/support/orders`, behind no guard: whoever calls it reads them".into())),
         "{out}"
     );
+    // The user's to decide, said to the agent by the check: the hook does not block on it.
+    assert_eq!(
+        items(&checked, "waiting"),
+        [Value::String("support::every_order.all_owners".into())]
+    );
+    let (said, _) = hook(&root);
+    assert!(!said.contains("DEV0022"), "{said}");
     // Behind a guard, it waits for the user, as `all_owners` does.
     let guard = "\n#[balise::guard]\nasync fn staff_only(_user: CurrentUser) -> Result<()> {\n    Ok(())\n}\n";
     std::fs::write(root.join("src/support/mod.rs"), support(guard)).unwrap();
@@ -1966,6 +1999,16 @@ mod tests {
     assert_eq!(code, 0, "{out}");
 
     // The project was made without a terminal: its policy gives every decision to the user.
+    // The hook says it to the agent on standard error, once.
+    let (out, code) = hook(&root);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("`heavy::heavy.queries`"), "{out}");
+    let said = std::fs::read_to_string(root.join(".balise/dev/decisions-said")).unwrap();
+    assert_eq!(said, "heavy::heavy.queries\n");
+    let (out, code) = hook(&root);
+    assert_eq!(code, 0, "said once: {out}");
+    // So does `balise check`: once it showed the decision, the hook does not say it again.
+    std::fs::remove_file(root.join(".balise/dev/decisions-said")).unwrap();
     let (out, code) = balise(&root, &["check", "--json"], false);
     assert_eq!(code, 0, "{out}");
     let checked = json_of(&out);
@@ -1973,13 +2016,8 @@ mod tests {
         items(&checked, "waiting"),
         [Value::String("heavy::heavy.queries".into())]
     );
-    // The hook says it to the agent on standard error, once.
-    let (out, code) = balise(&root, &["audit", "--hook"], false);
-    assert_eq!(code, 2, "{out}");
-    let said = std::fs::read_to_string(root.join(".balise/dev/decisions-said")).unwrap();
-    assert_eq!(said, "heavy::heavy.queries\n");
-    let (out, code) = balise(&root, &["audit", "--hook"], false);
-    assert_eq!(code, 0, "said once: {out}");
+    let (out, code) = hook(&root);
+    assert_eq!(code, 0, "shown by check: {out}");
     let (out, code) = balise(
         &root,
         &["approve", "heavy::heavy.queries", "--reason", "x"],

@@ -242,6 +242,8 @@ impl Event {
             let _ = write!(out, "\n{indent}{}", paint(&at, CYAN));
         }
         if let Some(cause) = &self.cause {
+            // A cause of several lines, a build's errors: each under the first.
+            let cause = cause.replace('\n', &format!("\n{indent}       "));
             let _ = write!(out, "\n{indent}cause: {cause}");
         }
         let field = |name: &str| {

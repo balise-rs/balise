@@ -611,7 +611,10 @@ fn check_model(name: &str, model: &str) -> Result<String, Failure> {
                     &format!("`{model}` is not a name in UpperCamelCase, letters only"),
                 ),
             ],
-            &[("name", name), ("example", "Person")],
+            &[(
+                "fix",
+                "Give it in UpperCamelCase, letters only: `--model Person` for `people`.",
+            )],
         )),
     }
 }
@@ -626,7 +629,13 @@ fn model_of(name: &str) -> Result<String, Failure> {
                 ("name", name),
                 ("reason", "its last word does not end with `s`"),
             ],
-            &[("name", name), ("example", "Person")],
+            &[(
+                "fix",
+                &format!(
+                    "If `{name}` names one item, name the resource in the plural, `{name}s`, whose model is `{}`. If it is a plural without `s`, give its model: `balise generate resource {name} --model …` (`--model Person` for `people`).",
+                    upper_camel(name)
+                ),
+            )],
         )),
     }
 }
@@ -761,9 +770,21 @@ mod tests {
         assert_eq!(model_of("days").unwrap(), "Day");
         let failure = model_of("people").unwrap_err();
         assert_eq!(failure.code.code(), "CLI0018");
-        assert_eq!(
-            failure.fix,
-            "Give it: `balise generate resource people --model Person`."
+        assert!(
+            failure.fix.contains(
+                "`balise generate resource people --model …` (`--model Person` for `people`)"
+            ),
+            "{}",
+            failure.fix
+        );
+        // A name in the singular is named in the plural, never given another model.
+        let failure = model_of("product").unwrap_err();
+        assert!(
+            failure.fix.starts_with(
+                "If `product` names one item, name the resource in the plural, `products`, whose model is `Product`."
+            ),
+            "{}",
+            failure.fix
         );
         assert!(model_of("address").is_err());
     }

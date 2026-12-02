@@ -9,7 +9,7 @@ use balise_core::json::Value;
 use crate::args::{Opt, Parsed};
 use crate::audit::report::Severity;
 use crate::baseline::{Known, Source};
-use crate::check::{self, Checked, render};
+use crate::check::{self, Checked, Diagnostic, render};
 use crate::dev::docker::Compose;
 use crate::prod::Moment;
 use crate::style::Painter;
@@ -49,6 +49,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let (checked, note) = checked(&root, ci, context)?;
     let mut report = report(&checked, note, ci, Painter(context.color));
     if !ci {
+        // Shown in its note: the hook does not say them again.
+        unseen(&root, &checked.waiting);
         let performance = checked
             .diagnostics
             .iter()
@@ -186,14 +188,26 @@ pub(crate) fn hook_should_run(context: &mut Context) -> bool {
 }
 
 /// What a hook says of the problems `balise check` found, in short, without the code around
-/// them; `None` without any.
-pub(crate) fn hook_problems(checked: &Checked) -> Option<String> {
-    if checked.diagnostics.is_empty() {
+/// them; `None` without any. A route without a guard whose decision was said to the agent,
+/// the user's, is theirs now: it no longer blocks.
+pub(crate) fn hook_problems(checked: &Checked, said: &[String]) -> Option<String> {
+    let handed = |d: &Diagnostic| {
+        d.code == "DEV0022"
+            && said.iter().any(|id| {
+                checked.waiting.contains(id)
+                    && d.fix
+                        .as_ref()
+                        .is_some_and(|fix| fix.contains(&format!("(`{id}`)")))
+            })
+    };
+    let shown: Vec<&Diagnostic> = checked.diagnostics.iter().filter(|d| !handed(d)).collect();
+    if shown.is_empty() {
         return None;
     }
+    let count = |severity| shown.iter().filter(|d| d.severity == severity).count();
     let count = render::summary(
-        checked.errors(),
-        checked.warnings(),
+        count(check::Severity::Error),
+        count(check::Severity::Warning),
         0,
         true,
         Painter(false),
@@ -202,7 +216,7 @@ pub(crate) fn hook_problems(checked: &Checked) -> Option<String> {
         .trim_start_matches("✗ ")
         .replace(" (`--ci` fails on warnings)", "");
     let mut out = format!("balise check: {count} left. Fix them before finishing:\n");
-    for d in checked.diagnostics.iter().take(HOOK_SHOWN) {
+    for d in shown.iter().take(HOOK_SHOWN) {
         out.push_str(&format!("\n{} {}", d.severity.name(), d.code));
         if let Some(file) = &d.file {
             out.push_str(&format!(" at {file}:{}", d.line));
@@ -215,7 +229,7 @@ pub(crate) fn hook_problems(checked: &Checked) -> Option<String> {
             out.push_str(&format!("  fix: {fix}\n"));
         }
     }
-    let more = checked.diagnostics.len().saturating_sub(HOOK_SHOWN);
+    let more = shown.len().saturating_sub(HOOK_SHOWN);
     if more > 0 {
         out.push_str(&format!("\n…and {more} more: run `balise check`.\n"));
     }
@@ -258,7 +272,14 @@ pub(crate) fn hook_typescript(checked: &Checked, root: &Path) -> Option<String> 
     ))
 }
 
-/// The ids of `waiting` the hook has not said yet, now recorded as said.
+/// The decisions already said to the agent, by the hook or by `balise check`.
+pub(crate) fn said(root: &Path) -> Vec<String> {
+    let path = root.join(".balise/dev/decisions-said");
+    let said = std::fs::read_to_string(path).unwrap_or_default();
+    said.lines().map(str::to_string).collect()
+}
+
+/// The ids of `waiting` not said yet, now recorded as said.
 fn unseen(root: &Path, waiting: &[String]) -> Vec<String> {
     let path = root.join(".balise/dev/decisions-said");
     let said = std::fs::read_to_string(&path).unwrap_or_default();
@@ -292,13 +313,16 @@ fn report(checked: &Checked, note: Option<&str>, ci: bool, p: Painter) -> Report
     for note in checked.notes.iter().map(String::as_str).chain(note) {
         parts.push(format!("note: {note}"));
     }
-    parts.push(render::summary(
-        checked.errors(),
-        checked.warnings(),
-        checked.known,
-        ci,
-        p,
-    ));
+    let mut summary = render::summary(checked.errors(), checked.warnings(), checked.known, ci, p);
+    // Its last line counts what was checked: a front end TypeScript did not run on is not.
+    if checked
+        .notes
+        .iter()
+        .any(|note| note.starts_with("TypeScript was not run"))
+    {
+        summary.push_str(" · front end not checked");
+    }
+    parts.push(summary);
     let mut data = checked.to_value();
     if let (Value::Object(fields), Some(note)) = (&mut data, note) {
         fields.push(("note".into(), Value::String(note.into())));
@@ -342,5 +366,18 @@ mod tests {
         // Once it ran, a next time it cannot is said again.
         assert_eq!(hook_typescript(&checked(&[]), &root), None);
         assert!(hook_typescript(&not_run, &root).is_some());
+    }
+
+    /// `✓ 0 errors` is not said of a front end TypeScript did not run on.
+    #[test]
+    fn the_last_line_says_the_front_end_was_not_checked() {
+        let not_run = checked(&["TypeScript was not run on the front end: Node is missing"]);
+        let text = report(&not_run, None, false, Painter(false)).text;
+        assert!(
+            text.ends_with("✓ 0 errors · 0 warnings · front end not checked"),
+            "{text}"
+        );
+        let text = report(&checked(&[]), None, false, Painter(false)).text;
+        assert!(text.ends_with("✓ 0 errors · 0 warnings"), "{text}");
     }
 }

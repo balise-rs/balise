@@ -697,4 +697,23 @@ the freeze: the rows of a real database may not look like them. The first migrat
 rehearsed: nothing is deployed with rows to keep.
 "#,
     }
+    DB0048 {
+        title: "A test's code ran outside its database",
+        message: "This code reads the database outside the test's requests and tasks, and the test's database is theirs alone",
+        fix: "Call it through a route of the app, `app.get(…)`, or give it the `db: Db` of the test as a parameter.",
+        explanation: r#"
+A test has a database of its own: its requests and its tasks use it, and so does the `db: Db`
+the test takes as a parameter. Code that runs outside them, in a thread or a task started
+without `balise::spawn`, has no database to read: the app's, which a test never opens, is
+not there either.
+
+    #[balise::test]
+    async fn a_report_counts_the_orders(app: TestApp, db: Db) -> Result<()> {
+        Order::fake().create_many(db, 3).await?;
+        app.get("/reports").send().await.assert_status(200);   // the route's db
+        assert_eq!(report::count(db).await?, 3);                 // the test's db
+        Ok(())
+    }
+"#,
+    }
 }

@@ -17,7 +17,9 @@ pub(crate) mod source;
 use std::path::Path;
 use std::process::Command;
 
-use balise_core::error_codes::{CMP0027, CMP0042, DB0004, DB0011, DEV0015, DEV0019, DEV0022};
+use balise_core::error_codes::{
+    CMP0027, CMP0042, CMP0054, DB0004, DB0011, DEV0015, DEV0019, DEV0022,
+};
 use balise_core::json::{self, Number, Value};
 
 use crate::baseline::Source;
@@ -210,10 +212,13 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
     let mut waiting = Vec::new();
     for pending in crate::decisions::pending(root, routes.as_ref(), &accepted) {
         let who = crate::decisions::who(root, pending.kind);
-        // A route without a guard is the agent's to fix, whoever approves.
-        if who == "human" && !ci && pending.unguarded.is_none() {
+        // The user's to decide, said to them; a route without a guard is also said to the
+        // agent, whoever approves.
+        if who == "human" && !ci {
             waiting.push(pending.id.clone());
-            continue;
+            if pending.unguarded.is_none() {
+                continue;
+            }
         }
         let fix = match (who, &pending.unguarded) {
             ("agent", None) => format!(
@@ -222,11 +227,12 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
             ),
             (_, None) => "Ask the user to run `balise approve` in their terminal, or change the code so that there is nothing to decide.".to_string(),
             ("agent", Some(route)) => format!(
-                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), approve it: `balise approve {} --reason \"…\"` with why.",
+                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), or if who may depends on the path (the owner of the shop it names), which a guard cannot read and the handler checks, approve it: `balise approve {} --reason \"…\"` with why.",
                 pending.id
             ),
             (_, Some(route)) => format!(
-                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), ask the user to run `balise approve` in their terminal."
+                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), or if who may depends on the path (the owner of the shop it names), which a guard cannot read and the handler checks, ask the user to run `balise approve` in their terminal (`{}`).",
+                pending.id
             ),
         };
         let severity = match ci {
@@ -627,9 +633,44 @@ fn cargo(root: &Path, target: &Path, args: &[&str]) -> Result<Vec<Diagnostic>, F
             .filter(|line| !line.is_empty())
             .take(6)
             .collect();
-        return Err(cargo_failed(&cause.join(" ")));
+        let cause = cause.join(" ");
+        if cause.contains("Permission denied") {
+            return Err(not_writable(target, &cause));
+        }
+        return Err(cargo_failed(&cause));
     }
     Ok(diagnostics)
+}
+
+/// `CMP0054`: the folder of the builds, `target/`, belongs to another user.
+fn not_writable(target: &Path, cause: &str) -> Failure {
+    let folder = target
+        .ancestors()
+        .find(|folder| folder.file_name().is_some_and(|name| name == "target"))
+        .unwrap_or(target);
+    let owner = owner(folder);
+    let path = folder.display().to_string();
+    Failure::problem(
+        CMP0054,
+        &[("path", &path), ("owner", &owner), ("cause", cause)],
+        &[],
+    )
+}
+
+/// Who owns `path`: `root`, `the user 1001`, or `another user` where it cannot be read.
+fn owner(path: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            return match metadata.uid() {
+                0 => "root".to_string(),
+                uid => format!("the user {uid}"),
+            };
+        }
+    }
+    let _ = path;
+    "another user".to_string()
 }
 
 fn cargo_failed(cause: &str) -> Failure {
@@ -668,4 +709,31 @@ fn formatting(root: &Path) -> Result<Vec<Diagnostic>, Failure> {
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `target/` cargo cannot write in names the folder and its owner, not `Cargo.toml`.
+    #[test]
+    fn a_target_folder_not_writable_has_its_own_code() {
+        let root = std::env::temp_dir().join("balise-check-not-writable");
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let failure = not_writable(
+            &target.join("check8JpPiY"),
+            "error: Permission denied (os error 13)",
+        );
+        assert_eq!(failure.code.code(), "CMP0054");
+        let path = target.display().to_string();
+        assert!(
+            failure.message.starts_with(&format!(
+                "`cargo` cannot write in `{path}`, which belongs to the user "
+            )),
+            "{}",
+            failure.message
+        );
+        assert!(failure.fix.contains("chown"), "{}", failure.fix);
+    }
 }

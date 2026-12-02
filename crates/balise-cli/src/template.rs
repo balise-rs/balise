@@ -75,6 +75,10 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
             "auth_front",
             choices.auth.is_some() && choices.front.is_some(),
         ),
+        (
+            "orm_front",
+            choices.database.is_some() && choices.front.is_some(),
+        ),
         ("owned_orders", choices.example && choices.auth.is_some()),
         ("public_orders", choices.example && choices.auth.is_none()),
         ("mail", choices.mail),
@@ -823,6 +827,59 @@ mod tests {
             {
                 let value = line.split_once(": ").map_or(line, |(_, value)| value);
                 assert!(!value.contains(": "), "not plain YAML: {line}");
+            }
+        }
+    }
+
+    /// The engine reads no condition inside another: each is closed before the next opens,
+    /// and every variant renders with no mark left.
+    #[test]
+    fn every_variant_renders_its_conditions() {
+        for (path, content) in files::FILES
+            .iter()
+            .filter(|(path, _)| path.ends_with(".tpl"))
+        {
+            let text = std::str::from_utf8(content).unwrap();
+            let mut open = false;
+            for (at, _) in text.match_indices("{{") {
+                let mark = &text[at..];
+                if mark.starts_with("{{#if ") {
+                    assert!(!open, "{path}: a condition inside another, at byte {at}");
+                    open = true;
+                } else if mark.starts_with("{{/if}}") {
+                    assert!(open, "{path}: `{{{{/if}}}}` closes nothing, at byte {at}");
+                    open = false;
+                }
+            }
+            assert!(!open, "{path}: a condition is never closed");
+        }
+        for database in [None, Some("postgres"), Some("sqlite")] {
+            for front in [None, Some("react")] {
+                for auth in [None, Some("email"), Some("username")] {
+                    for (example, mail) in [(false, false), (true, true)] {
+                        let choices = Choices {
+                            name: "shop",
+                            dependency: "\"=0.1.0\"",
+                            test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+                            checkout: None,
+                            example,
+                            database,
+                            front,
+                            auth,
+                            mail,
+                        };
+                        for (path, content) in render(&choices) {
+                            let text = String::from_utf8_lossy(&content);
+                            assert!(
+                                !text.contains("{{#if") && !text.contains("{{/if}}"),
+                                "{path} keeps a condition ({database:?}, {front:?}, {auth:?})"
+                            );
+                            if path == "AGENTS.md" {
+                                assert!(!text.contains("{{"), "AGENTS.md keeps a `{{{{` mark");
+                            }
+                        }
+                    }
+                }
             }
         }
     }

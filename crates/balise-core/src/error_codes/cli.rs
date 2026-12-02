@@ -184,12 +184,12 @@ client would mistake for it (`CMP0047`).
     CLI0018 {
         title: "No model name for this resource",
         message: "The model of `{name}` cannot be named from it: {reason}",
-        fix: "Give it: `balise generate resource {name} --model {example}`.",
+        fix: "{fix}",
         explanation: r#"
-The model of a resource is its name in the singular, in `UpperCamelCase`: `shops` gives
-`Shop`, `categories` gives `Category`, `order_lines` gives `OrderLine`. A plural English
-does not form with `s`, `es` or `ies` (`people`) is given with `--model Person`; its
-table keeps the resource's name, `#[model(table = "people")]`.
+A resource is named in the plural, `products`. Its model is that name in the singular, in
+`UpperCamelCase`: `shops` gives `Shop`, `categories` gives `Category`, `order_lines` gives
+`OrderLine`. A plural English does not form with `s`, `es` or `ies` (`people`) is given
+with `--model Person`; its table keeps the resource's name, `#[model(table = "people")]`.
 "#,
     }
     CLI0019 {

@@ -60,6 +60,9 @@ impl Compose {
             ("BALISE_DEV_USER", user()),
         ];
         write_env(root, &variables);
+        // The `target` volume is mounted at `target/` of the project: missing, Docker would
+        // create it as root, and nothing built on this machine could write there.
+        let _ = std::fs::create_dir_all(root.join("target"));
         if color {
             variables.push(("CLICOLOR_FORCE", "1".to_string()));
         }

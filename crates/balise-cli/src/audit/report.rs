@@ -123,6 +123,8 @@ pub struct Changes {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Audit {
     pub tests: usize,
+    /// The tests cargo ran outside the audit: plain `#[test]`s.
+    pub unaudited: usize,
     pub failures: Vec<TestRun>,
     pub items: Vec<Item>,
     /// The warnings `perf-baseline.toml` knows: listed apart, never blocking.
@@ -189,6 +191,7 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
     });
     let mut audit = Audit {
         tests: run.tests.len(),
+        unaudited: run.unaudited,
         failures: run.failed().cloned().collect(),
         items,
         known,
@@ -942,6 +945,14 @@ impl Audit {
         let tests = match self.failures.len() {
             0 => format!("{} pass", plural(self.tests, "test")),
             failed => format!("{failed} of {} fail", plural(self.tests, "test")),
+        };
+        // `balise test` counts them too: said, so that the counts agree.
+        let tests = match self.unaudited {
+            0 => tests,
+            n => format!(
+                "{tests} · {} outside the audit (`#[test]`)",
+                plural(n, "test")
+            ),
         };
         let mut counts = format!(
             "{tests} · {} · {} · {}",

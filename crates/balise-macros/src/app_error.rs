@@ -58,6 +58,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         };
 
+        for (key, text) in [("message", &declared.message), ("fix", &declared.fix)] {
+            check_placeholders(key, text, ident, &bindings)?;
+        }
+
         let code_static = format_ident!("__BALISE_CODE_{}", declared.code.value());
         let registration = format_ident!("__BALISE_APP_CODE_{}", declared.code.value());
         let code = &declared.code;
@@ -247,6 +251,60 @@ fn doc_comment(variant: &syn::Variant) -> String {
         })
         .collect();
     lines.join("\n")
+}
+
+/// Each `{name}` of `message` and `fix` is a field of the variant: written into the text.
+/// Braces meant as they are, a route's path, are doubled: `PUT /orders/{{id}}/photo`.
+fn check_placeholders(
+    key: &str,
+    text: &LitStr,
+    variant: &syn::Ident,
+    fields: &[syn::Ident],
+) -> syn::Result<()> {
+    let value = text.value();
+    let mut rest = value.as_str();
+    while let Some(start) = rest.find(['{', '}']) {
+        let after = &rest[start + 1..];
+        if rest[start..].starts_with("{{") || rest[start..].starts_with("}}") {
+            rest = &after[1..];
+            continue;
+        }
+        if rest[start..].starts_with('}') {
+            return Err(invalid(
+                text.span(),
+                &format!("`{key}` has a `}}` that closes nothing; write `}}}}` for a brace"),
+            ));
+        }
+        let Some(end) = after.find('}') else {
+            return Err(invalid(
+                text.span(),
+                &format!("`{key}` has a `{{` never closed; write `{{{{` for a brace"),
+            ));
+        };
+        let inside = &after[..end];
+        let name = inside.split(':').next().unwrap_or_default().trim();
+        if !fields.iter().any(|field| field == name) {
+            let known = match fields.is_empty() {
+                true => format!("`{variant}` has no fields"),
+                false => format!(
+                    "the fields of `{variant}` are {}",
+                    fields
+                        .iter()
+                        .map(|field| format!("`{{{field}}}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            return Err(invalid(
+                text.span(),
+                &format!(
+                    "`{{{inside}}}` in `{key}` is no field of the variant ({known}); braces meant as they are are doubled, `/orders/{{{{id}}}}`"
+                ),
+            ));
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(())
 }
 
 fn invalid(span: Span, reason: &str) -> syn::Error {

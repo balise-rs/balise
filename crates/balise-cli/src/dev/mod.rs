@@ -156,13 +156,10 @@ pub fn supervise(
                     starting = true;
                 }
                 Built::Failed { errors, lines } => {
-                    for line in lines {
-                        let _ = writeln!(out, "  {line}");
-                    }
-                    say(
-                        out,
-                        Event::coded(Level::Warn, DEV0002, &[("errors", &errors)]),
-                    );
+                    // The errors in the journal too: `balise logs` and `dev status` show them.
+                    let mut event = Event::coded(Level::Warn, DEV0002, &[("errors", &errors)]);
+                    event.cause = (!lines.is_empty()).then(|| lines.join("\n"));
+                    say(out, event);
                 }
             }
         }

@@ -88,7 +88,7 @@ pub async fn subscribe_test(
     for tag in registry::connection_tags(headers) {
         session.tag(tag);
     }
-    crate::subscriptions::subscribe(&server, &session, channel, headers).await;
+    crate::subscriptions::subscribe(&server, &session, channel, headers, false).await;
     (session, frames)
 }
 

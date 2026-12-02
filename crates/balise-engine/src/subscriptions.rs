@@ -71,7 +71,7 @@ pub async fn subscribe_all(
     }
     for (i, channel) in asked.into_iter().enumerate() {
         match i < max {
-            true => subscribe(server, session, channel, headers).await,
+            true => subscribe(server, session, channel, headers, true).await,
             false => refuse_past_max(server, session, channel),
         }
     }
@@ -79,16 +79,18 @@ pub async fn subscribe_all(
 
 /// Subscribes `session` to `channel` once its handler allows it, logged as a request; or
 /// refuses it, with the handler's error, or `RT0002` when no channel has this path.
+/// `spawned`, as for [`answer`]: a test runs the handler where it calls, with its database.
 pub async fn subscribe(
     server: &Arc<Server>,
     session: &Session,
     channel: &str,
     headers: &[(String, String)],
+    spawned: bool,
 ) {
     let Some(instance) = instance(server, channel) else {
         return refuse_unknown(server, session, channel);
     };
-    let response = answer(server.clone(), call(server, channel, headers), true).await;
+    let response = answer(server.clone(), call(server, channel, headers), spawned).await;
     allow(session, channel, instance, response);
 }
 

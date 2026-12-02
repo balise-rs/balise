@@ -18,11 +18,12 @@ of file instead, then rebuilds and starts it.
     DEV0002 {
         title: "The build failed",
         message: "The build failed with {errors}",
-        fix: "Fix the errors above and save: `balise dev` rebuilds on its own. Until then, the last version that built keeps running.",
+        fix: "Fix the errors its cause lists, `balise check` explains each one, and save: `balise dev` rebuilds on its own. Until then, the last version that built keeps running.",
         explanation: r#"
 `balise dev` rebuilds the app at each change of file. While the code does not compile, the
 last version that built keeps answering, so that the front end and the agent's requests
-still work. The errors are shown in short form; `balise check` explains them in full.
+still work. The errors are shown in short form, in the terminal of `balise dev`, in
+`balise logs` and in `balise dev status`; `balise check` explains them in full.
 "#,
     }
     DEV0003 {
@@ -269,6 +270,11 @@ calls it: it runs before every route of the module. When everyone may read these
 public ranking), the decision says so: it is approved, as `.balise/policy.toml` says, with
 that reason. It is decided again if the route later loses its last guard; a guard
 replaced by another is not.
+
+A guard reads no path: when who may read depends on it, the owner of the shop it names,
+the handler checks it, and the decision says so. A guard that cannot tell which rows the
+request reads, one checking that the user owns some shop, is not the fix: it protects
+nothing the handler does not.
 
 An `all_owners` outside a route handler, a helper or a job, is protected by its callers'
 guards: nothing is said. Every other pending decision is `DEV0019`.

@@ -82,6 +82,8 @@ pub struct Fill {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Run {
     pub tests: Vec<TestRun>,
+    /// The tests cargo ran that the audit does not see: plain `#[test]`s.
+    pub unaudited: usize,
     pub requests: Vec<Request>,
     pub findings: Vec<Finding>,
     pub fills: Vec<Fill>,
@@ -192,9 +194,10 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
                         &[],
                     )
                 })?;
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
             match output.status.success() {
-                true => Ok(()),
-                false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+                true => Ok(stdout),
+                false => Err((stdout, String::from_utf8_lossy(&output.stderr).into_owned())),
             }
         }
         false => {
@@ -211,12 +214,16 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
             );
             compose
                 .output_in(running, &script, &[&file, &scale])?
-                .map(|_| ())
+                .map_err(|stderr| (String::new(), stderr))
         }
     };
-    let run = Run::read(&std::fs::read_to_string(root.join(&file)).unwrap_or_default());
+    let mut run = Run::read(&std::fs::read_to_string(root.join(&file)).unwrap_or_default());
+    let stdout = match &output {
+        Ok(stdout) | Err((stdout, _)) => stdout,
+    };
+    run.unaudited = ran(stdout).saturating_sub(run.tests.len());
     // Tests that fail are what the audit reports; tests that do not build stop it.
-    if let Err(stderr) = output
+    if let Err((_, stderr)) = output
         && run.tests.is_empty()
     {
         return Err(Failure::problem(
@@ -226,6 +233,24 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
         ));
     }
     Ok(run)
+}
+
+/// How many tests cargo ran, passed or failed, from its lines
+/// `test result: ok. 14 passed; 0 failed; …`.
+fn ran(stdout: &str) -> usize {
+    stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("test result: "))
+        .map(|result| {
+            result
+                .split([';', '.'])
+                .filter_map(|part| {
+                    let (count, what) = part.trim().split_once(' ')?;
+                    matches!(what, "passed" | "failed").then(|| count.parse::<usize>().ok())?
+                })
+                .sum::<usize>()
+        })
+        .sum()
 }
 
 /// The first errors of cargo's output, or its last line.
@@ -256,4 +281,16 @@ pub fn handlers(routes: &Value) -> Vec<String> {
         .filter_map(|route| text(route, "handler"))
         .map(str::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ran;
+
+    #[test]
+    fn the_tests_cargo_ran_are_counted_from_its_results() {
+        let stdout = "running 14 tests\n\ntest result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s\n\n   Doc-tests shop\n\ntest result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+        assert_eq!(ran(stdout), 14);
+        assert_eq!(ran(""), 0);
+    }
 }

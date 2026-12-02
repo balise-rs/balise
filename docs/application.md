@@ -275,7 +275,7 @@ if order.status != OrderStatus::Pending {
 
 - `status` is a `4xx`: a `5xx` comes from a real failure, never from a choice of the application.
 - `code` is your own prefix (2 to 4 letters, not one of Balise's: `HTTP`, `VAL`, `DB`…) and four digits. A code is used once in the application.
-- `message` and `fix` can use the variant's fields: `{max}`.
+- `message` and `fix` can use the variant's fields: `{max}`. Other braces are doubled, a route's path: `PUT /orders/{{id}}/photo`; a `{name}` that is no field of the variant is refused when it compiles (`CMP0011`).
 - The response and the logs give the place where the error was returned, in your code.
 
 They appear in logs and responses in the same format as Balise's own errors.

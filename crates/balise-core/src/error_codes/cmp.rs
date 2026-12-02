@@ -125,7 +125,7 @@ generated client gives that route's URL for an `<img src>`.
     CMP0011 {
         title: "Invalid AppError declaration",
         message: "Invalid `AppError` declaration: {reason}",
-        fix: "Write each variant as `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`, with a 4xx status and a code made of your own prefix and four digits.",
+        fix: "Write each variant as `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`, with a 4xx status, a code made of your own prefix and four digits, and in `message` and `fix` only `{field}`s of the variant, other braces doubled: `/orders/{{id}}`.",
         explanation: r#"
 `#[derive(AppError)]` goes on an enum without generics, whose variants have no fields or
 named fields. Each variant has one `#[error(…)]` attribute with:
@@ -136,7 +136,8 @@ named fields. Each variant has one `#[error(…)]` attribute with:
   the application's own: Balise's areas (`HTTP`, `VAL`, `DB`…) are reserved. A code is
   used once;
 - `message`: what happened, for the client. Fields of the variant can be used in it:
-  `"At most {max} lines"`;
+  `"At most {max} lines"`. Other braces are doubled, a route's path:
+  `"Send one with PUT /orders/{{id}}/photo"`;
 - `fix`: what to do about it, in the same form.
 
 The doc comment of a variant becomes its explanation in `balise explain`.
@@ -857,6 +858,20 @@ numbers, text, `DateTime`, `Date` or `Time`, or an `Option` of them. Booleans, e
 JSON have no order that means anything.
 
     let last_order: Option<DateTime> = Order::owned_by(&user).query().max(db, |o| o.created_at).await?;
+"#,
+    }
+    CMP0054 {
+        title: "Cargo cannot write in `target/`",
+        message: "`cargo` cannot write in `{path}`, which belongs to {owner}: {cause}",
+        fix: "Give `target/` back to your user: `sudo chown -R \"$(id -u):$(id -g)\" target`, then check again.",
+        explanation: r#"
+`balise check` compiles in `target/` of the project. When another user owns it, cargo
+cannot write there and stops before compiling. It is usually root: the dev container's
+`target` volume is mounted at `target/`, and Docker creates a missing mount point as root.
+`balise dev` creates `target/` first, as the user who runs it; a folder created before
+that keeps its owner until it is given back:
+
+    sudo chown -R "$(id -u):$(id -g)" target
 "#,
     }
 }
