@@ -45,8 +45,8 @@ pub const SIGN_INS: &[&str] = &["email", "username"];
 
 /// The versions of Node and pnpm the dev image installs, for a project with a front end;
 /// `package.json` pins the same pnpm.
-const NODE: &str = "24";
-const PNPM: &str = "12.14.0";
+const NODE: &str = "26";
+const PNPM: &str = "12.23.0";
 
 /// Every file of the project, with its path and content.
 pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {

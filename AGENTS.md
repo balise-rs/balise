@@ -42,7 +42,10 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo hack check --feature-powerset --depth 2
+cargo run -q -p freshness
 ```
+
+`just check` runs them all. The last one fails a month after the last pass over the versions the repository pins (`dependencies-checked.toml`): `just freshness report` lists each with the latest one; raise them, regenerate what follows them, run the checks, then `just freshness done`.
 
 - Stable toolchain only.
 - If the public API changes: update `docs/application.md`, then regenerate the index of `balise search` and `llms.txt`, which tests keep equal to the source: `UPDATE_API_INDEX=1 cargo test -p balise-cli`.

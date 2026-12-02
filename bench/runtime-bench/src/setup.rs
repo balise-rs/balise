@@ -97,7 +97,7 @@ impl Postgres {
                     "host",
                     "-e",
                     "POSTGRES_PASSWORD=balise",
-                    "postgres:18",
+                    "postgres:19",
                     "-c",
                     "listen_addresses=127.0.0.1",
                     "-c",

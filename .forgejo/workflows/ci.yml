@@ -7,14 +7,14 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_HACK_VERSION: 0.6.45
+  CARGO_HACK_VERSION: 0.6.46
 
 jobs:
   check:
     runs-on: docker
     # Node is required by JavaScript actions (checkout, cache); Rust is installed below.
     container:
-      image: node:22-bookworm
+      image: node:26-bookworm
     steps:
       - uses: actions/checkout@v4
 
@@ -36,6 +36,10 @@ jobs:
             target
           key: cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: cargo-
+
+      # A month after the last pass over the versions the repository pins, a pass is due.
+      - name: Freshness
+        run: cargo run -q -p freshness
 
       # rust-toolchain.toml selects the toolchain and its components.
       - name: Format
@@ -59,7 +63,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: docker
     container:
-      image: node:22-bookworm
+      image: node:26-bookworm
     steps:
       - uses: actions/checkout@v4
 

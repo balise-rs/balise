@@ -1,5 +1,20 @@
 # Repository commands. `just --list` shows them.
 
+# What a change passes before it is submitted, as CI runs it: format, lints, tests, feature
+# combinations, and the versions the repository pins checked within a month
+check:
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test
+    cargo hack check --feature-powerset --depth 2
+    cargo run --quiet -p freshness
+
+# The versions the repository pins, each with the latest one: `just freshness report` for the
+# list, `just freshness done` once the pass is done. Fails a month after the last pass. Needs
+# curl and the network for the latest versions
+freshness *args:
+    cargo run --quiet -p freshness -- {{args}}
+
 # Check, tag the current commit, push it and publish the crates: `just publish 0.1.0-alpha.2`
 publish version remote="public":
     cargo run --quiet -p release -- {{version}} {{remote}}
@@ -9,7 +24,7 @@ publish version remote="public":
 test-postgres *args:
     #!/usr/bin/env bash
     set -u
-    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 postgres:18 \
+    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 postgres:19 \
         -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
         -c shared_preload_libraries=pg_stat_statements > /dev/null
     until docker exec balise-test-postgres pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; do sleep 0.5; done

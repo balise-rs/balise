@@ -6,8 +6,8 @@
 use std::ops::ControlFlow;
 
 use sqlparser::ast::{
-    AssignmentTarget, Expr, ObjectName, Query, Select, SelectItem, Statement, TableFactor,
-    TableObject, Visit, Visitor,
+    AssignmentTarget, Expr, InTarget, ObjectName, Query, Select, SelectItem, Statement,
+    TableFactor, TableObject, Visit, Visitor,
 };
 use sqlparser::dialect::{Dialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
@@ -305,7 +305,12 @@ impl Visitor for Columns {
                 }
             }
             // A subquery's columns are its own.
-            Expr::Subquery(_) | Expr::InSubquery { .. } | Expr::Exists { .. } => {
+            Expr::Subquery(_)
+            | Expr::In {
+                target: InTarget::Subquery(_) | InTarget::Table { .. },
+                ..
+            }
+            | Expr::Exists { .. } => {
                 return ControlFlow::Break(());
             }
             _ => {}
@@ -407,6 +412,16 @@ mod tests {
         assert_eq!(
             read.filtered,
             Some(("orders".into(), vec!["status".into(), "total".into()]))
+        );
+        // The reading of a condition stops at a subquery, whose columns are its own.
+        let read = super::read(
+            "SELECT id FROM orders WHERE status = $1 AND total IN (SELECT $2::bigint)",
+            &schema(true),
+        )
+        .unwrap();
+        assert_eq!(
+            read.filtered,
+            Some(("orders".into(), vec!["status".into()]))
         );
     }
 }

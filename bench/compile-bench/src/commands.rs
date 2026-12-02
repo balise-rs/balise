@@ -597,7 +597,7 @@ impl Postgres {
             "POSTGRES_PASSWORD=balise",
             "-p",
             &port,
-            "postgres:18",
+            "postgres:19",
         ];
         run_ok("docker", &args)?;
         let deadline = Instant::now() + Duration::from_secs(60);

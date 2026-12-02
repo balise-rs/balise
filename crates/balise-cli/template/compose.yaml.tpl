@@ -42,7 +42,7 @@ services:
 {{/if}}{{#if postgres}}
   # The dev database: its data stays in the `db` volume between runs.
   db:
-    image: postgres:18
+    image: postgres:19
     environment:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise

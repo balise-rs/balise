@@ -1,0 +1,11 @@
+[package]
+name = "freshness"
+description = "Fails once the versions the repository pins have gone a month without a check, and lists them with the latest of each"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The answers of the registries, read with Balise's own JSON.
+balise-core.workspace = true
