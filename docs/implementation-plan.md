@@ -260,4 +260,5 @@ Close every remaining entry with its measurement and update the design documents
 - Check all error codes coherence and potential duplicates
 - Identify potential left over temporary ressoruces
 - Review the template and example project
+- Compose and release notes
 - ?

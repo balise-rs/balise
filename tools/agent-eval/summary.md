@@ -23,3 +23,9 @@ and the index of `balise search`.
 ## Strong and weaker model
 
 What the weaker model got wrong that the stronger did not, and what both got wrong.
+
+## Entries
+
+A table of every entry of `entries.md`, in its order: the entry, the runs that touched it,
+how many held and how many showed a problem, and the problem in one line. An entry no run
+touched says `not seen`: what it would take to see it.

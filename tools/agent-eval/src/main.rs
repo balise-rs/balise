@@ -532,6 +532,8 @@ fn condense(stream: &str, out: &mut String, totals: &mut Totals) {
 fn reader(repo: &Path, model: &str, dir: &Path) -> Result<(), String> {
     let instructions =
         fs::read_to_string(repo.join("tools/agent-eval/reader.md")).map_err(|e| e.to_string())?;
+    // Copied once the run is over: the agent never sees it.
+    entries(repo, dir)?;
     let findings = ask(model, dir, &instructions)?;
     fs::write(dir.join("findings.md"), findings).map_err(|e| e.to_string())
 }
@@ -543,6 +545,7 @@ fn summarize(repo: &Path, model: &str, root: &Path, read: &[PathBuf]) -> Result<
     }
     let mut instructions =
         fs::read_to_string(repo.join("tools/agent-eval/summary.md")).map_err(|e| e.to_string())?;
+    entries(repo, root)?;
     instructions.push_str("\nThe runs:\n");
     for dir in read {
         let run = fs::read_to_string(dir.join("run.txt")).unwrap_or_default();
@@ -555,6 +558,16 @@ fn summarize(repo: &Path, model: &str, root: &Path, read: &[PathBuf]) -> Result<
     }
     let summary = ask(model, root, &instructions)?;
     fs::write(root.join("summary.md"), summary).map_err(|e| e.to_string())
+}
+
+/// The open entries of the log of alternatives the readers look for, in `dir`.
+fn entries(repo: &Path, dir: &Path) -> Result<(), String> {
+    fs::copy(
+        repo.join("tools/agent-eval/entries.md"),
+        dir.join("entries.md"),
+    )
+    .map(|_| ())
+    .map_err(|e| format!("entries.md: {e}"))
 }
 
 /// What a reader answers to `prompt` in `dir`, able to read there only.

@@ -12,6 +12,12 @@ What the run left:
 - `shop…/.balise/dev/journal.jsonl`: the dev journal of the app it ran, when it ran one.
 - `run.txt`: its cost, turns and tool calls.
 
+The run had the project's `.claude/settings.json`, given to Claude Code explicitly: the line of
+`claude.log` saying its permissions are ignored because the folder is not trusted is expected,
+and is not why a command was refused. A command is refused when neither those settings nor the
+evaluation's short list (editing, cargo, curl, reading around) allow it, as a compound command
+with `echo` or a subshell: read the refused command itself.
+
 Read them, then the parts of the project you need. Look for:
 
 1. Invented names: a type, a function, an attribute, a command or an option of Balise that does
@@ -26,6 +32,9 @@ Read them, then the parts of the project you need. Look for:
    a documented way it could not find, a permission it lacked.
 6. Whether the result works: the task done, `check.txt` and `test.txt` clean, the code
    Balise's way.
+7. What the run shows of the open entries of Balise's log of alternatives, listed in
+   `entries.md`: for each entry the run touches, what the agent did with Balise's current
+   choice. Most runs touch a few entries only: leave out those it does not.
 
 Answer in Markdown, in English, nothing before the first heading:
 
@@ -42,3 +51,10 @@ important first. Only what the run shows: no general advice.
 ## Invented names
 
 A list: the name, where, what exists instead. `None` when there is none.
+
+## Entries
+
+For each entry of `entries.md` the run touches: its name as written there, then **held**
+(the current choice served the agent), **problem** (it misled or slowed the agent, or the
+result is wrong because of it) or **seen, unclear**, and the line of the transcript or the
+file that shows it. `None` when the run touches none.

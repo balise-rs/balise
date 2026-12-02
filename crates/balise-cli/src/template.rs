@@ -708,11 +708,12 @@ mod tests {
         }
     }
 
-    /// The Claude Code settings allow only commands that exist, and its hook is `check`'s;
-    /// with a front end, they forbid editing the generated client.
+    /// The Claude Code settings allow only commands that exist, every command for agents
+    /// that changes nothing among them, and its hook is `check`'s; with a front end, they
+    /// forbid editing the generated client.
     #[test]
     fn claude_settings_name_real_commands() {
-        let settings = |front| {
+        let settings = |front: Option<&'static str>, mail: bool| {
             let choices = Choices {
                 name: "shop",
                 dependency: "\"=0.1.0\"",
@@ -722,7 +723,7 @@ mod tests {
                 database: Some("postgres"),
                 front,
                 auth: None,
-                mail: false,
+                mail,
             };
             let (_, content) = render(&choices)
                 .into_iter()
@@ -732,9 +733,20 @@ mod tests {
             balise_core::json::parse(text.as_bytes()).unwrap();
             text
         };
-        assert!(settings(Some("react")).contains("\"Edit(frontend/src/balise/**)\","));
-        assert!(!settings(None).contains("frontend"));
-        let text = settings(None);
+        assert!(settings(Some("react"), false).contains("\"Edit(frontend/src/balise/**)\","));
+        assert!(!settings(None, false).contains("frontend"));
+        let all = settings(Some("react"), true);
+        for command in crate::COMMANDS
+            .iter()
+            .filter(|command| command.for_agents && !command.writes)
+        {
+            assert!(
+                all.contains(&format!("\"Bash(balise {}", command.name)),
+                "`balise {}` is for agents and changes nothing: the settings allow it",
+                command.name
+            );
+        }
+        let text = settings(None, false);
         for allowed in text.split("Bash(balise ").skip(1) {
             let name: String = allowed
                 .chars()

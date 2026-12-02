@@ -43,6 +43,7 @@
       "Bash(balise logs:*)",
 {{#if mail}}      "Bash(balise mails)",
       "Bash(balise mails:*)",
+{{/if}}{{#if front}}      "Bash(balise page:*)",
 {{/if}}
       "Bash(balise approve)",
       "Bash(balise approve:*)",
