@@ -1,6 +1,7 @@
 //! `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
-//! browser, on the app `balise dev` runs, and what it showed: its text, its console errors,
-//! and its calls to the API with their status. The browser is the `browser` service of
+//! browser, on the app `balise dev` runs, and what it showed: its text, its links, the values
+//! of its fields, its console errors, its calls to the API with their status, and the
+//! channels it listens to. The browser is the `browser` service of
 //! `compose.yaml`, started at the first use; the page's own script, added by `balise dev`,
 //! says once the page has settled.
 
@@ -22,7 +23,7 @@ use crate::{Command, Context, Failure, Report, journal, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "page",
-    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its console errors, and its calls to the API with their status. `--as` signs in as a user of the dev database.",
+    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database.",
     arguments: "<path>",
     options: &[Opt::value(
         "--as",
@@ -224,6 +225,40 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
     if cut > 0 {
         let _ = writeln!(out, "  … {cut} more characters");
     }
+    // Where the page leads, and what its forms hold: shown when it has some.
+    let links = list(found, "links");
+    if !links.is_empty() {
+        let _ = writeln!(out, "\nLinks ({}):", links.len());
+        for link in links {
+            let label = text(link, "text")
+                .filter(|t| !t.is_empty())
+                .unwrap_or("(no text)");
+            let _ = writeln!(
+                out,
+                "  {label} → {}",
+                text(link, "href").unwrap_or_default()
+            );
+        }
+    }
+    let fields = list(found, "fields");
+    if !fields.is_empty() {
+        let _ = writeln!(out, "\nFields ({}):", fields.len());
+        for field in fields {
+            let value = match text(field, "value").unwrap_or_default() {
+                "" => "(empty)".to_string(),
+                value => format!("\"{value}\""),
+            };
+            let disabled = match get(field, "disabled") == Some(&Value::Bool(true)) {
+                true => ", disabled",
+                false => "",
+            };
+            let _ = writeln!(
+                out,
+                "  {}: {value}{disabled}",
+                text(field, "label").unwrap_or("a field")
+            );
+        }
+    }
     let errors: Vec<&Value> = match get(found, "errors") {
         Some(Value::Array(errors)) => errors.iter().collect(),
         _ => Vec::new(),
@@ -260,7 +295,28 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
             }
         }
     }
+    // The channels the page listens to, and what the API answered for each.
+    let channels = list(found, "channels");
+    if !channels.is_empty() {
+        let _ = write!(out, "\n\nChannels ({}):", channels.len());
+        for channel in channels {
+            let _ = write!(
+                out,
+                "\n  {} → {}",
+                text(channel, "channel").unwrap_or_default(),
+                text(channel, "state").unwrap_or("connecting")
+            );
+        }
+    }
     out
+}
+
+/// The items of a list of the report, none when it has none.
+fn list<'a>(found: &'a Value, key: &str) -> &'a [Value] {
+    match get(found, key) {
+        Some(Value::Array(items)) => items,
+        _ => &[],
+    }
 }
 
 /// A call as it is shown: `GET /api/orders → 401 AUTH0004`.
@@ -323,8 +379,11 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
             "text_cut".into(),
             Value::Number(Number::Unsigned(cut as u64)),
         ),
+        ("links".into(), kept("links")),
+        ("fields".into(), kept("fields")),
         ("errors".into(), kept("errors")),
         ("calls".into(), kept("calls")),
+        ("channels".into(), kept("channels")),
     ])
 }
 
@@ -497,6 +556,28 @@ mod tests {
         assert!(
             shown.ends_with("Console errors (2):\n  boom, at frontend/src/a.tsx:3 ×2\n\nAPI calls (4):\n  GET /api/me → cancelled by the page\n  GET /api/orders → 401 AUTH0004 ×2, `balise trace req_2`\n  GET /api/me → waiting"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn links_fields_and_channels_are_shown_when_the_page_has_some() {
+        let page = found(
+            r#"{"text":"Orders","links":[{"text":"New order","href":"/orders/new"},{"text":"","href":"/orders/order_1"}],"fields":[{"label":"Quantity","value":"2","disabled":false},{"label":"Password","value":"(hidden)"},{"label":"Note","value":"","disabled":true}],"calls":[],"channels":[{"channel":"/orders/live","state":"open, 2 events"},{"channel":"/shops/1/live","state":"refused 403 SHP0001"}]}"#,
+        );
+        let shown = show(&page, "/orders", None);
+        assert!(
+            shown.contains("\n\nLinks (2):\n  New order → /orders/new\n  (no text) → /orders/order_1\n\nFields (3):\n  Quantity: \"2\"\n  Password: \"(hidden)\"\n  Note: (empty), disabled\n"),
+            "{shown}"
+        );
+        assert!(
+            shown.ends_with("API calls: none\n\nChannels (2):\n  /orders/live → open, 2 events\n  /shops/1/live → refused 403 SHP0001"),
+            "{shown}"
+        );
+        // A page without them says nothing of them.
+        let bare = show(&found(r#"{"text":"x"}"#), "/", None);
+        assert!(
+            !bare.contains("Links") && !bare.contains("Fields") && !bare.contains("Channels"),
+            "{bare}"
         );
     }
 

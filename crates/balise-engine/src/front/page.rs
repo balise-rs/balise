@@ -2,7 +2,8 @@
 //! journal's folder, a file named by a token, and opens the browser on [`ENTER`] with it. The
 //! app signs the browser in as the user asked, marks the rendering in a cookie the page's
 //! script reads, and sends it to the page. Once the page has settled, the script sends its
-//! text, console errors and calls to [`REPORT`], which the journal keeps for the CLI.
+//! text, links, fields, console errors, calls and channels to [`REPORT`], which the journal
+//! keeps for the CLI.
 
 use balise_core::error_codes::DEV0026;
 use balise_core::event::{Event, Level};
@@ -144,8 +145,11 @@ async fn keep(port: u16, body: &[u8]) -> Response<Full<Bytes>> {
         ("page".into(), kept("page")),
         ("settled".into(), kept("settled")),
         ("text".into(), kept("text")),
+        ("links".into(), kept("links")),
+        ("fields".into(), kept("fields")),
         ("errors".into(), Value::Array(errors)),
         ("calls".into(), kept("calls")),
+        ("channels".into(), kept("channels")),
     ]));
     text(StatusCode::NO_CONTENT, "")
 }

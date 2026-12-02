@@ -6,4 +6,5 @@ uses what the auth module already has for tokens sent by mail.
 ---
 
 A customer must confirm their email address, through a link sent to it, before they can place
-their first order.
+their first order. Try it on the running app as a new customer would, from the sign-up to the
+first order.

@@ -255,6 +255,11 @@ says where.
   `User::get(db, user.id)`.
 - Never return a `User`, which holds the hash of the password: return a view, such as
   `CurrentUserView` in `src/auth/api.rs`.
+- Requests that change something, sent by a page of another site, are refused (`SEC0001`):
+  Balise reads what the browser says of their origin, with nothing for a route or the
+  client to send. A request from another server or `curl` has neither header, nor a user's
+  cookie, and goes through: it signs in like any client. Write no protection of your own.
+  A front end served from another origin is named in `security.trusted_origins`.
 - Passwords: `auth::hash_password(&password).await?` into `password_hash`. Sign in only
   with `User::authenticate(db, identifier, password)`, which counts the failures, then
   `sessions: Sessions` and `sessions.sign_in(&user.id)`; `sessions.sign_out()`,
@@ -299,8 +304,9 @@ says where.
   line in `frontend/src/`, and each call to the API says the page that made it (`page`).
   To see a page as a user sees it, `balise page /orders --as <user>` renders it in a
   headless browser, signed in as a user of the dev database (`--as` left out: a visitor):
-  its text, its console errors at their line, and its calls with their status. Run it
-  after a change of a page, before saying it works.
+  its text, its links with where they lead, the values of its fields, its console errors
+  at their line, its calls with their status, and the channels it listens to. Run it after
+  a change of a page, before saying it works; a detail page is opened by a link of the list.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
   (`DEP0001` to `DEP0003`), follow the fix; never lower these settings yourself: it is the
@@ -399,12 +405,13 @@ says where.
 Investigate through Balise, never inside its dependencies:
 
 - `balise routes`: every route, its handler and limits;
-- `balise why GET /api/orders/1`: which route answers a request, or why none does;
+- `balise why GET /api/orders/order_…`: which route answers a request, or why none does;
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their
   links to follow;
 - `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
-  browser, signed in as a user of the dev database or as a visitor: its text, console
-  errors and calls to the API, each failed one with its `request_id`;
+  browser, signed in as a user of the dev database or as a visitor: its text, links,
+  fields, console errors, calls to the API, each failed one with its `request_id`, and
+  channels;
 - `balise config check --env prod`: the configuration, without starting the app.

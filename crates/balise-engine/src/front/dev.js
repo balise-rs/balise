@@ -1,7 +1,8 @@
 // Added by `balise dev` to each page of the front end it serves, never built into it: what
 // the page throws goes to the dev server's logs, and each call to the API says the page
 // that made it. Rendered by `balise page`, the page also sends, once it has settled, its
-// text, its console errors and its calls to the API.
+// text, its links, the values of its fields, its console errors, its calls to the API and
+// the channels it listens to.
 (() => {
   const base = __BALISE_API_BASE__;
   const send = window.fetch.bind(window);
@@ -16,6 +17,8 @@
   const render = mark && mark.length === 2 ? { token: mark[0], budget: Number(mark[1]) } : null;
   const errors = [];
   const calls = [];
+  // The channels the page asked for, each with what the API answered: `open`, or refused.
+  const channels = new Map();
   let pending = 0;
   let changed = Date.now();
 
@@ -106,6 +109,75 @@
     return answer;
   }
 
+  // The connection of the page's channels, `…/_channels?c=…`: each frame says one channel's state.
+  if (render && window.EventSource) {
+    const Source = window.EventSource;
+    window.EventSource = class extends Source {
+      constructor(url, init) {
+        super(url, init);
+        const address = new URL(String(url), location.href);
+        if (!address.pathname.endsWith("/_channels")) return;
+        for (const channel of address.searchParams.getAll("c")) {
+          if (!channels.has(channel)) channels.set(channel, "connecting");
+        }
+        this.addEventListener("message", (message) => {
+          let frame;
+          try {
+            frame = JSON.parse(String(message.data));
+          } catch {
+            return;
+          }
+          if (typeof frame?.channel !== "string") return;
+          if (frame.subscribed) channels.set(frame.channel, "open");
+          else if (frame.error) channels.set(frame.channel, `refused ${frame.status} ${frame.error.code ?? ""}`.trim());
+          else if ("event" in frame) {
+            const state = channels.get(frame.channel) ?? "open";
+            const events = Number(state.match(/(\d+) event/)?.[1] ?? 0) + 1;
+            channels.set(frame.channel, `open, ${events} event${events === 1 ? "" : "s"}`);
+          }
+        });
+      }
+    };
+  }
+
+  // The links of the page, where they lead: a path for one of the site.
+  function links() {
+    const seen = new Set();
+    const out = [];
+    for (const link of document.querySelectorAll("a[href]")) {
+      const url = new URL(link.getAttribute("href"), location.href);
+      const href = url.origin === location.origin ? url.pathname + url.search + url.hash : url.href;
+      const text = (link.innerText || link.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ");
+      const key = `${text}\n${href}`;
+      if (seen.has(key) || out.length >= 50) continue;
+      seen.add(key);
+      out.push({ text, href });
+    }
+    return out;
+  }
+
+  // The fields of the page's forms, with what they hold: a password is never sent.
+  function fields() {
+    const out = [];
+    for (const field of document.querySelectorAll("input, select, textarea")) {
+      if (out.length >= 50) break;
+      const type = (field.getAttribute("type") || field.tagName).toLowerCase();
+      if (type === "hidden" || type === "submit" || type === "button") continue;
+      const label =
+        (field.labels?.[0]?.innerText || field.getAttribute("aria-label") || field.name || field.getAttribute("placeholder") || type)
+          .trim()
+          .replace(/\s+/g, " ");
+      let value;
+      if (type === "password") value = field.value ? "(hidden)" : "";
+      else if (type === "checkbox" || type === "radio") value = field.checked ? "checked" : "not checked";
+      else if (type === "file") value = field.files?.length ? `${field.files.length} file(s)` : "";
+      else if (field.tagName === "SELECT") value = field.selectedOptions?.[0]?.innerText?.trim() ?? field.value;
+      else value = field.value;
+      out.push({ label, value, disabled: field.disabled === true });
+    }
+    return out;
+  }
+
   function safe(value) {
     try {
       return JSON.stringify(value);
@@ -132,8 +204,11 @@
         page: location.pathname + location.search,
         settled,
         text: document.body?.innerText ?? "",
+        links: links(),
+        fields: fields(),
         errors,
         calls,
+        channels: [...channels].map(([channel, state]) => ({ channel, state })),
       }),
       keepalive: true,
     }).catch(() => {});

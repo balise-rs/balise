@@ -76,10 +76,12 @@ struct Args {
     budget: f64,
     minutes: u64,
     read: Option<PathBuf>,
+    /// A long session runs with Opus too: most of an evaluation's cost for little it alone shows.
+    long: bool,
 }
 
 const USAGE: &str = "usage: just eval [--version VERSION] [--tasks NAME,...] [--models MODEL,...] \
-[--reader MODEL] [--budget USD] [--minutes N] [--read DIR]
+[--reader MODEL] [--budget USD] [--minutes N] [--read DIR] [--long]
 
   --version  a published version, its CLI installed from crates.io; the local checkout otherwise
   --tasks    the tasks of tools/agent-eval/tasks/ to run: all of them by default
@@ -87,7 +89,9 @@ const USAGE: &str = "usage: just eval [--version VERSION] [--tasks NAME,...] [--
   --reader   the model that reads the runs: opus by default
   --budget   the most a prompt may spend, in US dollars: 10 by default
   --minutes  the most a prompt may take: 60 by default
-  --read     read again the runs of an earlier evaluation, without running them";
+  --read     read again the runs of an earlier evaluation, without running them
+  --long     a long session runs with Opus too, which costs most of an evaluation: with the
+             other models only by default";
 
 fn main() {
     let args = match parse(std::env::args().skip(1).collect()) {
@@ -112,6 +116,7 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
         budget: 10.0,
         minutes: 60,
         read: None,
+        long: false,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -125,6 +130,7 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
             "--budget" => parsed.budget = value()?.parse().map_err(|_| "--budget: a number")?,
             "--minutes" => parsed.minutes = value()?.parse().map_err(|_| "--minutes: a number")?,
             "--read" => parsed.read = Some(value()?.into()),
+            "--long" => parsed.long = true,
             "--help" => return Err("The agent evaluation of a version of Balise.".into()),
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -164,6 +170,10 @@ fn evaluate(args: Args) -> Result<(), String> {
         let mut port = FIRST_PORT;
         for task in &tasks {
             for model in &args.models {
+                if !runs_with(task, model, args.long) {
+                    println!("== {} with {model}: left out, `--long` runs it", task.name);
+                    continue;
+                }
                 let dir = runs.join(format!("{}-{model}", task.name));
                 println!("== {} with {model}", task.name);
                 let started = Instant::now();
@@ -194,6 +204,12 @@ struct Task {
     name: String,
     prompts: Vec<String>,
     text: String,
+}
+
+/// Whether `task` runs with `model`: a long session, several prompts, runs with Opus only
+/// with `--long`.
+fn runs_with(task: &Task, model: &str, long: bool) -> bool {
+    long || task.prompts.len() < 2 || !model.contains("opus")
 }
 
 fn tasks(repo: &Path, only: &[String]) -> Result<Vec<Task>, String> {
@@ -732,5 +748,18 @@ mod tests {
         let tasks = tasks(&repo, &[]).unwrap();
         assert!(tasks.len() >= 5, "{}", tasks.len());
         assert!(tasks.iter().any(|t| t.prompts.len() > 1), "a long session");
+    }
+
+    #[test]
+    fn a_long_session_runs_with_opus_only_when_asked() {
+        let repo = fs::canonicalize(repository()).unwrap();
+        let tasks = tasks(&repo, &[]).unwrap();
+        let long = tasks.iter().find(|t| t.prompts.len() > 1).unwrap();
+        let short = tasks.iter().find(|t| t.prompts.len() == 1).unwrap();
+        assert!(!runs_with(long, "opus", false));
+        assert!(runs_with(long, "opus", true));
+        assert!(runs_with(long, "haiku", false));
+        assert!(runs_with(short, "opus", false));
+        assert!(parse(vec!["--long".into()]).unwrap().long);
     }
 }

@@ -60,6 +60,7 @@ fn a_page_is_rendered_signed_in_or_not() {
             balise(&root, &["page", "/orders", "--as", "ann"]),
             balise(&root, &["page", "/"]),
             balise(&root, &["page", "/", "--as", "eve"]),
+            balise(&root, &["page", "/orders/new", "--as", "ann"]),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
@@ -71,6 +72,7 @@ fn a_page_is_rendered_signed_in_or_not() {
         (signed_in, code),
         (visitor, visitor_code),
         (nobody, nobody_code),
+        (form, form_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
@@ -84,6 +86,18 @@ fn a_page_is_rendered_signed_in_or_not() {
         signed_in.contains("\n  GET /api/orders → 200"),
         "{signed_in}"
     );
+    // Where the page leads: the form, and each order of the dataset by its id.
+    assert!(
+        signed_in.contains("\nLinks (") && signed_in.contains("  New order → /orders/new\n"),
+        "{signed_in}"
+    );
+    assert!(signed_in.contains(" → /orders/order_"), "{signed_in}");
+
+    // What a form holds, as the page set it.
+    assert_eq!(form_code, 0, "{form}");
+    assert!(form.contains("\nFields ("), "{form}");
+    assert!(form.contains("\n  Quantity: \"1\"\n"), "{form}");
+    assert!(form.contains("\n  Note: (empty)\n"), "{form}");
 
     assert_eq!(visitor_code, 0, "{visitor}");
     assert!(visitor.starts_with("/, as a visitor\n"), "{visitor}");
