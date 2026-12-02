@@ -250,6 +250,12 @@ Done !
 #### 11.4.6 Render a page headlessly
 Done !
 
+#### 11.4.7 Aggregates over an expression
+`.sum(db, |o| o.quantity.times(o.unit_price_cents))`: both stats-endpoint runs added a stored `total_cents` column, a migration and a `check` to sum a product of two columns, or would have needed `raw_unscoped`.
+
+#### 11.4.8 Factories that meet `check` rules
+A factory meets the rules of each field, not a `check` that ties several fields together (`DB0030`, then `.set` in every test). Satisfy the `check`, or let the model give a field's fake value (`#[field(fake = …)]`).
+
 ### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.
 - More: [alternatives.md](alternatives.md)

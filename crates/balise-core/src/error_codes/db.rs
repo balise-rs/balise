@@ -362,11 +362,19 @@ A task declares its own `db` as a parameter, like a handler:
     DB0023 {
         title: "A row locked outside a transaction",
         message: "`.for_update()` locks a row until its transaction ends, and this `db` has no transaction",
-        fix: "Lock inside `db.transaction(async move |db| { … })`; handlers and tasks have a transaction already.",
+        fix: "In a test, give the row its values when it is made, `Order::fake().set(|o| …)`, or change it through its route: a test needs no lock. Elsewhere, lock inside `db.transaction(async move |db| { … })`.",
         explanation: r#"
 A locked row is kept from other writers until the transaction that locked it ends. Handlers
-and tasks run in a transaction of their own, opened at their first write or lock. Elsewhere,
-in a test or a startup function, `db.transaction` opens one:
+and tasks run in a transaction of their own, opened at their first write or lock.
+
+A test rarely needs a lock: it makes its rows as they must be, or changes them the way the
+app does, through a route:
+
+    let order = Order::fake().set(|o| o.quantity = 3).create(db).await?;
+    app.patch(&format!("/orders/{}", order.id)).body(input).send().await.assert_status(200);
+
+Elsewhere, in a startup function or a test that checks a lock itself, `db.transaction` opens
+one:
 
     db.transaction(async move |db| {
         let order = Order::all_owners("test").get(db, id).for_update().await?;
@@ -469,11 +477,16 @@ What happens to the rows that refer to a deleted one is declared on their field:
     DB0030 {
         title: "A value the column refuses",
         message: "`{field}` of `{model}` breaks its rule: `{check}`",
-        fix: "Give `{field}` a value that meets the rule; an input linked to `{model}` with `#[input(model = …)]` checks it before the database.",
+        fix: "Give `{field}` a value that meets the rule: from a factory, `{model}::fake().set(|r| …)`; from a client, an input linked to `{model}` with `#[input(model = …)]` checks it before the database.",
         explanation: r#"
 The rules declared on a model's field are constraints of its column too: `min`, `max`,
 `length` and `check = "…"` become a `CHECK` of the database, which refused this write,
 answered `422` with the field named.
+
+A factory makes values that meet the rules of each field, not a `check` that ties several
+fields together: set them in the test, so that they agree.
+
+    let order = Order::fake().set(|o| { o.quantity = 2; o.total_cents = 2 * o.unit_price_cents; }).create(db).await?;
 
 An input linked to the model inherits its rules and refuses the value with a clear message
 before it reaches the database:

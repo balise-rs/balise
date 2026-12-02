@@ -967,6 +967,14 @@ impl Audit {
         if !self.known.is_empty() {
             counts.push_str(&format!(" · {}", plural(self.known.len(), "known finding")));
         }
+        // What no test calls was not audited: said here, so that a clean line is not read as
+        // every route checked.
+        if let Some(untested) = self.untested.as_ref().filter(|u| !u.is_empty()) {
+            counts.push_str(&format!(
+                " · {} called by no test",
+                plural(untested.len(), "route")
+            ));
+        }
         match self.failed() {
             true => p.error(&format!("✗ {counts}")),
             false => p.success(&format!("✓ {counts}")),
@@ -1202,6 +1210,13 @@ mod tests {
         assert!(
             text.contains("Escape hatches, each an exception to keep:\n  unbounded at src/orders/export.rs:12: \"every order, once a night\"\n  all_owners at src/support/mod.rs:4: \"support staff read every order\", behind `admin::staff_only`"),
             "{text}"
+        );
+        assert!(
+            audit
+                .summary(Painter(false))
+                .ends_with(" · 1 route called by no test"),
+            "{}",
+            audit.summary(Painter(false))
         );
         // The hook says what blocks, not the information.
         let hook = audit.hook(10).unwrap();

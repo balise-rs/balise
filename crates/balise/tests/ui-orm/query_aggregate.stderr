@@ -5,7 +5,7 @@ error[E0277]: CMP0052: the values of a column of `String` do not add up
    |                   ^^^ not a column of numbers
    |
    = help: the trait `Summable` is not implemented for `String`
-   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.total_cents)`; count the rows with `.count(db)`.
+   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.
    = note: more: balise explain CMP0052
    = help: the following other types implement trait `Summable`:
              Option<T>
@@ -30,7 +30,7 @@ error[E0277]: CMP0052: the values of a column of `String` do not add up
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a column of numbers
    |
    = help: the trait `Summable` is not implemented for `String`
-   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.total_cents)`; count the rows with `.count(db)`.
+   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.
    = note: more: balise explain CMP0052
    = help: the following other types implement trait `Summable`:
              Option<T>
@@ -55,7 +55,7 @@ error[E0277]: CMP0052: the values of a column of `String` do not add up
    |                                       ^^^^^ not a column of numbers
    |
    = help: the trait `Summable` is not implemented for `String`
-   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.total_cents)`; count the rows with `.count(db)`.
+   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.
    = note: more: balise explain CMP0052
    = help: the following other types implement trait `Summable`:
              Option<T>

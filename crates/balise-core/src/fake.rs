@@ -100,6 +100,11 @@ impl Hint {
 /// A value Balise can make up: every type a field of a model or an input holds.
 pub trait Fake: Sized {
     fn fake(faker: &mut Faker, hint: &Hint) -> Self;
+
+    /// The value of an `Option` of it: filled, a test sets `None` when it matters.
+    fn fake_optional(faker: &mut Faker, hint: &Hint) -> Option<Self> {
+        Some(Self::fake(faker, hint))
+    }
 }
 
 /// The generator of fake values: a seeded sequence, and a counter that makes unique values
@@ -625,9 +630,9 @@ impl Fake for bool {
 }
 
 impl<T: Fake> Fake for Option<T> {
-    /// Filled: a test sets `None` when it matters.
+    /// Filled, but for a file: a test sets `None` when it matters.
     fn fake(faker: &mut Faker, hint: &Hint) -> Option<T> {
-        Some(T::fake(faker, hint))
+        T::fake_optional(faker, hint)
     }
 }
 
@@ -660,12 +665,18 @@ impl<T: Fake> Fake for Vec<T> {
 }
 
 /// A gray pixel: an image a page shows, as small as a PNG gets.
-const PIXEL: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\x54\x78\xda\x63\xb8\x00\x00\x00\xd2\x00\xd1\x76\x51\x74\x3a\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+pub(crate) const PIXEL: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\x54\x78\xda\x63\xb8\x00\x00\x00\xd2\x00\xd1\x76\x51\x74\x3a\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
 
 impl Fake for crate::file::StoredFile {
     /// A PNG of one pixel, written to `storage.dir/fakes`: a route sends it, a page shows it.
     fn fake(_: &mut Faker, _: &Hint) -> crate::file::StoredFile {
         crate::file::StoredFile::write("fakes", "png", PIXEL)
+    }
+
+    /// None: a file is added after its row, and a row without it is the first state a test
+    /// starts from. `.set(|s| s.photo = Some(…))` gives one.
+    fn fake_optional(_: &mut Faker, _: &Hint) -> Option<crate::file::StoredFile> {
+        None
     }
 }
 

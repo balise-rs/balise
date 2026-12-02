@@ -358,13 +358,19 @@ async fn a_path_that_was_not_stored_is_not_read_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_factory_stores_an_image_a_page_shows() {
+async fn a_sample_file_is_an_image_a_page_shows() {
     let _one = ONE.lock().await;
     let address = start().await;
     for (engine, url) in databases("fake") {
         let db = test_database(engine, &url).await.unwrap();
         let cookie = session(address).await;
-        let shop = Shop::fake().create(db).await.unwrap();
+        // A file is added after its row: a factory leaves it empty.
+        assert!(Shop::fake().create(db).await.unwrap().logo.is_none());
+        let shop = Shop::fake()
+            .set(|s| s.logo = Some(StoredFile::sample("logo.png")))
+            .create(db)
+            .await
+            .unwrap();
         let sent = logo(address, &cookie, &shop, &[]).await;
         assert_eq!(sent.status, 200, "{engine:?}");
         assert_eq!(sent.header("content-type"), Some("image/png"));

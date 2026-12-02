@@ -443,7 +443,7 @@ fn padded(len: usize) -> usize {
 #[diagnostic::on_unimplemented(
     message = "CMP0052: the values of a column of `{Self}` do not add up",
     label = "not a column of numbers",
-    note = "fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.total_cents)`; count the rows with `.count(db)`.",
+    note = "fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.",
     note = "more: balise explain CMP0052"
 )]
 pub trait Summable: Shaped {
@@ -832,7 +832,7 @@ impl<M: Model, B> Query<M, B> {
         }
     }
 
-    /// How many rows the query matches. With `.sum(db, |o| o.total_cents)`, `.avg(…)`,
+    /// How many rows the query matches. With `.sum(db, |o| o.quantity)`, `.avg(…)`,
     /// `.min(…)` and `.max(…)`, the aggregates of a query: each one reads the rows the query
     /// matches, its owner's when it has one.
     #[doc(alias("aggregate", "total", "statistics", "stats", "count_all"))]
@@ -848,10 +848,10 @@ impl<M: Model, B> Query<M, B> {
     /// empty values of an `Option` left out. Integers add up as an `i64`.
     ///
     /// ```ignore
-    /// let spent: i64 = Order::owned_by(&user)
+    /// let items: i64 = Order::owned_by(&user)
     ///     .query()
-    ///     .filter(|o| o.status.eq(OrderStatus::Paid))
-    ///     .sum(db, |o| o.total_cents)
+    ///     .filter(|o| o.status.eq(OrderStatus::Pending))
+    ///     .sum(db, |o| o.quantity)
     ///     .await?;
     /// ```
     #[doc(alias("total", "aggregate", "statistics", "stats", "revenue", "SUM"))]

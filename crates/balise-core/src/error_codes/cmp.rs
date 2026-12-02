@@ -509,6 +509,10 @@ between. So `update` and `delete` exist on a locked row only, a `Locked<Order>`,
 
 The row stays locked until the request's transaction ends. Writes that compute their value
 in SQL need no lock: `Product::query().filter(…).update(db, |p| p.stock.decrement(1))`.
+
+In a test, a row is rarely changed after it is made: give it its values when it is made,
+`Order::fake().set(|o| o.quantity = 3).create(db)`, or change it through its
+route. A lock in a test needs `db.transaction` (`DB0023`).
 "#,
     }
     CMP0036 {
@@ -837,14 +841,14 @@ A task declares its own `db` as a parameter, like a handler:
     CMP0052 {
         title: "A sum of values that do not add up",
         message: "The values of a column of `{type}` do not add up",
-        fix: "Sum or average a column of integers or `f64`: `.sum(db, |o| o.total_cents)`; count the rows with `.count(db)`.",
+        fix: "Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.",
         explanation: r#"
 `.sum(db, |o| o.column)` and `.avg(db, |o| o.column)` add up the values of a column over the
 rows a query matches. They take a column of integers, whose sum is an `i64`, of `f64`, or an
 `Option` of them, whose empty values are left out. Text, booleans, dates and enums do not
 add up: count the rows that have a value with a filter and `.count(db)`.
 
-    let spent: i64 = Order::owned_by(&user).query().sum(db, |o| o.total_cents).await?;
+    let items: i64 = Order::owned_by(&user).query().sum(db, |o| o.quantity).await?;
 "#,
     }
     CMP0053 {

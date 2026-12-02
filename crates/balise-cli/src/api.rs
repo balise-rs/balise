@@ -188,6 +188,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "Duration::from_mins",
         "Duration::from_hours",
         "Ok",
+        "Some",
         "T",
         "Order",
         "OrderId",

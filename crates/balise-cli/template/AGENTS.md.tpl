@@ -172,7 +172,7 @@ says where.
   `.map(f)`; `.with_total()` after it counts the list), `.page_numbered(db, page)` for a
   screen with page numbers (a `NumberedPage<T>`), `.one(db)`, `.first(db)` (an `Option`),
   `.count(db)`, or `.limit(n).all(db)`. Over the rows a query matches, its owner's too:
-  `.sum(db, |o| o.total_cents)` (an `i64`, `0` for none), `.avg(…)`, `.min(…)`, `.max(…)` (an
+  `.sum(db, |o| o.quantity)` (an `i64`, `0` for none), `.avg(…)`, `.min(…)`, `.max(…)` (an
   `Option`).
 - A model `owned_by` its users says whose rows first, then reads them the same way:
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
@@ -351,7 +351,10 @@ says where.
 - Factories build valid rows of fake values, realistic for each field's name: a test only
   sets what it checks. `Order::fake().create(db).await?` creates the rows an order refers
   to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a
-  parent, `.owned_by(&user)` an owner; `.create_many(db, 20)` creates several.
+  parent, `.owned_by(&user)` an owner; `.create_many(db, 20)` creates several. An optional
+  file is left empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`. A `check`
+  that ties several fields is met with `.set`. A test needs no lock: it makes its rows as
+  they must be, or changes them through their route.
 - An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.
 - Fake values come from a seed: a failing test prints it, and `BALISE_SEED=… cargo test name`
   draws the same values again.
@@ -381,7 +384,9 @@ says where.
   lists them with who decides. When `.balise/policy.toml` gives it to you, decide it with
   `balise approve <id> --reason "…"`, why it is right, or change the code instead; when it
   gives it to the user, tell them what you changed and why, and ask them to run
-  `balise approve`. `balise approvals` lists the decisions taken.
+  `balise approve`. A decision of the user is no reason to stop or to work around it: make
+  the change it needs, finish the task, and leave the decision pending. `balise approvals`
+  lists the decisions taken.
 - Add a dependency only with `balise add crate <name>`{{#if front}} or `balise add npm <package>`{{/if}}, never with
   `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is
   not made to look like a popular one, takes the newest version 7 days old, and refuses

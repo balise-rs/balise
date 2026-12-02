@@ -449,6 +449,29 @@ impl StoredFile {
         })
     }
 
+    /// A stored file of the type its extension names, for factories and seeds, which leave
+    /// an `Option<StoredFile>` empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`.
+    /// A `.png` is an image of one pixel, which a page shows. Dev and test builds only.
+    #[cfg(feature = "fake")]
+    #[doc(alias("fake_file", "fixture_file", "test_image"))]
+    #[track_caller]
+    pub fn sample(name: &str) -> StoredFile {
+        let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
+        if extension.eq_ignore_ascii_case("png") {
+            return StoredFile::write("fakes", "png", crate::fake::PIXEL);
+        }
+        match sample(name) {
+            Some((mime, bytes)) => {
+                let extension = find(mime).map_or("bin", |t| t.extension);
+                StoredFile::write("fakes", extension, &bytes)
+            }
+            None => panic!(
+                "`{name}` names no type a file can have: give it one of {}",
+                sample_extensions().join(", ")
+            ),
+        }
+    }
+
     /// Writes `bytes` under `folder`, for the fake values of tests and seeds.
     #[cfg(feature = "fake")]
     pub(crate) fn write(folder: &str, extension: &str, bytes: &[u8]) -> StoredFile {

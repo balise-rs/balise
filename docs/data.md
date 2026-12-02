@@ -241,13 +241,13 @@ Terminal methods:
 | `.first(db)` | `Option<T>`: the first row in the query's order |
 | `.one(db)` | exactly one row; none is a `404` (`DB0042`), like `get` |
 | `.count(db)`, `.exists(db)` | a number, a boolean |
-| `.sum(db, \|o\| o.total_cents)`, `.avg(db, …)` | the sum, `0` when no row matches (integers add up as an `i64`, `f64` as an `f64`); the average, an `Option<f64>` |
+| `.sum(db, \|o\| o.quantity)`, `.avg(db, …)` | the sum, `0` when no row matches (integers add up as an `i64`, `f64` as an `f64`); the average, an `Option<f64>` |
 | `.min(db, \|o\| o.created_at)`, `.max(db, …)` | the smallest or the largest value, an `Option` of the column's type |
 | `.limit(n).all(db)` | at most `n` rows |
 | `.unbounded(reason).all(db)` | every row, deliberately |
 | `.update(db, …)`, `.delete(db)` | bulk update or delete, with the number of rows affected |
 
-The aggregates read the rows the query matches, with its filters and its owner, so a user's statistics need no raw SQL: `Order::owned_by(&user).query().filter(|o| o.paid.eq(true)).sum(db, |o| o.total_cents)`. The empty values of an `Option` column are left out. A column whose values do not add up is a compile error (`CMP0052`), and one without an order for `min` and `max` too (`CMP0053`). There is no grouped aggregate yet: one value per user or per shop is raw SQL.
+The aggregates read the rows the query matches, with its filters and its owner, so a user's statistics need no raw SQL: `Order::owned_by(&user).query().filter(|o| o.status.eq(OrderStatus::Pending)).sum(db, |o| o.quantity)`. The empty values of an `Option` column are left out. A column whose values do not add up is a compile error (`CMP0052`), and one without an order for `min` and `max` too (`CMP0053`). There is no grouped aggregate yet: one value per user or per shop is raw SQL.
 
 **`.all(db)` exists only after `.limit(n)` or `.unbounded(reason)`.** A query without either is a compile error pointing to `.page()` or `.limit()`. The type system enforces it, no lint needed.
 
@@ -855,7 +855,8 @@ let note = Note::fake().owned_by(&user).create(db).await?;
 ```
 
 - `.set(|o| …)` receives the row, as `update` does, and runs for each row of `create_many`. A reference it sets creates no parent.
-- A field with a default keeps it; an optional field is filled; an optional reference is left empty; a field of a unique key is numbered, so that rows never collide.
+- A field rule holds for each field; a `check` that ties several fields together is the test's to meet, with `.set` (`DB0030` otherwise).
+- A field with a default keeps it; an optional field is filled; an optional reference is left empty, and so is an optional file, added after its row: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))` gives one; a field of a unique key is numbered, so that rows never collide.
 - A `check = "…"` written in SQL is not read: a factory refused by one names the field, which the test sets.
 - `CreateOrder::fake()` builds a valid value of an `Input`, with its rules and those of its model, and `.set(|i| …)` changes it: a request body for API tests.
 - Factories and seeds exist only in dev and test builds, never in the production binary: the derives write them inside a macro of the facade that drops them from other builds, and a project enables Balise's `test` feature in its dev-dependencies, which cargo uses for `cargo test` only.
