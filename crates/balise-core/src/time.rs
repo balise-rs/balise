@@ -54,7 +54,7 @@ impl DateTime {
 
     /// Its day, in UTC.
     pub fn date(&self) -> Date {
-        Date(self.0.to_zoned(TimeZone::UTC).date())
+        Date(self.0.to_zoned_datetime(TimeZone::UTC).date())
     }
 
     /// Microseconds since the Unix epoch, as drivers store it.
