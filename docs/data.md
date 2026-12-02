@@ -533,32 +533,6 @@ A relation to an owned model leads to other owners' rows, so it says whose, like
 - **To one row, a row out of the scope answers `404`**, as reading it by id would: `.with(|r| r.order.owned_by(&user))` on a review of someone else's order fails the read, it does not leave a hole.
 - Inheriting the scope of the query the relation starts from was rejected: it would be implicit, and a public model's query has no scope to inherit.
 
-### Loading driven by the output (experimental)
-
-An `Output` already declares what it needs, so it can drive the loading:
-
-```rust
-#[derive(Output)]
-#[output(from = Shop)]
-struct ShopView {
-    name: String,
-    orders: Vec<OrderView>,      // needs the orders relation
-}
-
-#[get("/shops")]
-async fn list(db: Db, page: PageParams) -> Result<Page<ShopView>> {
-    ShopView::query().page(db, page).await       // loads exactly what ShopView uses
-}
-```
-
-`ShopView::query()` loads only the columns and relations the view uses, with the best strategy. When the goal is to read data and return it, there is no `.with()` to write, no relation to forget, and nothing loaded for nothing: N+1 queries and over-fetching disappear by construction. `.with()` remains for business logic on models.
-
-This is not how developers usually approach the problem, so:
-
-- it is documented with examples in [application.md](application.md) and `AGENTS.md`, and taught by the generators;
-- agent evaluations measure whether agents use it ([agent-experience.md](agent-experience.md#evaluating-the-agent-experience));
-- it is dropped if it does not catch on in practice. `.with()` alone covers every case.
-
 ### Expected table size
 
 In dev, tables hold a few rows, and production warnings are rarely read. So the size that matters is declared where the agent works, in the model, as an order of magnitude:
@@ -803,7 +777,7 @@ A non-optimal query is not always a slow one: the real risk is a query that take
    - an `EXPLAIN` once per new query, translated into plain words (`PERF0005`, "full scan of `orders` for a filter on `status`"), at the `info` level: a candidate, as static findings are. PostgreSQL plans a small table with a full scan whatever its indexes, so the plan is read with `enable_seqscan` off: a full scan left means that no index serves the query. It runs on the request's transaction when it has one, in a savepoint undone at once;
    - a transaction held open without a query (`PERF0006`, see [Lazy transaction per request](#lazy-transaction-per-request)).
 
-   Each finding is reported once per process; the summary of every request that repeats it names its code. The tests of `balise audit` report every occurrence, which the audit counts. Over-fetching, columns loaded that the `Output` never reads, waits for loading driven by the output: until a query can load fewer columns, it would be a warning without a fix.
+   Each finding is reported once per process; the summary of every request that repeats it names its code. The tests of `balise audit` report every occurrence, which the audit counts. Over-fetching, columns loaded that the `Output` never reads, is not reported: a query reads whole rows, so it would be a warning without a fix.
 3. **Audit at scale**: `balise audit --scale --rows 100000` fills the template of the test databases through the factories ([Data at scale](#data-at-scale)), runs the tests again on it, and compares them with the run on empty tables ([agent-experience.md](agent-experience.md#audit-report)):
    - the number of queries of each request as data grows: if it grows, it is a hidden N+1 (`PERF0011`);
    - the findings the instrumentation makes only on full tables: a loop over twenty rows where a test made one, a budget gone past;
