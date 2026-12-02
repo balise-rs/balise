@@ -25,6 +25,8 @@ help: the trait `balise::__private::InputValue` is not implemented for `Money`
 note: required by a bound in `balise::__private::Fields::read`
  --> $WORKSPACE/crates/balise-core/src/input.rs
   |
+  | impl Fields {
+...
   |     pub fn read<T: InputField>(&mut self, name: &str) -> Option<T> {
   |                    ^^^^^^^^^^ required by this bound in `Fields::read`
 

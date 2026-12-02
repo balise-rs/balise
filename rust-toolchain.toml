@@ -1,4 +1,6 @@
 [toolchain]
-channel = "stable"
+# A stable version, the same in CI and on every machine: the expected compiler outputs of
+# the UI tests depend on it. Raised on purpose, with them: `TRYBUILD=overwrite cargo test -p balise --test ui`.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

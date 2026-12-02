@@ -16,5 +16,7 @@ help: the trait `balise_orm::relation::RelationBounded<T>` is implemented for `B
 note: required by a bound in `Get::<M>::with`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | impl<M: Model> Get<M> {
+...
    |     pub fn with<L: Load<M>>(mut self, relation: impl FnOnce(M::Relations) -> L) -> Self {
    |                    ^^^^^^^ required by this bound in `Get::<M>::with`

@@ -21,6 +21,8 @@ error[E0277]: CMP0010: `balise::StoredFile` cannot be a field of an `Input`
 note: required by a bound in `balise::__private::Fields::read`
  --> $WORKSPACE/crates/balise-core/src/input.rs
   |
+  | impl Fields {
+...
   |     pub fn read<T: InputField>(&mut self, name: &str) -> Option<T> {
   |                    ^^^^^^^^^^ required by this bound in `Fields::read`
 

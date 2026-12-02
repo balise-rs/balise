@@ -14,8 +14,9 @@ help: the trait `Writable` is not implemented for `Shop`
 note: required by a bound in `update`
   --> $WORKSPACE/crates/balise-orm/src/write.rs
    |
+   | pub trait Write: Model {
+...
    |     fn update(self, db: Db, change: impl FnOnce(&mut Self)) -> NotLocked<Self>
-   |        ------ required by a bound in this associated function
    |     where
    |         Self: Writable,
    |               ^^^^^^^^ required by this bound in `Write::update`
@@ -36,8 +37,9 @@ help: the trait `Writable` is not implemented for `Shop`
 note: required by a bound in `delete`
   --> $WORKSPACE/crates/balise-orm/src/write.rs
    |
+   | pub trait Write: Model {
+...
    |     fn delete(self, db: Db) -> NotLocked<()>
-   |        ------ required by a bound in this associated function
    |     where
    |         Self: Writable,
    |               ^^^^^^^^ required by this bound in `Write::delete`

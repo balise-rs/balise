@@ -20,6 +20,8 @@ error[E0277]: CMP0052: the values of a column of `String` do not add up
 note: required by a bound in `balise::query::Query::<M, B>::sum`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | impl<M: Model, B> Query<M, B> {
+...
    |     pub fn sum<V: Summable>(
    |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
 
@@ -45,6 +47,8 @@ error[E0277]: CMP0052: the values of a column of `String` do not add up
 note: required by a bound in `balise::query::Query::<M, B>::sum`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | impl<M: Model, B> Query<M, B> {
+...
    |     pub fn sum<V: Summable>(
    |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
 
@@ -70,6 +74,8 @@ error[E0277]: CMP0052: the values of a column of `String` do not add up
 note: required by a bound in `balise::query::Query::<M, B>::sum`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | impl<M: Model, B> Query<M, B> {
+...
    |     pub fn sum<V: Summable>(
    |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
 
@@ -95,6 +101,8 @@ error[E0277]: CMP0053: the values of a column of `bool` have no order to take th
 note: required by a bound in `balise::query::Query::<M, B>::max`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | impl<M: Model, B> Query<M, B> {
+...
    |     pub fn max<V: Ordered>(
    |                   ^^^^^^^ required by this bound in `Query::<M, B>::max`
 
@@ -120,6 +128,8 @@ error[E0277]: CMP0053: the values of a column of `bool` have no order to take th
 note: required by a bound in `balise::query::Query::<M, B>::max`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | impl<M: Model, B> Query<M, B> {
+...
    |     pub fn max<V: Ordered>(
    |                   ^^^^^^^ required by this bound in `Query::<M, B>::max`
 
@@ -145,5 +155,7 @@ error[E0277]: CMP0053: the values of a column of `bool` have no order to take th
 note: required by a bound in `balise::query::Query::<M, B>::max`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | impl<M: Model, B> Query<M, B> {
+...
    |     pub fn max<V: Ordered>(
    |                   ^^^^^^^ required by this bound in `Query::<M, B>::max`

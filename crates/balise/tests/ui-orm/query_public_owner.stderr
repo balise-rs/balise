@@ -14,8 +14,9 @@ help: the trait `HasOwners` is not implemented for `Shop`
 note: required by a bound in `owned_by`
   --> $WORKSPACE/crates/balise-orm/src/query.rs
    |
+   | pub trait Read: Model {
+...
    |     fn owned_by(owner: impl Into<Owner<<Self as Owned>::Owner>>) -> Rows<Self>
-   |        -------- required by a bound in this associated function
    |     where
    |         Self: HasOwners,
    |               ^^^^^^^^^ required by this bound in `Read::owned_by`

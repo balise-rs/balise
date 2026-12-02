@@ -727,13 +727,16 @@ mod tests {
         );
         assert_eq!(failure.code.code(), "CMP0054");
         let path = target.display().to_string();
+        // The folder is the test's: root's when the tests run as root, as in CI.
         assert!(
             failure.message.starts_with(&format!(
-                "`cargo` cannot write in `{path}`, which belongs to the user "
+                "`cargo` cannot write in `{path}`, which belongs to {}: ",
+                owner(&target)
             )),
             "{}",
             failure.message
         );
+        assert_ne!(owner(&target), "another user");
         assert!(failure.fix.contains("chown"), "{}", failure.fix);
     }
 }
