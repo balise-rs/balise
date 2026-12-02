@@ -596,11 +596,7 @@ fn sqlite_fetch(
     params: &[Stored],
 ) -> Result<Rows, rusqlite::Error> {
     let mut statement = connection.prepare_cached(sql)?;
-    let names: Vec<String> = statement
-        .column_names()
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
+    let names: Vec<String> = statement.column_names().map(str::to_string).collect();
     let params: Vec<_> = params.iter().map(codec::sqlite::param).collect();
     let mut rows = statement.query(rusqlite::params_from_iter(params))?;
     let mut out = Vec::new();

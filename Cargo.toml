@@ -34,7 +34,7 @@ mimalloc = { version = "0.1.52", default-features = false }
 # The drivers' own logs, bridged into Balise's events.
 log = "0.4.34"
 # Database drivers, each behind the feature of its engine: Balise's types only cross them.
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"] }
 # TLS to PostgreSQL: rustls with ring, and the roots of Mozilla, built in.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
