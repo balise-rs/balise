@@ -1562,7 +1562,8 @@ fn a_react_front_end_builds() {
     assert_eq!(code, 0, "{out}");
     // The client the project starts with: only what the API changed is written again.
     assert!(
-        out.contains("routes.ts, index.ts\n") && !out.contains("react.ts"),
+        out.contains("was generated again: types.ts, shapes.ts, rules.ts, routes.ts\n")
+            && !out.contains("react.ts"),
         "{out}"
     );
     assert!(
