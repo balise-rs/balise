@@ -284,6 +284,8 @@ The methods derives write (`apply_to`, `fake`), and words agents searched for in
 What deleting a parent that still has children answers, next to `on_delete`; that `CurrentUser` is a confirmed user, while `TestApp::sign_in_as` skips the confirmation.
 
 #### 11.4.18 The client's name of a route
+Done !
+
 `introspect` gives each route's name in the TypeScript client, and a `TS2339` on a route object says where the route is: `orders.shopOrders`, from `src/orders/mod.rs`.
 
 #### 11.4.19 Part of a section of the API

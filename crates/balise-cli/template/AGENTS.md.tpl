@@ -16,7 +16,7 @@ Look up what you are about to use; never guess a name:
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
-  and each model{{#if front}}, and each page with the routes it calls{{/if}}. `balise introspect --resource orders`: one
+  its name in the TypeScript client (`orders.list`) and each model{{#if front}}, and each page with the routes it calls{{/if}}. `balise introspect --resource orders`: one
   resource in detail, with its types' fields and rules, the errors of each route, its
   limits{{#if front}}, its pages{{/if}} and its tests.
 

@@ -2238,7 +2238,7 @@ database.migrations = "at_startup"
 - `balise new <name>`: Create a project. In a terminal, it asks what its options do not say.
 - `balise dev [start|status|stop]`: Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs it in the background, then `balise dev status` and `balise dev stop`.
 - `balise check`: Compile and lint the project: each problem with its code, where to fix it and how.
-- `balise introspect`: Show the map of the project: each route with its input, status and output, each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.
+- `balise introspect`: Show the map of the project: each route with its input, status and output and its name in the TypeScript client (`orders.list`), each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.
 - `balise search <name>`: Find a name in Balise's API, with its doc, or what to write instead of a name from another framework: `balise search Json`.
 - `balise routes`: List the routes, with their handler, where it is, and their limits.
 - `balise schema`: Show the database schema the models declare: each table, with the SQL type of each column for the project's engine.
