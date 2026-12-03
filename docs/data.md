@@ -452,7 +452,7 @@ struct OrderLine { id: OrderLineId, order: BelongsTo<Order>, … }
 - **`all_owners` protects in the app, not in the database**: the database's user reads every row, and what decides who reads them is the guards of the route that runs it. `balise check`, `balise approve` and `balise audit` name them next to each `all_owners`: `in GET /api/support/orders behind admin::staff_only`, or `outside a route handler` for a helper or a job, which its callers' guards protect. In a route without a guard, whoever calls it reads them: `balise check` warns of it (`DEV0022`), until a guard is added or the decision approved with why everyone may read them (a public ranking), or why the handler decides: a guard reads no path, so who may read the orders of the shop a path names is read through their parent (`Order::through(|o| o.shop)`), and only a parent that cannot say it is checked in the handler. When the user decides, the decision is said to them once, and the hook no longer blocks on it after that. Approved behind a guard, it is decided again if the route loses its last one; a guard replaced by another is not.
 - **The mechanism belongs to the ORM**, not to the `auth` module: it works the same with an in-house authentication.
 - **No bypass through other paths:**
-  - loading a relation to an owned model needs a scope on the relation itself (`CMP0039`): `.with(|p| p.reviews.owned_by(&user).limit(20))`, or `.all_owners(reason)`, unless the relation follows the ownership ([Owned relations](#owned-relations));
+  - loading a relation to an owned model needs a scope on the relation itself (`CMP0039`): `.with(|p| p.reviews.owned_by(&user).limit(20))`, to one row `.with(|r| r.order.owned_by(&user))`, or `.all_owners(reason)`, unless the relation follows the ownership ([Owned relations](#owned-relations));
   - `upsert` on an owned model includes the owner in its conflict key, so it can never overwrite another user's row;
   - raw SQL on an owned table goes through `db.raw_unscoped("reason")`, listed in the audit, a [sensitive decision](agent-experience.md#sensitive-decisions) like the other escape hatches;
   - mass assignment of the owner is impossible: the owner field of a new row is an `Owner<User>`, which no input carries ([Naming](#naming)).
@@ -529,7 +529,7 @@ A relation is never paged: a list a client pages through is a query with a filte
 
 ### Owned relations
 
-A relation to an owned model leads to other owners' rows, so it says whose, like a query: `.with(|s| s.orders.owned_by(&user).limit(20))`, or `.all_owners(reason)`. Without either, it is a compile error (`CMP0039`).
+A relation to an owned model leads to other owners' rows, so it says whose, like a query: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one row (`BelongsTo`) `.with(|r| r.order.owned_by(&user))`, or `.all_owners(reason)`. Without either, it is a compile error (`CMP0039`).
 
 - **A relation that follows the ownership needs nothing.** The lines of an order (`OrderLine` declared `owned_through = order`) belong to the order's owner, and so does the order of a line: the row already read was read in a scope. Only the field a model is owned through counts: `User.orders` is not on the path, since a user row is public.
 - **To one row, a row out of the scope answers `404`**, as reading it by id would: `.with(|r| r.order.owned_by(&user))` on a review of someone else's order fails the read, it does not leave a hole.

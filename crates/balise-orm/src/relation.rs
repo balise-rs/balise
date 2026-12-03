@@ -236,7 +236,7 @@ pub struct Via<P>(PhantomData<fn() -> P>);
 #[diagnostic::on_unimplemented(
     message = "CMP0039: the rows of `{T}` belong to their owners: say whose before loading them through a relation",
     label = "whose rows?",
-    note = "fix: Choose the scope on the relation: `.with(|s| s.orders.owned_by(owner).limit(20))`, or `.all_owners(\"reason\")` for an admin screen or a job.",
+    note = "fix: Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
     note = "more: balise explain CMP0039"
 )]
 pub trait ScopeChosen<T> {}

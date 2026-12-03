@@ -449,6 +449,18 @@ mod tests {
     }
 
     #[test]
+    fn owned_through_finds_the_model_derive() {
+        for query in ["owned_through", "owned through"] {
+            let (result, text) = search(query);
+            assert_eq!(result, "related", "{query}");
+            assert!(
+                text.contains("\n1. #[derive(Model)] · in the prelude\n"),
+                "{query}: {text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_rule_finds_the_derive_that_declares_it() {
         for rule in ["length", "one_of", "max_size"] {
             let (result, text) = search(rule);

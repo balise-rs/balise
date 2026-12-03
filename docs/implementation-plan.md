@@ -266,6 +266,8 @@ Done !
 `#[model(public)]` with an owner: rows everyone reads, which only their owner changes, and `balise generate resource --public --owner`. Agents chose `--public` and repeated the owner's check by hand in each route that writes, each with an error of its own.
 
 #### 11.4.12 Owned relations in messages and search
+Done !
+
 `CMP0039` shows only a `HasMany` in its fix, not how to load a `BelongsTo` to an owned model, and `owned_through` has no entry of `balise search` of its own.
 
 #### 11.4.13 Call a route on the running app
