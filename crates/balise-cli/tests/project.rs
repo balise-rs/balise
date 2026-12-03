@@ -1938,6 +1938,64 @@ fn every_setting_is_explained_with_its_default_and_variable() {
 }
 
 #[test]
+fn part_of_a_section_of_the_api_is_read_with_grep() {
+    let (whole, _) = balise(Path::new("."), &["explain", "api", "data"], false);
+    let (part, code) = balise(
+        Path::new("."),
+        &["explain", "api", "data", "--grep", "OWNED"],
+        false,
+    );
+    assert_eq!(code, 0, "{part}");
+    assert!(part.starts_with("# Balise "), "{part}");
+    assert!(part.to_lowercase().contains("owned"), "{part}");
+    assert!(part.len() < whole.len(), "{} < {}", part.len(), whole.len());
+    for block in part.split("\n## ").skip(1) {
+        assert!(block.to_lowercase().contains("owned"), "{block}");
+    }
+    assert!(!part.contains("Names from other frameworks"), "{part}");
+    let (all, code) = balise(
+        Path::new("."),
+        &["explain", "api", "all", "--grep", "owned"],
+        false,
+    );
+    assert_eq!(code, 0, "{all}");
+    assert!(all.len() >= part.len(), "{all}");
+    let (none, code) = balise(
+        Path::new("."),
+        &["explain", "api", "data", "--grep", "zzzqqq"],
+        false,
+    );
+    assert_eq!(code, 0, "{none}");
+    assert!(
+        none.starts_with("No entry of data matches \"zzzqqq\""),
+        "{none}"
+    );
+    let (out, code) = balise(
+        Path::new("."),
+        &["explain", "api", "--grep", "owned"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("CLI0004"), "{out}");
+    for args in [
+        &["explain", "config", "--grep", "owned"][..],
+        &["explain", "budgets", "--grep", "owned"],
+        &["explain", "HTTP0003", "--grep", "owned"],
+    ] {
+        let (out, code) = balise(Path::new("."), args, false);
+        assert_eq!(code, 2, "{args:?}: {out}");
+        assert!(out.contains("CLI0004"), "{out}");
+        assert!(out.contains("`api <section>`"), "{out}");
+    }
+    let (out, code) = balise(
+        Path::new("."),
+        &["explain", "api", "nope", "--grep", "owned"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
+}
+
+#[test]
 fn the_whole_api_is_explained_with_signatures() {
     // The names of each section, then each section, every one short enough for a tool's
     // answer: past it, an agent pages through it or cuts it. A section that grows past it is
