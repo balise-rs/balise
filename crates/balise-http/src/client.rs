@@ -73,17 +73,11 @@ async fn follow(
     settings: Settings,
     host: Arc<std::sync::Mutex<String>>,
 ) -> Result<Reply, Failure> {
-    let first = target.authority.clone();
+    let first = target.clone();
     let (mut method, mut body) = (call.method.clone(), call.body.clone());
     let mut redirects = 0;
     loop {
-        let mut headers = call.headers.clone();
-        // A key sent to a service is not sent on to another one.
-        if target.authority != first {
-            headers.retain(|(name, _)| {
-                !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("cookie")
-            });
-        }
+        let headers = carried(&call.headers, &first, &target);
         let reply = exchange(&method, &target, &headers, body.clone(), settings).await?;
         let location = reply
             .headers
@@ -107,6 +101,26 @@ async fn follow(
             _ => return Ok(reply),
         }
     }
+}
+
+/// The headers a hop carries: all of the route's while the call stays with its service, over
+/// the same or a safer scheme; once it leaves for another host or falls from `https` to
+/// `http`, only `Accept` and `Content-Type`, so that no key follows it.
+pub(crate) fn carried(
+    headers: &[(String, String)],
+    first: &Target,
+    now: &Target,
+) -> Vec<(String, String)> {
+    let left = now.authority != first.authority || (first.tls && !now.tls);
+    headers
+        .iter()
+        .filter(|(name, _)| {
+            !left
+                || name.eq_ignore_ascii_case("accept")
+                || name.eq_ignore_ascii_case("content-type")
+        })
+        .cloned()
+        .collect()
 }
 
 async fn exchange(

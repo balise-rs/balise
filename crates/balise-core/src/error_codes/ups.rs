@@ -88,11 +88,12 @@ It is a mistake in the code, or in the setting the URL is read from, so the rout
     UPS0008 {
         title: "No fake for this call",
         message: "A test called `{method} {target}`, which no fake answers",
-        fix: "Declare the answer before the request: `app.fake_http(\"{target}\").json(json!({ … }))`. A test never reaches the network.",
+        fix: "Declare the answer before the request: `app.fake_http(\"{target}\").json(json!({ … }))`. If `fake_http` does not exist, the test is built without the `test` feature of `balise`: a project from `balise new` has it in its dev-dependencies. A test never reaches the network.",
         explanation: r#"
 In a test, `http` never opens a connection. `app.fake_http(url)` declares what a service
 answers, with `.json(…)`, `.text(…)`, `.status(…)`, `.timeout()` or `.unreachable()`; a call
-with no fake fails with this error instead of calling the real service. A fake matches the
+with no fake fails with this error instead of calling the real service, also when the
+test is built without the `test` feature of `balise`, where `fake_http` does not exist. A fake matches the
 method (any, unless `.method(…)`) and the URL without its query. `app.http_calls()` gives
 the calls the app made.
 "#,

@@ -13,7 +13,6 @@ pub(crate) struct Target {
     pub path_and_query: String,
 }
 
-#[cfg(any(test, feature = "test"))]
 impl Target {
     /// `scheme://authority/path`, without the query: what a fake is matched on.
     pub fn without_query(&self) -> String {
@@ -22,6 +21,7 @@ impl Target {
         format!("{scheme}://{}{path}", self.authority)
     }
 
+    #[cfg_attr(not(feature = "test"), allow(dead_code))]
     pub fn full(&self) -> String {
         let scheme = if self.tls { "https" } else { "http" };
         format!("{scheme}://{}{}", self.authority, self.path_and_query)

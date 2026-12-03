@@ -31,7 +31,7 @@ use crate::url;
 ///         .await?;
 ///     Ok(Json(rates))
 /// }
-/// ```ignore
+/// ```
 ///
 /// The answer is read as an `Input`: its types, not its rules, and the fields it does not
 /// declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
@@ -180,10 +180,29 @@ impl HttpRequest {
             body: self.body,
             timeout: self.timeout.unwrap_or(settings.timeout),
         };
-        #[cfg(feature = "test")]
         if settings.environment == balise_core::config::Environment::Test {
-            let (host, result) = crate::testing::answer(call, settings).await?;
-            return outcome(host, result, settings);
+            #[cfg(feature = "test")]
+            {
+                let (host, result) = crate::testing::answer(call, settings).await?;
+                return outcome(host, result, settings);
+            }
+            // A test never reaches the network, even built without the fakes.
+            #[cfg(not(feature = "test"))]
+            return match url::parse(&call.url) {
+                Ok(target) => Err(Error::coded(
+                    500,
+                    balise_core::error_codes::UPS0008,
+                    &[
+                        ("method", &call.method),
+                        ("target", &target.without_query()),
+                    ],
+                )),
+                Err(reason) => outcome(
+                    String::new(),
+                    Err(Failure::Invalid(reason.into())),
+                    settings,
+                ),
+            };
         }
         let (host, result) = client::make(call, settings).await;
         outcome(host, result, settings)
@@ -468,7 +487,11 @@ mod tests {
         let call = || Call {
             method: "GET".into(),
             url: format!("{base}/x"),
-            headers: vec![("Authorization".into(), "Bearer k".into())],
+            headers: vec![
+                ("Authorization".into(), "Bearer k".into()),
+                ("X-Api-Key".into(), "k".into()),
+                ("Accept".into(), "application/json".into()),
+            ],
             body: None,
             timeout: Duration::from_secs(5),
         };
@@ -485,5 +508,37 @@ mod tests {
         let request = received_by_other.lock().unwrap()[0].to_ascii_lowercase();
         assert!(request.starts_with("get /there"), "{request}");
         assert!(!request.contains("authorization"), "{request}");
+        assert!(!request.contains("x-api-key"), "{request}");
+        assert!(request.contains("accept: application/json"), "{request}");
+    }
+
+    #[test]
+    fn a_hop_carries_every_header_only_while_it_stays_with_its_service_over_a_safe_scheme() {
+        let headers = vec![
+            ("X-Api-Key".to_string(), "k".to_string()),
+            ("Cookie".to_string(), "a=b".to_string()),
+            ("accept".to_string(), "application/json".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ];
+        let names = |kept: Vec<(String, String)>| -> Vec<String> {
+            kept.into_iter().map(|(name, _)| name).collect()
+        };
+        let secure = url::parse("https://a.example/x").unwrap();
+        let same = url::parse("https://a.example/y").unwrap();
+        assert_eq!(names(client::carried(&headers, &secure, &same)).len(), 4);
+        let other = url::parse("https://b.example/y").unwrap();
+        assert_eq!(
+            names(client::carried(&headers, &secure, &other)),
+            ["accept", "Content-Type"]
+        );
+        // The same host, but from `https` to `http`.
+        let downgraded = url::parse("http://a.example/y").unwrap();
+        assert_eq!(
+            names(client::carried(&headers, &secure, &downgraded)),
+            ["accept", "Content-Type"]
+        );
+        // From `http` to `https` of the same host keeps them.
+        let plain = url::parse("http://a.example/x").unwrap();
+        assert_eq!(names(client::carried(&headers, &plain, &same)).len(), 4);
     }
 }
