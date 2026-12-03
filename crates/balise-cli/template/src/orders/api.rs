@@ -20,6 +20,8 @@ pub struct CreateOrder {
 pub struct UpdateOrder {
     pub quantity: Patch<u32>,
     pub note: Patch<Option<String>>,
+    /// The `updated_at` of the order as the page read it.
+    pub updated_at: DateTime,
 }
 
 #[derive(Input)]
@@ -37,6 +39,7 @@ pub struct OrderView {
     pub contact: String,
     pub status: OrderStatus,
     pub created_at: DateTime,
+    pub updated_at: DateTime,
 }
 
 #[derive(AppError)]

@@ -277,7 +277,7 @@ Done !
 How a route reads an API of another site: no HTTP client, no search entry (`reqwest`, `http client`, `fetch`), Balise's JSON not public (`Input::from_json`), and what to answer when the service fails, which `AppError` cannot say (4xx only, `CMP0011`). Both currency runs stopped or parsed JSON by hand.
 
 #### 11.4.15 Keep the values a save refused
-On a `409` (`DB0049`), `useForm` shows the row as it is now and keeps what the person typed beside it, as Opus wrote by hand; Haiku's page lost it.
+Done !
 
 #### 11.4.16 What `balise search` does not find
 The methods derives write (`apply_to`, `fake`), and words agents searched for in vain: `http client`, `api key`, `Bearer`, `token`.

@@ -12,7 +12,7 @@ export interface CreateOrder {
   contact: string;
 }
 
-/** src/orders/api.rs:25 */
+/** src/orders/api.rs:27 */
 export interface OrderFilters {
   status?: OrderStatus | null;
 }
@@ -21,7 +21,7 @@ export interface OrderFilters {
 export type OrderStatus = "pending" | "cancelled";
 export const OrderStatus = ["pending", "cancelled"] as const;
 
-/** src/orders/api.rs:30 */
+/** src/orders/api.rs:32 */
 export interface OrderView {
   id: OrderId;
   quantity: number;
@@ -30,10 +30,12 @@ export interface OrderView {
   contact: string;
   status: OrderStatus;
   createdAt: string;
+  updatedAt: string;
 }
 
 /** src/orders/api.rs:18 */
 export interface UpdateOrder {
   quantity?: number;
   note?: string | null;
+  updatedAt: string;
 }

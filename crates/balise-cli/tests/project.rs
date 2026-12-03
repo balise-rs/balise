@@ -1494,7 +1494,7 @@ fn introspect_details_a_resource() {
         "\n  page     20 per page, at most 100 (config)\n",
         "\nWith `Db`, each route can also answer: 404 DB0042 Row not found, ",
         "\n    quantity          u32             default 1 · min = 1, max = 100 (Order)\n",
-        "\n    quantity  u32             optional: unchanged when left out · min = 1, max = 100 (Order)\n",
+        "\n    quantity    u32             optional: unchanged when left out · min = 1, max = 100 (Order)\n",
         "\n  OrderStatus · enum: pending, cancelled · src/orders/model.rs:",
         "\n  status            pending | cancelled  default pending\n",
         "\nTests\n  a_new_order_is_pending ",

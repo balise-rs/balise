@@ -27,10 +27,12 @@ export function OrderDetail() {
 }
 
 function QuantityForm({ order }: { order: OrderView }) {
-  // Once it is saved, the order is read again, here and in the list.
+  // Once it is saved, the order is read again, here and in the list. If someone saved it
+  // first, `form.conflict` holds the order as it is now; what was typed stays in the form.
   const form = useForm(orders.update, {
     params: { id: order.id },
-    values: { quantity: order.quantity },
+    values: { quantity: order.quantity, updatedAt: order.updatedAt },
+    read: orders.get,
   });
 
   return (
@@ -41,6 +43,21 @@ function QuantityForm({ order }: { order: OrderView }) {
       </label>
       {form.errors.quantity && <p className="error">{form.errors.quantity.message}</p>}
       {form.error && <p className="error">{form.error.message}</p>}
+      {form.conflict && (
+        <div className="error">
+          <p>
+            Someone else changed this order: it is now {form.conflict.current.quantity} ×{" "}
+            {formatPrice(form.conflict.current.unitPriceCents)}. You typed a quantity of{" "}
+            {form.conflict.mine.quantity}.
+          </p>
+          <button type="button" onClick={form.keepMine}>
+            Keep mine
+          </button>
+          <button type="button" onClick={form.takeCurrent}>
+            Use the current order
+          </button>
+        </div>
+      )}
       <button type="submit" disabled={form.isPending}>
         Save
       </button>

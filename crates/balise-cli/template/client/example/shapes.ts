@@ -5,6 +5,6 @@ import type { Shape } from "./client.ts";
 export const shapes: Record<string, Shape> = {
   CreateOrder: { quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"] },
   OrderFilters: { status: ["status"] },
-  OrderView: { id: ["id"], quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"], status: ["status"], created_at: ["createdAt"] },
-  UpdateOrder: { quantity: ["quantity"], note: ["note"] },
+  OrderView: { id: ["id"], quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"], status: ["status"], created_at: ["createdAt"], updated_at: ["updatedAt"] },
+  UpdateOrder: { quantity: ["quantity"], note: ["note"], updated_at: ["updatedAt"] },
 };

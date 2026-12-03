@@ -681,7 +681,7 @@ let order = order.update(db, |o| input.apply_to(o)).await?;
 - Every route with a `Db` lists `DB0049` among its errors, as it lists `DB0042`.
 - Balise sets `updated_at` at every write, bulk updates included: no route can forget to move it. Only `db.sql(…)` writes around it.
 - A model without `updated_at` cannot call it: `CMP0055`, which says to add the field.
-- The output gives `updated_at` with the row; after a save, `useForm` holds the row the route returned, so the same person saves twice without a refusal ([web.md](web.md#forms)). On a 409, the page shows the row as it is now and the person decides.
+- The output gives `updated_at` with the row; after a save, `useForm` holds the row the route returned, so the same person saves twice without a refusal ([web.md](web.md#forms)). On a 409, `useForm` keeps what was typed and, with `read: orders.get`, gives the row as it is now in `form.conflict`: the person decides ([web.md](web.md#forms)).
 - Only rows that several people edit from a form need it. A row of one owner does not, nor a row written by code under its lock, which reads it as it is.
 
 ### Writes that survive the request

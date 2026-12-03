@@ -381,7 +381,7 @@ balise::spawn(async move |cache: State<PriceCache>| {
 - What comes from the request (the current user, the input) is not a service: capture it with `move`.
 - Work that must happen only if the request's writes are saved goes in `db.after_commit(async move { ... })`.
 - To change a row you read, lock it: `Order::owned_by(&user).get(db, id).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).
-- To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise ([data.md](data.md#two-people-editing-one-row)).
+- To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise; `useForm(…, { read: orders.get })` keeps what was typed and gives `form.conflict` on it ([data.md](data.md#two-people-editing-one-row)).
 - Do not call `tokio::spawn` or `std::thread::spawn` directly.
 
 ## Logging
