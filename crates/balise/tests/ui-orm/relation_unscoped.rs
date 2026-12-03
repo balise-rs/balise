@@ -36,6 +36,16 @@ async fn reviews(db: Db) -> Result<Vec<Review>> {
     Review::query().with(|r| r.order).limit(20).all(db).await
 }
 
+// A scope chosen compiles, for one row as for many.
+async fn scoped(db: Db, user: UserId) -> Result<Vec<Review>> {
+    Review::query()
+        .with(|r| r.order.owned_by(Owner::trusted(user, "a test")))
+        .limit(20)
+        .all(db)
+        .await
+}
+
 fn main() {
+    let _ = scoped;
     let _ = (shop, reviews);
 }

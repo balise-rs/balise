@@ -197,6 +197,10 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///
 /// On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
 /// give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
+/// `owned_through = order` is for a row whose parent is owned (`order: BelongsTo<Order>`): it
+/// has its parent's owner, and `OrderLine::owned_by(&user)` reads it. Loading a relation to
+/// an owned model says whose rows: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one
+/// row `.with(|r| r.order.owned_by(&user))` (`CMP0039`).
 /// On a field: `#[field(column = "…")]`; on a `HasMany` whose model has several fields to
 /// this one, `#[relation(by = field)]`. A model is never returned by a handler: its view
 /// derives `Output`, with `#[output(from = Order)]`.
@@ -207,7 +211,10 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
     "orm",
     "record",
     "activerecord",
-    "fromrow"
+    "fromrow",
+    "owned_through",
+    "owned_by",
+    "ownership"
 ))]
 #[proc_macro_derive(Model, attributes(model, field, relation, unique, index))]
 pub fn derive_model(item: TokenStream) -> TokenStream {

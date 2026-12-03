@@ -300,7 +300,7 @@ let order = Order::create(db, NewOrder { user: user.owner(), … }).await?;   //
 - `user` is the handler's `CurrentUser` parameter.
 - Someone else's row answers `404`, as if it did not exist.
 - Screens that need every row (admin, jobs) use `.all_owners("reason")`, a [sensitive decision](agent-experience.md#sensitive-decisions). It protects in the app, not in the database: a [guard](#guards) of the route decides who reads the rows, and `balise check` warns of one in a route without a guard (`DEV0022`).
-- A relation to an owned model says whose too: `Shop::get(db, id).with(|s| s.orders.owned_by(&user).limit(20))`. The lines of an order owned through it need nothing: they have the order's owner.
+- A relation to an owned model says whose too: `Shop::get(db, id).with(|s| s.orders.owned_by(&user).limit(20))`, and to one row (`BelongsTo`) `Review::query().with(|r| r.order.owned_by(&user))`. The lines of an order owned through it need nothing: they have the order's owner.
 - Details, and models owned through another model: [data.md](data.md#ownership).
 
 ## Guards

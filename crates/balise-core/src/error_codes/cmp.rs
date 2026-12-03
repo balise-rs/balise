@@ -583,12 +583,13 @@ The reason of `.unbounded()` is required: every unbounded relation is listed in 
     CMP0039 {
         title: "A relation to rows of their owners",
         message: "The rows of `{model}` belong to their owners: say whose before loading them through a relation",
-        fix: "Choose the scope on the relation: `.with(|s| s.orders.owned_by(owner).limit(20))`, or `.all_owners(\"reason\")` for an admin screen or a job.",
+        fix: "Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
         explanation: r#"
 A relation leads to the rows of another model. When they belong to their owners
 (`owned_by`, `owned_through`), loading them says whose, as a query does:
 
     Shop::get(db, id).with(|s| s.orders.owned_by(owner).limit(20))
+    Review::query().with(|r| r.order.owned_by(owner)).limit(20).all(db)
     Review::query().with(|r| r.order.all_owners("moderation screen"))
 
 A relation that follows the ownership needs nothing: the lines of an order owned through it
