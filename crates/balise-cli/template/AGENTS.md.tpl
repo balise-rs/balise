@@ -276,8 +276,8 @@ says where.
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
   id from an input.
 - A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`; the
-  next requests of its `app` carry the session; it skips sign-in, so no email confirmation. The routes of `src/auth/` have their own
-  tests.
+  next requests of its `app` carry the session; it skips sign-in, so no email
+  confirmation. The routes of `src/auth/` have their own tests.
 {{/if}}{{#if email}}- In dev, sign in as `ann@example.com`, password `password`: the `dev` dataset creates this account.
 - Sign-up answers the same whether an email has an account or not, and a mail says the
   rest: keep it so, or anyone can list the accounts. `auth.sign_up` in `balise.toml` says
