@@ -227,11 +227,11 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
             ),
             (_, None) => "Ask the user to run `balise approve` in their terminal, or change the code so that there is nothing to decide.".to_string(),
             ("agent", Some(route)) => format!(
-                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), or if who may depends on the path (the owner of the shop it names), which a guard cannot read and the handler checks, approve it: `balise approve {} --reason \"…\"` with why.",
+                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), or if who may depends on the path (the owner of the shop it names), read through the parent, `Order::through(|o| o.shop).owned_by(&user)`, which needs no `all_owners`; if it cannot be, which a guard cannot read and the handler checks, approve it: `balise approve {} --reason \"…\"` with why.",
                 pending.id
             ),
             (_, Some(route)) => format!(
-                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), or if who may depends on the path (the owner of the shop it names), which a guard cannot read and the handler checks, ask the user to run `balise approve` in their terminal (`{}`).",
+                "Put a guard on `{route}`, in the `mod.rs` of its module (`#[balise::guard]`), that checks who may read these rows. If everyone may (a public ranking), or if who may depends on the path (the owner of the shop it names), read through the parent, `Order::through(|o| o.shop).owned_by(&user)`, which needs no `all_owners`; if it cannot be, which a guard cannot read and the handler checks, ask the user to run `balise approve` in their terminal (`{}`).",
                 pending.id
             ),
         };

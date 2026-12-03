@@ -178,7 +178,9 @@ says where.
   `Order::owned_by(owner).get(db, id)`, `Order::owned_by(owner).query()`, or
   `Order::all_owners("reason").query()` for an admin screen. Nothing in the database stops
   `all_owners`: the guard of its route decides who reads the rows, and a route without one
-  is a warning (`DEV0022`).
+  is a warning (`DEV0022`). The owner of a parent reads its children with no `all_owners`:
+  `Order::through(|o| o.shop).owned_by(&user).query()` reads the orders of the shops the user
+  owns, each order still its customer's.
 - Relations: `shop: BelongsTo<Shop>` holds the id, `order.shop.id()`; its other side,
   `orders: HasMany<Order>` on `Shop`, has no column. Load them with the rows, one query each:
   `.with(|o| o.shop)` on a query or a `get`, then `order.shop.loaded()` (`&Shop`). A

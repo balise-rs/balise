@@ -55,6 +55,24 @@ pub struct Reading {
     pub value: Option<f64>,
 }
 
+/// A stall belongs to its keeper; a booking is its customer's, and in a stall.
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+pub struct Stall {
+    pub id: StallId,
+    pub keeper: BelongsTo<User>,
+    pub name: String,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+pub struct Booking {
+    pub id: BookingId,
+    pub customer: BelongsTo<User>,
+    pub stall: BelongsTo<Stall>,
+    pub seats: u32,
+}
+
 /// Integers of two sizes and an empty one, for the calculations of the aggregates.
 #[derive(Model, Debug)]
 #[model(public)]
@@ -610,5 +628,69 @@ async fn aggregates_calculate_over_columns() {
             .await
             .unwrap();
         assert_eq!(average, Some(10_000_000_530.0 / 3.0));
+    }
+}
+
+#[tokio::test]
+async fn the_owner_of_a_parent_reads_its_children() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("through") {
+        let db = test_database(engine, &url).await.unwrap();
+        let (ann, bob, cleo): (UserId, UserId, UserId) = (Id::new(), Id::new(), Id::new());
+        for (id, name) in [(ann, "Ann"), (bob, "Bob"), (cleo, "Cleo")] {
+            db.execute(
+                "INSERT INTO users (id, name) VALUES ($1, $2)",
+                (id, name.to_string()),
+            )
+            .await
+            .unwrap();
+        }
+        let owner = |id| Owner::trusted(id, "the user of the test");
+        // Ann keeps two stalls and Bob one; Cleo books in each of them.
+        let mut stalls = Vec::new();
+        for (keeper, name) in [(ann, "tea"), (ann, "salt"), (bob, "figs")] {
+            let id: StallId = Id::new();
+            db.execute(
+                "INSERT INTO stalls (id, keeper_id, name) VALUES ($1, $2, $3)",
+                (id, keeper, name.to_string()),
+            )
+            .await
+            .unwrap();
+            stalls.push(id);
+        }
+        let mut bookings = Vec::new();
+        for (i, stall) in stalls.iter().enumerate() {
+            let id: BookingId = Id::new();
+            db.execute(
+                "INSERT INTO bookings (id, customer_id, stall_id, seats) VALUES ($1, $2, $3, $4)",
+                (id, cleo, *stall, i as i32 + 1),
+            )
+            .await
+            .unwrap();
+            bookings.push(id);
+        }
+
+        let of = |keeper| Booking::through(|b| b.stall).owned_by(owner(keeper));
+        // Ann reads the bookings of her two stalls, Bob that of his, a stranger none.
+        assert_eq!(of(ann).query().count(db).await.unwrap(), 2, "{engine:?}");
+        assert_eq!(of(bob).query().sum(db, |b| b.seats).await.unwrap(), 3);
+        assert_eq!(of(cleo).query().count(db).await.unwrap(), 0);
+        // By id: hers is there, Bob's is a 404 that reveals nothing.
+        assert!(of(ann).get(db, bookings[0]).await.is_ok());
+        let missing = of(ann).get(db, bookings[2]).await.unwrap_err();
+        assert_eq!(missing.status(), 404);
+        // It narrows like any scope, and the customer still reads their own.
+        let seats = of(ann).query().filter(|b| b.seats.gt(1)).count(db).await;
+        assert_eq!(seats.unwrap(), 1);
+        let own = Booking::owned_by(owner(cleo)).query().count(db).await;
+        assert_eq!(own.unwrap(), 3);
+        assert_eq!(
+            Booking::owned_by(owner(ann))
+                .query()
+                .count(db)
+                .await
+                .unwrap(),
+            0
+        );
     }
 }

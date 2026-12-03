@@ -783,6 +783,33 @@ pub trait Read: Model {
         }
     }
 
+    /// The rows that refer, through a field, to a row of another owned model that one owner
+    /// owns: the orders placed in the shops of a user, each order still its customer's.
+    /// `.owned_by(owner)` ends it, and what it gives is read like any scope.
+    ///
+    /// ```ignore
+    /// let orders = Order::through(|o| o.shop).owned_by(&user).query();
+    /// ```
+    #[doc(alias(
+        "parent",
+        "nested",
+        "owner_of_parent",
+        "shop_owner",
+        "tenant",
+        "scope_through"
+    ))]
+    fn through<P: Owned>(
+        parent: impl FnOnce(&Self::Columns) -> Column<Self, Id<P>>,
+    ) -> Through<Self, P>
+    where
+        Self: HasOwners,
+    {
+        Through {
+            column: parent(&Self::columns()).name,
+            model: PhantomData,
+        }
+    }
+
     /// Every owner's rows, deliberately: an admin screen, a job. The reason says why, and
     /// the audit lists it.
     ///
@@ -799,6 +826,27 @@ pub trait Read: Model {
 }
 
 impl<M: Model> Read for M {}
+
+/// The rows that refer to a row of `P`, by a field of `M`, which a user owns:
+/// `Order::through(|o| o.shop)`, to end with `.owned_by(&user)`.
+#[must_use = "say whose parents with `.owned_by(owner)`"]
+pub struct Through<M, P> {
+    column: &'static str,
+    model: PhantomData<fn() -> (M, P)>,
+}
+
+impl<M: Model, P: Owned> Through<M, P> {
+    /// The rows that refer to a row of `P` that `owner` owns, read with `.get(db, id)`,
+    /// `.get_many(db, ids)` or `.query()`: those of other owners' parents are not there.
+    pub fn owned_by(self, owner: impl Into<Owner<<P as Owned>::Owner>>) -> Rows<M> {
+        let owner = owner.into().id();
+        Rows {
+            scope: Some(Condition::through::<P>(self.column, P::owner_filter(owner.store())).0),
+            owner: Some(owner.to_string()),
+            model: PhantomData,
+        }
+    }
+}
 
 /// The rows a read may see: one owner's, or every row. `Order::owned_by(owner)`.
 #[must_use = "read them with `.get(db, id)`, `.get_many(db, ids)` or `.query()`"]

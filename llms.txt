@@ -1041,7 +1041,7 @@ users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1419,6 +1419,18 @@ A query on the rows: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`,
 The rows of one owner, read with `.get(db, id)`, `.get_many(db, ids)` or `.query()`:
 another owner's rows are not there, and a `404` does not reveal them.
 
+### query::Read::through
+
+`fn through<P: Owned>(parent: impl FnOnce(&Self::Columns) -> Column<Self, Id<P>>) -> Through<Self, P> where Self: HasOwners` · method of `query::Read`
+
+The rows that refer, through a field, to a row of another owned model that one owner
+owns: the orders placed in the shops of a user, each order still its customer's.
+`.owned_by(owner)` ends it, and what it gives is read like any scope.
+
+```
+let orders = Order::through(|o| o.shop).owned_by(&user).query();
+```
+
 ### query::Read::all_owners
 
 `fn all_owners(reason: &'static str) -> Rows<Self> where Self: HasOwners` · method of `query::Read`
@@ -1453,6 +1465,13 @@ The rows of these ids among them, in one query, in the order of their ids.
 `pub fn query(self) -> Query<M, Unbounded>` · method of `query::Rows`
 
 A query on them: `.filter(…)`, `.order_by(…)`, then `.page(db, page)`…
+
+### query::Through::owned_by
+
+`pub fn owned_by(self, owner: impl Into<Owner<<P as Owned>::Owner>>) -> Rows<M>` · method of `query::Through`
+
+The rows that refer to a row of `P` that `owner` owns, read with `.get(db, id)`,
+`.get_many(db, ids)` or `.query()`: those of other owners' parents are not there.
 
 ### query::ToMany::order_by
 

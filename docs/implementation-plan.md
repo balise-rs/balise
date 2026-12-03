@@ -258,7 +258,7 @@ Done !
 Done !
 
 #### 11.4.10 The owner of a parent reads its children
-A shop's owner reads the orders placed in their shop, each order still its customer's: a scope through a relation, `Order::through(|o| o.shop).owned_by(&user)`, instead of `all_owners` and a check by hand that a person approves (`DEV0022`). Every shop-owner run ended there.
+Done !
 
 #### 11.4.11 Everyone reads, the owner writes
 `#[model(public)]` with an owner: rows everyone reads, which only their owner changes, and `balise generate resource --public --owner`. Agents chose `--public` and repeated the owner's check by hand in each route that writes, each with an error of its own.

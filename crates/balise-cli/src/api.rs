@@ -227,6 +227,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
                     "query",
                     "owned_by",
                     "all_owners",
+                    "through",
                     "create",
                     "create_many",
                     "upsert",

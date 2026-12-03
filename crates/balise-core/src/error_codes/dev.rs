@@ -272,7 +272,11 @@ that reason. It is decided again if the route later loses its last guard; a guar
 replaced by another is not.
 
 A guard reads no path: when who may read depends on it, the owner of the shop it names,
-the handler checks it, and the decision says so. A guard that cannot tell which rows the
+read the rows through their parent, which is not `all_owners` and needs no decision:
+
+    Order::through(|o| o.shop).owned_by(&user).query()
+
+Only when the parent cannot say it does the handler check it, and the decision says so. A guard that cannot tell which rows the
 request reads, one checking that the user owns some shop, is not the fix: it protects
 nothing the handler does not.
 
