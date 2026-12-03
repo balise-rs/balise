@@ -15,8 +15,15 @@ use tokio::sync::{Notify, mpsc};
 pub enum Frame {
     /// A channel is subscribed: its path, as the client gave it.
     Subscribed { channel: String },
-    /// An event published on a channel: its path, and the event as JSON.
-    Event { channel: String, event: Arc<str> },
+    /// An event published on a channel: its path, the event as JSON, and its number: the
+    /// process's epoch and a sequence number that only grows within it, which lets a client
+    /// holding two connections for a moment drop an event it already has.
+    Event {
+        channel: String,
+        event: Arc<str>,
+        epoch: &'static str,
+        seq: u64,
+    },
     /// A channel is refused, or closed: its path, the status its handler answered, and its
     /// error as the API writes one.
     Refused {
@@ -43,10 +50,18 @@ impl Frame {
                 text("channel", channel, &mut out);
                 out.push_str(",\"subscribed\":true");
             }
-            Frame::Event { channel, event } => {
+            Frame::Event {
+                channel,
+                event,
+                epoch,
+                seq,
+            } => {
                 text("channel", channel, &mut out);
                 out.push_str(",\"event\":");
                 out.push_str(event);
+                out.push(',');
+                text("epoch", epoch, &mut out);
+                out.push_str(&format!(",\"seq\":{seq}"));
             }
             Frame::Refused {
                 channel,
@@ -85,6 +100,26 @@ static TAGGED: LazyLock<Mutex<HashMap<String, Vec<Arc<Inner>>>>> = LazyLock::new
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// The sequence number of the next event: one for the process, so that within an epoch the
+/// events of a channel are numbered in the order they are delivered.
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Names this run of the process: a restart numbers events from 1 again, which a client
+/// tells from the epoch and never takes for events it already has.
+pub fn epoch() -> &'static str {
+    static EPOCH: LazyLock<String> = LazyLock::new(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(now);
+        hasher.write_u32(std::process::id());
+        format!("{:016x}", hasher.finish())
+    });
+    EPOCH.as_str()
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -92,24 +127,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Hands `json` to each session subscribed to the instance `key`. A session whose buffer is
 /// full is closed: its client is too slow (`RT0001`).
 pub fn publish(key: &str, json: String) {
-    let receivers: Vec<(Arc<Inner>, String)> = match lock(&HUB).get(key) {
-        Some(subscribers) => subscribers
-            .iter()
-            .map(|s| (s.session.clone(), s.channel.clone()))
-            .collect(),
-        None => return,
-    };
     let event: Arc<str> = Arc::from(json);
-    for (session, channel) in receivers {
-        let frame = Frame::Event {
-            channel,
-            event: event.clone(),
+    let mut slow: Vec<Arc<Inner>> = Vec::new();
+    {
+        // The number is taken and the frames queued under the lock, so that two events
+        // of a channel reach every session in the order of their numbers.
+        let hub = lock(&HUB);
+        let Some(subscribers) = hub.get(key) else {
+            return;
         };
-        if let Err(mpsc::error::TrySendError::Full(_)) = session.sender.try_send(frame) {
-            let buffer = format!("{} events", session.buffer);
-            Event::coded(Level::Warn, RT0001, &[("buffer", &buffer)]).emit();
-            session.close(RT0001, RT0001.format_message(&[("buffer", &buffer)]));
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        for subscriber in subscribers {
+            let frame = Frame::Event {
+                channel: subscriber.channel.clone(),
+                event: event.clone(),
+                epoch: epoch(),
+                seq,
+            };
+            if let Err(mpsc::error::TrySendError::Full(_)) =
+                subscriber.session.sender.try_send(frame)
+            {
+                slow.push(subscriber.session.clone());
+            }
         }
+    }
+    // Closing takes the lock again.
+    for session in slow {
+        let buffer = format!("{} events", session.buffer);
+        Event::coded(Level::Warn, RT0001, &[("buffer", &buffer)]).emit();
+        session.close(RT0001, RT0001.format_message(&[("buffer", &buffer)]));
     }
 }
 
@@ -322,7 +368,16 @@ mod tests {
         assert!(second.recv().await.is_some());
         publish("/a\0x", "{\"n\":1}".into());
         let frame = first.recv().await.unwrap();
-        assert_eq!(frame.to_json(), r#"{"channel":"/a/x","event":{"n":1}}"#);
+        let Frame::Event { seq, .. } = frame else {
+            panic!("{frame:?}")
+        };
+        assert_eq!(
+            frame.to_json(),
+            format!(
+                r#"{{"channel":"/a/x","event":{{"n":1}},"epoch":"{}","seq":{seq}}}"#,
+                epoch()
+            )
+        );
         assert!(second.try_recv().is_err());
         drop(one);
         publish("/a\0x", "{}".into());
@@ -355,5 +410,40 @@ mod tests {
             frames.recv().await.unwrap().to_json(),
             r#"{"channel":"/b","status":404,"error":{"code":"HTTP0010","message":"no"}}"#
         );
+    }
+
+    #[tokio::test]
+    async fn events_of_a_channel_are_numbered_in_the_order_they_come() {
+        let (one, mut first) = Session::new(512);
+        let (two, mut second) = Session::new(512);
+        one.subscribe("/n".into(), "/n".into());
+        two.subscribe("/n".into(), "/n".into());
+        let publishers: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for n in 0..50 {
+                        publish("/n", n.to_string());
+                    }
+                })
+            })
+            .collect();
+        for publisher in publishers {
+            publisher.join().unwrap();
+        }
+        let mut seen = Vec::new();
+        for frames in [&mut first, &mut second] {
+            let mut numbers = Vec::new();
+            while let Ok(frame) = frames.try_recv() {
+                if let Frame::Event { epoch: e, seq, .. } = frame {
+                    assert_eq!(e, epoch());
+                    numbers.push(seq);
+                }
+            }
+            assert_eq!(numbers.len(), 200);
+            assert!(numbers.windows(2).all(|w| w[0] < w[1]), "{numbers:?}");
+            seen.push(numbers);
+        }
+        // Two sessions of the same channel get an event under the same number.
+        assert_eq!(seen[0], seen[1]);
     }
 }

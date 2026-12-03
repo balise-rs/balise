@@ -125,6 +125,42 @@ impl Subscription {
     }
 }
 
+/// The epoch and the number of an event frame that starts with `start`.
+fn numbered(frame: &str, start: &str) -> (String, u64) {
+    let rest = frame
+        .strip_prefix(start)
+        .unwrap_or_else(|| panic!("{frame}"));
+    let rest = rest
+        .strip_prefix(r#"},"epoch":""#)
+        .unwrap_or_else(|| panic!("{frame}"));
+    let (epoch, rest) = rest.split_once('"').unwrap();
+    let seq = rest
+        .strip_prefix(r#","seq":"#)
+        .and_then(|n| n.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("{frame}"));
+    (epoch.to_string(), seq.parse().unwrap())
+}
+
+/// Every event frame a connection brings until it is quiet: `(epoch, seq, order id)`.
+async fn events(mut live: Subscription) -> Vec<(String, u64, u32)> {
+    let mut out = Vec::new();
+    while let Some(frame) = live.next().await {
+        if !frame.contains(r#""event":"#) {
+            continue;
+        }
+        let id = frame.split(r#""id":"#).nth(1).unwrap();
+        let id: u32 = id
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (epoch, seq) = numbered(&frame, &frame[..frame.find(r#"},"epoch""#).unwrap()]);
+        out.push((epoch, seq, id));
+    }
+    out
+}
+
 async fn post(address: std::net::SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(address).await.unwrap();
     let raw = format!(
@@ -167,9 +203,10 @@ async fn a_page_subscribes_to_its_channels_on_one_connection() {
             .await
             .starts_with("HTTP/1.1 201")
     );
-    assert_eq!(
-        live.next().await.as_deref(),
-        Some(r#"{"channel":"/shops/1/orders","event":{"id":7,"shop":1}}"#)
+    let first = live.next().await.unwrap();
+    let (epoch, seq) = numbered(
+        &first,
+        r#"{"channel":"/shops/1/orders","event":{"id":7,"shop":1"#,
     );
     assert!(
         post(address, "/shops/1/fail")
@@ -186,10 +223,14 @@ async fn a_page_subscribes_to_its_channels_on_one_connection() {
             .await
             .starts_with("HTTP/1.1 201")
     );
-    assert_eq!(
-        live.next().await.as_deref(),
-        Some(r#"{"channel":"/shops/1/orders","event":{"id":9,"shop":1}}"#)
+    // The order 8 of shop 2 took a number too: the next of shop 1 is past the first.
+    let second = live.next().await.unwrap();
+    let (same, later) = numbered(
+        &second,
+        r#"{"channel":"/shops/1/orders","event":{"id":9,"shop":1"#,
     );
+    assert_eq!(same, epoch);
+    assert!(later > seq + 1, "{seq} {later}");
 
     // A channel's own path is a subscription to it alone.
     let (mut alone, _) = Subscription::open(address, "/shops/2/orders").await;
@@ -265,4 +306,60 @@ async fn a_connection_has_its_channels_limited_and_its_heartbeat_set() {
             break;
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_kept_across_a_change_misses_no_event_and_gets_none_twice() {
+    let (address, _stop) = start(Duration::from_secs(60)).await;
+    let (mut old, _) = Subscription::open(address, "/_channels?c=/shops/11/orders").await;
+    assert!(old.next().await.unwrap().contains("\"subscribed\":true"));
+    // Orders come all along, while the page's channels change: the new connection opens with
+    // the kept channel and a new one, before the old is closed.
+    let publisher = tokio::spawn(async move {
+        for id in 1..=80 {
+            post(address, &format!("/shops/11/orders/{id}")).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let (mut new, _) =
+        Subscription::open(address, "/_channels?c=/shops/11/orders&c=/shops/12/orders").await;
+    let old = tokio::spawn(events(old));
+    // Until the new connection says it is subscribed to both, the old one is needed.
+    let mut from_new = Vec::new();
+    let mut subscribed = 0;
+    while subscribed < 2 {
+        let frame = new.next().await.unwrap();
+        if frame.contains(r#""subscribed":true"#) {
+            subscribed += 1;
+        } else {
+            from_new.push(frame);
+        }
+    }
+    publisher.await.unwrap();
+    let from_old = old.await.unwrap();
+    let mut rest = events(new).await;
+    for frame in from_new {
+        let id = frame.split(r#""id":"#).nth(1).unwrap();
+        let id: u32 = id
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (epoch, seq) = numbered(&frame, &frame[..frame.find(r#"},"epoch""#).unwrap()]);
+        rest.push((epoch, seq, id));
+    }
+    // One number, one event; dropping the numbers already seen leaves every order once.
+    let mut seen = std::collections::BTreeMap::new();
+    for (epoch, seq, id) in from_old.into_iter().chain(rest) {
+        assert_eq!(epoch, balise_realtime::epoch());
+        if let Some(known) = seen.insert(seq, id) {
+            assert_eq!(known, id, "one number, one event");
+        }
+    }
+    assert_eq!(
+        seen.values().copied().collect::<Vec<_>>(),
+        (1..=80).collect::<Vec<_>>()
+    );
 }
