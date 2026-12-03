@@ -476,6 +476,45 @@ mod tests {
         assert!(text.contains("#[derive(Input)] · in the prelude"), "{text}");
     }
 
+    /// The methods derives write are found by name, with their doc, and the words agents try.
+    #[test]
+    fn the_methods_derives_write_are_found() {
+        let (result, text) = search("apply_to");
+        assert_eq!(result, "found");
+        assert!(
+            text.starts_with("Input::apply_to · method · method of `Input`\npub fn apply_to(&self, row: &mut Model)\n\n"),
+            "{text}"
+        );
+        let (result, text) = search("fake");
+        assert_eq!(result, "found");
+        assert!(text.contains("Input::fake · method"), "{text}");
+        assert!(text.contains("Model::fake · method"), "{text}");
+        let (_, text) = search("from_json_text");
+        assert!(text.starts_with("Input::from_json_text · method"), "{text}");
+        for name in ["authenticate", "redeem", "link"] {
+            let (result, text) = search(name);
+            assert_eq!(result, "found", "{name}");
+            assert!(
+                text.contains(&format!("User::{name} · method")),
+                "{name}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_is_a_bearer_or_a_link_of_a_mail() {
+        let (result, text) = search("token");
+        assert_eq!(result, "related");
+        assert!(text.contains("HttpRequest::bearer"), "{text}");
+        assert!(text.contains(" auth · "), "{text}");
+        let (_, text) = search("Bearer");
+        assert!(text.starts_with("HttpRequest::bearer · method"), "{text}");
+        for query in ["api key", "http client"] {
+            let (_, text) = search(query);
+            assert!(text.contains("\n1. Http · "), "{query}: {text}");
+        }
+    }
+
     #[test]
     fn owned_through_finds_the_model_derive() {
         for query in ["owned_through", "owned through"] {

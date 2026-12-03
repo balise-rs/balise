@@ -89,6 +89,7 @@ pub use balise_macros::test;
 /// `User::authenticate` and `CurrentUser`, and by email, `user.link(db, Purpose::…)` and
 /// `User::redeem(db, purpose, token)` for the links of mails; `hash_password` for sign-up
 /// and password resets; `normalize` for an identifier as sign-in compares it.
+#[doc(alias("token", "reset_token", "confirmation_token", "magic_link"))]
 #[cfg(feature = "auth")]
 pub mod auth {
     pub use balise_auth::{Current, Purpose, hash_password, normalize, password_at_sign_up};

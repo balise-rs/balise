@@ -107,6 +107,7 @@ Inputs are structs that derive `Input`. One rule for every field:
 - `Option<T>`: optional; absent or `null` gives `None`.
 - `#[input(default = ...)]`: optional, with a default value.
 - `Patch<T>`: in an update input, absent leaves the field unchanged, a value sets it, `null` clears it. Apply it with `order.update(db, |o| input.apply_to(o))`.
+- The methods a derive writes on your type (`Input::apply_to`, `Input::fake`, `Input::from_json_text`, `Model::fake`, and `User::authenticate`, `link` and `redeem` of `#[auth::user]`) are found by name with their doc: `balise search apply_to`.
 
 An `Input` never goes to the database as a whole: the handler copies the fields it accepts into the model's `NewOrder` ([data.md](data.md#naming)).
 ```rust

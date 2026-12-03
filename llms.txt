@@ -468,6 +468,45 @@ the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it i
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 without the rules.
 
+Methods it writes:
+
+- `Input::from_json_text(text: &str) -> Result<Input, Error>`: reads JSON text as the
+  struct, with its rules, as a request's body is: `CreateOrder::from_json_text(&payload)?`.
+  Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422`
+  `VAL0001` listing each one; `?` answers it.
+- `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
+  for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
+  and test builds only.
+- `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
+  `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
+- `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
+  fields, sets each `Patch` field the client sent on the field of the same name of `row`,
+  inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.
+
+### Input::from_json_text
+
+`pub fn from_json_text(text: &str) -> Result<Input, Error>` · method of `Input`
+
+reads JSON text as the struct, with its rules, as a request's body is: `CreateOrder::from_json_text(&payload)?`. Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422` `VAL0001` listing each one; `?` answers it.
+
+### Input::fake
+
+`pub fn fake() -> Input` · method of `Input`
+
+a valid value of fake values, realistic for each field's name, for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev and test builds only.
+
+### Input::set
+
+`pub fn set(self, set: impl FnOnce(&mut Input)) -> Input` · method of `Input`
+
+sets fields over the values of `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
+
+### Input::apply_to
+
+`pub fn apply_to(&self, row: &mut Model)` · method of `Input`
+
+with `#[input(model = Order)]` and `Patch` fields, sets each `Patch` field the client sent on the field of the same name of `row`, inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.
+
 ### #[derive(Output)]
 
 derive, in the prelude
@@ -1055,6 +1094,29 @@ cascade | set_null)]` says what happens to this row when its parent is deleted:
 `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 `Output`, with `#[output(from = Order)]`.
 
+Methods it writes:
+
+- `Model::fake() -> Fake<Model>`: a factory, a valid row of fake values, realistic for each
+  field's name, written by `.create(db)`, which creates the rows it refers to:
+  `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`,
+  `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds
+  only.
+- `NewModel::with_field(value) -> ModelInsert`: for each field with a default, sets it on a
+  new row, for `Order::create`: `NewOrder { … }.with_status(…)`; named after the field,
+  `with_<field>`.
+
+### Model::fake
+
+`pub fn fake() -> Fake<Model>` · method of `Model`
+
+a factory, a valid row of fake values, realistic for each field's name, written by `.create(db)`, which creates the rows it refers to: `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`, `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds only.
+
+### NewModel::with_field
+
+`pub fn with_field(value) -> ModelInsert` · method of `NewModel`
+
+for each field with a default, sets it on a new row, for `Order::create`: `NewOrder { … }.with_status(…)`; named after the field, `with_<field>`.
+
 ### #[derive(Row)]
 
 derive, in the prelude
@@ -1279,6 +1341,24 @@ and password resets; `normalize` for an identifier as sign-in compares it.
 The signed-in user as the owner of rows, for a new row of a model `owned_by` the
 users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
 `Order::owned_by(&user)`.
+
+### User::authenticate
+
+`pub fn authenticate(db: Db, identifier: &str, password: &str) -> Result<User, Error>`:` · method of `User`
+
+ the user whose email or username and password are right, for a sign-in route.
+
+### User::link
+
+`pub fn link(&self, db: Db, purpose: Purpose) -> Result<Option<String>, Error>` · method of `User`
+
+by email, a link to send in a mail, `{app.url}/confirm-email?token=…` or `/reset-password?token=…`, which works once, until `auth.confirm_ttl` or `auth.reset_ttl`. The links sent before for this purpose stop working. None after 3 links of this purpose in an hour.
+
+### User::redeem
+
+`pub fn redeem(db: Db, purpose: Purpose, token: &str) -> Result<Locked<User>, Error>` · method of `User`
+
+by email, the user a link was sent to, locked for an update, once: its token is spent. `400` (`AUTH0005`) for a link expired, spent, or replaced by a newer one.
 
 ### query
 
