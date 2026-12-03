@@ -3,7 +3,7 @@ error: CMP0011: Invalid `AppError` declaration: the status is 500; an applicatio
          more: balise explain CMP0011
  --> tests/ui/app_error_invalid.rs:5:22
   |
-5 |     #[error(status = 503, code = "ORD0001", message = "Down", fix = "Wait.")]
+5 |     #[error(status = 500, code = "ORD0001", message = "Down", fix = "Wait.")]
   |                      ^^^
 
 error: CMP0011: Invalid `AppError` declaration: the prefix `HTTP` is Balise's; use one of your own, like `ORD`

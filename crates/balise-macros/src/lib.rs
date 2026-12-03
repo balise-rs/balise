@@ -95,8 +95,14 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 /// them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
-/// `Patch<T>` tells an absent field from `null`. A field the struct does not declare is an
-/// error, unless the struct has `#[input(allow_unknown_fields)]`.
+/// `Patch<T>` tells an absent field from `null`; `Map<T>` is an object of any keys,
+/// `{"USD": 1.08}`. A field the struct does not declare is an error, unless the struct has
+/// `#[input(allow_unknown_fields)]`.
+///
+/// JSON kept as text is read with the same rules by `from_json_text`, which the derive gives
+/// the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
+/// JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
+/// without the rules.
 #[doc(alias(
     "validation",
     "validate",
@@ -104,7 +110,11 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
     "form",
     "request",
     "float",
-    "decimal"
+    "decimal",
+    "parse_json",
+    "from_json",
+    "from_json_text",
+    "json_text"
 ))]
 #[proc_macro_derive(Input, attributes(input))]
 pub fn derive_input(item: TokenStream) -> TokenStream {

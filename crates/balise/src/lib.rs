@@ -25,6 +25,8 @@ pub mod prelude {
     pub use balise_core::time::{Date, DateTime, Time};
     pub use balise_engine::Shared;
     // What moves a `DateTime`: `DateTime::now() + Duration::from_hours(1)`, `from_mins`, `from_secs`.
+    #[cfg(feature = "http")]
+    pub use balise_http::{Http, HttpRequest, HttpResponse};
     pub use balise_macros::{
         AppError, Enum, Input, Output, channel, delete, get, patch, post, put,
     };
@@ -58,12 +60,15 @@ pub use balise_macros::guard;
 pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
 pub use balise_realtime::{Channel, Channels, Topic};
 
-// Section: app. What runs around the routes: state, tasks, time, sessions, mails.
+// Section: app. What runs around the routes: state, tasks, time, sessions, mails, calls to
+// other services.
 #[cfg(feature = "auth")]
 pub use balise_auth::Sessions;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
+#[cfg(feature = "http")]
+pub use balise_http::{Http, HttpRequest, HttpResponse};
 pub use balise_macros::{seed, state};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
@@ -129,6 +134,8 @@ pub mod test {
     pub use crate::testing::{
         TestApp, TestError, TestEvent, TestFile, TestRequest, TestResponse, TestSubscription,
     };
+    #[cfg(all(feature = "test", feature = "http"))]
+    pub use balise_http::testing::{FakeHttp, HttpCall};
 }
 
 /// A JSON value written as JSON: `json!({ "quantity": 0, "tags": ["a", "b"], "note": null })`.

@@ -21,16 +21,8 @@ pub trait Input: Sized {
 
     fn from_fields(fields: Fields) -> Result<Self, FieldErrors>;
 
-    /// Reads JSON text as this input, with its rules, as a request's body is: a webhook's
-    /// payload kept as text, a value a form field holds.
-    ///
-    /// ```ignore
-    /// let line: OrderLine = OrderLine::from_json_text(&payload)?;
-    /// ```
-    ///
-    /// Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a
-    /// `422` `VAL0001` listing each one. The same error as a body's, so `?` answers it. Not
-    /// for the answer of another service: `http.get(url).json::<T>()` reads that.
+    /// Reads JSON text as this input, with its rules, as a request's body is; `#[derive(Input)]`
+    /// gives the struct the same function, `OrderLine::from_json_text(&payload)?`.
     fn from_json_text(text: &str) -> Result<Self, Error> {
         let fields = json::parse(text.as_bytes())
             .map_err(|cause| cause.to_string())

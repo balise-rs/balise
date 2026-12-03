@@ -113,9 +113,10 @@ value. For a fixed set of values, an enum is usually clearer than `one_of`.
         explanation: r#"
 Every field of an `Input` is read from JSON or a query string, and every field of an
 `Output` is written as JSON, so Balise must know how. It knows `String`, `bool`, integers,
-`f64` and `Vec` of them; in an `Input`, `Option<T>` for an optional field and `Patch<T>` for
-a partial update; in an `Output`, `Option<T>` (written `null`) and other structs that derive
-`Output`; `DateTime`, `Date` and enums that derive `Enum` in both. A model's fields are
+`f64` and `Vec` of them; `Map<T>` for an object whose keys are not known, `{"USD": 1.08}`;
+in an `Input`, `Option<T>` for an optional field and `Patch<T>` for a partial update; in an
+`Output`, `Option<T>` (written `null`) and other structs that derive `Output`; `DateTime`,
+`Date` and enums that derive `Enum` in both. A model's fields are
 columns: text, numbers, booleans, dates, enums, ids, `BelongsTo<T>`, `Json<T>`,
 `StoredFile` and `Option` of them.
 

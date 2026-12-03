@@ -1,0 +1,28 @@
+[package]
+name = "balise-http"
+description = "Calling another service from a Balise route: an HTTP client that never shows its parts, faked in tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = true
+
+[features]
+# The description of `Http` for the tools of the dev build.
+dev = ["balise-core/dev"]
+# The fakes of a test: `app.fake_http(url)`, and its calls.
+test = ["balise-core/fake"]
+
+[dependencies]
+balise-core = { workspace = true, features = ["runtime"] }
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["time", "net", "io-util"] }
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "io-util"] }

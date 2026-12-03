@@ -16,6 +16,14 @@ use crate::output::OutputValue;
 /// rates.insert("USD".to_string(), 1.08);
 /// assert_eq!(rates.get("USD"), Some(&1.08));
 /// ```
+#[doc(alias(
+    "dictionary",
+    "hashmap",
+    "btreemap",
+    "dynamic_keys",
+    "object",
+    "record"
+))]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Map<T>(BTreeMap<String, T>);
 

@@ -1,0 +1,489 @@
+//! `Http`, the handler parameter, the request it builds and the answer it gives.
+
+use std::time::Duration;
+
+use balise_core::error::Error;
+use balise_core::error_codes::{UPS0001, UPS0002, UPS0003, UPS0004, UPS0005, UPS0006, UPS0007};
+use balise_core::handler::{FromRequest, Request};
+use balise_core::input::{Input, read_upstream};
+use balise_core::output::OutputValue;
+use balise_core::task::FromTask;
+
+use crate::client::{self, Call, Failure, Reply};
+use crate::settings::{self, settings, show_duration, show_size};
+use crate::url;
+
+/// Calls another service: a handler or task parameter, `http: Http`.
+///
+/// ```ignore
+/// #[derive(Input)]
+/// pub struct Rates {
+///     pub base: String,
+///     pub rates: Map<f64>,
+/// }
+///
+/// #[get("/rates")]
+/// async fn rates(http: Http) -> Result<Json<Rates>> {
+///     let rates: Rates = http
+///         .get("https://api.frankfurter.dev/v1/latest")
+///         .query("base", "EUR")
+///         .json()
+///         .await?;
+///     Ok(Json(rates))
+/// }
+/// ```ignore
+///
+/// The answer is read as an `Input`: its types, not its rules, and the fields it does not
+/// declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
+/// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`) or `504` (`UPS0003`), so `?` answers it; in
+/// production the body is the generic one and the code is in the logs. A call has
+/// `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
+#[doc(alias(
+    "http_client",
+    "client",
+    "fetch",
+    "reqwest",
+    "api_key",
+    "upstream",
+    "request",
+    "service",
+    "webhook",
+    "curl"
+))]
+#[derive(Debug, Clone)]
+pub struct Http {
+    _private: (),
+}
+
+impl Http {
+    /// A `GET` of `url`: `https://api.example.com/v1/rates`.
+    pub fn get(&self, url: &str) -> HttpRequest {
+        HttpRequest::new("GET", url)
+    }
+
+    /// A `POST` to `url`; its body is `.body(&value)`.
+    pub fn post(&self, url: &str) -> HttpRequest {
+        HttpRequest::new("POST", url)
+    }
+
+    /// A `PUT` to `url`.
+    pub fn put(&self, url: &str) -> HttpRequest {
+        HttpRequest::new("PUT", url)
+    }
+
+    /// A `PATCH` of `url`.
+    pub fn patch(&self, url: &str) -> HttpRequest {
+        HttpRequest::new("PATCH", url)
+    }
+
+    /// A `DELETE` of `url`.
+    pub fn delete(&self, url: &str) -> HttpRequest {
+        HttpRequest::new("DELETE", url)
+    }
+}
+
+impl FromRequest for Http {
+    async fn from_request(_request: &mut Request) -> Result<Http, Error> {
+        Ok(Http { _private: () })
+    }
+}
+
+impl FromTask for Http {
+    async fn from_task() -> Result<Http, Error> {
+        Ok(Http { _private: () })
+    }
+}
+
+#[cfg(feature = "dev")]
+impl balise_core::describe::DescribeParam for Http {
+    fn describe(route: &mut balise_core::describe::RouteBuilder) {
+        route.param(balise_core::describe::Place::Service, "Http", None);
+        for (status, code) in [
+            (502, UPS0001),
+            (502, UPS0002),
+            (504, UPS0003),
+            (502, UPS0004),
+            (502, UPS0005),
+            (502, UPS0006),
+            (500, UPS0007),
+        ] {
+            route.raises(status, code, "Http");
+        }
+    }
+}
+
+/// A call to another service, being built: `http.get(url).query(…).bearer(…).json().await?`.
+#[derive(Debug, Clone)]
+pub struct HttpRequest {
+    method: &'static str,
+    url: String,
+    query: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    timeout: Option<Duration>,
+}
+
+impl HttpRequest {
+    fn new(method: &'static str, url: &str) -> HttpRequest {
+        HttpRequest {
+            method,
+            url: url.to_string(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            body: None,
+            timeout: None,
+        }
+    }
+
+    /// Adds `name=value` to the query string, encoded: `.query("base", "EUR")`.
+    pub fn query(mut self, name: &str, value: impl ToString) -> HttpRequest {
+        self.query.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// Adds a header: `.header("X-Api-Key", key)`. The value is never logged.
+    pub fn header(mut self, name: &str, value: impl ToString) -> HttpRequest {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// Sends the key or token as `Authorization: Bearer …`. Read it from a setting, never
+    /// write it in the code.
+    #[doc(alias("api_key", "token", "authorization", "credentials"))]
+    pub fn bearer(self, token: &str) -> HttpRequest {
+        self.header("Authorization", format!("Bearer {token}"))
+    }
+
+    /// Sends `body` as JSON: an `Output` or a value of one, such as a `Vec` of them.
+    pub fn body(mut self, body: &impl OutputValue) -> HttpRequest {
+        let mut text = String::new();
+        body.write_json(&mut text);
+        self.body = Some(text.into_bytes());
+        self.header("Content-Type", "application/json")
+    }
+
+    /// Gives this call `limit` instead of `http.timeout`, redirects and answer included.
+    pub fn timeout(mut self, limit: Duration) -> HttpRequest {
+        self.timeout = Some(limit);
+        self
+    }
+
+    /// Makes the call and gives the answer whatever its status: the route reads
+    /// `response.status()` itself. A service that cannot be reached, is too slow or answers
+    /// too much is an error.
+    pub async fn send(self) -> Result<HttpResponse, Error> {
+        let settings = settings();
+        let call = Call {
+            method: self.method.to_string(),
+            url: url::with_query(&self.url, &self.query),
+            headers: self.headers,
+            body: self.body,
+            timeout: self.timeout.unwrap_or(settings.timeout),
+        };
+        #[cfg(feature = "test")]
+        if settings.environment == balise_core::config::Environment::Test {
+            let (host, result) = crate::testing::answer(call, settings).await?;
+            return outcome(host, result, settings);
+        }
+        let (host, result) = client::make(call, settings).await;
+        outcome(host, result, settings)
+    }
+
+    /// Makes the call and reads the answer as `T`, an `Input`: `let rates: Rates = …`. Its
+    /// types are checked, not its rules, and a field `T` does not declare is ignored. An
+    /// answer that is not a success is an error, see [`HttpResponse::json`].
+    pub async fn json<T: Input>(mut self) -> Result<T, Error> {
+        if !self
+            .headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("accept"))
+        {
+            self = self.header("Accept", "application/json");
+        }
+        self.send().await?.json()
+    }
+
+    /// Makes the call and gives the answer as text. An answer that is not a success is an
+    /// error, see [`HttpResponse::text`].
+    pub async fn text(self) -> Result<String, Error> {
+        self.send().await?.text()
+    }
+}
+
+/// What a service answered, whatever its status.
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    host: String,
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// The status: `200`.
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// Whether the status is a success, `2xx`.
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// A header of the answer, by name, whatever its case: `response.header("retry-after")`.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
+    /// does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
+    /// `403`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+    pub fn json<T: Input>(&self) -> Result<T, Error> {
+        self.succeeded()?;
+        read_upstream(&self.body)
+            .map_err(|cause| Error::coded(502, UPS0004, &[("host", &self.host), ("cause", &cause)]))
+    }
+
+    /// The answer as text. A status that is not a success is an error as for
+    /// [`json`](Self::json).
+    pub fn text(&self) -> Result<String, Error> {
+        self.succeeded()?;
+        String::from_utf8(self.body.clone()).map_err(|_| {
+            Error::coded(
+                502,
+                UPS0004,
+                &[("host", &self.host), ("cause", "the answer is not text")],
+            )
+        })
+    }
+
+    fn succeeded(&self) -> Result<(), Error> {
+        let status = self.status.to_string();
+        match self.status {
+            200..=299 => Ok(()),
+            401 | 403 => Err(Error::coded(
+                502,
+                UPS0005,
+                &[("host", &self.host), ("status", &status)],
+            )),
+            _ => Err(Error::coded(
+                502,
+                UPS0002,
+                &[("host", &self.host), ("status", &status)],
+            )),
+        }
+    }
+}
+
+/// The answer, or the error that says why there is none.
+pub(crate) fn outcome(
+    host: String,
+    result: Result<Reply, Failure>,
+    settings: settings::Settings,
+) -> Result<HttpResponse, Error> {
+    match result {
+        Ok(reply) => Ok(HttpResponse {
+            host,
+            status: reply.status,
+            headers: reply.headers,
+            body: reply.body,
+        }),
+        Err(Failure::Invalid(reason)) => Err(Error::coded(500, UPS0007, &[("reason", &reason)])),
+        Err(Failure::Unreachable(cause)) => Err(Error::coded(
+            502,
+            UPS0001,
+            &[("host", &host), ("cause", &cause)],
+        )),
+        Err(Failure::Slow(limit)) => Err(Error::coded(
+            504,
+            UPS0003,
+            &[("host", &host), ("limit", &show_duration(limit))],
+        )),
+        Err(Failure::TooLarge) => Err(Error::coded(
+            502,
+            UPS0006,
+            &[
+                ("host", &host),
+                ("limit", &show_size(settings.max_response)),
+            ],
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    const HTTP: Http = Http { _private: () };
+
+    /// A service on this machine that answers each connection with `answers[i]` as written,
+    /// and keeps what it received.
+    async fn service(
+        answers: Vec<&'static str>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = received.clone();
+        tokio::spawn(async move {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buffer).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..n]);
+                }
+                kept.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&request).into_owned());
+                if answer == "hang" {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    continue;
+                }
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+            }
+        });
+        (base, received)
+    }
+
+    #[tokio::test]
+    async fn a_success_is_read_as_text_and_the_request_is_well_formed() {
+        let (base, received) = service(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Rate: 3\r\n\r\nhello",
+        ])
+        .await;
+        let response = HTTP
+            .get(&format!("{base}/v1/latest?x=1"))
+            .query("base", "E U")
+            .bearer("secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.header("x-rate"), Some("3"));
+        assert_eq!(response.text().unwrap(), "hello");
+        let request = received.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(
+            request.starts_with("get /v1/latest?x=1&base=e%20u http/1.1"),
+            "{request}"
+        );
+        assert!(
+            request.contains("authorization: bearer secret"),
+            "{request}"
+        );
+        assert!(request.contains("user-agent: balise/"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn a_status_that_is_not_a_success_is_returned_by_send_and_an_error_by_text() {
+        let answer = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+        let (base, _) = service(vec![
+            answer,
+            answer,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+        ])
+        .await;
+        let url = format!("{base}/x");
+        let response = HTTP.get(&url).send().await.unwrap();
+        assert_eq!((response.status(), response.is_success()), (503, false));
+        let error = HTTP.get(&url).text().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0002"));
+        assert!(error.message().contains("answered 503"));
+        let error = HTTP.get(&url).text().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0005"));
+    }
+
+    #[tokio::test]
+    async fn a_service_that_is_down_is_unreachable() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        drop(listener);
+        let error = HTTP.get(&url).text().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0001"));
+        assert!(error.message().contains("refused"), "{}", error.message());
+    }
+
+    #[tokio::test]
+    async fn a_service_that_does_not_answer_in_time_is_a_504() {
+        let (base, _) = service(vec!["hang"]).await;
+        let error = HTTP
+            .get(&format!("{base}/x"))
+            .timeout(Duration::from_millis(100))
+            .text()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (504, "UPS0003"));
+        assert!(error.message().contains("100ms"), "{}", error.message());
+    }
+
+    #[tokio::test]
+    async fn an_answer_over_the_limit_is_cut_off() {
+        let big = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                6 * 1024 * 1024,
+                "a".repeat(6 * 1024 * 1024)
+            )
+            .into_boxed_str(),
+        );
+        let (base, _) = service(vec![big]).await;
+        let error = HTTP.get(&format!("{base}/x")).text().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0006"));
+        assert!(error.message().contains("5MB"), "{}", error.message());
+    }
+
+    #[tokio::test]
+    async fn a_url_that_cannot_be_called_is_a_500_that_does_not_repeat_it() {
+        let error = HTTP
+            .get("ftp://secret-host/x?key=abc")
+            .text()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (500, "UPS0007"));
+        assert!(!error.message().contains("abc"));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_followed_only_up_to_the_setting_and_a_key_stays_with_its_service() {
+        let (other, received_by_other) =
+            service(vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]).await;
+        let redirect: &'static str = Box::leak(
+            format!("HTTP/1.1 302 Found\r\nLocation: {other}/there\r\nContent-Length: 0\r\n\r\n")
+                .into_boxed_str(),
+        );
+        let (base, _) = service(vec![redirect, redirect]).await;
+        let call = || Call {
+            method: "GET".into(),
+            url: format!("{base}/x"),
+            headers: vec![("Authorization".into(), "Bearer k".into())],
+            body: None,
+            timeout: Duration::from_secs(5),
+        };
+        let none = settings::settings();
+        let (_, answer) = client::make(call(), none).await;
+        assert_eq!(answer.unwrap().status, 302);
+        let following = settings::Settings {
+            max_redirects: 1,
+            ..none
+        };
+        let (host, answer) = client::make(call(), following).await;
+        assert_eq!(answer.unwrap().status, 200);
+        assert_eq!(host, other.trim_start_matches("http://"));
+        let request = received_by_other.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(request.starts_with("get /there"), "{request}");
+        assert!(!request.contains("authorization"), "{request}");
+    }
+}
