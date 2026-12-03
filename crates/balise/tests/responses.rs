@@ -139,6 +139,29 @@ async fn the_return_type_decides_the_status() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn every_answer_names_its_request_in_x_request_id() {
+    let address = start(false).await;
+
+    // A success and an error carry it, and the error's body says the same one.
+    let response = request(address, "POST", "/orders/1/cancel").await;
+    assert!(response.contains("\r\nx-request-id: req_"), "{response}");
+    let response = request(address, "POST", "/orders/2/cancel").await;
+    let header = response
+        .split("x-request-id: ")
+        .nth(1)
+        .and_then(|rest| rest.split("\r\n").next())
+        .unwrap_or_default();
+    assert!(header.starts_with("req_"), "{response}");
+    assert!(
+        response.contains(&format!(r#""request_id":"{header}""#)),
+        "{response}"
+    );
+    // A route that does not exist too.
+    let response = request(address, "GET", "/nothing/here").await;
+    assert!(response.contains("\r\nx-request-id: req_"), "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn app_errors_answer_with_their_status_code_and_message() {
     let address = start(false).await;
 

@@ -514,6 +514,7 @@ mod tests {
                 "logs",
                 "mails",
                 "page",
+                "call",
                 "trace",
                 "config",
                 "explain",

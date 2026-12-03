@@ -271,6 +271,8 @@ Done !
 `CMP0039` shows only a `HasMany` in its fix, not how to load a `BelongsTo` to an owned model, and `owned_through` has no entry of `balise search` of its own.
 
 #### 11.4.13 Call a route on the running app
+Done !
+
 `balise call <METHOD> <path> [--as <user>] [--body '<json>']`, and its MCP tool: signed in as a user of the dev database as `balise page --as` is, it answers with the status, the body and the `request_id`. Agents called signed-in routes with curl, a cookie file and a sign-in first, and most never checked a route on the running app.
 
 #### 11.4.14 Call another service
