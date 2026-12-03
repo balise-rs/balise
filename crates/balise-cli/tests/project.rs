@@ -224,7 +224,7 @@ fn the_schema_is_the_models_with_the_engine_types() {
     let root = new_project("schema", &["--no-example"]);
     // A project without the database module, as `--no-orm` makes it.
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replacen("features = [\"postgres\"], ", "", 1);
+    let manifest = manifest.replacen("\"postgres\", ", "", 1);
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(root.join("balise.toml"), "").unwrap();
     let (out, code) = balise(&root, &["schema"], false);
@@ -232,11 +232,7 @@ fn the_schema_is_the_models_with_the_engine_types() {
     assert!(out.starts_with("DB0002: "), "{out}");
 
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replacen(
-        "balise = { path = ",
-        "balise = { features = [\"orm\"], path = ",
-        1,
-    );
+    let manifest = manifest.replacen("features = [\"http\"]", "features = [\"orm\", \"http\"]", 1);
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     // The datasets of the template stay declared, for dev and test builds.
     let seeds = match root.join("src/seeds").is_dir() {
@@ -1041,6 +1037,31 @@ fn a_test_reads_the_mails_of_the_outbox() {
 fn a_test_reads_the_mails_sent_without_a_database() {
     let root = new_project("mails_memory", &["--no-orm"]);
     welcome(&root, "\"mail\"");
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+}
+
+/// A route that calls another service, and its tests, which fake it: nothing reaches the
+/// network, and the generated project has the `http` feature without asking.
+#[test]
+fn a_test_fakes_the_service_a_route_calls() {
+    let root = new_project("http", &["--no-example", "--minimal"]);
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("\"http\""), "{manifest}");
+    std::fs::create_dir_all(root.join("src/rates")).unwrap();
+    std::fs::write(
+        root.join("src/rates/mod.rs"),
+        include_str!("fixtures/rates_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/rates/tests.rs"),
+        include_str!("fixtures/rates_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod rates;\n{main}")).unwrap();
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");

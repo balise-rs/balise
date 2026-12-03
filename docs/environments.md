@@ -58,6 +58,10 @@ Sources, from highest to lowest priority:
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |
 | `database.pool_wait` (`orm` module) | `5s` | `BALISE_DATABASE_POOL_WAIT` |
 | `database.migrations` (`orm` module) | `at_startup`, or `separate` | `BALISE_DATABASE_MIGRATIONS` |
+| `http.timeout` (`http` module) | `10s` | `BALISE_HTTP_TIMEOUT` |
+| `http.connect_timeout` (`http` module) | `5s` | `BALISE_HTTP_CONNECT_TIMEOUT` |
+| `http.max_response` (`http` module) | `5MB` | `BALISE_HTTP_MAX_RESPONSE` |
+| `http.max_redirects` (`http` module) | `0` | `BALISE_HTTP_MAX_REDIRECTS` |
 
 Error details in responses are not a setting: they follow the environment (on in dev and test), so they cannot be turned on in production by mistake.
 
