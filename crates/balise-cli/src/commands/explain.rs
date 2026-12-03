@@ -4,14 +4,19 @@
 use balise_core::error_codes::{self, CLI0004};
 use balise_core::json::Value;
 
-use crate::args::{Arg, Parsed};
+use crate::args::{Arg, Opt, Parsed};
 use crate::{Command, Context, Failure, Report, missing};
 
 pub const COMMAND: Command = Command {
     name: "explain",
-    summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes.",
-    arguments: "<CODE> | api [section]",
-    options: &[],
+    summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.",
+    arguments: "<CODE> | api [section] [--grep <word>]",
+    options: &[Opt::value(
+        "--grep",
+        "word",
+        &[],
+        "with `api <section>` (or `all`): only the entries whose name, doc or aliases contain the word, whatever its case; a method is an entry of its own",
+    )],
     for_agents: true,
     tool: Some(&[
         Arg::required(
@@ -40,7 +45,10 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         return Ok(config());
     }
     if code.eq_ignore_ascii_case("api") {
-        return api(parsed.positionals.get(1).map(String::as_str));
+        return api(
+            parsed.positionals.get(1).map(String::as_str),
+            parsed.value("--grep"),
+        );
     }
     if code.eq_ignore_ascii_case("budgets") {
         let text = budgets();
@@ -209,12 +217,29 @@ fn typescript(code: &str) -> Report {
 
 /// `balise explain api`: each name of each section with the first words of its doc, from
 /// the index of this version; with a section, its items whole, `all` for every one.
-fn api(section: Option<&str>) -> Result<Report, Failure> {
+fn api(section: Option<&str>, grep: Option<&str>) -> Result<Report, Failure> {
+    let word = grep.map(str::trim);
+    if word == Some("") || (word.is_some() && section.is_none()) {
+        return Err(Failure::usage(
+            CLI0004,
+            &[
+                ("value", grep.unwrap_or_default()),
+                ("option", "--grep"),
+                (
+                    "expected",
+                    "a word, with a section: `balise explain api data --grep owned`, or `all`",
+                ),
+            ],
+            &[],
+        ));
+    }
     let items = crate::api::items(crate::api::INDEX);
     let intro = format!(
         "# Balise {}: the API\n\nHandlers `use balise::prelude::*;`; the rest is reached as `balise::…`. One name: `balise search <name>`. Every setting: `balise explain config`. An error code: `balise explain <CODE>`.",
         env!("CARGO_PKG_VERSION"),
     );
+    // The items of the answer in `--json`: those that match, with `--grep`.
+    let mut matched: Vec<crate::api::Item> = Vec::new();
     let text = match section {
         None => {
             let mut text = format!(
@@ -259,7 +284,20 @@ fn api(section: Option<&str>) -> Result<Report, Failure> {
             let reference = crate::api::reference(&[], 2);
             format!("{text}\n{reference}")
         }
-        Some("all") => format!("{intro}\n\n{}", crate::api::reference(&items, 2)),
+        Some(name) if name.eq_ignore_ascii_case("all") => match word {
+            None => format!("{intro}\n\n{}", crate::api::reference(&items, 2)),
+            Some(word) => {
+                let kept = grepped(&items, word);
+                if kept.is_empty() {
+                    return Ok(no_match("all", word));
+                }
+                matched = kept;
+                format!(
+                    "{intro}\n\n{}",
+                    without_other_frameworks(&crate::api::reference(&matched, 2))
+                )
+            }
+        },
         Some(name) => {
             let Some((name, _)) = crate::api::SECTIONS
                 .iter()
@@ -283,13 +321,19 @@ fn api(section: Option<&str>) -> Result<Report, Failure> {
                 .filter(|item| item.section == *name)
                 .cloned()
                 .collect();
+            let kept = match word {
+                Some(word) => {
+                    let found = grepped(&kept, word);
+                    if found.is_empty() {
+                        return Ok(no_match(name, word));
+                    }
+                    found
+                }
+                None => kept,
+            };
             // The names from other frameworks are in the list of sections.
-            let reference = crate::api::reference(&kept, 2);
-            let reference = reference
-                .split("## Names from other frameworks\n")
-                .next()
-                .unwrap_or_default()
-                .trim_end();
+            let reference = without_other_frameworks(&crate::api::reference(&kept, 2));
+            matched = kept;
             format!("{intro}\n\n{reference}")
         }
     };
@@ -302,12 +346,57 @@ fn api(section: Option<&str>) -> Result<Report, Failure> {
         data: Value::Object(vec![
             (
                 "items".into(),
-                Value::Array(items.iter().map(crate::api::Item::to_value).collect()),
+                Value::Array(match word {
+                    Some(_) => matched.iter().map(crate::api::Item::to_value).collect(),
+                    None => items.iter().map(crate::api::Item::to_value).collect(),
+                }),
             ),
             ("traps".into(), Value::Array(traps)),
         ]),
         exit: 0,
     })
+}
+
+/// The items whose name, doc or aliases contain `word`, whatever its case.
+fn grepped(items: &[crate::api::Item], word: &str) -> Vec<crate::api::Item> {
+    let word = word.to_lowercase();
+    items
+        .iter()
+        .filter(|item| {
+            item.name.to_lowercase().contains(&word)
+                || item.doc.to_lowercase().contains(&word)
+                || item
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.to_lowercase().contains(&word))
+        })
+        .cloned()
+        .collect()
+}
+
+/// A reference without its closing list of the names from other frameworks.
+fn without_other_frameworks(reference: &str) -> String {
+    reference
+        .split("## Names from other frameworks\n")
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_string()
+}
+
+/// The answer when `--grep` keeps nothing: a plain message, not an error.
+fn no_match(section: &str, word: &str) -> Report {
+    let text = format!(
+        "No entry of {section} matches \"{word}\" (name, doc or aliases). Read the section whole: `balise explain api {section}`; or look for a name: `balise search {word}`."
+    );
+    Report {
+        text,
+        data: Value::Object(vec![
+            ("items".into(), Value::Array(Vec::new())),
+            ("traps".into(), Value::Array(Vec::new())),
+        ]),
+        exit: 0,
+    }
 }
 
 /// The first sentence of a doc, cut at 80 characters: what a name is for, at a glance. The

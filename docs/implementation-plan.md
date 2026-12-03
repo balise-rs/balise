@@ -295,6 +295,8 @@ Done !
 `introspect` gives each route's name in the TypeScript client, and a `TS2339` on a route object says where the route is: `orders.shopOrders`, from `src/orders/mod.rs`.
 
 #### 11.4.19 Part of a section of the API
+Done !
+
 `balise explain api <section> --grep <word>`: agents piped a 30 KB section through grep again and again.
 
 #### 11.4.20 Events of the channels a page keeps
