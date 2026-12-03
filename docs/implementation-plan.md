@@ -300,7 +300,7 @@ Done !
 `balise explain api <section> --grep <word>`: agents piped a 30 KB section through grep again and again.
 
 #### 11.4.20 Events of the channels a page keeps
-When a page changes its channels, the connection opens with the new list before the old one closes, and each event carries a number per channel, so that the client drops those it already has: none missed, none twice (the log of alternatives, "SSE connection when a page's channels change").
+Done !
 
 ### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.

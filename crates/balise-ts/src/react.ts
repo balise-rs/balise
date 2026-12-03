@@ -247,7 +247,8 @@ export interface ChannelResult<E, Err> {
  * Subscribes to a channel while the component is shown, `useChannel(orders.live, { params:
  * { shopId } })`: each event makes the reads of the channel's resource stale, and so does a
  * connection opened again after it was lost, when events may have been missed. The
- * components of a page share one connection.
+ * components of a page share one connection; when a page's channels change, the new
+ * connection opens before the old closes, so a channel kept loses no event and gets none twice.
  */
 export function useChannel<H extends AnyChannel>(
   channel: H,
