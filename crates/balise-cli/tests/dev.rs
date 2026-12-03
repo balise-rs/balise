@@ -249,6 +249,29 @@ fn a_taken_port_is_reported_before_docker_starts() {
 }
 
 #[test]
+fn a_call_to_an_app_that_does_not_run_is_said() {
+    let root = project("call-not-running");
+    // A port nobody listens on.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    std::fs::write(root.join("balise.toml"), format!("port = {port}\n{config}")).unwrap();
+    let none = Quiet {
+        docker: None,
+        holder: None,
+    };
+    let (out, code) = balise(&root, &["call", "GET", "/api/orders"], &none);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("DEV0023: "), "{out}");
+    let (out, code) = balise(&root, &["call", "GET"], &none);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0003: "), "{out}");
+}
+
+#[test]
 fn actions_and_options_are_checked() {
     let root = project("usage");
     let docker = Quiet {
@@ -415,6 +438,59 @@ createServer((req, res) => {
         out.starts_with("GET /api/hello → hello::hello (src/hello.rs:"),
         "{out}"
     );
+    // `balise call`: the status, the body and the `request_id`, an error status too.
+    let (out, code) = balise(&root, &["call", "get", "/api/hello"], &quiet);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("GET /api/hello → 200 OK, as a visitor\nrequest_id: req_"),
+        "{out}"
+    );
+    assert!(out.ends_with("{\"text\":\"v1\"}"), "{out}");
+    let call_id = out
+        .split("request_id: ")
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap();
+    let (traced, _) = balise(&root, &["trace", call_id], &quiet);
+    assert!(
+        traced.starts_with("GET /api/hello → hello::hello"),
+        "{traced}"
+    );
+    let (out, code) = balise(&root, &["call", "GET", "/api/nope", "--json"], &quiet);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(r#""status":404"#), "{out}");
+    assert!(out.contains("HTTP0003"), "{out}");
+    let (out, code) = balise(
+        &root,
+        &["call", "POST", "/api/hello", "--body", "{\"a\":1}"],
+        &quiet,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" → 405 ") || out.contains(" → 404 "), "{out}");
+    let (out, code) = balise(
+        &root,
+        &["call", "POST", "/api/hello", "--body", "{a"],
+        &quiet,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("DEV0028: "), "{out}");
+    let (out, code) = balise(
+        &root,
+        &["call", "GET", "/api/hello", "--body", "{}"],
+        &quiet,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("DEV0029: "), "{out}");
+    let (out, code) = balise(&root, &["call", "FETCH", "/api/hello"], &quiet);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0004: "), "{out}");
+    // This project has no users.
+    let (out, code) = balise(&root, &["call", "GET", "/api/hello", "--as", "ann"], &quiet);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("DEV0026: "), "{out}");
+
     if pnpm {
         // Its pages get the script that reports their errors.
         let page = get(port, "/page").unwrap();

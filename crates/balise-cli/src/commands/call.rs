@@ -1,0 +1,603 @@
+//! `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a request to a route of
+//! the app `balise dev` runs, signed in as a user of the dev database as `balise page --as`
+//! is, answered with its status, its body and its `request_id`.
+//!
+//! The sign-in is the one of `balise page`: the CLI leaves a token file in
+//! `.balise/dev/pages/` and asks the app's `/__balise/page/enter` for it, which opens the
+//! session and, for a call, answers with its cookie in JSON. The request that follows is
+//! plain HTTP over a socket of this machine. No CSRF token exists, and none of the headers
+//! a browser adds for a page of another site (`Origin`, `Sec-Fetch-Site`) is sent: the app
+//! refuses only requests that say another site sent them.
+
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::Path;
+use std::time::Instant;
+
+use balise_core::error_codes::{CLI0004, DEV0023, DEV0028, DEV0029, DEV0030};
+use balise_core::json::{self, Number, Value};
+use balise_core::text::format_duration;
+
+use super::page::{from_event, listens, token, unexpected};
+use crate::args::{Arg, Opt, Parsed};
+use crate::dev::docker::Compose;
+use crate::value::text;
+use crate::{Command, Context, Failure, Report, missing, project};
+
+pub const COMMAND: Command = Command {
+    name: "call",
+    summary: "Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE.",
+    arguments: "<METHOD> <path>",
+    options: &[
+        Opt::value(
+            "--as",
+            "identifier",
+            &[],
+            "the email or username of the user to sign in as, without a password; without it, a visitor",
+        ),
+        Opt::value(
+            "--body",
+            "json",
+            &[],
+            "the JSON body to send, with POST, PUT, PATCH or DELETE",
+        ),
+    ],
+    for_agents: true,
+    tool: Some(&[
+        Arg::required("method", "GET, POST, PUT, PATCH, DELETE or HEAD"),
+        Arg::required(
+            "path",
+            "the route's path with its API base, as `balise routes` shows it: `/api/orders/order_1?status=open`",
+        ),
+    ]),
+    exclusive: &[],
+    writes: true,
+    run,
+};
+
+const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
+
+/// The body shown, at most: more is cut, and said.
+const MAX_SHOWN: usize = 8000;
+
+/// What is read of an answer, at most: a route that sends more is cut.
+const MAX_READ: usize = 1024 * 1024;
+
+fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
+    let (Some(method), Some(path)) = (parsed.positionals.first(), parsed.positionals.get(1)) else {
+        return Err(missing(
+            "call",
+            "the method and the path of the route",
+            "balise call GET /api/orders",
+        ));
+    };
+    let method = method.to_ascii_uppercase();
+    if !METHODS.contains(&method.as_str()) {
+        return Err(invalid(
+            &method,
+            "<METHOD>",
+            "GET, POST, PUT, PATCH, DELETE or HEAD",
+        ));
+    }
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.bytes().any(|b| b <= b' ' || b == 0x7f)
+    {
+        return Err(invalid(
+            path,
+            "<path>",
+            "a path of the app that starts with `/`, without spaces, such as `/api/orders`",
+        ));
+    }
+    let body = parsed.value("--body");
+    if let Some(body) = body {
+        if let Err(cause) = json::parse(body.as_bytes()) {
+            return Err(Failure::usage(DEV0028, &[("cause", &cause)], &[]));
+        }
+        if matches!(method.as_str(), "GET" | "HEAD") {
+            return Err(Failure::usage(DEV0029, &[("method", &method)], &[]));
+        }
+    }
+    let user = parsed.value("--as");
+
+    let root = project::require(&context.cwd, "call")?;
+    let variables: Vec<(String, String)> = std::env::vars().collect();
+    let config = project::loaded(&root, &variables)
+        .map_err(|mut events| Failure::from_event(events.remove(0)))?;
+    // Where the app listens on this machine: the port its container publishes, else the
+    // one of `balise.toml`, `balise dev --native`.
+    let mut port = config.port;
+    if context.machine.installed("docker")
+        && context.machine.docker_running()
+        && let Ok(mut compose) = Compose::new(&root, context.machine, false)
+        && compose.running(context.machine).unwrap_or(false)
+    {
+        compose.attach(context.machine);
+        port = compose.port();
+    }
+    if !listens(port) {
+        return Err(Failure::problem(DEV0023, &[], &[]));
+    }
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let timeout = config.call_timeout;
+    let deadline = Instant::now() + timeout;
+    let timed_out = |cause: &str| {
+        Failure::problem(
+            DEV0030,
+            &[
+                ("method", &method),
+                ("path", path),
+                ("timeout", &format_duration(timeout)),
+                ("cause", cause),
+            ],
+            &[(
+                "fix",
+                "Read `balise logs`: the request is there if the app received it, and `balise trace` says what happened to it. A route that never answers is a handler waiting for something; a slow machine gets a longer `call.timeout` in `balise.toml`.",
+            )],
+        )
+    };
+
+    let cookie = match user {
+        Some(user) => Some(sign_in(&root, address, user, deadline, &timed_out)?),
+        None => None,
+    };
+    let mut headers = vec![("Accept", "application/json, text/plain, */*".to_string())];
+    if let Some(cookie) = &cookie {
+        headers.push(("Cookie", cookie.clone()));
+    }
+    if body.is_some() {
+        headers.push(("Content-Type", "application/json".to_string()));
+    }
+    let reply = send(
+        address,
+        &method,
+        path,
+        &headers,
+        body.map(str::as_bytes),
+        deadline,
+    )
+    .map_err(|fault| match fault {
+        Fault::TimedOut => timed_out("the app did not answer in time"),
+        Fault::Closed(cause) => timed_out(&cause),
+    })?;
+    Ok(Report::new(
+        show(&reply, &method, path, user),
+        data(&reply, &method, path, user),
+    ))
+}
+
+fn invalid(value: &str, option: &str, expected: &str) -> Failure {
+    Failure::usage(
+        CLI0004,
+        &[("value", value), ("option", option), ("expected", expected)],
+        &[],
+    )
+}
+
+/// The session of `user`, as the `Cookie` header's value, from the app's own sign-in.
+fn sign_in(
+    root: &Path,
+    address: SocketAddr,
+    user: &str,
+    deadline: Instant,
+    timed_out: &dyn Fn(&str) -> Failure,
+) -> Result<String, Failure> {
+    let token = token();
+    let pages = root
+        .join(balise_core::journal::DIR)
+        .join(balise_core::journal::PAGES);
+    let asked = pages.join(format!("{token}.json"));
+    let mut request = String::new();
+    json::write_value(
+        &mut request,
+        &Value::Object(vec![
+            ("to".into(), Value::String("/".into())),
+            ("as".into(), Value::String(user.to_string())),
+            ("call".into(), Value::Bool(true)),
+        ]),
+    );
+    std::fs::create_dir_all(&pages)
+        .and_then(|()| std::fs::write(&asked, request))
+        .map_err(|error| unexpected(&format!("cannot write {}: {error}", asked.display())))?;
+    let reply = send(
+        address,
+        "GET",
+        &format!("/__balise/page/enter?token={token}"),
+        &[],
+        None,
+        deadline,
+    );
+    // Never read when the app did not get that far.
+    let _ = std::fs::remove_file(&asked);
+    let reply = reply.map_err(|fault| match fault {
+        Fault::TimedOut => timed_out("the sign-in did not answer in time"),
+        Fault::Closed(cause) => timed_out(&cause),
+    })?;
+    let answer = json::parse(&reply.body).ok();
+    match (reply.status, &answer) {
+        (200, Some(answer)) => match text(answer, "cookie") {
+            // `balise_session=…; Path=/; HttpOnly`: the pair is what a client sends back.
+            Some(cookie) => Ok(cookie.split(';').next().unwrap_or(cookie).to_string()),
+            None => Err(unexpected("the app's sign-in gave no session")),
+        },
+        (400, Some(event)) if text(event, "code").is_some() => Err(from_event(event)),
+        _ => Err(unexpected(&format!(
+            "the app does not answer the sign-in of `balise call` (status {}): it is not a build with `dev` that `balise dev` runs",
+            reply.status
+        ))),
+    }
+}
+
+/// What the app answered.
+struct Reply {
+    status: u16,
+    reason: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    /// A stream of events: read up to its head, never followed.
+    streaming: bool,
+    /// More than [`MAX_READ`] came, and was dropped.
+    cut: bool,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+enum Fault {
+    TimedOut,
+    Closed(String),
+}
+
+/// One request over a socket, in HTTP/1.0 so that the answer is never chunked and ends with
+/// the connection, and its answer, read until `deadline`.
+fn send(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, String)],
+    body: Option<&[u8]>,
+    deadline: Instant,
+) -> Result<Reply, Fault> {
+    let remaining = |deadline: Instant| {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(Fault::TimedOut)
+    };
+    let closed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Fault::TimedOut,
+        _ => Fault::Closed(format!("the connection failed: {error}")),
+    };
+    let mut stream = TcpStream::connect_timeout(&address, remaining(deadline)?).map_err(closed)?;
+    let mut head = format!("{method} {path} HTTP/1.0\r\nHost: {address}\r\n");
+    for (name, value) in headers {
+        let _ = write!(head, "{name}: {value}\r\n");
+    }
+    if let Some(body) = body {
+        let _ = write!(head, "Content-Length: {}\r\n", body.len());
+    }
+    head.push_str("\r\n");
+    stream.set_write_timeout(Some(remaining(deadline)?)).ok();
+    stream.write_all(head.as_bytes()).map_err(closed)?;
+    if let Some(body) = body {
+        stream.write_all(body).map_err(closed)?;
+    }
+    let mut answer = Vec::new();
+    let mut buffer = [0u8; 16 * 1024];
+    let mut parsed: Option<(Reply, usize)> = None;
+    loop {
+        stream
+            .set_read_timeout(Some(remaining(deadline)?))
+            .map_err(closed)?;
+        let read = match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) => return Err(closed(error)),
+        };
+        answer.extend_from_slice(&buffer[..read]);
+        if parsed.is_none()
+            && let Some(end) = answer.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let reply = head_of(&answer[..end]).ok_or_else(|| {
+                Fault::Closed("the app answered something that is not HTTP".into())
+            })?;
+            if reply
+                .header("content-type")
+                .is_some_and(|t| t.contains("text/event-stream"))
+            {
+                return Ok(Reply {
+                    streaming: true,
+                    ..reply
+                });
+            }
+            parsed = Some((reply, end + 4));
+        }
+        if let Some((_, start)) = &parsed
+            && answer.len() - start > MAX_READ
+        {
+            break;
+        }
+    }
+    let Some((mut reply, start)) = parsed else {
+        return Err(Fault::Closed(
+            "the app closed the connection without an answer".into(),
+        ));
+    };
+    reply.cut = answer.len() - start > MAX_READ;
+    reply.body = answer[start..answer.len().min(start + MAX_READ)].to_vec();
+    Ok(reply)
+}
+
+/// The status and headers of an answer.
+fn head_of(head: &[u8]) -> Option<Reply> {
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.lines();
+    let mut status = lines.next()?.splitn(3, ' ');
+    let version = status.next()?;
+    let code = status.next()?.parse().ok()?;
+    if !version.starts_with("HTTP/") {
+        return None;
+    }
+    Some(Reply {
+        status: code,
+        reason: status.next().unwrap_or_default().to_string(),
+        headers: lines
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+            .collect(),
+        body: Vec::new(),
+        streaming: false,
+        cut: false,
+    })
+}
+
+/// The body as text, when it is: the part shown, and how many characters were cut.
+fn shown(reply: &Reply) -> Option<(String, usize)> {
+    let all = std::str::from_utf8(&reply.body).ok()?;
+    let count = all.chars().count();
+    Some(match count > MAX_SHOWN {
+        true => (all.chars().take(MAX_SHOWN).collect(), count - MAX_SHOWN),
+        false => (all.to_string(), 0),
+    })
+}
+
+/// The answer as an agent reads it: the call, the `request_id`, the body.
+fn show(reply: &Reply, method: &str, path: &str, user: Option<&str>) -> String {
+    let who = match user {
+        Some(user) => format!("signed in as {user}"),
+        None => "as a visitor".to_string(),
+    };
+    let mut out = format!("{method} {path} → {} {}, {who}", reply.status, reply.reason);
+    if let Some(id) = reply.header("x-request-id") {
+        let _ = write!(out, "\nrequest_id: {id}, `balise trace {id}`");
+    }
+    if let Some(location) = reply.header("location") {
+        let _ = write!(out, "\nlocation: {location}");
+    }
+    if reply.streaming {
+        out.push_str(
+            "\n\n(a stream of events: `balise call` reads no further than its head; a browser or the client listens to it)",
+        );
+        return out;
+    }
+    match (reply.body.is_empty(), shown(reply)) {
+        (true, _) => out.push_str("\n\n(no body)"),
+        (false, Some((body, cut))) => {
+            let _ = write!(out, "\n\n{}", body.trim_end());
+            if cut > 0 {
+                let _ = write!(out, "\n… {cut} more characters");
+            }
+        }
+        (false, None) => {
+            let _ = write!(
+                out,
+                "\n\n(binary, {} bytes, {})",
+                reply.body.len(),
+                reply.header("content-type").unwrap_or("no content type")
+            );
+        }
+    }
+    if reply.cut {
+        let _ = write!(
+            out,
+            "\n… the body is longer than {MAX_READ} bytes: the rest is dropped"
+        );
+    }
+    out
+}
+
+fn data(reply: &Reply, method: &str, path: &str, user: Option<&str>) -> Value {
+    let (body, cut) = match shown(reply) {
+        None => (Value::Null, 0),
+        Some((body, cut)) => match (cut, json::parse(body.as_bytes())) {
+            (0, Ok(value)) if !body.is_empty() => (value, 0),
+            (_, _) => (Value::String(body), cut),
+        },
+    };
+    let string = |value: Option<&str>| value.map_or(Value::Null, |v| Value::String(v.to_string()));
+    Value::Object(vec![
+        ("method".into(), Value::String(method.to_string())),
+        ("path".into(), Value::String(path.to_string())),
+        ("as".into(), string(user)),
+        (
+            "status".into(),
+            Value::Number(Number::Unsigned(reply.status.into())),
+        ),
+        ("request_id".into(), string(reply.header("x-request-id"))),
+        ("content_type".into(), string(reply.header("content-type"))),
+        ("location".into(), string(reply.header("location"))),
+        ("body".into(), body),
+        (
+            "body_bytes".into(),
+            Value::Number(Number::Unsigned(reply.body.len() as u64)),
+        ),
+        (
+            "body_cut".into(),
+            Value::Number(Number::Unsigned(cut as u64)),
+        ),
+        ("streaming".into(), Value::Bool(reply.streaming)),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::get;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    /// A server that answers the next request with `raw`, and gives the request it got.
+    fn serve(raw: &'static [u8]) -> (SocketAddr, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if body.len() >= length {
+                    break;
+                }
+            }
+            stream.write_all(raw).unwrap();
+            String::from_utf8_lossy(&request).to_string()
+        });
+        (address, handle)
+    }
+
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
+    #[test]
+    fn a_request_is_sent_with_its_cookie_and_body_and_the_answer_read() {
+        let (address, request) = serve(
+            b"HTTP/1.0 201 Created\r\ncontent-type: application/json\r\nx-request-id: req_1\r\n\r\n{\"id\":\"order_1\"}",
+        );
+        let headers = [
+            ("Cookie", "balise_session=abc".to_string()),
+            ("Content-Type", "application/json".to_string()),
+        ];
+        let reply = send(
+            address,
+            "POST",
+            "/api/orders",
+            &headers,
+            Some(b"{\"n\":2}"),
+            later(),
+        )
+        .ok()
+        .unwrap();
+        let request = request.join().unwrap();
+        assert!(
+            request.starts_with("POST /api/orders HTTP/1.0\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("Cookie: balise_session=abc\r\n"),
+            "{request}"
+        );
+        assert!(request.contains("Content-Length: 7\r\n"), "{request}");
+        assert!(request.ends_with("\r\n\r\n{\"n\":2}"), "{request}");
+        // What a browser says of a page of another site is never sent.
+        assert!(!request.to_lowercase().contains("origin"), "{request}");
+        assert!(!request.to_lowercase().contains("sec-fetch"), "{request}");
+        assert_eq!((reply.status, reply.reason.as_str()), (201, "Created"));
+        assert_eq!(
+            show(&reply, "POST", "/api/orders", Some("ann@example.com")),
+            "POST /api/orders → 201 Created, signed in as ann@example.com\nrequest_id: req_1, `balise trace req_1`\n\n{\"id\":\"order_1\"}"
+        );
+        let data = data(&reply, "POST", "/api/orders", None);
+        assert_eq!(
+            get(&data, "body"),
+            Some(&json::parse(b"{\"id\":\"order_1\"}").unwrap())
+        );
+        assert_eq!(text(&data, "request_id"), Some("req_1"));
+    }
+
+    #[test]
+    fn an_error_status_is_an_answer() {
+        let (address, _) = serve(
+            b"HTTP/1.0 404 Not Found\r\nx-request-id: req_2\r\n\r\n{\"error\":{\"code\":\"HTTP0003\"}}",
+        );
+        let reply = send(address, "GET", "/api/nope", &[], None, later())
+            .ok()
+            .unwrap();
+        let shown = show(&reply, "GET", "/api/nope", None);
+        assert!(
+            shown.starts_with("GET /api/nope → 404 Not Found, as a visitor\nrequest_id: req_2"),
+            "{shown}"
+        );
+        assert!(shown.contains("HTTP0003"), "{shown}");
+    }
+
+    #[test]
+    fn a_stream_is_not_followed_and_binary_is_not_shown() {
+        let (address, _) = serve(b"HTTP/1.0 200 OK\r\ncontent-type: text/event-stream\r\n\r\n");
+        let reply = send(address, "GET", "/api/live", &[], None, later())
+            .ok()
+            .unwrap();
+        assert!(reply.streaming);
+        assert!(show(&reply, "GET", "/api/live", None).contains("a stream of events"));
+        let (address, _) =
+            serve(b"HTTP/1.0 200 OK\r\ncontent-type: image/png\r\n\r\n\x89PNG\xff\xfe");
+        let reply = send(address, "GET", "/api/logo", &[], None, later())
+            .ok()
+            .unwrap();
+        let shown = show(&reply, "GET", "/api/logo", None);
+        assert!(shown.ends_with("(binary, 6 bytes, image/png)"), "{shown}");
+        assert_eq!(
+            get(&data(&reply, "GET", "/", None), "body"),
+            Some(&Value::Null)
+        );
+    }
+
+    #[test]
+    fn a_long_body_is_cut_and_said() {
+        let long = format!("HTTP/1.0 200 OK\r\n\r\n{}", "a".repeat(MAX_SHOWN + 3));
+        let (address, _) = serve(Box::leak(long.into_bytes().into_boxed_slice()));
+        let reply = send(address, "GET", "/", &[], None, later()).ok().unwrap();
+        assert!(show(&reply, "GET", "/", None).ends_with("\n… 3 more characters"));
+    }
+
+    #[test]
+    fn no_answer_in_time_or_a_closed_connection_is_a_fault() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // Accepts and says nothing.
+        let silent = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+            drop(stream);
+        });
+        let short = Instant::now() + Duration::from_millis(200);
+        assert!(matches!(
+            send(address, "GET", "/", &[], None, short),
+            Err(Fault::TimedOut)
+        ));
+        silent.join().unwrap();
+        let (address, _) = serve(b"");
+        assert!(matches!(
+            send(address, "GET", "/", &[], None, later()),
+            Err(Fault::Closed(_))
+        ));
+    }
+}

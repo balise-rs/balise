@@ -436,4 +436,9 @@ Investigate through Balise, never inside its dependencies:
   browser, signed in as a user of the dev database or as a visitor: its text, links,
   fields, console errors, calls to the API, each failed one with its `request_id`, and
   channels;
+- `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
+  `balise dev` runs, called as a user of the dev database (`--as` left out: a visitor): the
+  status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
+  (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
+  with a cookie file and a sign-in first, to check a route after a change;
 - `balise config check --env prod`: the configuration, without starting the app.

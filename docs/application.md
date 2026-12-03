@@ -89,7 +89,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Http` | Calls another service: `http.get(url).query("base", "EUR").bearer(&key).json::<Rates>().await?`, see [Calling another service](#calling-another-service); faked in tests, never reaching the network (requires the `http` feature, which `balise new` adds) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
-| `RequestId` | The request identifier, as it appears in logs |
+| `RequestId` | The request identifier, as it appears in logs and in the `X-Request-Id` header of every response |
  
 At most one `Body` per handler. The order of parameters does not matter: the body is always read last, so a request that another parameter rejects (a wrong path, a missing user) is answered without reading it.
 

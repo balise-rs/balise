@@ -8,6 +8,13 @@ mod page;
 mod source_map;
 
 pub use browser::page;
+pub use page::ENTER;
+
+/// Starts what `balise page` or `balise call` asked: answered by the app itself, with or
+/// without a front end.
+pub async fn enter(query: &str) -> Response<crate::Body> {
+    page::enter(query).await.map(BodyExt::boxed)
+}
 
 use std::sync::OnceLock;
 
@@ -41,10 +48,6 @@ pub async fn forward(port: u16, base: &str, request: Request<Incoming>) -> Respo
         (&Method::GET, browser::SCRIPT) => return browser::script(base).map(BodyExt::boxed),
         (&Method::POST, browser::REPORTS) => {
             return browser::report(port, request).await.map(BodyExt::boxed);
-        }
-        (&Method::GET, page::ENTER) => {
-            let query = request.uri().query().unwrap_or_default();
-            return page::enter(query).await.map(BodyExt::boxed);
         }
         (&Method::POST, page::REPORT) => {
             return page::report(port, request).await.map(BodyExt::boxed);

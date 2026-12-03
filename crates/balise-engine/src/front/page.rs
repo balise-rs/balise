@@ -68,19 +68,33 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
         _ => 10_000,
     };
     let user = string(&asked, "as").map(str::to_string);
+    // `balise call` asks for the session only: the cookie in JSON, or the error in JSON.
+    let call = field(&asked, "call") == Some(&Value::Bool(true));
     let session = match (balise_core::registry::dev_sign_in(), &user) {
         (Some(sign_in), _) => match (sign_in.run)(user.clone()).await {
             Ok(cookie) => Some(cookie),
-            Err(error) => return failed(&token, error.event()),
+            Err(error) => return refused(&token, error.event(), call),
         },
         (None, Some(user)) => {
-            return failed(
+            return refused(
                 &token,
                 Event::coded(Level::Error, DEV0026, &[("value", user)]),
+                call,
             );
         }
         (None, None) => None,
     };
+    if call {
+        let mut body = String::new();
+        let cookie = session.map_or(Value::Null, Value::String);
+        json::write_value(&mut body, &Value::Object(vec![("cookie".into(), cookie)]));
+        let mut response = text(StatusCode::OK, &body);
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            "application/json".parse().expect("a valid header"),
+        );
+        return response;
+    }
     let mut response = Response::new(Full::new(Bytes::new()));
     *response.status_mut() = StatusCode::SEE_OTHER;
     let headers = response.headers_mut();
@@ -93,6 +107,20 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
             headers.append(SET_COOKIE, value);
         }
     }
+    response
+}
+
+/// A sign-in that cannot be done: to `balise call`, the event as JSON; to a page, the
+/// journal says why.
+fn refused(token: &str, event: Event, call: bool) -> Response<Full<Bytes>> {
+    if !call {
+        return failed(token, event);
+    }
+    let mut response = text(StatusCode::BAD_REQUEST, &event.render_json());
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        "application/json".parse().expect("a valid header"),
+    );
     response
 }
 
@@ -273,6 +301,17 @@ mod tests {
         let failed = records(&user);
         let event = field(&failed[0], "failed").unwrap();
         assert_eq!(string(event, "code"), Some("DEV0026"));
+
+        // `balise call` asks for the session only: JSON, nothing in the journal.
+        let call = "d".repeat(32);
+        ask(&call, r#"{"to":"/","as":"ann","call":true}"#);
+        let response = enter(&format!("token={call}")).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(header(&response, "content-type"), ["application/json"]);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let event = json::parse(&body).unwrap();
+        assert_eq!(string(&event, "code"), Some("DEV0026"));
+        assert!(records(&call).is_empty());
 
         // What the page saw.
         let report = format!(

@@ -53,6 +53,7 @@ Sources, from highest to lowest priority:
 | `log.level` | `info` | `BALISE_LOG_LEVEL` |
 | `build.output` (read by `balise build`) | `image`, or `binary` | `BALISE_BUILD_OUTPUT` |
 | `page.timeout` (read by `balise page`) | `15s` | `BALISE_PAGE_TIMEOUT` |
+| `call.timeout` (read by `balise call`) | `15s` | `BALISE_CALL_TIMEOUT` |
 | `database.engine` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE_ENGINE` |
 | `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |

@@ -79,6 +79,8 @@ Errors, warnings and ordinary logs are all events with the same fields:
 | `cause` | errors with an original cause | the original error, in full |
 | other fields | no | structured key-value pairs |
 
+Every response, a success as well as an error, carries the request's ID in the `X-Request-Id` header, the one of the logs and of an error's `request_id`: `balise trace <request_id>` takes it, and `balise call` shows it.
+
 Each request produces one summary event when it ends, at `info`: method, path, handler, status, duration, number of queries, request ID, and the codes of any error or warning.
 
 - **`5xx`**: the server failed. An `error` event with location, fix and cause, then the request's summary.

@@ -429,6 +429,11 @@ async fn respond(
     if request.method() == hyper::Method::GET && request.uri().path() == mails::PAGE {
         return Ok(mails::page());
     }
+    // The sign-in of `balise page` and `balise call`: an app without a front end has it too.
+    #[cfg(feature = "dev")]
+    if request.method() == hyper::Method::GET && request.uri().path() == front::ENTER {
+        return Ok(front::enter(request.uri().query().unwrap_or_default()).await);
+    }
     #[cfg(feature = "dev")]
     if let Some(port) = front::port()
         && assets::serves(server.router.base(), request.uri().path())
@@ -549,6 +554,8 @@ pub async fn answer_measured(
             response = error.into_response(&request_id, details);
         }
     }
+    // Every answer says which request it is, for `balise trace` and for any client.
+    response.headers.push(("x-request-id", request_id.clone()));
     let health_check = method == "GET" && HEALTH_PATHS.contains(&path.as_str());
     let line = RequestLine {
         method,

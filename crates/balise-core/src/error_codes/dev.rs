@@ -286,12 +286,12 @@ guards: nothing is said. Every other pending decision is `DEV0019`.
     }
     DEV0023 {
         title: "`balise dev` is not running",
-        message: "`balise page` renders the pages `balise dev` serves: it is not running",
-        fix: "Start it in the background, `balise dev start`, then render the page again.",
+        message: "`balise page` and `balise call` use the app `balise dev` runs: it is not running",
+        fix: "Start it in the background, `balise dev start`, then run the command again.",
         explanation: r#"
 `balise page` opens the page in a headless browser, the `browser` service of `compose.yaml`,
-on the app `balise dev` runs: in its container, or on this machine with `--native`. Neither
-answers on the port of `balise.toml`.
+and `balise call` sends a request, both to the app `balise dev` runs: in its container, or on
+this machine with `--native`. Neither answers on the port of `balise.toml`.
 
 `balise dev start` runs it in the background and waits until it answers.
 "#,
@@ -311,10 +311,10 @@ responses, and `balise trace` shows what happened to a request.
     }
     DEV0025 {
         title: "No user to sign in as",
-        message: "`balise page --as {value}`: no user has this {identifier}",
+        message: "`--as {value}`: no user has this {identifier}",
         fix: "Use the {identifier} of a user of the dev database: those of the dataset `dev`, in `src/seeds/`, loaded again by `balise seed dev`, or one that signed up on the page.",
         explanation: r#"
-`balise page --as` signs the headless browser in as a user of the dev database, found by
+`balise page --as` and `balise call --as` sign in as a user of the dev database, found by
 what users sign in with, their email or username, without its password. No user has the
 one given: it was never created, or the database was emptied since.
 
@@ -323,14 +323,15 @@ The dataset `dev` creates users, and `balise seed dev` loads it again.
     }
     DEV0026 {
         title: "`--as` without a user model",
-        message: "`balise page --as {value}`: the app has no user model to sign in with",
-        fix: "Render the page without `--as`, as a visitor. Users come with the `auth` module, and a model marked `#[auth::user]`.",
+        message: "`--as {value}`: the app has no user model to sign in with",
+        fix: "Run the command without `--as`, as a visitor. Users come with the `auth` module, and a model marked `#[auth::user]`.",
         explanation: r#"
-`balise page --as` signs the headless browser in as a user of the app: it opens a session
+`balise page --as` and `balise call --as` sign in as a user of the app: they open a session
 for the model marked `#[auth::user]`, as its sign-in route would. The app has none: it
 was built without the `auth` module, or no model is marked.
 
-Without `--as`, the page is rendered without a session, as a visitor sees it.
+Without `--as`, the page is rendered, or the route called, without a session, as a visitor
+sees it.
 "#,
     }
     DEV0027 {
@@ -348,6 +349,44 @@ A page that never reported did not load: the front end's dev server does not ans
 (`balise logs` says why), or its script failed before Balise's.
 
 A page that is slow on this machine, and not wrong, gets a longer `page.timeout`.
+"#,
+    }
+    DEV0028 {
+        title: "`--body` is not valid JSON",
+        message: "`balise call --body` is not valid JSON: {cause}",
+        fix: "Give the body as one JSON value, in single quotes: `--body '{\"quantity\": 2}'`.",
+        explanation: r#"
+`balise call --body` sends its value as the request's JSON body, after reading it: it is
+not valid JSON, so nothing was sent. The cause says where the reading stopped.
+
+Keys and strings take double quotes, and the whole value goes in single quotes for the
+shell. A route's body is the `Input` of its `Body<T>`: `balise introspect` lists its fields.
+"#,
+    }
+    DEV0029 {
+        title: "`--body` on a method without a body",
+        message: "`balise call {method}` cannot send a body: only POST, PUT, PATCH and DELETE do",
+        fix: "Remove `--body`, or call the route with POST, PUT or PATCH. A GET passes its values in the query: `/api/orders?status=open`.",
+        explanation: r#"
+`balise call` sends `--body` with POST, PUT, PATCH and DELETE. A GET or a HEAD request has
+none, and the app's routes read their values from the path and the query.
+
+Nothing was sent.
+"#,
+    }
+    DEV0030 {
+        title: "The route did not answer in time",
+        message: "`balise call {method} {path}` got no answer in {timeout}: {cause}",
+        fix: "{fix}",
+        explanation: r#"
+`balise call` waits for the answer of the app `balise dev` runs, `call.timeout` (15 s by
+default, in `balise.toml`). It came neither complete nor in time: the handler waits for
+something that never comes, the app closed the connection, or the route never ends, as a
+stream of events or a channel does.
+
+`balise logs` shows the request if the app received it, and `balise trace` what happened
+to it. A route that streams is read in a browser or by its client, not by `balise call`. A
+route that is slow on this machine, and not wrong, gets a longer `call.timeout`.
 "#,
     }
 }
