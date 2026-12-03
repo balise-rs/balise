@@ -85,7 +85,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
 | `Db` | The app's database, passed to every query and write: `Order::owned_by(&user).get(db, id)`. The request's writes form one transaction, committed when the handler returns `Ok` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
-| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`); `Order::owned_by(&user)` reads their rows, `user.owner()` owns a new one; written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
+| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`), the session of a sign-in, which by email only a confirmed account gets (`403` `AUTH0002`; `app.sign_in_as` skips it); `Order::owned_by(&user)` reads their rows, `user.owner()` owns a new one; written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
 | `RequestId` | The request identifier, as it appears in logs |
@@ -448,7 +448,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()` and `fields()`.
 - A channel is subscribed to as a page does: `let mut live = app.subscribe("/shops/shop_1/orders").await;`, then `live.next().await` gives the next event published on it, read with `.json::<OrderEvent>()`, or `None` when none comes within a second; `live.assert_status(403)` checks a refusal ([web.md](web.md#realtime)).
 - What the app logs goes with the test's output, shown when it fails.
-- With the `auth` module, `app.sign_in_as(&user)` signs in as a user of the test, `User::fake().create(db)`, without a password: the next requests carry the session.
+- With the `auth` module, `app.sign_in_as(&user)` signs in as a user of the test, `User::fake().create(db)`, without a password: the next requests carry the session. It skips sign-in: the password, the lockout and the email confirmation, so an unconfirmed user (`confirmed_at: None`) is signed in, where the sign-in route answers `403` `AUTH0002`; `CurrentUser` only checks that a session exists. `User::fake()` fills `confirmed_at`; to test the unconfirmed flow, set it to `None` and call the sign-in route.
 - Mails are captured, never sent: `app.mails().await` gives those the test's requests sent, in order, each with `to`, `subject`, `text`, `html` and `links()`, as `balise mails` does in dev.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
  

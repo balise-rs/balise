@@ -284,6 +284,10 @@ impl TestApp {
     /// Signs in as `user`, a row of the app's user model, without its password: the next
     /// requests carry its session, as after the sign-in route.
     ///
+    /// It skips sign-in itself: the password, the lockout, and the confirmation of the email
+    /// (`403` `AUTH0002` from the sign-in route), so the user may be one whose `confirmed_at`
+    /// is `None`. To test what an unconfirmed account gets, call the app's sign-in route.
+    ///
     /// ```ignore
     /// let ann = User::fake().create(db).await?;
     /// app.sign_in_as(&ann).await;

@@ -26,6 +26,8 @@ sends a mail with a link, and following it confirms the email and signs in. Unti
 `User::authenticate` refuses the account, even with the right password: the address could
 be someone else's.
 
+`app.sign_in_as` in a test does not give it: it skips sign-in.
+
 This error is only given with the right password, so it tells nothing to someone who does
 not know it.
 "#,
@@ -55,7 +57,8 @@ or with one that ended (signed out, revoked, or unused for `session.idle`), the 
 answered `401` with this code before the handler runs.
 
 The session is a cookie, which the browser sends with the requests of the app's own pages;
-a test signs in with the app's sign-in route, and its later requests keep the cookie.
+a test signs in with `app.sign_in_as(&user)`, or with the app's sign-in route, and its later
+requests keep the cookie.
 "#,
     }
     AUTH0005 {

@@ -283,6 +283,8 @@ Done !
 The methods derives write (`apply_to`, `fake`), and words agents searched for in vain: `http client`, `api key`, `Bearer`, `token`.
 
 #### 11.4.17 Undocumented answers
+Done !
+
 What deleting a parent that still has children answers, next to `on_delete`; that `CurrentUser` is a confirmed user, while `TestApp::sign_in_as` skips the confirmation.
 
 #### 11.4.18 The client's name of a route

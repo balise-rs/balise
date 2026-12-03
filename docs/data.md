@@ -763,7 +763,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 
 ### Deletes and cascades
 
-The foreign key declares what happens on delete: `#[field(on_delete = cascade)]` on a `BelongsTo` field, with `restrict`, `cascade` or `set_null` (on an `Option<BelongsTo<…>>`). The default is `restrict`: deleting a shop that still has orders fails with `DB0029`, which names the table and the field, instead of erasing data silently.
+The foreign key declares what happens on delete: `#[field(on_delete = cascade)]` on a `BelongsTo` field, with `restrict`, `cascade` or `set_null` (on an `Option<BelongsTo<…>>`). The default is `restrict`: deleting a shop that still has orders fails with `DB0029`, which names the table and the field, instead of erasing data silently. The answer is `409`, the same on PostgreSQL and SQLite; with `cascade` the children go with it, with `set_null` their field is emptied.
 
 ## Non-optimal queries
 

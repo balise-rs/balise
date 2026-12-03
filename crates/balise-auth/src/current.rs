@@ -10,7 +10,8 @@ use crate::session::SessionUser;
 
 /// The signed-in user of the request, by id: a handler parameter, `user: CurrentUser`. A
 /// request without a session, or with one that ended, is answered `401` (`AUTH0004`) before
-/// the handler runs.
+/// the handler runs. It only proves a session: sign-in opens one for a confirmed account only,
+/// by email (`403` `AUTH0002` otherwise), whereas `app.sign_in_as` in a test skips sign-in.
 ///
 /// ```ignore
 /// #[get("/auth/me")]

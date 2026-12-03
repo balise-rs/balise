@@ -202,7 +202,8 @@ says where.
   `"250k"`): from 100k, `balise check` warns about a query no index serves, and a list
   counts with `.with_estimated_total()`, not `.with_total()`.
 - Rules and constraints go on the model's fields, once: `#[field(min = 1, max = 100)]`,
-  `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`,
+  `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`
+  (the default, `restrict`, refuses to delete a parent with children: `409` `DB0029`),
   `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
   `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
   rules, never loosen them. A violation is an error naming the field (`409`, `422`).
@@ -275,8 +276,8 @@ says where.
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
   id from an input.
 - A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`; the
-  next requests of its `app` carry the session. The routes of `src/auth/` have their own
-  tests.
+  next requests of its `app` carry the session; it skips sign-in, so no email
+  confirmation. The routes of `src/auth/` have their own tests.
 {{/if}}{{#if email}}- In dev, sign in as `ann@example.com`, password `password`: the `dev` dataset creates this account.
 - Sign-up answers the same whether an email has an account or not, and a mail says the
   rest: keep it so, or anyone can list the accounts. `auth.sign_up` in `balise.toml` says
