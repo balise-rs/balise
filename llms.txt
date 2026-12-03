@@ -406,7 +406,8 @@ Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, `Op
 (written `null`), `Vec` of them, and other structs that derive `Output`.
 
 `#[output(from = Product)]` on the struct writes `From<Product>`: `product.into()` copies
-the fields of the same name.
+the fields of the same name. A field that is not one of the model's is computed from the
+row: `#[output(from = |product| product.photo.is_some())] has_photo: bool`.
 
 ### #[channel]
 

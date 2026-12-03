@@ -186,7 +186,8 @@ says where.
   `.unbounded("reason")`; to an owned model, it says whose: `s.orders.owned_by(owner)`.
   Reading a relation not loaded panics (`DB0032`): it never runs a query. A view with
   `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, or, loaded or not,
-  into its id, `shop: ShopId`.
+  into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
+  field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`, not a conversion written by hand.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids()))`, then `.group_by(|o| o.user.id())` (or
   `.index_by(…)` for one each), and `take(user.id)` in `.map(…)`.

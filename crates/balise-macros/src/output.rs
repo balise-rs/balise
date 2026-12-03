@@ -24,6 +24,36 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         })?;
     }
 
+    // A field computed from the row: `#[output(from = |order| order.photo.is_some())]`.
+    let mut computed: Vec<Option<syn::Expr>> = Vec::new();
+    for field in fields.iter() {
+        let mut expr = None;
+        for attr in field.attrs.iter().filter(|a| a.path().is_ident("output")) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("from") && expr.is_none() {
+                    expr = Some(meta.value()?.parse::<syn::Expr>()?);
+                    Ok(())
+                } else {
+                    Err(unknown(
+                        &meta,
+                        "Output",
+                        "`from = |row| …`, once, on a field",
+                    ))
+                }
+            })?;
+        }
+        if let Some(expr) = &expr
+            && from.is_none()
+        {
+            return Err(crate::input::invalid(
+                expr.span(),
+                "Output",
+                "a field computed with `from = …` needs `#[output(from = Model)]` on the struct, for the row it is computed from",
+            ));
+        }
+        computed.push(expr);
+    }
+
     let private = quote!(::balise::__private);
     let writes = fields.iter().enumerate().map(|(i, field)| {
         let ident = field.ident.as_ref().expect("named fields");
@@ -46,8 +76,19 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // `#[output(from = Order)]`: `order.into()` copies the fields of the same name, a loaded
     // relation as its view: `shop: ShopView` from `shop: BelongsTo<Shop>`.
     let from = from.map(|source| {
-        let copies = fields.iter().map(|field| {
+        // The computed fields read the row before the others take theirs out of it.
+        let lets = fields.iter().zip(&computed).filter_map(|(field, expr)| {
             let ident = field.ident.as_ref().expect("named fields");
+            let (ty, expr) = (&field.ty, expr.as_ref()?);
+            Some(quote_spanned!(expr.span()=>
+                let #ident: #ty = #private::computed::<#source, #ty>(&__balise_source, #expr);
+            ))
+        });
+        let copies = fields.iter().zip(&computed).map(|(field, expr)| {
+            let ident = field.ident.as_ref().expect("named fields");
+            if expr.is_some() {
+                return quote!(#ident);
+            }
             // A field typed as an id takes the id of a relation, `category: CategoryId` from
             // `BelongsTo<Category>`, and any other field as it is.
             match is_id(&field.ty) {
@@ -72,6 +113,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 fn from(__balise_source: #source) -> Self {
                     // A relation becomes the view of what it loaded, or its id; any other
                     // field is copied as it is.
+                    #(#lets)*
                     Self { #(#copies),* }
                 }
             }

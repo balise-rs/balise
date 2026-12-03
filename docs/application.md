@@ -178,6 +178,8 @@ struct OrderView {
 }
 ```
 
+A field the model does not have is computed from the row, with a closure on the field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`. The closure reads the row before the other fields are copied; it reads a relation only when it is loaded. A new field of the view is then declared once, in the view. A field with `from = …` needs `#[output(from = Model)]` on the struct.
+
 A field of the model that is a relation becomes the view of what it loaded: `ShopView` for a `BelongsTo<Shop>`, `Vec<LineView>` for a `HasMany<Line>`, `Option<ShopView>` for an `Option<BelongsTo<Shop>>`. Load it with the row (`Order::owned_by(&user).get(db, id).with(|o| o.shop)`): a relation not loaded panics with `DB0032` ([data.md](data.md#loaded-data)).
  
 | Return type | Status |

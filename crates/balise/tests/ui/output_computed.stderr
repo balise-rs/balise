@@ -1,0 +1,15 @@
+error: CMP0008: Invalid `Output` declaration: a field computed with `from = …` needs `#[output(from = Model)]` on the struct, for the row it is computed from
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/output_computed.rs:5:21
+  |
+5 |     #[output(from = |row| row.id.is_empty())]
+  |                     ^
+
+error: CMP0008: Invalid `Output` declaration: unknown attribute `with`; expected one of `from = |row| …`, once, on a field
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/output_computed.rs:12:14
+   |
+12 |     #[output(with = 1)]
+   |              ^^^^

@@ -255,7 +255,7 @@ Done !
 Done !
 
 #### 11.4.9 Computed fields in an `Output`
-A field of a view that is not a field of its model, `has_photo` from `photo: Option<StoredFile>`: agents dropped `#[output(from = …)]` for a hand-written `From`, and every new field was then added in two places.
+Done !
 
 #### 11.4.10 The owner of a parent reads its children
 A shop's owner reads the orders placed in their shop, each order still its customer's: a scope through a relation, `Order::through(|o| o.shop).owned_by(&user)`, instead of `all_owners` and a check by hand that a person approves (`DEV0022`). Every shop-owner run ended there.

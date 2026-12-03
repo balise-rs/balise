@@ -172,6 +172,43 @@ fn an_output_is_written_as_json_in_declaration_order() {
     );
 }
 
+#[derive(Output)]
+#[output(from = Invoice)]
+struct InvoiceSummary {
+    id: String,
+    #[output(from = |invoice| invoice.lines.len())]
+    line_count: usize,
+    #[output(from = |invoice| invoice.note.is_some())]
+    has_note: bool,
+    note: Option<String>,
+}
+
+#[test]
+fn a_field_of_a_view_is_computed_from_its_row() {
+    let invoice = Invoice {
+        id: "inv_2".into(),
+        lines: vec![
+            LineView {
+                sku: "tea".into(),
+                quantity: 2,
+            },
+            LineView {
+                sku: "mug".into(),
+                quantity: 1,
+            },
+        ],
+        note: Some("gift".into()),
+        r#type: "final".into(),
+    };
+    let view: InvoiceSummary = invoice.into();
+    let mut json = String::new();
+    view.write_json(&mut json);
+    assert_eq!(
+        json,
+        r#"{"id":"inv_2","line_count":2,"has_note":true,"note":"gift"}"#
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 enum Delivery {
     Standard,

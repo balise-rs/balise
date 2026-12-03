@@ -89,7 +89,7 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
 | `Model` | what is stored | `Order` |
 | `Output` | what goes out | `OrderView` |
 
-- **Links are written on the types**, so they can be read in the code: `#[output(from = Order)]` on `OrderView` generates `OrderView { id: order.id, … }` by field name, and a field missing from `Order` is a plain rustc error. `#[input(model = Order)]` on `CreateOrder` applies the model's rules to the fields of the same name.
+- **Links are written on the types**, so they can be read in the code: `#[output(from = Order)]` on `OrderView` generates `OrderView { id: order.id, … }` by field name, and a field missing from `Order` is a plain rustc error, unless it is computed from the row with `#[output(from = |order| order.photo.is_some())]` on the field. `#[input(model = Order)]` on `CreateOrder` applies the model's rules to the fields of the same name.
 - From an `Input` to the database, the handler writes the `NewOrder` itself (see [Naming](#naming)).
 - **A model is never returned from a handler.** Returning an `Order` is a compile error pointing to `OrderView`. An agent cannot expose a field such as `password_hash` by accident.
 

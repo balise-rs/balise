@@ -430,7 +430,7 @@ pub mod __private {
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};
     pub use balise_core::output::{
-        AModelIsNeverAnOutput, Output, OutputField, OutputValue, PlainField, write_field,
+        AModelIsNeverAnOutput, Output, OutputField, OutputValue, PlainField, computed, write_field,
     };
     #[cfg(not(feature = "orm"))]
     pub use balise_core::output::{RelationField, RelationId};

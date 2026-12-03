@@ -80,6 +80,13 @@ impl<S> PlainField<S> for &OutputField<S> {
     }
 }
 
+/// A field of a view computed from the source row, which `#[output(from = |order| …)]` on the
+/// field gives: `has_photo: bool` from `order.photo.is_some()`.
+#[doc(hidden)]
+pub fn computed<S, T>(source: &S, compute: impl FnOnce(&S) -> T) -> T {
+    compute(source)
+}
+
 /// The ORM's conversion of a relation; without it, implemented by nothing.
 #[doc(hidden)]
 pub trait RelationField<V> {

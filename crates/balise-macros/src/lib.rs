@@ -118,7 +118,8 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 /// (written `null`), `Vec` of them, and other structs that derive `Output`.
 ///
 /// `#[output(from = Product)]` on the struct writes `From<Product>`: `product.into()` copies
-/// the fields of the same name.
+/// the fields of the same name. A field that is not one of the model's is computed from the
+/// row: `#[output(from = |product| product.photo.is_some())] has_photo: bool`.
 #[doc(alias("response", "serialize", "dto", "json", "float", "decimal"))]
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
