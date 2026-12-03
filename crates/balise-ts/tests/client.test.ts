@@ -65,6 +65,22 @@ test("a body is sent with the API's names, nested ones included", async () => {
   assert.equal(res.data.address.zipCode, null);
 });
 
+test("the keys of a map are left as they are, the structs its values hold are converted", async () => {
+  const sent = answer(201, { display_name: "Corner", address: { street: "1 rue", zip_code: null }, tags: [], rating: null, prices: { USD_ex: 1.08 } });
+  const res = await shops.create({
+    body: {
+      displayName: "Corner",
+      size: "small",
+      address: { street: "1 rue" },
+      lines: [],
+      stock: { my_key: { sku: "a", quantity: 1 } },
+    },
+  });
+  assert.deepEqual(JSON.parse(String(sent[0].body)).stock, { my_key: { sku: "a", quantity: 1 } });
+  assert.ok(res.ok);
+  assert.deepEqual(res.data.prices, { USD_ex: 1.08 });
+});
+
 test("path parameters fill the path, and nothing comes back from a 204", async () => {
   const sent = answer(204);
   const res = await orders.delete({ params: { id: "order_7" as never } });

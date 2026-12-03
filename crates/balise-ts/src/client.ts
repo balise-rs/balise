@@ -60,6 +60,8 @@ export type Result<T, C extends string = string> =
   | { ok: false; error: ApiError<C> };
 
 /** The fields of a type: its name in the API, its name here, and the type it holds. */
+/** A field by its name on the wire: its name here, and the shape of the struct it holds, written
+ * `{}Name` when the field is a map of them, whose keys are left as they are. */
 export type Shape = Record<string, readonly [string, string?]>;
 
 /** How a form reads a field: `number` from a text, `boolean` from a checkbox, `file` and
@@ -330,6 +332,10 @@ function convert(value: unknown, shape: string | null | undefined, shapes: Recor
   if (value === null || value === undefined || shape === null || shape === undefined) return value;
   if (Array.isArray(value)) return value.map((item) => convert(item, shape, shapes, toWire));
   if (typeof value !== "object" || isFile(value)) return value;
+  if (shape.startsWith("{}")) {
+    const values = Object.entries(value as Record<string, unknown>);
+    return Object.fromEntries(values.map(([key, item]) => [key, convert(item, shape.slice(2), shapes, toWire)]));
+  }
   const fields = shapes[shape];
   if (fields === undefined) return value;
   const source = value as Record<string, unknown>;
@@ -370,6 +376,11 @@ function fieldPath(path: string, shape: string | null, shapes: Record<string, Sh
     .split(".")
     .map((segment) => {
       if (/^\d+$/.test(segment)) return segment;
+      // The key of a map: as it is, then the struct its values are.
+      if (current?.startsWith("{}")) {
+        current = current.slice(2);
+        return segment;
+      }
       const field: readonly [string, string?] | undefined =
         current === null || current === undefined ? undefined : shapes[current]?.[segment];
       if (field === undefined) {

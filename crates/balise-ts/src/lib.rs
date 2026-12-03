@@ -482,9 +482,15 @@ impl<'a> Api<'a> {
     /// what the runtime converts it with.
     fn shape_of(&self, ty: &Value, role: Role) -> Option<String> {
         let path = reached(ty)?;
-        self.find(path)
+        let name = self
+            .find(path)
             .filter(|n| n.is_struct())
-            .map(|_| self.name_of(path, role))
+            .map(|_| self.name_of(path, role))?;
+        // The values of a map, whose keys are not the API's names and stay as they are.
+        Some(match holds_map(ty) {
+            true => format!("{{}}{name}"),
+            false => name,
+        })
     }
 
     fn types(&self) -> String {
@@ -1042,6 +1048,15 @@ fn reached(ty: &Value) -> Option<&str> {
         "named" => text(ty, "path"),
         "optional" | "list" | "map" | "page" => reached(get(ty, "of")?),
         _ => None,
+    }
+}
+
+/// Whether the struct a type holds is the value of a map, `Map<Line>`.
+fn holds_map(ty: &Value) -> bool {
+    match text(ty, "kind") {
+        Some("map") => true,
+        Some("optional" | "list" | "page") => get(ty, "of").is_some_and(holds_map),
+        _ => false,
     }
 }
 
