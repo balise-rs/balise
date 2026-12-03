@@ -47,6 +47,7 @@ mod perf;
 mod rt;
 mod run;
 mod sec;
+mod ups;
 mod val;
 mod web;
 
@@ -65,6 +66,7 @@ pub use perf::*;
 pub use rt::*;
 pub use run::*;
 pub use sec::*;
+pub use ups::*;
 pub use val::*;
 pub use web::*;
 
@@ -85,6 +87,7 @@ pub const AREAS: &[(&str, &[&ErrorCode])] = &[
     ("RT", rt::ALL),
     ("RUN", run::ALL),
     ("SEC", sec::ALL),
+    ("UPS", ups::ALL),
     ("VAL", val::ALL),
     ("WEB", web::ALL),
 ];
@@ -93,7 +96,7 @@ pub const AREAS: &[(&str, &[&ErrorCode])] = &[
 /// TypeScript's (`TS2322`), whose codes `balise check` reports.
 pub const RESERVED_PREFIXES: &[&str] = &[
     "AUTH", "CFG", "CLI", "CMP", "DB", "DEP", "DEV", "EXT", "FILE", "HTTP", "MAIL", "PERF", "RT",
-    "RUN", "SEC", "TS", "VAL", "WEB",
+    "RUN", "SEC", "TS", "UPS", "VAL", "WEB",
 ];
 
 /// A registered error code. Only the registry and `AppError` can create one.

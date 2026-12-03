@@ -19,6 +19,7 @@ export const rules = {
     size: { kind: "text", required: true, oneOf: ["small", "large"] },
     address: { kind: "object", required: true, of: "AddressInput" },
     lines: { kind: "list", required: true, of: "LineInput" },
+    stock: { kind: "text", of: "{}LineInput" },
   },
   LineInput: {
     sku: { kind: "text", required: true, length: { min: 1 } },

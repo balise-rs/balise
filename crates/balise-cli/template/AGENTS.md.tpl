@@ -153,6 +153,17 @@ says where.
   it: `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
   `app.mails().await`.
+- Another service (the `"http"` feature, already in this project): `http: Http`, then
+  `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
+  `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
+  object of any keys, `{"USD": 1.08}`. Read keys from settings, never write them in the code.
+  A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
+  UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
+  `.send().await?` and `response.status()`. In tests nothing reaches the network:
+  `app.fake_http(url).json(json!({ … }))`, `.status(503).empty()`, `.timeout()`, and
+  `app.http_calls()`; a call with no fake fails with `UPS0008`. An `AppError` may be a `502`,
+  `503` or `504` for a service the route depends on. JSON kept as text is read by
+  `from_json_text(&text)?` on any `Input`.
 
 {{#if orm}}## Data
 

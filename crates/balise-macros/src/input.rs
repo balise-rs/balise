@@ -301,9 +301,20 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let from_text_doc = format!(
+        "Reads JSON text as a `{name}`, with its rules, as a request's body is: `{name}::from_json_text(&payload)?`. Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422` `VAL0001` listing each one; `?` answers it."
+    );
     Ok(quote! {
         #fake
         #describe
+        impl #name {
+            #[doc = #from_text_doc]
+            pub fn from_json_text(
+                text: &str,
+            ) -> ::core::result::Result<#name, #private::Error> {
+                <#name as #private::Input>::from_json_text(text)
+            }
+        }
         impl #private::Input for #name {
             const FILES: &'static [#private::FileSpec] = &[#(#files),*];
 

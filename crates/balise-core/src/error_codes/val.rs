@@ -85,4 +85,16 @@ An `Input` that describes a payload sent by someone else, such as a webhook, acc
 unknown fields with `#[input(allow_unknown_fields)]`: they are ignored.
 "#,
     }
+    VAL0008 {
+        title: "Text is not a JSON object",
+        message: "The text is not a JSON object: {cause}",
+        fix: "Give `from_json_text` one JSON object whose keys are the fields of the `Input`, such as `{\"quantity\": 2}`.",
+        explanation: r#"
+`Input::from_json_text(text)` reads JSON text kept by the app, such as a webhook's payload
+or a value stored as text, as an `Input`. Either the text is not valid JSON, and the cause
+gives the line and column where reading stopped, or it is valid JSON of another kind (a
+list, a string…). The answer is `422`. Fields that do not pass are a `VAL0001`, as for a
+request's body.
+"#,
+    }
 }

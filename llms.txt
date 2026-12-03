@@ -192,6 +192,73 @@ it is updated after: `shop.logo = None`, or the new file.
 A field of a partial update: absent leaves it unchanged, a value sets it. On a nullable
 field (`Patch<Option<T>>`), `null` sets it to `None`; elsewhere, `null` is an error.
 
+### Map
+
+`pub struct Map<T>` · in the prelude
+
+An object of any keys, every value of type `T`: a field of an `Input` or an `Output`,
+read from and written as a JSON object. Keys are text, in alphabetical order.
+
+```
+let mut rates = Map::new();
+rates.insert("USD".to_string(), 1.08);
+assert_eq!(rates.get("USD"), Some(&1.08));
+```
+
+### Map::new
+
+`pub fn new() -> Map<T>` · method of `Map`
+
+An empty map.
+
+### Map::get
+
+`pub fn get(&self, key: &str) -> Option<&T>` · method of `Map`
+
+The value of `key`, if there is one.
+
+### Map::contains_key
+
+`pub fn contains_key(&self, key: &str) -> bool` · method of `Map`
+
+Whether `key` has a value.
+
+### Map::insert
+
+`pub fn insert(&mut self, key: String, value: T) -> Option<T>` · method of `Map`
+
+Sets the value of `key`, and gives the one it replaces.
+
+### Map::iter
+
+`pub fn iter(&self) -> impl Iterator<Item = (&String, &T)>` · method of `Map`
+
+The keys and values, by key.
+
+### Map::keys
+
+`pub fn keys(&self) -> impl Iterator<Item = &String>` · method of `Map`
+
+The keys, in alphabetical order.
+
+### Map::values
+
+`pub fn values(&self) -> impl Iterator<Item = &T>` · method of `Map`
+
+The values, in the order of their keys.
+
+### Map::len
+
+`pub fn len(&self) -> usize` · method of `Map`
+
+How many keys it has.
+
+### Map::is_empty
+
+`pub fn is_empty(&self) -> bool` · method of `Map`
+
+Whether it has no key.
+
 ### NumberedPage
 
 `pub struct NumberedPage<T>` · in the prelude
@@ -392,8 +459,14 @@ The rules of a field, in `#[input(…)]`:
 
 Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
-`Patch<T>` tells an absent field from `null`. A field the struct does not declare is an
-error, unless the struct has `#[input(allow_unknown_fields)]`.
+`Patch<T>` tells an absent field from `null`; `Map<T>` is an object of any keys,
+`{"USD": 1.08}`. A field the struct does not declare is an error, unless the struct has
+`#[input(allow_unknown_fields)]`.
+
+JSON kept as text is read with the same rules by `from_json_text`, which the derive gives
+the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
+JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
+without the rules.
 
 ### #[derive(Output)]
 
@@ -653,6 +726,165 @@ Values from the handler are captured with `move`; services come as parameters, a
 that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs to the end
 even after the request that started it has answered, and a shutdown waits for it. Its logs
 carry that request's ID. An error or a panic is logged with the line of this call.
+
+### Http
+
+`pub struct Http` · in the prelude
+
+Calls another service: a handler or task parameter, `http: Http`.
+
+```
+#[derive(Input)]
+pub struct Rates {
+    pub base: String,
+    pub rates: Map<f64>,
+}
+
+#[get("/rates")]
+async fn rates(http: Http) -> Result<Json<Rates>> {
+    let rates: Rates = http
+        .get("https://api.frankfurter.dev/v1/latest")
+        .query("base", "EUR")
+        .json()
+        .await?;
+    Ok(Json(rates))
+}
+```
+
+The answer is read as an `Input`: its types, not its rules, and the fields it does not
+declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
+`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`) or `504` (`UPS0003`), so `?` answers it; in
+production the body is the generic one and the code is in the logs. A call has
+`http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
+
+### Http::get
+
+`pub fn get(&self, url: &str) -> HttpRequest` · method of `Http`
+
+A `GET` of `url`: `https://api.example.com/v1/rates`.
+
+### Http::post
+
+`pub fn post(&self, url: &str) -> HttpRequest` · method of `Http`
+
+A `POST` to `url`; its body is `.body(&value)`.
+
+### Http::put
+
+`pub fn put(&self, url: &str) -> HttpRequest` · method of `Http`
+
+A `PUT` to `url`.
+
+### Http::patch
+
+`pub fn patch(&self, url: &str) -> HttpRequest` · method of `Http`
+
+A `PATCH` of `url`.
+
+### Http::delete
+
+`pub fn delete(&self, url: &str) -> HttpRequest` · method of `Http`
+
+A `DELETE` of `url`.
+
+### HttpRequest
+
+`pub struct HttpRequest` · in the prelude
+
+A call to another service, being built: `http.get(url).query(…).bearer(…).json().await?`.
+
+### HttpRequest::query
+
+`pub fn query(mut self, name: &str, value: impl ToString) -> HttpRequest` · method of `HttpRequest`
+
+Adds `name=value` to the query string, encoded: `.query("base", "EUR")`.
+
+### HttpRequest::header
+
+`pub fn header(mut self, name: &str, value: impl ToString) -> HttpRequest` · method of `HttpRequest`
+
+Adds a header: `.header("X-Api-Key", key)`. The value is never logged.
+
+### HttpRequest::bearer
+
+`pub fn bearer(self, token: &str) -> HttpRequest` · method of `HttpRequest`
+
+Sends the key or token as `Authorization: Bearer …`. Read it from a setting, never
+write it in the code.
+
+### HttpRequest::body
+
+`pub fn body(mut self, body: &impl OutputValue) -> HttpRequest` · method of `HttpRequest`
+
+Sends `body` as JSON: an `Output` or a value of one, such as a `Vec` of them.
+
+### HttpRequest::timeout
+
+`pub fn timeout(mut self, limit: Duration) -> HttpRequest` · method of `HttpRequest`
+
+Gives this call `limit` instead of `http.timeout`, redirects and answer included.
+
+### HttpRequest::send
+
+`pub async fn send(self) -> Result<HttpResponse, Error>` · method of `HttpRequest`
+
+Makes the call and gives the answer whatever its status: the route reads
+`response.status()` itself. A service that cannot be reached, is too slow or answers
+too much is an error.
+
+### HttpRequest::json
+
+`pub async fn json<T: Input>(mut self) -> Result<T, Error>` · method of `HttpRequest`
+
+Makes the call and reads the answer as `T`, an `Input`: `let rates: Rates = …`. Its
+types are checked, not its rules, and a field `T` does not declare is ignored. An
+answer that is not a success is an error, see `HttpResponse::json`.
+
+### HttpRequest::text
+
+`pub async fn text(self) -> Result<String, Error>` · method of `HttpRequest`
+
+Makes the call and gives the answer as text. An answer that is not a success is an
+error, see `HttpResponse::text`.
+
+### HttpResponse
+
+`pub struct HttpResponse` · in the prelude
+
+What a service answered, whatever its status.
+
+### HttpResponse::status
+
+`pub fn status(&self) -> u16` · method of `HttpResponse`
+
+The status: `200`.
+
+### HttpResponse::is_success
+
+`pub fn is_success(&self) -> bool` · method of `HttpResponse`
+
+Whether the status is a success, `2xx`.
+
+### HttpResponse::header
+
+`pub fn header(&self, name: &str) -> Option<&str>` · method of `HttpResponse`
+
+A header of the answer, by name, whatever its case: `response.header("retry-after")`.
+
+### HttpResponse::json
+
+`pub fn json<T: Input>(&self) -> Result<T, Error>` · method of `HttpResponse`
+
+The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
+does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
+`403`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+
+### HttpResponse::text
+
+`pub fn text(&self) -> Result<String, Error>` · method of `HttpResponse`
+
+The answer as text. A status that is not a success is an error as for
+`json`(Self::json).
 
 ### #[seed]
 
@@ -1619,7 +1851,7 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::FakeHttp`, `balise::test::HttpCall`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -1699,6 +1931,35 @@ the outbox are sent first, as its worker would.
 app.post("/orders").body(CreateOrder::fake()).send().await.assert_status(201);
 let mails = app.mails().await;
 assert_eq!(mails.last().unwrap().subject, "Your order");
+```
+
+### test::TestApp::fake_http
+
+`pub fn fake_http(&self, url: &str) -> FakeHttp` · method of `test::TestApp`
+
+Declares what a service the app calls answers; the test never reaches the network.
+The URL is without its query, and the fake ends with what the service answers:
+
+```
+app.fake_http("https://api.frankfurter.dev/v1/latest")
+    .json(json!({ "base": "EUR", "rates": { "USD": 1.08 } }));
+app.fake_http("https://api.frankfurter.dev/v1/latest").status(503).empty();
+app.fake_http("https://api.frankfurter.dev/v1/latest").timeout();
+```
+
+The newest fake of a URL replaces the older one, so a test changes what a service
+says. A call no fake answers fails the test: `UPS0008`.
+
+### test::TestApp::http_calls
+
+`pub fn http_calls(&self) -> Vec<HttpCall>` · method of `test::TestApp`
+
+The calls the app made to other services so far, in order: their method, URL, headers
+and body.
+
+```
+let calls = app.http_calls();
+assert_eq!(calls[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
 ```
 
 ### test::TestApp::sign_in_as
@@ -1869,6 +2130,78 @@ Fails the test unless the subscription has this status: `200`, or a refusal.
 The next event published on it, or `None` when none comes within a second: what a
 request publishes is sent before its response.
 
+### test::FakeHttp::method
+
+`pub fn method(mut self, method: &str) -> FakeHttp` · method of `test::FakeHttp`
+
+Answers only this method, `"POST"`; any method by default.
+
+### test::FakeHttp::status
+
+`pub fn status(mut self, status: u16) -> FakeHttp` · method of `test::FakeHttp`
+
+Answers with this status, `503`; `200` by default.
+
+### test::FakeHttp::header
+
+`pub fn header(mut self, name: &str, value: &str) -> FakeHttp` · method of `test::FakeHttp`
+
+Answers with this header too: `.header("retry-after", "30")`.
+
+### test::FakeHttp::json
+
+`pub fn json(mut self, body: impl SendJson)` · method of `test::FakeHttp`
+
+Answers with `body` as JSON: `.json(json!({ "rates": { "USD": 1.08 } }))`.
+
+### test::FakeHttp::text
+
+`pub fn text(self, body: &str)` · method of `test::FakeHttp`
+
+Answers with `body` as text.
+
+### test::FakeHttp::empty
+
+`pub fn empty(self)` · method of `test::FakeHttp`
+
+Answers with no body.
+
+### test::FakeHttp::timeout
+
+`pub fn timeout(self)` · method of `test::FakeHttp`
+
+The service takes too long: the call fails as `UPS0003`.
+
+### test::FakeHttp::unreachable
+
+`pub fn unreachable(self)` · method of `test::FakeHttp`
+
+The service cannot be reached: the call fails as `UPS0001`.
+
+### test::HttpCall::method
+
+`pub fn method(&self) -> &str` · method of `test::HttpCall`
+
+The method: `GET`.
+
+### test::HttpCall::url
+
+`pub fn url(&self) -> &str` · method of `test::HttpCall`
+
+The URL with its query: `https://api.example.com/v1/latest?base=EUR`.
+
+### test::HttpCall::header
+
+`pub fn header(&self, name: &str) -> Option<&str>` · method of `test::HttpCall`
+
+A header the app sent, by name, whatever its case: `call.header("authorization")`.
+
+### test::HttpCall::body
+
+`pub fn body(&self) -> Option<&str>` · method of `test::HttpCall`
+
+The body the app sent, as text.
+
 ### run!
 
 macro, `balise::run!`
@@ -1926,6 +2259,7 @@ None of these exists in Balise; write what follows instead.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
+- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. In a test, `app.fake_http(url)` says what it answers.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
 - `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
 - `save()` (Rails, Django and SeaORM), `save_changes()`, `insert_into` (Diesel), `create!`, `destroy()` (Rails): Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.
@@ -2238,6 +2572,14 @@ database.migrations = "at_startup"
 - `RUN0011` An input loosens a rule of its model
 - `RUN0012` A number too large for JavaScript
 - `SEC0001` A cross-site request refused
+- `UPS0001` Service unreachable
+- `UPS0002` Service answered an error
+- `UPS0003` Service too slow
+- `UPS0004` Service answer not understood
+- `UPS0005` Service refused the credentials
+- `UPS0006` Answer too large
+- `UPS0007` Invalid service URL
+- `UPS0008` No fake for this call
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type
@@ -2245,6 +2587,7 @@ database.migrations = "at_startup"
 - `VAL0005` Wrong type
 - `VAL0006` Rule not met
 - `VAL0007` Unknown field
+- `VAL0008` Text is not a JSON object
 - `WEB0001` The API called without the generated client
 - `WEB0002` An error in the page
 - `WEB0003` A call to the API by hand allowed without a reason

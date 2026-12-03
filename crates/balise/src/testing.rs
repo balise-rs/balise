@@ -14,6 +14,8 @@ use balise_core::error::Error;
 use balise_core::json::{Number, Value};
 use balise_core::wire::{ReadJson, SendJson};
 use balise_engine::{Call, CallBody, Server};
+#[cfg(feature = "http")]
+use balise_http::testing::{FakeHttp, HttpCall};
 use balise_realtime::{Frame, Frames, Session};
 
 /// What a test returns: nothing, or a `Result`, whose error fails it.
@@ -175,6 +177,9 @@ pub struct TestApp {
     /// The mails its requests sent, captured.
     #[cfg(feature = "mail")]
     mails: balise_mail::testing::Captured,
+    /// What the services it calls answer, and the calls it made.
+    #[cfg(feature = "http")]
+    http: balise_http::testing::Shared,
 }
 
 impl TestApp {
@@ -198,6 +203,8 @@ impl TestApp {
             cookies: Mutex::new(Vec::new()),
             #[cfg(feature = "mail")]
             mails: Default::default(),
+            #[cfg(feature = "http")]
+            http: Default::default(),
         }
     }
 
@@ -232,6 +239,8 @@ impl TestApp {
         let subscribed = balise_core::state::with_store(self.states.clone(), subscribed);
         #[cfg(feature = "mail")]
         let subscribed = balise_mail::testing::capturing(self.mails.clone(), subscribed);
+        #[cfg(feature = "http")]
+        let subscribed = balise_http::testing::scoped(self.http.clone(), subscribed);
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         let (session, mut frames) = match self.db {
             Some(db) => balise_orm::testing::on_database(db, subscribed).await,
@@ -279,6 +288,36 @@ impl TestApp {
                 html: mail.html.clone(),
             })
             .collect()
+    }
+
+    /// Declares what a service the app calls answers; the test never reaches the network.
+    /// The URL is without its query, and the fake ends with what the service answers:
+    ///
+    /// ```ignore
+    /// app.fake_http("https://api.frankfurter.dev/v1/latest")
+    ///     .json(json!({ "base": "EUR", "rates": { "USD": 1.08 } }));
+    /// app.fake_http("https://api.frankfurter.dev/v1/latest").status(503).empty();
+    /// app.fake_http("https://api.frankfurter.dev/v1/latest").timeout();
+    /// ```
+    ///
+    /// The newest fake of a URL replaces the older one, so a test changes what a service
+    /// says. A call no fake answers fails the test: `UPS0008`.
+    #[cfg(feature = "http")]
+    #[doc(alias("mock", "stub", "wiremock", "nock", "fake_service", "mock_http"))]
+    pub fn fake_http(&self, url: &str) -> FakeHttp {
+        FakeHttp::new(self.http.clone(), url)
+    }
+
+    /// The calls the app made to other services so far, in order: their method, URL, headers
+    /// and body.
+    ///
+    /// ```ignore
+    /// let calls = app.http_calls();
+    /// assert_eq!(calls[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
+    /// ```
+    #[cfg(feature = "http")]
+    pub fn http_calls(&self) -> Vec<HttpCall> {
+        balise_http::testing::calls(&self.http)
     }
 
     /// Signs in as `user`, a row of the app's user model, without its password: the next
@@ -438,6 +477,8 @@ impl TestRequest<'_> {
         let answer = balise_core::state::with_store(app.states.clone(), answer);
         #[cfg(feature = "mail")]
         let answer = balise_mail::testing::capturing(app.mails.clone(), answer);
+        #[cfg(feature = "http")]
+        let answer = balise_http::testing::scoped(app.http.clone(), answer);
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         let response = match app.db {
             Some(db) => balise_orm::testing::on_database(db, answer).await,

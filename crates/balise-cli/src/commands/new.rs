@@ -473,6 +473,8 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
         plan.database.as_deref(),
         plan.auth.as_ref().map(|_| "auth"),
         plan.mail.then_some("mail"),
+        // Calls to other services: always there, built on what the database driver brings.
+        Some("http"),
     ]
     .into_iter()
     .flatten()

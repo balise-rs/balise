@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use crate::document::Json;
 use crate::input::{Patch, Rule};
+use crate::map::Map;
 use crate::time::{Date, DateTime, Time};
 
 /// What a fake value knows of its field: its name, its rules, and whether it is unique.
@@ -645,6 +646,21 @@ impl<T: Fake> Fake for Patch<T> {
 impl<T: Fake> Fake for Json<T> {
     fn fake(faker: &mut Faker, hint: &Hint) -> Json<T> {
         Json(T::fake(faker, hint))
+    }
+}
+
+impl<T: Fake> Fake for Map<T> {
+    /// One to three keys, named `key1`…; the values have no rules.
+    fn fake(faker: &mut Faker, hint: &Hint) -> Map<T> {
+        let item = Hint {
+            rules: &[],
+            inherited: &[],
+            ..*hint
+        };
+        let count = faker.between(1, 3);
+        (1..=count)
+            .map(|n| (format!("key{n}"), T::fake(faker, &item)))
+            .collect()
     }
 }
 
