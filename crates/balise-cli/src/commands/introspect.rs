@@ -525,6 +525,7 @@ fn type_name(ty: &Value) -> String {
         "stored_file" => "StoredFile".into(),
         "optional" => format!("Option<{}>", of()),
         "list" => format!("Vec<{}>", of()),
+        "map" => format!("Map<{}>", of()),
         "named" => short(text(ty, "path").unwrap_or_default()).into(),
         "page" => match get(ty, "numbered") {
             Some(Value::Bool(true)) => format!("NumberedPage<{}>", of()),

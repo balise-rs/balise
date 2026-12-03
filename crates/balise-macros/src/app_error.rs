@@ -191,10 +191,12 @@ impl Declared {
             fix: fix.ok_or_else(|| missing("fix"))?,
         };
         let status: u16 = declared.status.base10_parse()?;
-        if !(400..500).contains(&status) {
+        if !(400..500).contains(&status) && !matches!(status, 502..=504) {
             return Err(invalid(
                 declared.status.span(),
-                &format!("the status is {status}; an application error is a 4xx"),
+                &format!(
+                    "the status is {status}; an application error is a 4xx, or a 502, 503 or 504 when a service the route calls fails"
+                ),
             ));
         }
         check_code(&declared.code)?;

@@ -18,6 +18,7 @@ pub mod prelude {
     pub use balise_core::file::{File, StoredFile};
     pub use balise_core::index::IndexBy as _;
     pub use balise_core::input::Patch;
+    pub use balise_core::map::Map;
     pub use balise_core::page::{NumberedPage, Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
     pub use balise_core::state::State;
@@ -50,6 +51,7 @@ pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Path, Query, RequestId};
 pub use balise_core::file::{File, StoredFile};
 pub use balise_core::input::Patch;
+pub use balise_core::map::Map;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_macros::guard;

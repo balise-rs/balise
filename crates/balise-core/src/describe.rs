@@ -22,6 +22,7 @@ use crate::extract::{Body, FromParam, Path, Query, RequestId};
 use crate::file::{File, FileSpec};
 use crate::input::{Input, Patch, Rule};
 use crate::json::{Number, Value};
+use crate::map::Map;
 use crate::output::Output;
 use crate::page::{NumberedPage, Page, PageParams};
 use crate::registry::Route;
@@ -57,6 +58,8 @@ pub enum Type {
     /// The value, or `null`.
     Optional(Box<Type>),
     List(Box<Type>),
+    /// An object of any keys, every value of the type: `Map<f64>`.
+    Map(Box<Type>),
     /// A type of the app, described once in [`Types`], by its path:
     /// `shop::orders::api::OrderView`.
     Named(&'static str),
@@ -87,6 +90,7 @@ impl Type {
             Type::StoredFile => "StoredFile".into(),
             Type::Optional(inner) => format!("Option<{}>", inner.rust()),
             Type::List(inner) => format!("Vec<{}>", inner.rust()),
+            Type::Map(inner) => format!("Map<{}>", inner.rust()),
             Type::Named(path) => name_of(path).into(),
             Type::Page { items, numbered } => match numbered {
                 false => format!("Page<{}>", items.rust()),
@@ -107,7 +111,7 @@ impl Type {
                 fields.push(("model".into(), text(model)));
                 fields.push(("prefix".into(), text(prefix)));
             }
-            Type::Optional(inner) | Type::List(inner) => {
+            Type::Optional(inner) | Type::List(inner) | Type::Map(inner) => {
                 fields.push(("of".into(), inner.to_value()));
             }
             Type::Named(path) => fields.push(("path".into(), text(path))),
@@ -135,6 +139,7 @@ impl Type {
             Type::StoredFile => "stored_file",
             Type::Optional(_) => "optional",
             Type::List(_) => "list",
+            Type::Map(_) => "map",
             Type::Named(_) => "named",
             Type::Page { .. } => "page",
             Type::Unknown(_) => "unknown",
@@ -481,6 +486,18 @@ impl<T: DescribeInput> DescribeInput for Vec<T> {
 impl<T: DescribeOutput> DescribeOutput for Vec<T> {
     fn describe(types: &mut Types) -> Type {
         Type::List(Box::new(T::describe(types)))
+    }
+}
+
+impl<T: DescribeInput> DescribeInput for Map<T> {
+    fn describe(types: &mut Types) -> Type {
+        Type::Map(Box::new(T::describe(types)))
+    }
+}
+
+impl<T: DescribeOutput> DescribeOutput for Map<T> {
+    fn describe(types: &mut Types) -> Type {
+        Type::Map(Box::new(T::describe(types)))
     }
 }
 

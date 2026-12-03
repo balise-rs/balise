@@ -6,9 +6,11 @@
 
 use std::fmt::Display;
 
+use crate::error::Error;
+use crate::error_codes::VAL0008;
 use crate::extract::{FieldError, FieldErrors};
 use crate::file::{File, FileSpec};
-use crate::json::{Number, Value};
+use crate::json::{self, Number, Value};
 
 /// A struct that derives `Input`: built from a JSON body, a query string, or a multipart
 /// body when it has `File` fields, with its rules.
@@ -18,6 +20,43 @@ pub trait Input: Sized {
     const FILES: &'static [FileSpec] = &[];
 
     fn from_fields(fields: Fields) -> Result<Self, FieldErrors>;
+
+    /// Reads JSON text as this input, with its rules, as a request's body is: a webhook's
+    /// payload kept as text, a value a form field holds.
+    ///
+    /// ```ignore
+    /// let line: OrderLine = OrderLine::from_json_text(&payload)?;
+    /// ```
+    ///
+    /// Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a
+    /// `422` `VAL0001` listing each one. The same error as a body's, so `?` answers it. Not
+    /// for the answer of another service: `http.get(url).json::<T>()` reads that.
+    fn from_json_text(text: &str) -> Result<Self, Error> {
+        let fields = json::parse(text.as_bytes())
+            .map_err(|cause| cause.to_string())
+            .and_then(|value| {
+                Fields::from_json(value).map_err(|kind| format!("expected an object, found {kind}"))
+            })
+            .map_err(|cause| Error::coded(422, VAL0008, &[("cause", &cause)]))?;
+        Self::from_fields(fields).map_err(crate::extract::validation_failed)
+    }
+}
+
+/// Reads the JSON an upstream service answered as `T`: types only, with no rule applied and
+/// no unknown field refused, since the service's own contract is not the app's to enforce.
+/// The error lists what does not fit, one line.
+#[doc(hidden)]
+pub fn read_upstream<T: Input>(text: &[u8]) -> Result<T, String> {
+    let value = json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))?;
+    let fields = Fields::from_stored(value)
+        .map_err(|kind| format!("expected a JSON object, found {kind}"))?;
+    T::from_fields(fields).map_err(|errors| {
+        let lines: Vec<String> = errors
+            .into_iter()
+            .map(|e| format!("`{}` {}", e.field, e.message))
+            .collect();
+        lines.join("; ")
+    })
 }
 
 /// The fields received, before they are read into an `Input`.
@@ -210,7 +249,7 @@ pub enum Problem {
 }
 
 impl Problem {
-    fn into_field_errors(self, name: &str) -> FieldErrors {
+    pub(crate) fn into_field_errors(self, name: &str) -> FieldErrors {
         match self {
             Problem::Missing => vec![FieldError::missing(name)],
             Problem::WrongType { expected, found } => {

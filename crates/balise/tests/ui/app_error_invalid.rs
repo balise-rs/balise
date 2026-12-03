@@ -2,7 +2,7 @@ use balise::prelude::*;
 
 #[derive(AppError)]
 enum ServerSide {
-    #[error(status = 503, code = "ORD0001", message = "Down", fix = "Wait.")]
+    #[error(status = 500, code = "ORD0001", message = "Down", fix = "Wait.")]
     Down,
 }
 

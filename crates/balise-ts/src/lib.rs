@@ -440,6 +440,7 @@ impl<'a> Api<'a> {
                     false => format!("{item}[]"),
                 }
             }
+            "map" => format!("Record<string, {}>", of(self, used)),
             "named" => {
                 let name = self.name_of(text(ty, "path").unwrap_or_default(), role);
                 used.insert(name.clone());
@@ -1039,7 +1040,7 @@ fn stricter<T: Copy>(current: Option<T>, new: Option<T>, pick: fn(T, T) -> T) ->
 fn reached(ty: &Value) -> Option<&str> {
     match text(ty, "kind")? {
         "named" => text(ty, "path"),
-        "optional" | "list" | "page" => reached(get(ty, "of")?),
+        "optional" | "list" | "map" | "page" => reached(get(ty, "of")?),
         _ => None,
     }
 }

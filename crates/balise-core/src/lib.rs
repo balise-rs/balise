@@ -25,6 +25,7 @@ pub mod journal;
 pub mod json;
 pub mod limits;
 pub mod log;
+pub mod map;
 #[cfg(feature = "runtime")]
 mod multipart;
 pub mod output;
