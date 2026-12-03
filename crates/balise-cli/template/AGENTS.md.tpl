@@ -359,7 +359,8 @@ says where.
   to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a
   parent, `.owned_by(&user)` an owner; `.create_many(db, 20)` creates several. An optional
   file is left empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`. A `check`
-  that ties several fields is met with `.set`. A test needs no lock: it makes its rows as
+  that ties several fields is met once, on the model: `#[field(check = "…", fake = 0)]` says
+  what the factory gives that field; one test that needs another value uses `.set`. A test needs no lock: it makes its rows as
   they must be, or changes them through their route.
 - An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.
 - Fake values come from a seed: a failing test prints it, and `BALISE_SEED=… cargo test name`

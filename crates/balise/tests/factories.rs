@@ -55,6 +55,17 @@ pub struct Order {
     pub created_at: DateTime,
 }
 
+/// A `check` that ties two fields: what the factory gives `discount_cents` meets it.
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Voucher {
+    pub id: VoucherId,
+    #[field(min = 100)]
+    pub price_cents: i64,
+    #[field(check = "discount_cents <= price_cents", fake = 0)]
+    pub discount_cents: i64,
+}
+
 #[derive(Model, Debug)]
 #[model(owned_by = User)]
 pub struct Note {
@@ -102,6 +113,25 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
 
 /// One test at a time: they share the database of `Db`.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_factory_meets_a_check_over_several_fields_with_a_declared_fake() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("voucher") {
+        let db = test_database(engine, &url).await.unwrap();
+        let vouchers = Voucher::fake().create_many(db, 20).await.unwrap();
+        assert!(vouchers.iter().all(|v| v.discount_cents == 0), "{engine:?}");
+        let set = Voucher::fake()
+            .set(|v| {
+                v.price_cents = 500;
+                v.discount_cents = 50;
+            })
+            .create(db)
+            .await
+            .unwrap();
+        assert_eq!(set.discount_cents, 50);
+    }
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_factory_writes_a_valid_row_and_its_parents() {

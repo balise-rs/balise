@@ -247,6 +247,31 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 &format!("Balise fills in `{field_name}`: it has no default"),
             ));
         }
+        if let Some(fake) = &declared.fake {
+            let reason = if managed {
+                Some(format!("Balise fills in `{field_name}`"))
+            } else if target_type.is_some() {
+                Some(
+                    "a reference gets the parent the factory creates, or the one a test sets"
+                        .to_string(),
+                )
+            } else if declared.default.is_some() {
+                Some("a field with a default keeps it in a factory".to_string())
+            } else if declared.unique.is_some() || unique_fields.contains(&field_name) {
+                Some(
+                    "the fake values of a unique key are numbered, so that rows never collide"
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(invalid(
+                    fake.span(),
+                    &format!("`{field_name}` has no `fake`: {reason}"),
+                ));
+            }
+        }
         if let Some(on_delete) = &declared.on_delete {
             let reference = generic_of(generic_of(ty, "Option").unwrap_or(ty), "BelongsTo");
             if reference.is_none() {
@@ -350,6 +375,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         });
         writes.push(quote_spanned! {ty.span()=> <#ty as #private::Shaped>::store(&self.#ident) });
         let fake = match (field_name.as_str(), target_type, &declared.default) {
+            // The model says what the factory gives, for a rule the fields cannot meet alone.
+            _ if declared.fake.is_some() => {
+                let expr = declared.fake.as_ref().expect("checked");
+                quote_spanned! {expr.span()=> {
+                    let __balise_value: #ty = #expr;
+                    __balise_value
+                }}
+            }
             ("id", ..) => quote!(#private::orm::Id::new()),
             ("created_at" | "updated_at", ..) => quote!(#private::DateTime::now()),
             // A parent is created when the row is written, unless the test gives one.
@@ -944,13 +977,14 @@ struct FieldDeclaration {
     rules: FieldRules,
     unique: Option<Ident>,
     default: Option<Expr>,
+    fake: Option<Expr>,
     on_delete: Option<Ident>,
     check: Option<LitStr>,
     constraint: Option<LitStr>,
     sql_type: Option<LitStr>,
 }
 
-const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `unique`, `default = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
+const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `unique`, `default = …`, `fake = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
 
 impl FieldDeclaration {
     fn parse(field: &syn::Field) -> syn::Result<FieldDeclaration> {
@@ -992,6 +1026,19 @@ impl FieldDeclaration {
                             value => value,
                         };
                         if declared.default.replace(value).is_some() {
+                            return Err(twice());
+                        }
+                    }
+                    "fake" => {
+                        let value: Expr = meta.value()?.parse()?;
+                        let value = match value {
+                            Expr::Lit(mut lit) => {
+                                lit.lit = crate::input::float_if(lit.lit, float);
+                                Expr::Lit(lit)
+                            }
+                            value => value,
+                        };
+                        if declared.fake.replace(value).is_some() {
                             return Err(twice());
                         }
                     }

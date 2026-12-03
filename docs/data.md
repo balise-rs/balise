@@ -829,9 +829,9 @@ let note = Note::fake().owned_by(&user).create(db).await?;
 ```
 
 - `.set(|o| …)` receives the row, as `update` does, and runs for each row of `create_many`. A reference it sets creates no parent.
-- A field rule holds for each field; a `check` that ties several fields together is the test's to meet, with `.set` (`DB0030` otherwise).
+- A field rule holds for each field. A `check` that ties several fields together is met on the model: `#[field(check = "discount_cents <= unit_price_cents", fake = 0)]` says what the factory gives that field, a Rust value of the field's type, the same for every row, which meets the check whatever the other fields hold. A test that needs another value sets it with `.set` (`DB0030` otherwise). `fake` is refused on a field that already has a way to be filled: a default, a reference, a unique key, the id and the timestamps.
 - A field with a default keeps it; an optional field is filled; an optional reference is left empty, and so is an optional file, added after its row: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))` gives one; a field of a unique key is numbered, so that rows never collide.
-- A `check = "…"` written in SQL is not read: a factory refused by one names the field, which the test sets.
+- A `check = "…"` written in SQL is not read: a factory refused by one names the field, which takes a `fake = …` on the model.
 - `CreateOrder::fake()` builds a valid value of an `Input`, with its rules and those of its model, and `.set(|i| …)` changes it: a request body for API tests.
 - Factories and seeds exist only in dev and test builds, never in the production binary: the derives write them inside a macro of the facade that drops them from other builds, and a project enables Balise's `test` feature in its dev-dependencies, which cargo uses for `cargo test` only.
 

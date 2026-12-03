@@ -1,0 +1,7 @@
+error: CMP0029: Invalid `Model` declaration: `uses` has no `fake`: a field with a default keeps it in a factory
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+ --> tests/ui-orm/model_fake.rs:7:33
+  |
+7 |     #[field(default = 0, fake = 1)]
+  |                                 ^

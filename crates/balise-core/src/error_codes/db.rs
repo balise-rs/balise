@@ -477,16 +477,22 @@ What happens to the rows that refer to a deleted one is declared on their field:
     DB0030 {
         title: "A value the column refuses",
         message: "`{field}` of `{model}` breaks its rule: `{check}`",
-        fix: "Give `{field}` a value that meets the rule: from a factory, `{model}::fake().set(|r| …)`; from a client, an input linked to `{model}` with `#[input(model = …)]` checks it before the database.",
+        fix: "Give `{field}` a value that meets the rule: from a factory, declare what it gives, `#[field(fake = …)]` on `{field}` of `{model}`, or set it in one test, `{model}::fake().set(|r| …)`; from a client, an input linked to `{model}` with `#[input(model = …)]` checks it before the database.",
         explanation: r#"
 The rules declared on a model's field are constraints of its column too: `min`, `max`,
 `length` and `check = "…"` become a `CHECK` of the database, which refused this write,
 answered `422` with the field named.
 
 A factory makes values that meet the rules of each field, not a `check` that ties several
-fields together: set them in the test, so that they agree.
+fields together. Declare on the model what the factory gives a field of such a check, once
+for every test and seed, a value that meets the check whatever the other fields hold:
 
-    let order = Order::fake().set(|o| { o.quantity = 2; o.total_cents = 2 * o.unit_price_cents; }).create(db).await?;
+    #[field(check = "discount_cents <= unit_price_cents", fake = 0)]
+    discount_cents: i64,
+
+A test that needs another value sets it, so that the fields agree:
+
+    let order = Order::fake().set(|o| { o.unit_price_cents = 500; o.discount_cents = 50; }).create(db).await?;
 
 An input linked to the model inherits its rules and refuses the value with a clear message
 before it reaches the database:

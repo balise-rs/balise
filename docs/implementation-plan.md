@@ -252,7 +252,7 @@ Done !
 Done !
 
 #### 11.4.8 Factories that meet `check` rules
-A factory meets the rules of each field, not a `check` that ties several fields together (`DB0030`, then `.set` in every test). Satisfy the `check`, or let the model give a field's fake value (`#[field(fake = …)]`).
+Done !
 
 #### 11.4.9 Computed fields in an `Output`
 A field of a view that is not a field of its model, `has_photo` from `photo: Option<StoredFile>`: agents dropped `#[output(from = …)]` for a hand-written `From`, and every new field was then added in two places.
