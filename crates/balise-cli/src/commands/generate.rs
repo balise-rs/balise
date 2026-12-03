@@ -35,13 +35,17 @@ pub const COMMAND: Command = Command {
             "--public",
             "in an app with users: rows everyone reads, that a signed-in user writes",
         ),
+        Opt::flag(
+            "--owner",
+            "with `--public`: each row belongs to the user who wrote it, who alone changes it",
+        ),
     ],
     for_agents: true,
     tool: Some(&[
         Arg::fixed(&["resource"]),
         Arg::required("name", "the resource, in the singular: `invoice`"),
     ]),
-    exclusive: &[&["--owned", "--public"]],
+    exclusive: &[&["--owned", "--public"], &["--owned", "--owner"]],
     writes: true,
     run,
 };
@@ -194,14 +198,32 @@ enum Access {
     Open,
     /// Everyone reads, a signed-in user writes.
     Signed,
+    /// Everyone reads, and the user who wrote a row alone changes it.
+    Written,
     /// Each user's rows.
     Owned,
 }
 
 /// The access an app with users asks for, `--owned` or `--public`: never written open there.
 fn access(parsed: &Parsed, users: bool, name: &str) -> Result<Access, Failure> {
+    if users && parsed.has("--owner") && !parsed.has("--public") {
+        return Err(Failure::usage(
+            CLI0003,
+            &[
+                ("command", "generate resource"),
+                (
+                    "missing",
+                    "`--public` with `--owner`: rows everyone reads, which the user who wrote each alone changes; `--owned` is for the rows each user alone reads",
+                ),
+            ],
+            &[(
+                "example",
+                &format!("balise generate resource {name} --public --owner"),
+            )],
+        ));
+    }
     match (users, parsed.has("--owned"), parsed.has("--public")) {
-        (false, false, false) => Ok(Access::Open),
+        (false, false, false) if !parsed.has("--owner") => Ok(Access::Open),
         (false, _, _) => Err(Failure::usage(
             CLI0004,
             &[
@@ -209,6 +231,8 @@ fn access(parsed: &Parsed, users: bool, name: &str) -> Result<Access, Failure> {
                     "value",
                     if parsed.has("--owned") {
                         "--owned"
+                    } else if parsed.has("--owner") {
+                        "--owner"
                     } else {
                         "--public"
                     },
@@ -222,6 +246,7 @@ fn access(parsed: &Parsed, users: bool, name: &str) -> Result<Access, Failure> {
             &[],
         )),
         (true, true, _) => Ok(Access::Owned),
+        (true, _, true) if parsed.has("--owner") => Ok(Access::Written),
         (true, _, true) => Ok(Access::Signed),
         (true, false, false) => Err(Failure::usage(
             CLI0003,
@@ -293,9 +318,17 @@ impl Names {
     fn fill(&self, path: &str, access: Access) -> String {
         let mut values = self.values();
         values.push((
+            "public_attr",
+            match access {
+                Access::Written => "public, owned_by = User".to_string(),
+                _ => "public".to_string(),
+            },
+        ));
+        values.push((
             "public_words",
             match access {
                 Access::Signed => ", written by signed-in users".to_string(),
+                Access::Written => ", each changed by the user who wrote it".to_string(),
                 _ => ": the app has no users; with users, `balise generate resource` asks whose rows they are".to_string(),
             },
         ));
@@ -303,6 +336,11 @@ impl Names {
         let flags = [
             ("open", access == Access::Open),
             ("signed", access == Access::Signed),
+            ("written", access == Access::Written),
+            (
+                "signed_or_written",
+                matches!(access, Access::Signed | Access::Written),
+            ),
             ("owned", access == Access::Owned),
             ("public", access != Access::Owned),
             ("users", access != Access::Open),
@@ -365,7 +403,7 @@ fn plan(
                 resource,
                 &match access {
                     // The dev user's, so that signed in as them, the screens have rows.
-                    Access::Owned => vec![
+                    Access::Owned | Access::Written => vec![
                         format!("{model}::fake()"),
                         "    .owned_by(Owner::trusted(ann.id, \"the user of the dev dataset\"))"
                             .to_string(),
@@ -404,7 +442,7 @@ fn plan(
         // example's: every page of an owned resource, the form of one signed-in users write.
         let signed_in = |page: &str| match access {
             Access::Owned => true,
-            Access::Signed => page == "Form",
+            Access::Signed | Access::Written => page == "Form",
             Access::Open => false,
         };
         let element = |page: &str| match signed_in(page) {

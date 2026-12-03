@@ -1229,6 +1229,28 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
         3,
         "{routes}"
     );
+    // Rows everyone reads and their writer alone changes: no check by hand in a route.
+    let (out, code) = balise(
+        &root,
+        &["generate", "resource", "posts", "--public", "--owner"],
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    let model = std::fs::read_to_string(root.join("src/posts/model.rs")).unwrap();
+    assert!(
+        model.contains("#[model(public, owned_by = User)]") && model.contains("BelongsTo<User>"),
+        "{model}"
+    );
+    let routes = std::fs::read_to_string(root.join("src/posts/mod.rs")).unwrap();
+    assert!(routes.contains("Post::get(db, id).await"), "{routes}");
+    assert_eq!(
+        routes.matches("Post::owned_by(&user)").count(),
+        2,
+        "{routes}"
+    );
+    let (out, code) = balise(&root, &["generate", "resource", "tags", "--owner"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("`--public` with `--owner`"), "{out}");
     // The pages whose routes need a user send a signed-out visitor to sign in: every page
     // of the notes, the form of the products. The import is kept outside both resources.
     let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();

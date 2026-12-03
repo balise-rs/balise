@@ -261,6 +261,8 @@ Done !
 Done !
 
 #### 11.4.11 Everyone reads, the owner writes
+Done !
+
 `#[model(public)]` with an owner: rows everyone reads, which only their owner changes, and `balise generate resource --public --owner`. Agents chose `--public` and repeated the owner's check by hand in each route that writes, each with an error of its own.
 
 #### 11.4.12 Owned relations in messages and search

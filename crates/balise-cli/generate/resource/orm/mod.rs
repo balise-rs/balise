@@ -117,4 +117,41 @@ async fn delete(id: Path<{{Model}}Id>, _signed_in: CurrentUser, db: Db) -> Resul
     {{Model}}::get(db, id).for_update().await?.delete(db).await?;
     Ok(NoContent)
 }
+{{/if}}{{#if written}}
+// Everyone reads; writing needs a signed-in user, and only the one who wrote a row changes it:
+// reading through `owned_by` finds theirs only, and answers `404` for another user's.
+#[post("/{{resource}}")]
+async fn create(
+    input: Body<Create{{Model}}>,
+    user: CurrentUser,
+    db: Db,
+) -> Result<Created<{{Model}}View>> {
+    let new = New{{Model}} {
+        user: user.owner(),
+        name: input.name,
+    };
+    Ok(Created({{Model}}::create(db, new).await?.into()))
+}
+
+#[patch("/{{resource}}/{id}")]
+async fn update(
+    id: Path<{{Model}}Id>,
+    input: Body<Update{{Model}}>,
+    user: CurrentUser,
+    db: Db,
+) -> Result<{{Model}}View> {
+    let {{model}} = {{Model}}::owned_by(&user).get(db, id).for_update().await?;
+    Ok({{model}}.update(db, |r| input.apply_to(r)).await?.into())
+}
+
+#[delete("/{{resource}}/{id}")]
+async fn delete(id: Path<{{Model}}Id>, user: CurrentUser, db: Db) -> Result<NoContent> {
+    {{Model}}::owned_by(&user)
+        .get(db, id)
+        .for_update()
+        .await?
+        .delete(db)
+        .await?;
+    Ok(NoContent)
+}
 {{/if}}

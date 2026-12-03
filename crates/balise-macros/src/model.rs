@@ -42,6 +42,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut table = plural(&snake);
     let mut prefix = snake.clone();
     let mut owner = Owner::None;
+    // `#[model(public, owned_by = User)]`: everyone reads the rows, only their owner writes.
+    let mut everyone_reads = false;
     let mut expected_rows: Option<u64> = None;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("model")) {
         attr.parse_nested_meta(|meta| {
@@ -58,8 +60,12 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
                 prefix = lit.value();
             } else if meta.path.is_ident("owned_by") || meta.path.is_ident("owned_through") {
-                if declared(&owner) {
+                // `public, owned_by = User`: rows everyone reads, which their owner writes.
+                if declared(&owner) && !matches!(owner, Owner::Public) {
                     return Err(invalid(meta.path.span(), "who owns the rows is said once"));
+                }
+                if matches!(owner, Owner::Public) {
+                    everyone_reads = true;
                 }
                 let ident: Ident = meta.value()?.parse()?;
                 owner = match meta.path.is_ident("owned_by") {
@@ -67,10 +73,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     false => Owner::Through(ident),
                 };
             } else if meta.path.is_ident("public") {
-                if declared(&owner) {
-                    return Err(invalid(meta.path.span(), "who owns the rows is said once"));
+                match &owner {
+                    Owner::By(_) | Owner::Through(_) if !everyone_reads => everyone_reads = true,
+                    Owner::None => owner = Owner::Public,
+                    _ => {
+                        return Err(invalid(meta.path.span(), "who owns the rows is said once"));
+                    }
                 }
-                owner = Owner::Public;
             } else if meta.path.is_ident("expected_rows") {
                 let lit = meta.value()?.parse::<LitStr>()?;
                 expected_rows = Some(rows(&lit.value()).ok_or_else(|| {
@@ -596,7 +605,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     };
     // A public model reads its rows directly; an owned one says whose first.
     let (public, relation_scope) = match &owner {
-        Owner::By(_) | Owner::Through(_) => (quote!(), quote!(#private::orm::Unscoped)),
+        Owner::By(_) | Owner::Through(_) if !everyone_reads => {
+            (quote!(), quote!(#private::orm::Unscoped))
+        }
+        Owner::By(_) | Owner::Through(_) => (
+            quote!(impl #private::orm::Public for #name {}),
+            quote!(#private::orm::Free),
+        ),
         _ => (
             quote!(impl #private::orm::Public for #name {}),
             quote!(#private::orm::Free),

@@ -90,8 +90,10 @@ A new resource starts with `balise generate resource <name>`, its name in the pl
 inputs and outputs{{#if orm}}, model{{/if}} and tests, its `mod` line{{#if orm}}, its rows in the dev dataset{{/if}}{{#if front}}, and
 its pages in the front end{{/if}}, which compile and pass their tests as they are. Then fill it in,
 rather than writing a resource from memory.{{#if auth}} It says whose rows it holds: `--owned`, each
-user's, or `--public`, rows everyone reads and a signed-in user writes; writes only some
-users may make, such as staff, are checked in a guard.{{/if}} Outside its folder, what it writes is between
+user's, or `--public`, rows everyone reads and a signed-in user writes; `--public --owner`, rows
+everyone reads and only the user who wrote each changes (`#[model(public, owned_by = User)]`: read
+with `Post::get(db, id)`, write through `Post::owned_by(&user)`, never by checking the user by
+hand); writes only some users may make, such as staff, are checked in a guard.{{/if}} Outside its folder, what it writes is between
 `balise:<name>` marks, above the `balise:generate` lines it writes at: keep both.
 
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its

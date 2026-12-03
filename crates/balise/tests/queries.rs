@@ -73,6 +73,15 @@ pub struct Booking {
     pub seats: u32,
 }
 
+/// Everyone reads a notice; only the user who wrote it changes it.
+#[derive(Model, Debug)]
+#[model(public, owned_by = User)]
+pub struct Notice {
+    pub id: NoticeId,
+    pub author: BelongsTo<User>,
+    pub text: String,
+}
+
 /// Integers of two sizes and an empty one, for the calculations of the aggregates.
 #[derive(Model, Debug)]
 #[model(public)]
@@ -692,5 +701,57 @@ async fn the_owner_of_a_parent_reads_its_children() {
                 .unwrap(),
             0
         );
+    }
+}
+
+#[tokio::test]
+async fn everyone_reads_the_rows_their_owner_writes() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("notices") {
+        let db = test_database(engine, &url).await.unwrap();
+        let (ann, bob): (UserId, UserId) = (Id::new(), Id::new());
+        for (id, name) in [(ann, "Ann"), (bob, "Bob")] {
+            db.execute(
+                "INSERT INTO users (id, name) VALUES ($1, $2)",
+                (id, name.to_string()),
+            )
+            .await
+            .unwrap();
+        }
+        let owner = |id| Owner::trusted(id, "the user of the test");
+        let notice = Notice::create(
+            db,
+            NewNotice {
+                author: owner(ann),
+                text: "tea".into(),
+            },
+        )
+        .await
+        .unwrap();
+        // Everyone reads it, with no owner to say.
+        assert_eq!(Notice::get(db, notice.id).await.unwrap().text, "tea");
+        assert_eq!(Notice::query().count(db).await.unwrap(), 1, "{engine:?}");
+        // Its owner changes it; another user finds nothing to change.
+        let id = notice.id;
+        db.transaction(async move |db| {
+            let row = Notice::owned_by(owner(ann))
+                .get(db, id)
+                .for_update()
+                .await?;
+            row.update(db, |n| n.text = "salt".into()).await
+        })
+        .await
+        .unwrap();
+        let other = db
+            .transaction(async move |db| {
+                Notice::owned_by(owner(bob))
+                    .get(db, id)
+                    .for_update()
+                    .await
+                    .map(|_| ())
+            })
+            .await;
+        assert_eq!(other.unwrap_err().status(), 404);
+        assert_eq!(Notice::get(db, notice.id).await.unwrap().text, "salt");
     }
 }

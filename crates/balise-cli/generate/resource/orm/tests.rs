@@ -43,7 +43,7 @@ async fn an_empty_name_is_refused(app: TestApp) {
     res.assert_status(422);
     assert_eq!(res.error().fields(), [("name", "VAL0006")]);
 }
-{{/if}}{{#if signed}}
+{{/if}}{{#if signed_or_written}}
 #[balise::test]
 async fn {{a}}_{{model}}_is_created_by_a_signed_in_user(app: TestApp, db: Db) -> Result<()> {
     let input = Create{{Model}}::fake();
@@ -133,5 +133,23 @@ async fn another_users_{{model}}_is_not_found(app: TestApp, db: Db) -> Result<()
 async fn {{resource}}_are_for_signed_in_users(app: TestApp) {
     let res = app.get("/{{resource}}").send().await;
     res.assert_status(401);
+}
+{{/if}}{{#if written}}
+#[balise::test]
+async fn another_users_{{model}}_is_read_by_everyone_and_changed_by_its_owner_only(
+    app: TestApp,
+    db: Db,
+) -> Result<()> {
+    let theirs = {{Model}}::fake().create(db).await?;
+    let res = app.get(&format!("/{{resource}}/{}", theirs.id)).send().await;
+    res.assert_status(200);
+    let ann = User::fake().create(db).await?;
+    app.sign_in_as(&ann).await;
+    let input = Create{{Model}}::fake().set(|i| i.name = "Changed".into());
+    let res = app.patch(&format!("/{{resource}}/{}", theirs.id)).body(input).send().await;
+    res.assert_status(404);
+    let res = app.delete(&format!("/{{resource}}/{}", theirs.id)).send().await;
+    res.assert_status(404);
+    Ok(())
 }
 {{/if}}
