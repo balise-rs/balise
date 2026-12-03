@@ -201,7 +201,12 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// has its parent's owner, and `OrderLine::owned_by(&user)` reads it. Loading a relation to
 /// an owned model says whose rows: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one
 /// row `.with(|r| r.order.owned_by(&user))` (`CMP0039`).
-/// On a field: `#[field(column = "…")]`; on a `HasMany` whose model has several fields to
+/// On a field: `#[field(column = "…")]`; on a `BelongsTo`, `#[field(on_delete = restrict |
+/// cascade | set_null)]` says what happens to this row when its parent is deleted: `restrict`,
+/// the default, refuses to delete a parent that still has such rows, answered `409`
+/// (`DB0029`, naming the child's table and field) on PostgreSQL and SQLite alike; `cascade`
+/// deletes them with the parent; `set_null` empties the field, on an `Option<BelongsTo<…>>`.
+/// On a `HasMany` whose model has several fields to
 /// this one, `#[relation(by = field)]`. A model is never returned by a handler: its view
 /// derives `Output`, with `#[output(from = Order)]`.
 #[doc(alias(

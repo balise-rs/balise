@@ -1337,7 +1337,9 @@ impl<M: Model, B> Query<M, B> {
         }
     }
 
-    /// Deletes every row the query matches. How many rows were deleted.
+    /// Deletes every row the query matches. How many rows were deleted. A row still
+    /// referenced by others is refused, `409` (`DB0029`), unless their `#[field(on_delete = …)]`
+    /// is `cascade` or `set_null`.
     #[doc(alias("delete_all", "bulk_delete", "destroy_all", "remove"))]
     #[track_caller]
     pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {

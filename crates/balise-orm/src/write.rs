@@ -166,7 +166,8 @@ impl<M: Model> Locked<M> {
         ))
     }
 
-    /// Deletes the row.
+    /// Deletes the row. A row still referenced by others is refused, `409` (`DB0029`), unless
+    /// their `#[field(on_delete = …)]` is `cascade` or `set_null`.
     #[doc(alias("destroy", "remove", "delete_one"))]
     #[track_caller]
     pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send {

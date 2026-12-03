@@ -814,7 +814,12 @@ give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` o
 has its parent's owner, and `OrderLine::owned_by(&user)` reads it. Loading a relation to
 an owned model says whose rows: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one
 row `.with(|r| r.order.owned_by(&user))` (`CMP0039`).
-On a field: `#[field(column = "…")]`; on a `HasMany` whose model has several fields to
+On a field: `#[field(column = "…")]`; on a `BelongsTo`, `#[field(on_delete = restrict |
+cascade | set_null)]` says what happens to this row when its parent is deleted: `restrict`,
+the default, refuses to delete a parent that still has such rows, answered `409`
+(`DB0029`, naming the child's table and field) on PostgreSQL and SQLite alike; `cascade`
+deletes them with the parent; `set_null` empties the field, on an `Option<BelongsTo<…>>`.
+On a `HasMany` whose model has several fields to
 this one, `#[relation(by = field)]`. A model is never returned by a handler: its view
 derives `Output`, with `#[output(from = Order)]`.
 
@@ -1383,7 +1388,9 @@ if taken == 0 {
 
 `pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send` · method of `query::Query`
 
-Deletes every row the query matches. How many rows were deleted.
+Deletes every row the query matches. How many rows were deleted. A row still
+referenced by others is refused, `409` (`DB0029`), unless their `#[field(on_delete = …)]`
+is `cascade` or `set_null`.
 
 ### query::RawUnscoped::sql
 
@@ -1568,7 +1575,8 @@ write: `row.unchanged_since(input.updated_at)?;` then `row.update(db, …)`.
 
 `pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send` · method of `query::Locked`
 
-Deletes the row.
+Deletes the row. A row still referenced by others is refused, `409` (`DB0029`), unless
+their `#[field(on_delete = …)]` is `cascade` or `set_null`.
 
 ### query::NewRow::into_model
 
@@ -1699,6 +1707,10 @@ assert_eq!(mails.last().unwrap().subject, "Your order");
 
 Signs in as `user`, a row of the app's user model, without its password: the next
 requests carry its session, as after the sign-in route.
+
+It skips sign-in itself: the password, the lockout, and the confirmation of the email
+(`403` `AUTH0002` from the sign-in route), so the user may be one whose `confirmed_at`
+is `None`. To test what an unconfirmed account gets, call the app's sign-in route.
 
 ```
 let ann = User::fake().create(db).await?;
