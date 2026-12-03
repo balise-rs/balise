@@ -90,6 +90,7 @@ impl Runner {
 pub fn typescript(
     root: &Path,
     declarations: &[Declaration],
+    calls: &[Call],
     runner: &Runner,
 ) -> (Vec<Diagnostic>, Option<String>) {
     let dir = root.join("frontend");
@@ -138,6 +139,7 @@ pub fn typescript(
     let mut found = parse(root, &out);
     for diagnostic in &mut found {
         explain_field(diagnostic, declarations);
+        explain_route(root, diagnostic, calls);
     }
     if found.is_empty() && !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -348,6 +350,77 @@ fn explain_field(diagnostic: &mut Diagnostic, declarations: &[Declaration]) {
     ));
 }
 
+/// A member the client's object of a resource does not have (`orders.shopOrders`): the
+/// route of that name in another resource, or the routes the resource has.
+fn explain_route(root: &Path, diagnostic: &mut Diagnostic, calls: &[Call]) {
+    if diagnostic.fix.is_some() || !matches!(diagnostic.code.as_str(), "TS2339" | "TS2551") {
+        return;
+    }
+    let Some(member) = diagnostic.message.split('\'').nth(1) else {
+        return;
+    };
+    let Some(file) = &diagnostic.file else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+        return;
+    };
+    let Some(line) = text.lines().nth(diagnostic.line.saturating_sub(1)) else {
+        return;
+    };
+    // The word before the dot that comes before the member.
+    let before: Vec<char> = line
+        .chars()
+        .take(diagnostic.column.saturating_sub(1))
+        .collect();
+    let Some(before) = before.strip_suffix(&['.']) else {
+        return;
+    };
+    let group: String = before
+        .iter()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || **c == '_' || **c == '$')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if !calls.iter().any(|call| call.group == group) {
+        return;
+    }
+    let function = balise_ts::camel(member);
+    let elsewhere: Vec<&Call> = calls
+        .iter()
+        .filter(|call| call.function == function && call.group != group)
+        .collect();
+    diagnostic.fix = Some(if elsewhere.is_empty() {
+        let own: Vec<String> = calls
+            .iter()
+            .filter(|call| call.group == group)
+            .map(|call| format!("`{}`", call.function))
+            .collect();
+        format!(
+            "`{group}` has no route `{member}`; its routes are {}. `balise introspect --resource {group}` lists them with their parameters.",
+            own.join(", "),
+        )
+    } else {
+        let routes: Vec<String> = elsewhere
+            .iter()
+            .map(|call| {
+                format!(
+                    "`{}` (`{}`, from {})",
+                    call.client(),
+                    call.handler,
+                    call.file()
+                )
+            })
+            .collect();
+        format!(
+            "`{group}` has no route `{member}`; the client names a route after the folder of its Rust file, and a route of that name is {}. Call it so, or move the route to `src/{group}/`.",
+            routes.join(" or "),
+        )
+    });
+}
+
 /// `WEB0001`: each call to the API written by hand in the front end, with the route of the
 /// client it reaches when one does; `WEB0003` for one allowed without a reason.
 pub fn raw_calls(root: &Path, base: &str, calls: &[Call], hooks: bool) -> Vec<Diagnostic> {
@@ -488,10 +561,72 @@ mod tests {
     }
 
     #[test]
+    fn a_route_of_another_resource_is_named() {
+        let root = std::env::temp_dir().join(format!("balise-route-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("frontend/src")).unwrap();
+        std::fs::write(
+            root.join("frontend/src/a.ts"),
+            "const x = orders.shopOrders();\nconst y = shops.nothing;\nconst z = other.shop_orders;\n",
+        )
+        .unwrap();
+        let call = |group: &str, function: &str, handler: &str, location: &str| Call {
+            group: group.into(),
+            function: function.into(),
+            handler: handler.into(),
+            location: location.into(),
+            method: "GET".into(),
+            path: "/api".into(),
+            channel: false,
+            file: false,
+        };
+        let calls = [
+            call("orders", "list", "orders::list", "src/orders/mod.rs:3"),
+            call(
+                "shops",
+                "shopOrders",
+                "shops::shop_orders",
+                "src/shops/mod.rs:9",
+            ),
+            call("other", "list", "other::list", "src/other/mod.rs:1"),
+        ];
+        let fix = |out: &str| {
+            let mut d = parse(&root, out).remove(0);
+            explain_route(&root, &mut d, &calls);
+            d.fix
+        };
+        let fix1 = fix("src/a.ts(1,18): error TS2339: Property 'shopOrders' does not exist on type '{ list: () => void; }'.\n").unwrap();
+        assert!(
+            fix1.contains("`shops.shopOrders` (`shops::shop_orders`, from src/shops/mod.rs)"),
+            "{fix1}"
+        );
+        let fix2 =
+            fix("src/a.ts(2,17): error TS2339: Property 'nothing' does not exist on type '{}'.\n")
+                .unwrap();
+        assert!(
+            fix2.contains("its routes are `shopOrders`")
+                && fix2.contains("introspect --resource shops"),
+            "{fix2}"
+        );
+        let fix3 = fix(
+            "src/a.ts(3,17): error TS2339: Property 'shop_orders' does not exist on type '{}'.\n",
+        )
+        .unwrap();
+        assert!(fix3.contains("shops.shopOrders"), "{fix3}");
+        // Not a resource of the client: nothing to say.
+        assert!(
+            fix("src/a.ts(1,1): error TS2339: Property 'shopOrders' does not exist on type 'X'.\n")
+                .is_none()
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn the_fix_calls_the_route_as_the_client_does() {
         let call = |method: &str, path: &str, function: &str| Call {
             group: "orders".into(),
             function: function.into(),
+            handler: String::new(),
+            location: String::new(),
             method: method.into(),
             path: path.into(),
             channel: method == "CHANNEL",

@@ -191,7 +191,11 @@ fn typescript(code: &str) -> Report {
          The types in `frontend/src/balise/` are generated from the Rust types of the API. When a\n\
          page no longer follows them, fix the page; when the page is right, change the Rust type,\n\
          and `balise check` generates the client again. `frontend/src/balise/` is never edited by\n\
-         hand."
+         hand.\n\n\
+         A route is a member of the object of its resource, `orders.list`: the folder of its Rust\n\
+         file and the name of its function. When a page calls a member that does not exist, the fix\n\
+         names the route of that name in another resource with its file, or lists the routes of the\n\
+         resource; `balise introspect` gives the client's name of every route."
     );
     Report {
         data: Value::Object(vec![

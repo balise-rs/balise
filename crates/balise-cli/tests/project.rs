@@ -1445,7 +1445,7 @@ fn mcp_tools_answer_from_the_project() {
         "{text}"
     );
     assert!(
-        text.contains("\n  orders  GET     /api/orders       ?OrderFilters  → 200 Page<OrderView>  list    src/orders/mod.rs:"),
+        text.contains("\n  orders  GET     /api/orders       ?OrderFilters  → 200 Page<OrderView>  orders.list    src/orders/mod.rs:"),
         "{text}"
     );
     assert!(
@@ -1488,7 +1488,7 @@ fn introspect_details_a_resource() {
         "{out}"
     );
     for expected in [
-        "\nPATCH /api/orders/{id}  orders::update  src/orders/mod.rs:",
+        "\nPATCH /api/orders/{id}  orders.update  orders::update  src/orders/mod.rs:",
         "\n  path     id: Id<Order>\n  body     UpdateOrder\n  uses     Db\n  answers  200 OrderView\n",
         "\n           409 ORD0001 This order is cancelled: src/orders/mod.rs:",
         "\n  page     20 per page, at most 100 (config)\n",
@@ -1514,6 +1514,16 @@ fn introspect_details_a_resource() {
         panic!("{out}")
     };
     assert_eq!(tests.len(), 3, "{out}");
+    // Each route has its name in the client, as the generator computes it.
+    let Some(Value::Array(routes)) = field(&value, "routes") else {
+        panic!("{out}")
+    };
+    assert!(
+        routes
+            .iter()
+            .all(|route| matches!(field(route, "client"), Some(Value::String(c)) if c.starts_with("orders."))),
+        "{out}"
+    );
 
     let (out, code) = balise(&root, &["introspect", "--resource", "shops"], false);
     assert_eq!(code, 1);
@@ -1627,6 +1637,18 @@ fn a_react_front_end_builds() {
         "{out}"
     );
     assert!(out.contains("more: balise explain TS2339"), "{out}");
+    // A route under the wrong resource names the route of that name and its file.
+    std::fs::write(
+        &list,
+        format!("{page}\nexport const wrong = orders.liveOrders;\n"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("`shops.liveOrders` (`shops::live_orders`, from src/shops/mod.rs)"),
+        "{out}"
+    );
     std::fs::write(&list, page).unwrap();
 
     // A protection lowered is said until its line says why.
