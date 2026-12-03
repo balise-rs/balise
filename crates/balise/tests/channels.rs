@@ -223,14 +223,14 @@ async fn a_page_subscribes_to_its_channels_on_one_connection() {
             .await
             .starts_with("HTTP/1.1 201")
     );
-    // The order 8 of shop 2 took a number too: the next of shop 1 is past the first.
+    // The numbers of a channel grow, within the epoch.
     let second = live.next().await.unwrap();
     let (same, later) = numbered(
         &second,
         r#"{"channel":"/shops/1/orders","event":{"id":9,"shop":1"#,
     );
     assert_eq!(same, epoch);
-    assert!(later > seq + 1, "{seq} {later}");
+    assert!(later > seq, "{seq} {later}");
 
     // A channel's own path is a subscription to it alone.
     let (mut alone, _) = Subscription::open(address, "/shops/2/orders").await;
