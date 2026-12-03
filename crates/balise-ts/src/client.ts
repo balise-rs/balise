@@ -544,8 +544,11 @@ function isUrl(text: string): boolean {
 /**
  * Subscribes to one instance of a channel, `subscribe(orders.live, { params: { shopId } },
  * { onEvent })`, until the function it gives is called. The subscriptions of a page share one
- * connection, which is opened again when they change, and after it is lost: sooner, then
- * later, up to 30 s apart. A subscription refused is not asked again.
+ * connection. When they change, the new connection opens first and the old one closes once
+ * the new is subscribed to every channel (or refused it), so no event of a channel kept is
+ * missed; each event carries a number, and one already seen is not told twice. After a
+ * connection is lost, it opens again: sooner, then later, up to 30 s apart. A subscription
+ * refused is not asked again.
  */
 export function subscribe<A, E, C extends string>(
   channel: Channel<A, E, C>,
@@ -557,7 +560,7 @@ export function subscribe<A, E, C extends string>(
   const name = path.startsWith(live.base) ? path.slice(live.base.length) : path;
   let found = live.instances.get(name);
   if (found === undefined) {
-    found = { spec: channel, subscribers: new Set(), status: "connecting", error: null };
+    found = { spec: channel, subscribers: new Set(), status: "connecting", error: null, last: null };
     live.instances.set(name, found);
     changed();
   }
@@ -576,12 +579,14 @@ interface Instance {
   subscribers: Set<ChannelHandlers<unknown, string>>;
   status: ChannelStatus;
   error: ApiError | null;
+  /** The number of the last event told: those at or below it, of the same epoch, are not told again. */
+  last: { epoch: string; seq: number } | null;
 }
 
 /** What a connection brings, one JSON object each, whatever its transport. */
 type Frame =
   | { channel: string; subscribed: true }
-  | { channel: string; event: unknown }
+  | { channel: string; event: unknown; epoch?: string; seq?: number }
   | { channel: string; status: number; error: Record<string, unknown> }
   | { closed: { code: string; message: string } };
 
@@ -591,6 +596,13 @@ type Frame =
  */
 interface Transport {
   open(channels: string[], frame: (frame: Frame) => void, lost: (error: ApiError) => void): () => void;
+}
+
+/** A connection, and the channels it was opened with that it has not yet answered for. */
+interface Connection {
+  channels: string[];
+  close: () => void;
+  waiting: Set<string>;
 }
 
 /** One `EventSource` for every channel of the page, each frame a message. */
@@ -623,10 +635,12 @@ const live = {
   base: "",
   shapes: {} as Record<string, Shape>,
   instances: new Map<string, Instance>(),
-  /** The channels the connection is opened with. */
+  /** The channels the newest connection is opened with. */
   opened: [] as string[],
-  /** Closes the connection, while it is open. */
-  close: null as (() => void) | null,
+  /** The connection whose frames are told, while one is open. */
+  current: null as Connection | null,
+  /** A connection opened for a change of channels, which replaces the current once subscribed. */
+  pending: null as Connection | null,
   /** The connection lost since a channel was last allowed: the wait grows with them. */
   failures: 0,
   /** Opens the connection again, once it was lost. */
@@ -644,7 +658,21 @@ function changed(): void {
   });
 }
 
-/** Opens the connection with the channels the page has, when they are not those it has. */
+/** Opens a connection for `channels`, whose frames `received` tells. */
+function connect(channels: string[]): Connection {
+  const connection: Connection = { channels, close: () => {}, waiting: new Set(channels) };
+  connection.close = sse.open(
+    channels,
+    (frame) => received(frame, connection),
+    (error) => lost(error, connection),
+  );
+  return connection;
+}
+
+/**
+ * Opens the connection with the channels the page has, when they are not those it has. When
+ * one is open, the new one opens beside it and replaces it once subscribed.
+ */
 function reopen(): void {
   for (const [name, instance] of live.instances) {
     if (instance.subscribers.size === 0) live.instances.delete(name);
@@ -654,23 +682,29 @@ function reopen(): void {
     .map(([name]) => name)
     .sort();
   const same = wanted.join("\n") === live.opened.join("\n");
-  if (same && (live.close !== null || live.timer !== null)) return;
-  live.close?.();
-  live.close = null;
+  if (same && (live.current !== null || live.pending !== null || live.timer !== null)) return;
+  // A connection not yet subscribed is of no use any more; the current one still is.
+  live.pending?.close();
+  live.pending = null;
   live.opened = wanted;
   if (wanted.length === 0) {
+    live.current?.close();
+    live.current = null;
     if (live.timer !== null) clearTimeout(live.timer);
     live.timer = null;
     live.failures = 0;
     return;
   }
   // Once lost, the connection waits for its time.
-  if (live.timer === null) live.close = sse.open(wanted, received, lost);
+  if (live.timer !== null) return;
+  if (live.current === null) live.current = connect(wanted);
+  else if (live.current.channels.join("\n") !== wanted.join("\n")) live.pending = connect(wanted);
 }
 
-function received(frame: Frame): void {
+function received(frame: Frame, connection: Connection): void {
+  if (connection !== live.current && connection !== live.pending) return;
   if ("closed" in frame) {
-    lost({ status: 0, code: frame.closed.code, message: frame.closed.message, fields: {} });
+    lost({ status: 0, code: frame.closed.code, message: frame.closed.message, fields: {} }, connection);
     return;
   }
   const instance = live.instances.get(frame.channel);
@@ -679,6 +713,7 @@ function received(frame: Frame): void {
     live.failures = 0;
     tell(instance, "open", null);
   } else if ("event" in frame) {
+    if (isKnown(instance, frame)) return;
     const event = convert(frame.event, instance.spec.event, live.shapes, false);
     for (const subscriber of [...instance.subscribers]) subscriber.onEvent?.(event);
   } else {
@@ -692,12 +727,36 @@ function received(frame: Frame): void {
       requestId: error.request_id === undefined ? undefined : String(error.request_id),
     });
   }
+  if ("event" in frame) return;
+  connection.waiting.delete(frame.channel);
+  if (connection === live.pending && connection.waiting.size === 0) {
+    // Subscribed to everything: the old connection has nothing the new one lacks.
+    live.current?.close();
+    live.current = connection;
+    live.pending = null;
+  }
+}
+
+/**
+ * Whether an event was already told, by the other connection while two are open: same epoch
+ * and a number at or below the last. A new epoch (the server restarted, numbers start again)
+ * is never known, and an event without a number always is told.
+ */
+function isKnown(instance: Instance, frame: { epoch?: string; seq?: number }): boolean {
+  if (frame.epoch === undefined || frame.seq === undefined) return false;
+  const last = instance.last;
+  if (last !== null && last.epoch === frame.epoch && frame.seq <= last.seq) return true;
+  instance.last = { epoch: frame.epoch, seq: frame.seq };
+  return false;
 }
 
 /** The connection is lost: opened again after a wait that doubles each time, from 1 s to 30 s. */
-function lost(error: ApiError): void {
-  live.close?.();
-  live.close = null;
+function lost(error: ApiError, connection: Connection): void {
+  if (connection !== live.current && connection !== live.pending) return;
+  live.current?.close();
+  live.pending?.close();
+  live.current = null;
+  live.pending = null;
   for (const instance of live.instances.values()) {
     if (instance.status !== "refused") tell(instance, "closed", error);
   }

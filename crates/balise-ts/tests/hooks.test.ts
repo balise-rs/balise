@@ -474,3 +474,37 @@ test("a channel refused says why; one connected again reads its resource again",
     mock.restoreAll();
   }
 });
+
+test("changing a page's channels keeps the events of a channel kept, once each", async () => {
+  configure({ EventSource: Source as unknown as typeof EventSource });
+  Source.opened = [];
+  serve(() => [200, order(1)]);
+  const events: number[] = [];
+  const { result, rerender, unmount } = renderHook(
+    ({ other }: { other: number }) => ({
+      kept: useChannel(orders.live, { params: { shopId: 3 } }, { onEvent: (event) => events.push(event.quantity), invalidate: false }),
+      other: useChannel(orders.live, { params: { shopId: other } }, { invalidate: false }),
+    }),
+    { wrapper, initialProps: { other: 4 } },
+  );
+  await waitFor(() => assert.ok(Source.opened.length > 0));
+  const old = source();
+  old.send({ channel: "/shops/3/orders/live", subscribed: true });
+  old.send({ channel: "/shops/4/orders/live", subscribed: true });
+  old.send({ channel: "/shops/3/orders/live", event: order(1), epoch: "e1", seq: 1 });
+
+  // The other channel changes: the kept one is read on both connections meanwhile.
+  rerender({ other: 5 });
+  await waitFor(() => assert.equal(Source.opened.filter((s) => !s.closed).length, 2));
+  const fresh = Source.opened.filter((s) => !s.closed)[1];
+  assert.equal(fresh.url, "http://app.test/api/_channels?c=%2Fshops%2F3%2Forders%2Flive&c=%2Fshops%2F5%2Forders%2Flive");
+  old.send({ channel: "/shops/3/orders/live", event: order(2), epoch: "e1", seq: 2 });
+  fresh.send({ channel: "/shops/3/orders/live", subscribed: true });
+  fresh.send({ channel: "/shops/3/orders/live", event: order(2), epoch: "e1", seq: 2 });
+  fresh.send({ channel: "/shops/5/orders/live", subscribed: true });
+  assert.ok(old.closed);
+  fresh.send({ channel: "/shops/3/orders/live", event: order(3), epoch: "e1", seq: 3 });
+  assert.deepEqual(events, [1, 2, 3]);
+  assert.equal(result.current.kept.status, "open");
+  unmount();
+});
