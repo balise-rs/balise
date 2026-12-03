@@ -103,6 +103,21 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
 /// JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 /// without the rules.
+///
+/// Methods it writes:
+///
+/// - `Input::from_json_text(text: &str) -> Result<Input, Error>`: reads JSON text as the
+///   struct, with its rules, as a request's body is: `CreateOrder::from_json_text(&payload)?`.
+///   Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422`
+///   `VAL0001` listing each one; `?` answers it.
+/// - `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
+///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
+///   and test builds only.
+/// - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
+///   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
+/// - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
+///   fields, sets each `Patch` field the client sent on the field of the same name of `row`,
+///   inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.
 #[doc(alias(
     "validation",
     "validate",
@@ -114,7 +129,9 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
     "parse_json",
     "from_json",
     "from_json_text",
-    "json_text"
+    "json_text",
+    "partial_update",
+    "apply_patch"
 ))]
 #[proc_macro_derive(Input, attributes(input))]
 pub fn derive_input(item: TokenStream) -> TokenStream {
@@ -219,6 +236,17 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// `Option<BelongsTo<…>>`. On a `HasMany` whose model has several fields to this one,
 /// `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 /// `Output`, with `#[output(from = Order)]`.
+///
+/// Methods it writes:
+///
+/// - `Model::fake() -> Fake<Model>`: a factory, a valid row of fake values, realistic for each
+///   field's name, written by `.create(db)`, which creates the rows it refers to:
+///   `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`,
+///   `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds
+///   only.
+/// - `NewModel::with_field(value) -> ModelInsert`: for each field with a default, sets it on a
+///   new row, for `Order::create`: `NewOrder { … }.with_status(…)`; named after the field,
+///   `with_<field>`.
 #[doc(alias(
     "entity",
     "table",
@@ -229,7 +257,11 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
     "fromrow",
     "owned_through",
     "owned_by",
-    "ownership"
+    "ownership",
+    "factory",
+    "faker",
+    "fixture",
+    "factory_bot"
 ))]
 #[proc_macro_derive(Model, attributes(model, field, relation, unique, index))]
 pub fn derive_model(item: TokenStream) -> TokenStream {
@@ -300,6 +332,18 @@ pub fn derive_app_error(item: TokenStream) -> TokenStream {
 ///     pub updated_at: DateTime,
 /// }
 /// ```
+///
+/// Methods it writes:
+///
+/// - `User::authenticate(db: Db, identifier: &str, password: &str) -> Result<User, Error>`:
+///   the user whose email or username and password are right, for a sign-in route.
+/// - `User::link(&self, db: Db, purpose: Purpose) -> Result<Option<String>, Error>`: by email,
+///   a link to send in a mail, `{app.url}/confirm-email?token=…` or `/reset-password?token=…`,
+///   which works once, until `auth.confirm_ttl` or `auth.reset_ttl`. The links sent before for
+///   this purpose stop working. None after 3 links of this purpose in an hour.
+/// - `User::redeem(db: Db, purpose: Purpose, token: &str) -> Result<Locked<User>, Error>`: by
+///   email, the user a link was sent to, locked for an update, once: its token is spent.
+///   `400` (`AUTH0005`) for a link expired, spent, or replaced by a newer one.
 #[doc(alias("user", "account", "login", "sign_in", "authenticate"))]
 #[proc_macro_attribute]
 pub fn auth_user(attr: TokenStream, item: TokenStream) -> TokenStream {

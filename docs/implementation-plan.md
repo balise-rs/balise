@@ -280,6 +280,8 @@ How a route reads an API of another site: no HTTP client, no search entry (`reqw
 Done !
 
 #### 11.4.16 What `balise search` does not find
+Done !
+
 The methods derives write (`apply_to`, `fake`), and words agents searched for in vain: `http client`, `api key`, `Bearer`, `token`.
 
 #### 11.4.17 Undocumented answers

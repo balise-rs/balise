@@ -138,7 +138,15 @@ fn session_cookie(token: Option<&str>) -> String {
 ///
 /// Its cookie is sent once the request succeeds, after its transaction is committed: a
 /// request that fails starts no session.
-#[doc(alias("session", "login", "logout", "cookie", "sign_in", "sign_out"))]
+#[doc(alias(
+    "session",
+    "login",
+    "logout",
+    "cookie",
+    "sign_in",
+    "sign_out",
+    "session_token"
+))]
 pub struct Sessions {
     db: Db,
     /// The hash of the session the request came with.

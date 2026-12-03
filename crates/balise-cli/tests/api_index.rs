@@ -61,6 +61,41 @@ fn every_name_has_a_section() {
     }
 }
 
+/// What a derive or an attribute says it writes exists in the macros' source: a method
+/// renamed or removed there fails here until its doc follows. (A method added there with no
+/// doc is not detected: names built from fields, `with_<field>`, make that unreliable.)
+#[test]
+fn the_methods_derives_write_exist_in_the_macros() {
+    let mut source = String::new();
+    for file in rust_files(&crates().join("balise-macros/src")) {
+        source.push_str(&std::fs::read_to_string(file).unwrap());
+    }
+    let methods: Vec<Entry> = entries()
+        .into_iter()
+        .filter(|e| e.kind == "method")
+        .collect();
+    let mut checked = 0;
+    for entry in methods.iter().filter(|e| {
+        e.signature.starts_with("pub fn ")
+            && ["Input::", "Model::", "NewModel::", "User::"]
+                .iter()
+                .any(|owner| e.name.starts_with(owner))
+    }) {
+        let method = entry.name.split_once("::").unwrap().1;
+        // `with_field` stands for `with_<field>`, written from the field's name.
+        let written = method == "with_field" && source.contains("pub fn #with(");
+        assert!(
+            written
+                || source.contains(&format!("fn {method}("))
+                || source.contains(&format!("fn {method}<")),
+            "`{}` is documented as written by a macro, which has no `fn {method}`",
+            entry.name
+        );
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} generated methods found");
+}
+
 #[test]
 fn the_api_index_and_llms_txt_follow_the_source() {
     let index = render(&entries());
@@ -141,13 +176,16 @@ fn add(
                         name: name.clone(),
                         kind: found.kind,
                         signature: found.signature,
-                        doc: found.doc,
+                        doc: found.doc.clone(),
                         members: Vec::new(),
                         aliases: found.aliases,
                         section: String::new(),
                     });
                     if matches!(found.kind, "struct" | "enum" | "type" | "trait") {
                         entries.extend(methods(&found.src, &found.ident, &name));
+                    }
+                    if matches!(found.kind, "derive" | "attribute") {
+                        entries.extend(generated(&found.doc));
                     }
                 }
             }
@@ -227,6 +265,14 @@ fn add(
                         }
                         // `query::Query`: its methods are found as `query::Query::filter`.
                         let found = resolve(target, inner);
+                        if matches!(found.kind, "derive" | "attribute") {
+                            // `#[auth::user]`: the methods it writes.
+                            let mut generated = generated(&found.doc);
+                            for method in &mut generated {
+                                method.section = section.clone();
+                            }
+                            module_methods.extend(generated);
+                        }
                         if matches!(found.kind, "struct" | "enum" | "trait") {
                             let mut methods =
                                 methods(&found.src, &found.ident, &format!("{name}::{inner}"));
@@ -254,6 +300,48 @@ fn add(
             _ => {}
         }
     }
+}
+
+/// The methods a derive or an attribute writes on the user's type, which no `impl` of the
+/// facade shows: the bullets that follow `Methods it writes:` in its doc, each
+/// ``- `Type::name(args) -> Return`: what it does``, continued on indented lines.
+fn generated(doc: &str) -> Vec<Entry> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut lines = doc.lines().skip_while(|line| *line != "Methods it writes:");
+    lines.next();
+    for line in lines {
+        match line.strip_prefix("- `") {
+            Some(bullet) => {
+                let (code, text) = bullet.split_once("`: ").unwrap_or((bullet, ""));
+                found.push((code.to_string(), text.to_string()));
+            }
+            None if line.starts_with("  ") => {
+                if let Some((_, text)) = found.last_mut() {
+                    text.push(' ');
+                    text.push_str(line.trim());
+                }
+            }
+            None => {}
+        }
+    }
+    found
+        .into_iter()
+        .map(|(code, doc)| {
+            let name = code.split('(').next().unwrap_or_default().to_string();
+            let (_, method) = name.split_once("::").expect("`Type::method` in a bullet");
+            Entry {
+                path: format!("balise::{name}"),
+                signature: format!("pub fn {method}{}", &code[name.len()..]),
+                name,
+                kind: "method",
+                prelude: false,
+                doc,
+                members: Vec::new(),
+                aliases: Vec::new(),
+                section: String::new(),
+            }
+        })
+        .collect()
 }
 
 /// The names a `use` brings, with the path each one comes from.
