@@ -6,8 +6,8 @@ export const shapes: Record<string, Shape> = {
   CreateOrder: { quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"] },
   CurrentUserView: { id: ["id"], username: ["username"] },
   OrderFilters: { status: ["status"] },
-  OrderView: { id: ["id"], quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"], status: ["status"], created_at: ["createdAt"] },
+  OrderView: { id: ["id"], quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"], status: ["status"], created_at: ["createdAt"], updated_at: ["updatedAt"] },
   SignIn: { username: ["username"], password: ["password"] },
   SignUp: { username: ["username"], password: ["password"] },
-  UpdateOrder: { quantity: ["quantity"], note: ["note"] },
+  UpdateOrder: { quantity: ["quantity"], note: ["note"], updated_at: ["updatedAt"] },
 };

@@ -329,7 +329,10 @@ says where.
     `<form onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
     `form.errors.quantity?.message` under it, `form.error` for one of no field,
     `form.isPending`. It checks the API's rules before sending, and puts the API's
-    refusals under their fields: write no validation of your own;
+    refusals under their fields: write no validation of your own. A save refused as a
+    concurrent edit (`DB0049`) keeps what was typed; with `read: orders.get` in its options
+    `form.conflict` is `{ current, mine }`, then `form.keepMine()` or `form.takeCurrent()`:
+    write no recovery of your own;
   - a channel: `const live = useChannel(orders.shopOrders, { params: { shopId } }, {
     onEvent })` while the component is shown; each event reads its resource again, so the
     reads above stay as they are on the server; `live.last`, `live.status`.

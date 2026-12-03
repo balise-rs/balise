@@ -25,7 +25,10 @@ const order = (quantity: number) => ({
   contact: "a@b.fr",
   status: "pending",
   created_at: "2026-10-24T10:00:00Z",
+  updated_at: "2026-10-24T10:00:00Z",
 });
+
+const READ_AT = "2026-10-24T10:00:00Z";
 
 /** Answers each request with what `reply` gives for its method and URL, and keeps them. */
 function serve(reply: (method: string, url: string) => [number, unknown?]): string[] {
@@ -128,7 +131,7 @@ test("a change makes the reads of its resource stale: they are read again", asyn
     { wrapper },
   );
   await waitFor(() => assert.equal(result.current.read.data?.quantity, 1));
-  act(() => result.current.update.mutate({ params: { id }, body: { quantity: 5 } }));
+  act(() => result.current.update.mutate({ params: { id }, body: { quantity: 5, updatedAt: READ_AT } }));
   await waitFor(() => assert.equal(result.current.read.data?.quantity, 5));
   assert.equal(result.current.update.isSuccess, true);
   assert.equal(result.current.update.data?.quantity, 5);
@@ -148,7 +151,7 @@ test("a refused change is its error, in the hook and in what `mutateAsync` gives
   );
   let res: Awaited<ReturnType<typeof result.current.mutateAsync>> | undefined;
   await act(async () => {
-    res = await result.current.mutateAsync({ params: { id }, body: { quantity: 2 } });
+    res = await result.current.mutateAsync({ params: { id }, body: { quantity: 2, updatedAt: READ_AT } });
   });
   assert.ok(res !== undefined && !res.ok);
   assert.equal(res.error.code, "ORD0001");
@@ -217,7 +220,7 @@ test("a form sends its values, with the route's path parameters, then says it is
   });
   const done: number[] = [];
   const { result } = renderHook(
-    () => useForm(orders.update, { params: { id }, values: { quantity: 1 }, onSuccess: (o) => done.push(o.quantity) }),
+    () => useForm(orders.update, { params: { id }, values: { quantity: 1, updatedAt: READ_AT }, onSuccess: (o) => done.push(o.quantity) }),
     { wrapper },
   );
   assert.equal(result.current.field("quantity").value, "1");
@@ -226,7 +229,7 @@ test("a form sends its values, with the route's path parameters, then says it is
   act(() => result.current.submit());
   await waitFor(() => assert.deepEqual(done, [5]));
   // An empty field is absent.
-  assert.deepEqual(body, { quantity: 5 });
+  assert.deepEqual(body, { quantity: 5, updated_at: READ_AT });
   // The form holds the row as saved: reset goes back to it.
   act(() => result.current.field("quantity").onChange(typed("7")));
   act(() => result.current.reset());
@@ -245,7 +248,7 @@ test("a form holds the row its save returned, and sends it back at the next save
       return new Response(JSON.stringify(order(10 * saved)), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch,
   });
-  const { result } = renderHook(() => useForm(orders.update, { params: { id }, values: { quantity: 1 } }), { wrapper });
+  const { result } = renderHook(() => useForm(orders.update, { params: { id }, values: { quantity: 1, updatedAt: READ_AT } }), { wrapper });
   act(() => result.current.field("quantity").onChange(typed("2")));
   act(() => result.current.submit());
   await waitFor(() => assert.equal(result.current.values.quantity, 10));
@@ -253,7 +256,79 @@ test("a form holds the row its save returned, and sends it back at the next save
   act(() => result.current.submit());
   await waitFor(() => assert.equal(saved, 2));
   // Only the fields of the body: the row's others stay out.
-  assert.deepEqual(bodies, [{ quantity: 2 }, { quantity: 10 }]);
+  assert.deepEqual(bodies, [{ quantity: 2, updated_at: READ_AT }, { quantity: 10, updated_at: READ_AT }]);
+});
+
+test("a save refused as a concurrent edit keeps the values, and reads the row as it is now", async () => {
+  const bodies: unknown[] = [];
+  const NOW = "2026-10-24T11:00:00Z";
+  serve((method, url) => {
+    if (method === "PATCH") {
+      bodies.push(null);
+      return bodies.length === 1
+        ? [409, { error: { code: "DB0049", message: "This order changed since it was read" } }]
+        : [200, { ...order(2), updated_at: "2026-10-24T12:00:00Z" }];
+    }
+    assert.equal(url, "http://app.test/api/orders/order_1");
+    return [200, { ...order(9), note: "theirs", updated_at: NOW }];
+  });
+  const { result } = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { quantity: 1, updatedAt: READ_AT }, read: orders.get }),
+    { wrapper },
+  );
+  assert.equal(result.current.conflict, null);
+  act(() => result.current.field("quantity").onChange(typed("2")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.notEqual(result.current.conflict, null));
+  // What was typed stays, beside the row as it is now; the refusal is no error of the form.
+  assert.equal(result.current.values.quantity, 2);
+  assert.equal(result.current.field("quantity").value, "2");
+  const { conflict } = result.current;
+  assert.equal(conflict?.mine.quantity, 2);
+  assert.equal(conflict?.current.quantity, 9);
+  assert.equal(result.current.error, null);
+  // Keeping mine sends what was typed over the row as it is now.
+  act(() => result.current.keepMine());
+  assert.equal(result.current.conflict, null);
+  assert.equal(result.current.values.quantity, 2);
+  assert.equal(result.current.values.updatedAt, NOW);
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(bodies.length, 2));
+});
+
+test("a conflict ends by taking the row as it is now", async () => {
+  serve((method) =>
+    method === "PATCH"
+      ? [409, { error: { code: "DB0049", message: "This order changed since it was read" } }]
+      : [200, { ...order(9), updated_at: "2026-10-24T11:00:00Z" }],
+  );
+  const { result } = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { quantity: 1, updatedAt: READ_AT }, read: orders.get }),
+    { wrapper },
+  );
+  act(() => result.current.field("quantity").onChange(typed("2")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.notEqual(result.current.conflict, null));
+  act(() => result.current.takeCurrent());
+  assert.equal(result.current.conflict, null);
+  assert.equal(result.current.values.quantity, 9);
+  assert.equal(result.current.field("quantity").value, "9");
+  assert.equal(result.current.values.updatedAt, "2026-10-24T11:00:00Z");
+});
+
+test("another 409 is no conflict, and a form without `read` shows the refusal", async () => {
+  serve(() => [409, { error: { code: "ORD0001", message: "This order is cancelled" } }]);
+  const { result } = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { updatedAt: READ_AT }, read: orders.get }),
+    { wrapper },
+  );
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.error?.code, "ORD0001"));
+  assert.equal(result.current.conflict, null);
+  serve(() => [409, { error: { code: "DB0049", message: "This order changed since it was read" } }]);
+  const plain = renderHook(() => useForm(orders.update, { params: { id }, values: { updatedAt: READ_AT } }), { wrapper });
+  act(() => plain.result.current.submit());
+  await waitFor(() => assert.equal(plain.result.current.error?.code, "DB0049"));
 });
 
 test("the API's refusals are under their fields, and leave a field as it changes", async () => {
@@ -278,7 +353,7 @@ test("the API's refusals are under their fields, and leave a field as it changes
 
 test("an error of no field is the form's", async () => {
   serve(() => [409, { error: { code: "ORD0001", message: "This order is cancelled" } }]);
-  const { result } = renderHook(() => useForm(orders.update, { params: { id } }), { wrapper });
+  const { result } = renderHook(() => useForm(orders.update, { params: { id }, values: { updatedAt: READ_AT } }), { wrapper });
   act(() => result.current.submit());
   await waitFor(() => assert.equal(result.current.error?.code, "ORD0001"));
   assert.deepEqual(result.current.errors, {});

@@ -33,6 +33,7 @@ export const rules = {
   UpdateOrder: {
     quantity: { kind: "number", min: 1, max: 100 },
     note: { kind: "text", length: { max: 500 } },
+    updatedAt: { kind: "text", required: true },
   },
   UploadLogo: {
     caption: { kind: "text" },

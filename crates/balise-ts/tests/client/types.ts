@@ -57,6 +57,7 @@ export interface OrderView {
   contact: string;
   status: OrderStatus;
   createdAt: string;
+  updatedAt: string;
 }
 
 /** src/shops/mod.rs:49 */
@@ -76,6 +77,7 @@ export interface ShopView {
 export interface UpdateOrder {
   quantity?: number;
   note?: string | null;
+  updatedAt: string;
 }
 
 /** src/shops/mod.rs:32 */

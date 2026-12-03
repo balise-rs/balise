@@ -163,7 +163,8 @@ test("the rules are the API's, with its codes and messages", () => {
       "lines.0.quantity": { code: "VAL0006", message: "must be at least 1" },
     },
   );
-  assert.deepEqual(validate("UpdateOrder", {}), {});
+  assert.deepEqual(validate("UpdateOrder", {}), { updatedAt: { code: "VAL0004", message: "is required" } });
+  assert.deepEqual(validate("UpdateOrder", { updatedAt: "2026-10-24T10:00:00Z" }), {});
 });
 
 test("an aborted call rejects with the signal's reason, and is never sent after", async () => {
