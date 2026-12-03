@@ -902,4 +902,20 @@ Balise sets at every write. A model without it has nothing to compare:
     }
 "#,
     }
+    CMP0056 {
+        title: "An integer and an `f64` in one calculation",
+        message: "An integer and an `f64` cannot be in one calculation",
+        fix: "Calculate over integers only or over `f64` only: write `2` for an integer and `2.0` for an `f64`; the types of the columns do not mix.",
+        explanation: r#"
+`.times(…)`, `.plus(…)` and `.minus(…)` calculate over columns and numbers, to sum or
+average a result the rows do not store. Integers of any size mix and give an `i64`, `f64`
+mixes with `f64`. An integer and an `f64` do not: the database would round one of them
+without saying so, and the two engines do not round alike.
+
+    let revenue: i64 = Order::owned_by(&user)
+        .query()
+        .sum(db, |o| o.quantity.times(o.unit_price_cents))
+        .await?;
+"#,
+    }
 }

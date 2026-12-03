@@ -1040,7 +1040,7 @@ users: `NewOrder { user: user.owner(), … }`. Reads take `&user` itself:
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::One`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1295,7 +1295,7 @@ matches, its owner's when it has one.
 
 ### query::Query::sum
 
-`pub fn sum<V: Summable>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<V::Sum, Error>> + Send` · method of `query::Query`
+`pub fn sum<R: Operand<M>>(self, db: Db, column: impl FnOnce(&M::Columns) -> R) -> impl Future<Output = Result<<R::Value as Summable>::Sum, Error>> + Send where R::Value: Summable` · method of `query::Query`
 
 The sum of a column over the rows the query matches: `0` when none does, and the
 empty values of an `Option` left out. Integers add up as an `i64`.
@@ -1308,23 +1308,25 @@ let items: i64 = Order::owned_by(&user)
     .await?;
 ```
 
+Over a calculation: `.sum(db, |o| o.quantity.times(o.unit_price_cents))`.
+
 ### query::Query::avg
 
-`pub fn avg<V: Summable>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<Option<f64>, Error>> + Send` · method of `query::Query`
+`pub fn avg<R: Operand<M>>(self, db: Db, column: impl FnOnce(&M::Columns) -> R) -> impl Future<Output = Result<Option<f64>, Error>> + Send where R::Value: Summable` · method of `query::Query`
 
 The average of a column over the rows the query matches, `None` when none does; the
 empty values of an `Option` are left out.
 
 ### query::Query::min
 
-`pub fn min<V: Ordered>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send` · method of `query::Query`
+`pub fn min<R: Operand<M>>(self, db: Db, column: impl FnOnce(&M::Columns) -> R) -> impl Future<Output = Result<Option<<R::Value as Ordered>::Value>, Error>> + Send where R::Value: Ordered` · method of `query::Query`
 
 The smallest value of a column over the rows the query matches, `None` when none
 does: the earliest date, the lowest price.
 
 ### query::Query::max
 
-`pub fn max<V: Ordered>(self, db: Db, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send` · method of `query::Query`
+`pub fn max<R: Operand<M>>(self, db: Db, column: impl FnOnce(&M::Columns) -> R) -> impl Future<Output = Result<Option<<R::Value as Ordered>::Value>, Error>> + Send where R::Value: Ordered` · method of `query::Query`
 
 The largest value of a column over the rows the query matches, `None` when none
 does: the latest date, the highest price.
@@ -2055,6 +2057,7 @@ database.migrations = "at_startup"
 - `CMP0053` A smallest or largest value of values without an order
 - `CMP0054` Cargo cannot write in `target/`
 - `CMP0055` A model without `updated_at`
+- `CMP0056` An integer and an `f64` in one calculation
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

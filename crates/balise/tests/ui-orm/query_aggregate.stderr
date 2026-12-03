@@ -1,7 +1,7 @@
 error[E0277]: CMP0052: the values of a column of `String` do not add up
-  --> tests/ui-orm/query_aggregate.rs:12:19
+  --> tests/ui-orm/query_aggregate.rs:14:19
    |
-12 |     Shop::query().sum(db, |s| s.name).await
+14 |     Shop::query().sum(db, |s| s.name).await
    |                   ^^^ not a column of numbers
    |
    = help: the trait `Summable` is not implemented for `String`
@@ -22,13 +22,15 @@ note: required by a bound in `balise::query::Query::<M, B>::sum`
    |
    | impl<M: Model, B> Query<M, B> {
 ...
-   |     pub fn sum<V: Summable>(
+   |     pub fn sum<R: Operand<M>>(
+...
+   |         R::Value: Summable,
    |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
 
 error[E0277]: CMP0052: the values of a column of `String` do not add up
-  --> tests/ui-orm/query_aggregate.rs:12:5
+  --> tests/ui-orm/query_aggregate.rs:14:5
    |
-12 |     Shop::query().sum(db, |s| s.name).await
+14 |     Shop::query().sum(db, |s| s.name).await
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a column of numbers
    |
    = help: the trait `Summable` is not implemented for `String`
@@ -49,13 +51,15 @@ note: required by a bound in `balise::query::Query::<M, B>::sum`
    |
    | impl<M: Model, B> Query<M, B> {
 ...
-   |     pub fn sum<V: Summable>(
+   |     pub fn sum<R: Operand<M>>(
+...
+   |         R::Value: Summable,
    |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
 
 error[E0277]: CMP0052: the values of a column of `String` do not add up
-  --> tests/ui-orm/query_aggregate.rs:12:39
+  --> tests/ui-orm/query_aggregate.rs:14:39
    |
-12 |     Shop::query().sum(db, |s| s.name).await
+14 |     Shop::query().sum(db, |s| s.name).await
    |                                       ^^^^^ not a column of numbers
    |
    = help: the trait `Summable` is not implemented for `String`
@@ -76,13 +80,15 @@ note: required by a bound in `balise::query::Query::<M, B>::sum`
    |
    | impl<M: Model, B> Query<M, B> {
 ...
-   |     pub fn sum<V: Summable>(
+   |     pub fn sum<R: Operand<M>>(
+...
+   |         R::Value: Summable,
    |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
 
 error[E0277]: CMP0053: the values of a column of `bool` have no order to take the smallest or the largest of
-  --> tests/ui-orm/query_aggregate.rs:16:19
+  --> tests/ui-orm/query_aggregate.rs:18:19
    |
-16 |     Shop::query().max(db, |s| s.open).await
+18 |     Shop::query().max(db, |s| s.open).await
    |                   ^^^ not a column of numbers, text, or dates
    |
    = help: the trait `Ordered` is not implemented for `bool`
@@ -103,13 +109,15 @@ note: required by a bound in `balise::query::Query::<M, B>::max`
    |
    | impl<M: Model, B> Query<M, B> {
 ...
-   |     pub fn max<V: Ordered>(
+   |     pub fn max<R: Operand<M>>(
+...
+   |         R::Value: Ordered,
    |                   ^^^^^^^ required by this bound in `Query::<M, B>::max`
 
 error[E0277]: CMP0053: the values of a column of `bool` have no order to take the smallest or the largest of
-  --> tests/ui-orm/query_aggregate.rs:16:5
+  --> tests/ui-orm/query_aggregate.rs:18:5
    |
-16 |     Shop::query().max(db, |s| s.open).await
+18 |     Shop::query().max(db, |s| s.open).await
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a column of numbers, text, or dates
    |
    = help: the trait `Ordered` is not implemented for `bool`
@@ -130,13 +138,15 @@ note: required by a bound in `balise::query::Query::<M, B>::max`
    |
    | impl<M: Model, B> Query<M, B> {
 ...
-   |     pub fn max<V: Ordered>(
+   |     pub fn max<R: Operand<M>>(
+...
+   |         R::Value: Ordered,
    |                   ^^^^^^^ required by this bound in `Query::<M, B>::max`
 
 error[E0277]: CMP0053: the values of a column of `bool` have no order to take the smallest or the largest of
-  --> tests/ui-orm/query_aggregate.rs:16:39
+  --> tests/ui-orm/query_aggregate.rs:18:39
    |
-16 |     Shop::query().max(db, |s| s.open).await
+18 |     Shop::query().max(db, |s| s.open).await
    |                                       ^^^^^ not a column of numbers, text, or dates
    |
    = help: the trait `Ordered` is not implemented for `bool`
@@ -157,5 +167,163 @@ note: required by a bound in `balise::query::Query::<M, B>::max`
    |
    | impl<M: Model, B> Query<M, B> {
 ...
-   |     pub fn max<V: Ordered>(
+   |     pub fn max<R: Operand<M>>(
+...
+   |         R::Value: Ordered,
    |                   ^^^^^^^ required by this bound in `Query::<M, B>::max`
+
+error[E0277]: CMP0056: an integer and an `f64` cannot be in one calculation
+  --> tests/ui-orm/query_aggregate.rs:22:48
+   |
+22 |     Shop::query().sum(db, |s| s.quantity.times(s.weight)).await
+   |                                          ----- ^^^^^^^^ an integer and an `f64`
+   |                                          |
+   |                                          required by a bound introduced by this call
+   |
+   = help: the trait `Whole` is not implemented for `balise::query::Mixed`
+   = note: fix: Calculate over integers only or over `f64` only: write `2` for an integer and `2.0` for an `f64`; the types of the columns do not mix.
+   = note: more: balise explain CMP0056
+help: the following other types implement trait `Whole`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   | impl Whole for i64 {}
+   | ^^^^^^^^^^^^^^^^^^ `i64`
+   | impl Whole for f64 {}
+   | ^^^^^^^^^^^^^^^^^^ `f64`
+note: required by a bound in `Column::<M, V>::times`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |               <<Self as Calculable>::Sum as Mix<<R::Value as Summable>::Sum>>::Out: Whole,
+   |                                                                                     ^^^^^ required by this bound in `Column::<M, V>::times`
+...
+   |   impl<M, V: Summable> Column<M, V> {
+   | /     arithmetic! {
+   | |         times, '*', "Multiplied by a column, a calculation or a number, to sum or average over the rows: `.sum(db, |o| o.quantity...
+   | |         plus, '+', "Added to a column, a calculation or a number: `.sum(db, |o| o.price.plus(o.shipping))`.", "add";
+   | |         minus, '-', "Less a column, a calculation or a number: `.sum(db, |o| o.price.minus(o.discount))`.", "subtract";
+   | |     }
+   | |_____- in this macro invocation
+   = note: this error originates in the macro `arithmetic` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0052: the values of a column of `balise::query::Mixed` do not add up
+  --> tests/ui-orm/query_aggregate.rs:22:19
+   |
+22 |     Shop::query().sum(db, |s| s.quantity.times(s.weight)).await
+   |                   ^^^ not a column of numbers
+   |
+   = help: the trait `Summable` is not implemented for `balise::query::Mixed`
+   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.
+   = note: more: balise explain CMP0052
+   = help: the following other types implement trait `Summable`:
+             Option<T>
+             f64
+             i16
+             i32
+             i64
+             i8
+             u16
+             u32
+             u8
+note: required by a bound in `balise::query::Query::<M, B>::sum`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   | impl<M: Model, B> Query<M, B> {
+...
+   |     pub fn sum<R: Operand<M>>(
+...
+   |         R::Value: Summable,
+   |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
+
+error[E0277]: CMP0052: the values of a column of `balise::query::Mixed` do not add up
+  --> tests/ui-orm/query_aggregate.rs:22:5
+   |
+22 |     Shop::query().sum(db, |s| s.quantity.times(s.weight)).await
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a column of numbers
+   |
+   = help: the trait `Summable` is not implemented for `balise::query::Mixed`
+   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.
+   = note: more: balise explain CMP0052
+   = help: the following other types implement trait `Summable`:
+             Option<T>
+             f64
+             i16
+             i32
+             i64
+             i8
+             u16
+             u32
+             u8
+note: required by a bound in `balise::query::Query::<M, B>::sum`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   | impl<M: Model, B> Query<M, B> {
+...
+   |     pub fn sum<R: Operand<M>>(
+...
+   |         R::Value: Summable,
+   |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
+
+error[E0277]: CMP0052: the values of a column of `balise::query::Mixed` do not add up
+  --> tests/ui-orm/query_aggregate.rs:22:59
+   |
+22 |     Shop::query().sum(db, |s| s.quantity.times(s.weight)).await
+   |                                                           ^^^^^ not a column of numbers
+   |
+   = help: the trait `Summable` is not implemented for `balise::query::Mixed`
+   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.
+   = note: more: balise explain CMP0052
+   = help: the following other types implement trait `Summable`:
+             Option<T>
+             f64
+             i16
+             i32
+             i64
+             i8
+             u16
+             u32
+             u8
+note: required by a bound in `balise::query::Query::<M, B>::sum`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   | impl<M: Model, B> Query<M, B> {
+...
+   |     pub fn sum<R: Operand<M>>(
+...
+   |         R::Value: Summable,
+   |                   ^^^^^^^^ required by this bound in `Query::<M, B>::sum`
+
+error[E0277]: CMP0052: the values of a column of `String` do not add up
+  --> tests/ui-orm/query_aggregate.rs:26:48
+   |
+26 |     Shop::query().sum(db, |s| s.quantity.times(s.name)).await
+   |                                          ----- ^^^^^^ not a column of numbers
+   |                                          |
+   |                                          required by a bound introduced by this call
+   |
+   = help: the trait `Summable` is not implemented for `String`
+   = note: fix: Sum or average a column of integers or `f64`: `.sum(db, |o| o.quantity)`; count the rows with `.count(db)`.
+   = note: more: balise explain CMP0052
+   = help: the following other types implement trait `Summable`:
+             Option<T>
+             f64
+             i16
+             i32
+             i64
+             i8
+             u16
+             u32
+             u8
+note: required by a bound in `Column::<M, V>::times`
+  --> $WORKSPACE/crates/balise-orm/src/query.rs
+   |
+   |               R::Value: Summable,
+   |                         ^^^^^^^^ required by this bound in `Column::<M, V>::times`
+...
+   |   impl<M, V: Summable> Column<M, V> {
+   | /     arithmetic! {
+   | |         times, '*', "Multiplied by a column, a calculation or a number, to sum or average over the rows: `.sum(db, |o| o.quantity...
+   | |         plus, '+', "Added to a column, a calculation or a number: `.sum(db, |o| o.price.plus(o.shipping))`.", "add";
+   | |         minus, '-', "Less a column, a calculation or a number: `.sum(db, |o| o.price.minus(o.discount))`.", "subtract";
+   | |     }
+   | |_____- in this macro invocation
+   = note: this error originates in the macro `arithmetic` (in Nightly builds, run with -Z macro-backtrace for more info)

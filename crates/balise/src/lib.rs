@@ -98,9 +98,10 @@ pub mod auth {
 pub mod query {
     pub use balise_orm::accept::Acceptable;
     pub use balise_orm::{
-        Bounded, Column, Comparable, Condition, First, ForUpdate, Get, GetMany, GetPage, HasOwners,
-        IsBounded, Load, One, Ordered, PageIds, Params, Public, Query, RawUnscoped, Read, Row,
-        Rows, Sort, Summable, ToMany, ToOne, Unbounded,
+        Bounded, Calc, Calculable, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
+        GetPage, HasOwners, IsBounded, Load, Mix, Mixed, One, Operand, Ordered, PageIds, Params,
+        Public, Query, RawUnscoped, Read, Row, Rows, Sort, Summable, ToMany, ToOne, Unbounded,
+        Whole,
     };
     // Section: write. The writes of rows, in the same module: `balise::query::Locked`.
     pub use balise_orm::{

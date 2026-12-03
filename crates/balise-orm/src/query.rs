@@ -499,6 +499,205 @@ ordered!(
     i8, i16, i32, i64, u8, u16, u32, f64, String, DateTime, Date, Time
 );
 
+/// What an aggregate reads: a column, or a calculation over columns,
+/// `o.quantity.times(o.unit_price_cents)`.
+pub trait Operand<M> {
+    /// The type of its values.
+    type Value: Shaped;
+    #[doc(hidden)]
+    fn node(&self) -> Node;
+}
+
+impl<M, V: Shaped> Operand<M> for Column<M, V> {
+    type Value = V;
+    fn node(&self) -> Node {
+        Node::Column(self.name)
+    }
+}
+
+/// A calculation over the columns of `M` whose values are `N`, an `i64` or an `f64`: what
+/// `times`, `plus` and `minus` give.
+pub struct Calc<M, N> {
+    node: Node,
+    model: PhantomData<fn() -> (M, N)>,
+}
+
+impl<M, N: Shaped> Operand<M> for Calc<M, N> {
+    type Value = N;
+    fn node(&self) -> Node {
+        self.node.clone()
+    }
+}
+
+/// A number written in a calculation: `o.unit_price_cents.times(2)`, `o.weight.times(1.5)`.
+impl<M> Operand<M> for i64 {
+    type Value = i64;
+    fn node(&self) -> Node {
+        Node::Int(*self)
+    }
+}
+
+impl<M> Operand<M> for f64 {
+    type Value = f64;
+    fn node(&self) -> Node {
+        Node::Float(*self)
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub enum Node {
+    Column(&'static str),
+    Int(i64),
+    Float(f64),
+    /// An integer operand, widened to 64 bits on PostgreSQL, where `int4 * int4` is an `int4`.
+    Widened(Box<Node>),
+    Op(Box<Node>, char, Box<Node>),
+}
+
+impl Node {
+    #[doc(hidden)]
+    pub fn sql(&self, engine: Engine) -> String {
+        match self {
+            Node::Column(name) => ident(name),
+            Node::Int(n) => format!("({n})"),
+            // A number that is not finite is no value: NULL, which an aggregate leaves out.
+            Node::Float(n) if n.is_finite() => format!("({n:?})"),
+            Node::Float(_) => "NULL".to_string(),
+            Node::Widened(node) if engine == Engine::Postgres => {
+                format!("CAST({} AS bigint)", node.sql(engine))
+            }
+            Node::Widened(node) => node.sql(engine),
+            Node::Op(left, op, right) => {
+                format!("({} {op} {})", left.sql(engine), right.sql(engine))
+            }
+        }
+    }
+}
+
+/// The kind of number two operands of a calculation make: integers with integers, `f64` with
+/// `f64`. An integer with an `f64` makes [`Mixed`], which nothing sums.
+pub trait Mix<Other> {
+    /// The kind of the result.
+    type Out: Shaped;
+}
+
+impl Mix<i64> for i64 {
+    type Out = i64;
+}
+
+impl Mix<f64> for f64 {
+    type Out = f64;
+}
+
+impl Mix<f64> for i64 {
+    type Out = Mixed;
+}
+
+impl Mix<i64> for f64 {
+    type Out = Mixed;
+}
+
+/// A kind of number a calculation can make: an `i64` or an `f64`.
+#[diagnostic::on_unimplemented(
+    message = "CMP0056: an integer and an `f64` cannot be in one calculation",
+    label = "an integer and an `f64`",
+    note = "fix: Calculate over integers only or over `f64` only: write `2` for an integer and `2.0` for an `f64`; the types of the columns do not mix.",
+    note = "more: balise explain CMP0056"
+)]
+pub trait Whole {}
+
+impl Whole for i64 {}
+impl Whole for f64 {}
+
+/// What an integer and an `f64` in one calculation make: no value, and no sum.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum Mixed {}
+
+impl Shaped for Mixed {
+    fn shape() -> balise_core::shape::Shape {
+        unreachable!("`Mixed` has no value")
+    }
+    fn store(&self) -> Stored {
+        match *self {}
+    }
+    fn load(_: Stored) -> Result<Mixed, String> {
+        Err("an integer and an `f64` cannot be calculated together".to_string())
+    }
+}
+
+fn calc<M, A, B, N>(left: &A, op: char, right: &B) -> Calc<M, N>
+where
+    A: Operand<M>,
+    B: Operand<M>,
+    A::Value: Summable,
+    B::Value: Summable,
+{
+    let term = |node: Node, float: bool| match float {
+        true => node,
+        false => Node::Widened(Box::new(node)),
+    };
+    Calc {
+        node: Node::Op(
+            Box::new(term(left.node(), <A::Value as Summable>::FLOAT)),
+            op,
+            Box::new(term(right.node(), <B::Value as Summable>::FLOAT)),
+        ),
+        model: PhantomData,
+    }
+}
+
+macro_rules! arithmetic {
+    ($($name:ident, $op:literal, $doc:literal, $alias:literal;)*) => {$(
+        #[doc = $doc]
+        #[doc(alias($alias))]
+        pub fn $name<R>(
+            &self,
+            other: R,
+        ) -> Calc<M, <<Self as Calculable>::Sum as Mix<<R::Value as Summable>::Sum>>::Out>
+        where
+            Self: Calculable,
+            R: Operand<M>,
+            R::Value: Summable,
+            <Self as Calculable>::Sum: Mix<<R::Value as Summable>::Sum>,
+            <<Self as Calculable>::Sum as Mix<<R::Value as Summable>::Sum>>::Out: Whole,
+        {
+            calc(self, $op, &other)
+        }
+    )*};
+}
+
+/// What a calculation starts from: a column of numbers, or a calculation.
+#[doc(hidden)]
+pub trait Calculable {
+    type Sum;
+}
+
+impl<M, V: Summable> Calculable for Column<M, V> {
+    type Sum = V::Sum;
+}
+
+impl<M, N: Summable> Calculable for Calc<M, N> {
+    type Sum = N::Sum;
+}
+
+impl<M, V: Summable> Column<M, V> {
+    arithmetic! {
+        times, '*', "Multiplied by a column, a calculation or a number, to sum or average over the rows: `.sum(db, |o| o.quantity.times(o.unit_price_cents))`. Integers of any size mix and give an `i64`; they do not mix with an `f64`. A row where one value is empty counts for nothing.", "multiply";
+        plus, '+', "Added to a column, a calculation or a number: `.sum(db, |o| o.price.plus(o.shipping))`.", "add";
+        minus, '-', "Less a column, a calculation or a number: `.sum(db, |o| o.price.minus(o.discount))`.", "subtract";
+    }
+}
+
+impl<M, N: Summable> Calc<M, N> {
+    arithmetic! {
+        times, '*', "Multiplied by a column, a calculation or a number.", "multiply";
+        plus, '+', "Added to a column, a calculation or a number.", "add";
+        minus, '-', "Less a column, a calculation or a number.", "subtract";
+    }
+}
+
 impl<T: Ordered> Ordered for Option<T> {
     type Value = T::Value;
 }
@@ -854,16 +1053,22 @@ impl<M: Model, B> Query<M, B> {
     ///     .sum(db, |o| o.quantity)
     ///     .await?;
     /// ```
+    ///
+    /// Over a calculation: `.sum(db, |o| o.quantity.times(o.unit_price_cents))`.
     #[doc(alias("total", "aggregate", "statistics", "stats", "revenue", "SUM"))]
     #[track_caller]
-    pub fn sum<V: Summable>(
+    pub fn sum<R: Operand<M>>(
         self,
         db: Db,
-        column: impl FnOnce(&M::Columns) -> Column<M, V>,
-    ) -> impl Future<Output = Result<V::Sum, Error>> + Send {
+        column: impl FnOnce(&M::Columns) -> R,
+    ) -> impl Future<Output = Result<<R::Value as Summable>::Sum, Error>> + Send
+    where
+        R::Value: Summable,
+    {
         let at = Location::caller();
-        let column = ident(column(&M::columns()).name);
-        let select = match (db.engine(), V::FLOAT) {
+        let engine = db.engine();
+        let column = column(&M::columns()).node().sql(engine);
+        let select = match (engine, <R::Value as Summable>::FLOAT) {
             (Engine::Postgres, false) => format!("CAST(COALESCE(SUM({column}), 0) AS bigint)"),
             (Engine::Postgres, true) => {
                 format!("CAST(COALESCE(SUM({column}), 0) AS double precision)")
@@ -878,14 +1083,18 @@ impl<M: Model, B> Query<M, B> {
     /// empty values of an `Option` are left out.
     #[doc(alias("average", "mean", "aggregate", "statistics", "stats", "AVG"))]
     #[track_caller]
-    pub fn avg<V: Summable>(
+    pub fn avg<R: Operand<M>>(
         self,
         db: Db,
-        column: impl FnOnce(&M::Columns) -> Column<M, V>,
-    ) -> impl Future<Output = Result<Option<f64>, Error>> + Send {
+        column: impl FnOnce(&M::Columns) -> R,
+    ) -> impl Future<Output = Result<Option<f64>, Error>> + Send
+    where
+        R::Value: Summable,
+    {
         let at = Location::caller();
-        let column = ident(column(&M::columns()).name);
-        let select = match db.engine() {
+        let engine = db.engine();
+        let column = column(&M::columns()).node().sql(engine);
+        let select = match engine {
             Engine::Postgres => format!("CAST(AVG({column}) AS double precision)"),
             Engine::Sqlite => format!("AVG({column})"),
         };
@@ -896,13 +1105,16 @@ impl<M: Model, B> Query<M, B> {
     /// does: the earliest date, the lowest price.
     #[doc(alias("minimum", "lowest", "earliest", "first", "aggregate", "MIN"))]
     #[track_caller]
-    pub fn min<V: Ordered>(
+    pub fn min<R: Operand<M>>(
         self,
         db: Db,
-        column: impl FnOnce(&M::Columns) -> Column<M, V>,
-    ) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send {
+        column: impl FnOnce(&M::Columns) -> R,
+    ) -> impl Future<Output = Result<Option<<R::Value as Ordered>::Value>, Error>> + Send
+    where
+        R::Value: Ordered,
+    {
         let at = Location::caller();
-        let select = format!("MIN({})", ident(column(&M::columns()).name));
+        let select = format!("MIN({})", column(&M::columns()).node().sql(db.engine()));
         self.aggregate(db, select, "smallest value", at)
     }
 
@@ -910,13 +1122,16 @@ impl<M: Model, B> Query<M, B> {
     /// does: the latest date, the highest price.
     #[doc(alias("maximum", "highest", "latest", "last", "aggregate", "MAX"))]
     #[track_caller]
-    pub fn max<V: Ordered>(
+    pub fn max<R: Operand<M>>(
         self,
         db: Db,
-        column: impl FnOnce(&M::Columns) -> Column<M, V>,
-    ) -> impl Future<Output = Result<Option<V::Value>, Error>> + Send {
+        column: impl FnOnce(&M::Columns) -> R,
+    ) -> impl Future<Output = Result<Option<<R::Value as Ordered>::Value>, Error>> + Send
+    where
+        R::Value: Ordered,
+    {
         let at = Location::caller();
-        let select = format!("MAX({})", ident(column(&M::columns()).name));
+        let select = format!("MAX({})", column(&M::columns()).node().sql(db.engine()));
         self.aggregate(db, select, "largest value", at)
     }
 

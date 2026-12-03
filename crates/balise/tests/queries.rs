@@ -55,6 +55,17 @@ pub struct Reading {
     pub value: Option<f64>,
 }
 
+/// Integers of two sizes and an empty one, for the calculations of the aggregates.
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Line {
+    pub id: LineId,
+    pub quantity: i32,
+    pub unit_price_cents: i64,
+    pub discount_cents: Option<i64>,
+    pub weight: f64,
+}
+
 #[derive(Row, Debug, PartialEq)]
 struct ShopTotal {
     shop: ShopId,
@@ -536,5 +547,68 @@ async fn a_statement_prepared_before_a_migration_still_runs() {
         for _ in 0..3 {
             assert_eq!(names().await, ["Corner", "Market"], "{engine:?}");
         }
+    }
+}
+
+#[tokio::test]
+async fn aggregates_calculate_over_columns() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("calculations") {
+        let db = test_database(engine, &url).await.unwrap();
+        let lines = || Line::query();
+        assert_eq!(
+            lines()
+                .sum(db, |l| l.quantity.times(l.unit_price_cents))
+                .await
+                .unwrap(),
+            0
+        );
+        // 100_000 * 100_000 would overflow an `i32`; a missing discount counts for nothing.
+        for (quantity, price, discount, weight) in [
+            (100_000, 100_000, None, 1.5),
+            (2, 250, Some(100), 2.0),
+            (3, 10, Some(5), 0.5),
+        ] {
+            let id: LineId = Id::new();
+            db.execute(
+                "INSERT INTO lines (id, quantity, unit_price_cents, discount_cents, weight) VALUES ($1, $2, $3, $4, $5)",
+                (id, quantity, price, discount, weight),
+            )
+            .await
+            .unwrap();
+        }
+        let total = lines()
+            .sum(db, |l| l.quantity.times(l.unit_price_cents))
+            .await
+            .unwrap();
+        assert_eq!(total, 10_000_000_000 + 500 + 30);
+        let net = lines()
+            .sum(db, |l| l.unit_price_cents.minus(l.discount_cents))
+            .await
+            .unwrap();
+        assert_eq!(net, 150 + 5);
+        let shipped = lines()
+            .filter(|l| l.quantity.lt(10))
+            .sum(db, |l| l.quantity.times(l.unit_price_cents).plus(7))
+            .await
+            .unwrap();
+        assert_eq!(shipped, 500 + 30 + 14);
+        let doubled = lines()
+            .sum(db, |l| l.unit_price_cents.times(2).minus(l.quantity))
+            .await
+            .unwrap();
+        assert_eq!(doubled, 200_000 + 500 + 20 - 100_005);
+        let grams = lines().sum(db, |l| l.weight.times(1000.0)).await.unwrap();
+        assert_eq!(grams, 4000.0);
+        let biggest = lines()
+            .max(db, |l| l.quantity.times(l.unit_price_cents))
+            .await
+            .unwrap();
+        assert_eq!(biggest, Some(10_000_000_000));
+        let average = lines()
+            .avg(db, |l| l.quantity.times(l.unit_price_cents))
+            .await
+            .unwrap();
+        assert_eq!(average, Some(10_000_000_530.0 / 3.0));
     }
 }
