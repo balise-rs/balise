@@ -1977,6 +1977,16 @@ fn part_of_a_section_of_the_api_is_read_with_grep() {
     );
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("CLI0004"), "{out}");
+    for args in [
+        &["explain", "config", "--grep", "owned"][..],
+        &["explain", "budgets", "--grep", "owned"],
+        &["explain", "HTTP0003", "--grep", "owned"],
+    ] {
+        let (out, code) = balise(Path::new("."), args, false);
+        assert_eq!(code, 2, "{args:?}: {out}");
+        assert!(out.contains("CLI0004"), "{out}");
+        assert!(out.contains("`api <section>`"), "{out}");
+    }
     let (out, code) = balise(
         Path::new("."),
         &["explain", "api", "nope", "--grep", "owned"],

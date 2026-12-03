@@ -41,6 +41,20 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             "balise explain HTTP0003",
         ));
     };
+    if parsed.given("--grep") && !code.eq_ignore_ascii_case("api") {
+        return Err(Failure::usage(
+            CLI0004,
+            &[
+                ("value", parsed.value("--grep").unwrap_or_default()),
+                ("option", "--grep"),
+                (
+                    "expected",
+                    "`--grep` goes with `api <section>` or `api all`: `balise explain api data --grep owned`",
+                ),
+            ],
+            &[],
+        ));
+    }
     if code.eq_ignore_ascii_case("config") {
         return Ok(config());
     }

@@ -11,9 +11,9 @@ Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section, and the
   names of other frameworks; `balise explain api http` (`app`, `data`, `query`, `write`,
-  `test`) a section whole, each name with its signature and doc, `--grep <word>` only the entries that
-  mention the word. Read the list once before
-  writing code that uses Balise, and a section before using its names.
+  `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
+  entries that mention the word. Read the list once before writing code that uses Balise, and
+  a section before using its names.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
