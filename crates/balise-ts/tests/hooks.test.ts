@@ -502,9 +502,11 @@ test("changing a page's channels keeps the events of a channel kept, once each",
   fresh.send({ channel: "/shops/3/orders/live", subscribed: true });
   fresh.send({ channel: "/shops/3/orders/live", event: order(2), epoch: "e1", seq: 2 });
   fresh.send({ channel: "/shops/5/orders/live", subscribed: true });
-  assert.ok(old.closed);
+  // The old connection is listened to a moment longer, then closed.
+  assert.ok(!old.closed);
   fresh.send({ channel: "/shops/3/orders/live", event: order(3), epoch: "e1", seq: 3 });
   assert.deepEqual(events, [1, 2, 3]);
   assert.equal(result.current.kept.status, "open");
   unmount();
+  await waitFor(() => assert.ok(old.closed));
 });
