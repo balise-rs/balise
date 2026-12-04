@@ -101,6 +101,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             true => text,
             false => format!("{text}\n\nAlso about \"{query}\":\n{}", list(&also, p)),
         };
+        // `timeout` is a method, and a setting and an error too.
+        let text = format!("{text}{}", about(&name));
         return Ok(answer(query, "found", text, &exact, None));
     }
 
@@ -126,24 +128,10 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         return Ok(answer(query, "trap", text, &related, Some(trap.to_value())));
     }
 
-    // Settings and error codes about it: `balise explain` says more.
+    // Settings and error codes about it, for the structured answer too.
     let codes = codes(&name);
     let settings = settings(&name);
-    let mut about = String::new();
-    if !settings.is_empty() {
-        about.push_str("\n\nSettings of `balise.toml` about it:\n");
-        for (key, expected) in &settings {
-            about.push_str(&format!("  {key}  {expected}\n"));
-        }
-        about.push_str("more: `balise explain config`");
-    }
-    if !codes.is_empty() {
-        about.push_str("\n\nError codes about it:\n");
-        for (code, title) in &codes {
-            about.push_str(&format!("  {code}  {title}\n"));
-        }
-        about.push_str("more: `balise explain <CODE>`");
-    }
+    let about = about(&name);
     let (result, text) = match related.is_empty() {
         false => {
             let count = match related.len() {
@@ -235,6 +223,28 @@ fn camel_spaced(name: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// The settings and error codes that speak of `name`: `balise explain` says more.
+fn about(name: &str) -> String {
+    let codes = codes(name);
+    let settings = settings(name);
+    let mut about = String::new();
+    if !settings.is_empty() {
+        about.push_str("\n\nSettings of `balise.toml` about it:\n");
+        for (key, expected) in &settings {
+            about.push_str(&format!("  {key}  {expected}\n"));
+        }
+        about.push_str("more: `balise explain config`");
+    }
+    if !codes.is_empty() {
+        about.push_str("\n\nError codes about it:\n");
+        for (code, title) in &codes {
+            about.push_str(&format!("  {code}  {title}\n"));
+        }
+        about.push_str("more: `balise explain <CODE>`");
+    }
+    about
 }
 
 /// The names whose name or doc speaks of `query`, best first: a part of their name, then a
@@ -443,6 +453,75 @@ mod tests {
             assert_eq!(result, "related", "{query}");
             assert!(
                 text.contains("\n1. query::Locked::unchanged_since · method of `query::Locked`\n"),
+                "{query}: {text}"
+            );
+        }
+    }
+
+    /// Calling another service is found by what agents bring from elsewhere.
+    #[test]
+    fn a_call_to_another_service_is_found_by_its_other_names() {
+        for query in ["http client", "http-client", "fetch", "api key", "upstream"] {
+            let (result, text) = search(query);
+            assert_eq!(result, "related", "{query}");
+            assert!(
+                text.contains("\n1. Http · in the prelude\n"),
+                "{query}: {text}"
+            );
+        }
+        let (result, text) = search("reqwest");
+        assert_eq!(result, "trap");
+        assert!(text.contains("Call another service with `Http`"), "{text}");
+        let (_, text) = search("parse json");
+        assert!(text.contains("#[derive(Input)] · in the prelude"), "{text}");
+    }
+
+    /// The methods derives write are found by name, with their doc, and the words agents try.
+    #[test]
+    fn the_methods_derives_write_are_found() {
+        let (result, text) = search("apply_to");
+        assert_eq!(result, "found");
+        assert!(
+            text.starts_with("Input::apply_to · method · method of `Input`\npub fn apply_to(&self, row: &mut Model)\n\n"),
+            "{text}"
+        );
+        let (result, text) = search("fake");
+        assert_eq!(result, "found");
+        assert!(text.contains("Input::fake · method"), "{text}");
+        assert!(text.contains("Model::fake · method"), "{text}");
+        let (_, text) = search("from_json_text");
+        assert!(text.starts_with("Input::from_json_text · method"), "{text}");
+        for name in ["authenticate", "redeem", "link"] {
+            let (result, text) = search(name);
+            assert_eq!(result, "found", "{name}");
+            assert!(
+                text.contains(&format!("User::{name} · method")),
+                "{name}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_is_a_bearer_or_a_link_of_a_mail() {
+        let (result, text) = search("token");
+        assert_eq!(result, "related");
+        assert!(text.contains("HttpRequest::bearer"), "{text}");
+        assert!(text.contains(" auth · "), "{text}");
+        let (_, text) = search("Bearer");
+        assert!(text.starts_with("HttpRequest::bearer · method"), "{text}");
+        for query in ["api key", "http client"] {
+            let (_, text) = search(query);
+            assert!(text.contains("\n1. Http · "), "{query}: {text}");
+        }
+    }
+
+    #[test]
+    fn owned_through_finds_the_model_derive() {
+        for query in ["owned_through", "owned through"] {
+            let (result, text) = search(query);
+            assert_eq!(result, "related", "{query}");
+            assert!(
+                text.contains("\n1. #[derive(Model)] · in the prelude\n"),
                 "{query}: {text}"
             );
         }

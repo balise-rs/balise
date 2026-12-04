@@ -292,7 +292,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         diagnostics.extend(front::protections(root));
         if builds {
             let declarations = balise_ts::declarations(&description);
-            let (found, not_run) = front::typescript(root, &declarations, typescript);
+            let (found, not_run) = front::typescript(root, &declarations, &calls, typescript);
             diagnostics.extend(found);
             notes.extend(not_run);
         }

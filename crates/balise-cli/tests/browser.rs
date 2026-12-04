@@ -109,7 +109,7 @@ fn a_page_is_rendered_signed_in_or_not() {
 
     assert_eq!(nobody_code, 1, "{nobody}");
     assert!(
-        nobody.contains("DEV0025: `balise page --as eve`: no user has this username"),
+        nobody.contains("DEV0025: `--as eve`: no user has this username"),
         "{nobody}"
     );
 }

@@ -22,7 +22,7 @@ use crate::{Command, Context, Failure, Report, app, project};
 
 pub const COMMAND: Command = Command {
     name: "introspect",
-    summary: "Show the map of the project: each route with its input, status and output, each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.",
+    summary: "Show the map of the project: each route with its input, status and output and its name in the TypeScript client (`orders.list`), each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.",
     arguments: "",
     options: &[Opt::value(
         "--resource",
@@ -62,12 +62,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     }
     let (description, built, note) = match app::ask(context, &root, "introspect", &["describe"]) {
         Ok(answer) => {
-            let description = answer.json("introspect")?;
+            let description = with_clients(answer.json("introspect")?);
             keep(&root, &description);
             (description, None, answer.note)
         }
         Err(failure) if failure.code.code() == DEV0009.code() => match kept(&root) {
-            Some((description, built)) => (description, Some(built), None),
+            Some((description, built)) => (with_clients(description), Some(built), None),
             None => return Err(failure),
         },
         Err(failure) => return Err(failure),
@@ -143,6 +143,27 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         fields.extend(described);
     }
     Ok(Report::new(text, Value::Object(fields)))
+}
+
+/// The description with `client` on each route: the name the generated TypeScript client
+/// gives it, `orders.list`, as the generator computes it.
+fn with_clients(mut description: Value) -> Value {
+    let calls = balise_ts::calls(&description);
+    if let Value::Object(fields) = &mut description
+        && let Some((_, Value::Array(routes))) = fields.iter_mut().find(|(k, _)| k == "routes")
+    {
+        for route in routes {
+            let client = calls.iter().find(|call| {
+                text(route, "handler") == Some(call.handler.as_str())
+                    && text(route, "location") == Some(call.location.as_str())
+            });
+            if let (Some(call), Value::Object(fields)) = (client, route) {
+                fields.retain(|(k, _)| k != "client");
+                fields.push(("client".into(), Value::String(call.client())));
+            }
+        }
+    }
+    description
 }
 
 /// The resource of what is declared at `location`: `orders` for `src/orders/api.rs:12`, and
@@ -326,14 +347,13 @@ fn map(
                 .filter(|route| located(route) == *resource)
                 .map(|route| {
                     let field = |key| text(route, key).unwrap_or_default().to_string();
-                    let handler = field("handler");
-                    let function = handler.rsplit("::").next().unwrap_or_default();
+                    let function = field("client");
                     [
                         crate::commands::routes::method(route).to_string(),
                         field("path"),
                         input(route),
                         answer(route),
-                        function.to_string(),
+                        function,
                         field("location"),
                     ]
                 })
@@ -505,6 +525,7 @@ fn type_name(ty: &Value) -> String {
         "stored_file" => "StoredFile".into(),
         "optional" => format!("Option<{}>", of()),
         "list" => format!("Vec<{}>", of()),
+        "map" => format!("Map<{}>", of()),
         "named" => short(text(ty, "path").unwrap_or_default()).into(),
         "page" => match get(ty, "numbered") {
             Some(Value::Bool(true)) => format!("NumberedPage<{}>", of()),
@@ -561,9 +582,10 @@ fn details(
     for route in &routes {
         lines.push(String::new());
         lines.push(format!(
-            "{} {}  {}  {}",
+            "{} {}  {}  {}  {}",
             p.bold(crate::commands::routes::method(route)),
             p.command(text(route, "path").unwrap_or_default()),
+            text(route, "client").unwrap_or_default(),
             text(route, "handler").unwrap_or_default(),
             p.dim(text(route, "location").unwrap_or_default()),
         ));

@@ -298,7 +298,7 @@ async fn balise_page_signs_in_as_a_user_without_a_password() {
         assert_eq!(event.code.map(|code| code.code()), Some("DEV0025"));
         assert_eq!(
             event.message,
-            "`balise page --as eve@example.com`: no user has this email"
+            "`--as eve@example.com`: no user has this email"
         );
 
         // A visitor: the session the browser had ends.

@@ -34,6 +34,14 @@ enum OrderError {
         fix = "Split the order: at most {max} lines each."
     )]
     TooManyLines { max: u32 },
+    /// The rates service is down: the order's total cannot be converted until it is back.
+    #[error(
+        status = 503,
+        code = "ORD0003",
+        message = "The rates service is down",
+        fix = "Try again in a few minutes."
+    )]
+    RatesDown,
 }
 
 #[post("/orders")]
@@ -67,6 +75,11 @@ async fn cancel(id: Path<u32>) -> Result<OrderView> {
 #[post("/orders/{id}/lines")]
 async fn add_line(_id: Path<u32>) -> Result<OrderView> {
     Err(OrderError::TooManyLines { max: 50 })?
+}
+
+#[get("/orders/{id}/rates")]
+async fn rates(_id: Path<u32>) -> Result<OrderView> {
+    Err(OrderError::RatesDown)?
 }
 
 #[get("/orders/{id}/total")]
@@ -126,6 +139,29 @@ async fn the_return_type_decides_the_status() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn every_answer_names_its_request_in_x_request_id() {
+    let address = start(false).await;
+
+    // A success and an error carry it, and the error's body says the same one.
+    let response = request(address, "POST", "/orders/1/cancel").await;
+    assert!(response.contains("\r\nx-request-id: req_"), "{response}");
+    let response = request(address, "POST", "/orders/2/cancel").await;
+    let header = response
+        .split("x-request-id: ")
+        .nth(1)
+        .and_then(|rest| rest.split("\r\n").next())
+        .unwrap_or_default();
+    assert!(header.starts_with("req_"), "{response}");
+    assert!(
+        response.contains(&format!(r#""request_id":"{header}""#)),
+        "{response}"
+    );
+    // A route that does not exist too.
+    let response = request(address, "GET", "/nothing/here").await;
+    assert!(response.contains("\r\nx-request-id: req_"), "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn app_errors_answer_with_their_status_code_and_message() {
     let address = start(false).await;
 
@@ -147,6 +183,19 @@ async fn app_errors_answer_with_their_status_code_and_message() {
         response.contains(r#""message":"An order has at most 50 lines""#),
         "{response}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_error_may_say_that_a_service_it_depends_on_failed() {
+    let prod = start(false).await;
+    let response = request(prod, "GET", "/orders/1/rates").await;
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(response.contains(r#""code":"HTTP0500""#), "{response}");
+
+    let dev = start(true).await;
+    let response = request(dev, "GET", "/orders/1/rates").await;
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(response.contains(r#""code":"ORD0003""#), "{response}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

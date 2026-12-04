@@ -98,12 +98,27 @@ pub fn runtime(framework: Option<Framework>) -> Vec<File> {
 pub struct Call {
     pub group: String,
     pub function: String,
+    /// The Rust handler and where it is: `orders::list`, `src/orders/mod.rs:13`.
+    pub handler: String,
+    pub location: String,
     pub method: String,
     pub path: String,
     /// A channel, subscribed to rather than called.
     pub channel: bool,
     /// A route that sends a stored file, whose URL is given rather than called.
     pub file: bool,
+}
+
+impl Call {
+    /// How the client calls it: `orders.list`.
+    pub fn client(&self) -> String {
+        format!("{}.{}", self.group, self.function)
+    }
+
+    /// The Rust file of its handler: `src/orders/mod.rs`.
+    pub fn file(&self) -> &str {
+        self.location.split(':').next().unwrap_or_default()
+    }
 }
 
 /// The routes of `description`, as the client names them.
@@ -116,6 +131,8 @@ pub fn calls(description: &Value) -> Vec<Call> {
             routes.into_iter().map(move |route| Call {
                 group: group.clone(),
                 function: function_name(route),
+                handler: text(route, "handler").unwrap_or_default().to_string(),
+                location: text(route, "location").unwrap_or_default().to_string(),
                 method: text(route, "method").unwrap_or_default().to_string(),
                 path: text(route, "path").unwrap_or_default().to_string(),
                 channel: is_channel(route),
@@ -423,6 +440,7 @@ impl<'a> Api<'a> {
                     false => format!("{item}[]"),
                 }
             }
+            "map" => format!("Record<string, {}>", of(self, used)),
             "named" => {
                 let name = self.name_of(text(ty, "path").unwrap_or_default(), role);
                 used.insert(name.clone());
@@ -464,9 +482,15 @@ impl<'a> Api<'a> {
     /// what the runtime converts it with.
     fn shape_of(&self, ty: &Value, role: Role) -> Option<String> {
         let path = reached(ty)?;
-        self.find(path)
+        let name = self
+            .find(path)
             .filter(|n| n.is_struct())
-            .map(|_| self.name_of(path, role))
+            .map(|_| self.name_of(path, role))?;
+        // The values of a map, whose keys are not the API's names and stay as they are.
+        Some(match holds_map(ty) {
+            true => format!("{{}}{name}"),
+            false => name,
+        })
     }
 
     fn types(&self) -> String {
@@ -1022,8 +1046,17 @@ fn stricter<T: Copy>(current: Option<T>, new: Option<T>, pick: fn(T, T) -> T) ->
 fn reached(ty: &Value) -> Option<&str> {
     match text(ty, "kind")? {
         "named" => text(ty, "path"),
-        "optional" | "list" | "page" => reached(get(ty, "of")?),
+        "optional" | "list" | "map" | "page" => reached(get(ty, "of")?),
         _ => None,
+    }
+}
+
+/// Whether the struct a type holds is the value of a map, `Map<Line>`.
+fn holds_map(ty: &Value) -> bool {
+    match text(ty, "kind") {
+        Some("map") => true,
+        Some("optional" | "list" | "page") => get(ty, "of").is_some_and(holds_map),
+        _ => false,
     }
 }
 

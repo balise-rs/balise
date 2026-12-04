@@ -111,6 +111,7 @@ const SERDE: &str = "Derive `Input` for what a request sends and `Output` for wh
 const SERDE_ATTRIBUTE: &str = "Fields are read and written under their Rust name; a default is `#[input(default = …)]` on a field of an `Input`.";
 const VALIDATION: &str = "Declare rules on the fields of an `Input`: `#[input(min = 1, max = 100)]`, `#[input(length(max = 500))]`, `#[input(email)]`, `#[input(one_of(\"a\", \"b\"))]`. Balise checks them before the handler runs, and answers `422` with every field in error.";
 const ERRORS: &str = "Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`; return `Result<T>`, and `?` converts any error.";
+const HTTP_CLIENT: &str = "Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. In a test, `app.fake_http(url)` says what it answers.";
 const LOGS: &str = "Log with `balise::log::info!(order_id = id, \"Order {id} paid\")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.";
 const CONFIG: &str = "Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.";
 const MODELS: &str = "A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.";
@@ -208,6 +209,10 @@ pub const TRAPS: &[Trap] = &[
     trap("trace", &[Macro], "tracing and the `log` crate", LOGS),
     trap("dotenv", &[Crate], "dotenv", CONFIG),
     trap("dotenvy", &[Crate], "dotenvy", CONFIG),
+    trap("reqwest", &[Crate], "reqwest", HTTP_CLIENT),
+    trap("ureq", &[Crate], "ureq", HTTP_CLIENT),
+    trap("surf", &[Crate], "surf", HTTP_CLIENT),
+    trap("isahc", &[Crate], "isahc", HTTP_CLIENT),
     trap("sqlx", &[Crate], "SQLx", MODELS),
     trap("FromRow", &[Derive, Type], "SQLx", MODELS),
     trap("diesel", &[Crate], "Diesel", MODELS),

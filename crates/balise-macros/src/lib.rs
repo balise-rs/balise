@@ -95,8 +95,29 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 /// them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
-/// `Patch<T>` tells an absent field from `null`. A field the struct does not declare is an
-/// error, unless the struct has `#[input(allow_unknown_fields)]`.
+/// `Patch<T>` tells an absent field from `null`; `Map<T>` is an object of any keys,
+/// `{"USD": 1.08}`. A field the struct does not declare is an error, unless the struct has
+/// `#[input(allow_unknown_fields)]`.
+///
+/// JSON kept as text is read with the same rules by `from_json_text`, which the derive gives
+/// the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
+/// JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
+/// without the rules.
+///
+/// Methods it writes:
+///
+/// - `Input::from_json_text(text: &str) -> Result<Input, Error>`: reads JSON text as the
+///   struct, with its rules, as a request's body is: `CreateOrder::from_json_text(&payload)?`.
+///   Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422`
+///   `VAL0001` listing each one; `?` answers it.
+/// - `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
+///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
+///   and test builds only.
+/// - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
+///   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
+/// - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
+///   fields, sets each `Patch` field the client sent on the field of the same name of `row`,
+///   inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.
 #[doc(alias(
     "validation",
     "validate",
@@ -104,7 +125,13 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
     "form",
     "request",
     "float",
-    "decimal"
+    "decimal",
+    "parse_json",
+    "from_json",
+    "from_json_text",
+    "json_text",
+    "partial_update",
+    "apply_patch"
 ))]
 #[proc_macro_derive(Input, attributes(input))]
 pub fn derive_input(item: TokenStream) -> TokenStream {
@@ -197,9 +224,29 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///
 /// On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
 /// give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
-/// On a field: `#[field(column = "…")]`; on a `HasMany` whose model has several fields to
-/// this one, `#[relation(by = field)]`. A model is never returned by a handler: its view
-/// derives `Output`, with `#[output(from = Order)]`.
+/// `owned_through = order` is for a row whose parent is owned (`order: BelongsTo<Order>`): it
+/// has its parent's owner, and `OrderLine::owned_by(&user)` reads it. Loading a relation to
+/// an owned model says whose rows: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one
+/// row `.with(|r| r.order.owned_by(&user))` (`CMP0039`).
+/// On a field: `#[field(column = "…")]`; on a `BelongsTo`, `#[field(on_delete = restrict |
+/// cascade | set_null)]` says what happens to this row when its parent is deleted:
+/// `restrict`, the default, refuses to delete a parent that still has such rows, answered
+/// `409` (`DB0029`, naming the child's table and field) on PostgreSQL and SQLite alike;
+/// `cascade` deletes them with the parent; `set_null` empties the field, on an
+/// `Option<BelongsTo<…>>`. On a `HasMany` whose model has several fields to this one,
+/// `#[relation(by = field)]`. A model is never returned by a handler: its view derives
+/// `Output`, with `#[output(from = Order)]`.
+///
+/// Methods it writes:
+///
+/// - `Model::fake() -> Fake<Model>`: a factory, a valid row of fake values, realistic for each
+///   field's name, written by `.create(db)`, which creates the rows it refers to:
+///   `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`,
+///   `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds
+///   only.
+/// - `NewModel::with_field(value) -> ModelInsert`: for each field with a default, sets it on a
+///   new row, for `Order::create`: `NewOrder { … }.with_status(…)`; named after the field,
+///   `with_<field>`.
 #[doc(alias(
     "entity",
     "table",
@@ -207,7 +254,14 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
     "orm",
     "record",
     "activerecord",
-    "fromrow"
+    "fromrow",
+    "owned_through",
+    "owned_by",
+    "ownership",
+    "factory",
+    "faker",
+    "fixture",
+    "factory_bot"
 ))]
 #[proc_macro_derive(Model, attributes(model, field, relation, unique, index))]
 pub fn derive_model(item: TokenStream) -> TokenStream {
@@ -278,6 +332,18 @@ pub fn derive_app_error(item: TokenStream) -> TokenStream {
 ///     pub updated_at: DateTime,
 /// }
 /// ```
+///
+/// Methods it writes:
+///
+/// - `User::authenticate(db: Db, identifier: &str, password: &str) -> Result<User, Error>`:
+///   the user whose email or username and password are right, for a sign-in route.
+/// - `User::link(&self, db: Db, purpose: Purpose) -> Result<Option<String>, Error>`: by email,
+///   a link to send in a mail, `{app.url}/confirm-email?token=…` or `/reset-password?token=…`,
+///   which works once, until `auth.confirm_ttl` or `auth.reset_ttl`. The links sent before for
+///   this purpose stop working. None after 3 links of this purpose in an hour.
+/// - `User::redeem(db: Db, purpose: Purpose, token: &str) -> Result<Locked<User>, Error>`: by
+///   email, the user a link was sent to, locked for an update, once: its token is spent.
+///   `400` (`AUTH0005`) for a link expired, spent, or replaced by a newer one.
 #[doc(alias("user", "account", "login", "sign_in", "authenticate"))]
 #[proc_macro_attribute]
 pub fn auth_user(attr: TokenStream, item: TokenStream) -> TokenStream {

@@ -60,7 +60,7 @@ export const orders = {
     page: null,
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
-  /** DELETE /api/orders/{id} · src/orders/mod.rs:52 */
+  /** DELETE /api/orders/{id} · src/orders/mod.rs:53 */
   delete: route<{ params: { id: OrderId } }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0015" | "HTTP0500" | (string & {})>({
     resource: "orders",
     method: "DELETE",

@@ -19,11 +19,12 @@ balise-ts = { path = "crates/balise-ts", version = "=0.1.0-alpha.6" }
 balise-orm = { path = "crates/balise-orm", version = "=0.1.0-alpha.6" }
 balise-auth = { path = "crates/balise-auth", version = "=0.1.0-alpha.6" }
 balise-mail = { path = "crates/balise-mail", version = "=0.1.0-alpha.6" }
+balise-http = { path = "crates/balise-http", version = "=0.1.0-alpha.6" }
 
 # Delegated: never exposed by the facade.
 bytes = "1.12"
 http-body-util = "0.1.5"
-hyper = { version = "1.11", features = ["server", "http1"] }
+hyper = { version = "1.11", features = ["server", "client", "http1"] }
 # Dates, behind `DateTime` and `Date`: UTC only so far, so without the time zone database.
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "http1"] }

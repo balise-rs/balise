@@ -31,6 +31,7 @@ export interface CreateShop {
   size: string;
   address: AddressInput;
   lines: LineInput[];
+  stock?: Record<string, LineInput> | null;
 }
 
 /** src/shops/mod.rs:12 */
@@ -57,6 +58,7 @@ export interface OrderView {
   contact: string;
   status: OrderStatus;
   createdAt: string;
+  updatedAt: string;
 }
 
 /** src/shops/mod.rs:49 */
@@ -70,12 +72,14 @@ export interface ShopView {
   address: Address;
   tags: string[];
   rating: number | null;
+  prices: Record<string, number>;
 }
 
 /** src/orders/api.rs:18 */
 export interface UpdateOrder {
   quantity?: number;
   note?: string | null;
+  updatedAt: string;
 }
 
 /** src/shops/mod.rs:32 */

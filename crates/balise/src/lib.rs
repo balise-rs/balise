@@ -18,12 +18,15 @@ pub mod prelude {
     pub use balise_core::file::{File, StoredFile};
     pub use balise_core::index::IndexBy as _;
     pub use balise_core::input::Patch;
+    pub use balise_core::map::Map;
     pub use balise_core::page::{NumberedPage, Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
     pub use balise_core::state::State;
     pub use balise_core::time::{Date, DateTime, Time};
     pub use balise_engine::Shared;
     // What moves a `DateTime`: `DateTime::now() + Duration::from_hours(1)`, `from_mins`, `from_secs`.
+    #[cfg(feature = "http")]
+    pub use balise_http::{Http, HttpRequest, HttpResponse};
     pub use balise_macros::{
         AppError, Enum, Input, Output, channel, delete, get, patch, post, put,
     };
@@ -50,18 +53,22 @@ pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Path, Query, RequestId};
 pub use balise_core::file::{File, StoredFile};
 pub use balise_core::input::Patch;
+pub use balise_core::map::Map;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_macros::guard;
 pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
 pub use balise_realtime::{Channel, Channels, Topic};
 
-// Section: app. What runs around the routes: state, tasks, time, sessions, mails.
+// Section: app. What runs around the routes: state, tasks, time, sessions, mails, calls to
+// other services.
 #[cfg(feature = "auth")]
 pub use balise_auth::Sessions;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
+#[cfg(feature = "http")]
+pub use balise_http::{Http, HttpRequest, HttpResponse};
 pub use balise_macros::{seed, state};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
@@ -82,6 +89,7 @@ pub use balise_macros::test;
 /// `User::authenticate` and `CurrentUser`, and by email, `user.link(db, Purpose::…)` and
 /// `User::redeem(db, purpose, token)` for the links of mails; `hash_password` for sign-up
 /// and password resets; `normalize` for an identifier as sign-in compares it.
+#[doc(alias("token", "reset_token", "confirmation_token", "magic_link"))]
 #[cfg(feature = "auth")]
 pub mod auth {
     pub use balise_auth::{Current, Purpose, hash_password, normalize, password_at_sign_up};
@@ -127,6 +135,8 @@ pub mod test {
     pub use crate::testing::{
         TestApp, TestError, TestEvent, TestFile, TestRequest, TestResponse, TestSubscription,
     };
+    #[cfg(all(feature = "test", feature = "http"))]
+    pub use balise_http::testing::{FakeHttp, HttpCall};
 }
 
 /// A JSON value written as JSON: `json!({ "quantity": 0, "tags": ["a", "b"], "note": null })`.

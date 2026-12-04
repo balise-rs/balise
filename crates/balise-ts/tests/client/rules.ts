@@ -19,6 +19,7 @@ export const rules = {
     size: { kind: "text", required: true, oneOf: ["small", "large"] },
     address: { kind: "object", required: true, of: "AddressInput" },
     lines: { kind: "list", required: true, of: "LineInput" },
+    stock: { kind: "text", of: "{}LineInput" },
   },
   LineInput: {
     sku: { kind: "text", required: true, length: { min: 1 } },
@@ -33,6 +34,7 @@ export const rules = {
   UpdateOrder: {
     quantity: { kind: "number", min: 1, max: 100 },
     note: { kind: "text", length: { max: 500 } },
+    updatedAt: { kind: "text", required: true },
   },
   UploadLogo: {
     caption: { kind: "text" },

@@ -224,7 +224,7 @@ fn the_schema_is_the_models_with_the_engine_types() {
     let root = new_project("schema", &["--no-example"]);
     // A project without the database module, as `--no-orm` makes it.
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replacen("features = [\"postgres\"], ", "", 1);
+    let manifest = manifest.replacen("\"postgres\", ", "", 1);
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(root.join("balise.toml"), "").unwrap();
     let (out, code) = balise(&root, &["schema"], false);
@@ -232,11 +232,7 @@ fn the_schema_is_the_models_with_the_engine_types() {
     assert!(out.starts_with("DB0002: "), "{out}");
 
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replacen(
-        "balise = { path = ",
-        "balise = { features = [\"orm\"], path = ",
-        1,
-    );
+    let manifest = manifest.replacen("features = [\"http\"]", "features = [\"orm\", \"http\"]", 1);
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     // The datasets of the template stay declared, for dev and test builds.
     let seeds = match root.join("src/seeds").is_dir() {
@@ -1046,6 +1042,31 @@ fn a_test_reads_the_mails_sent_without_a_database() {
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
+/// A route that calls another service, and its tests, which fake it: nothing reaches the
+/// network, and the generated project has the `http` feature without asking.
+#[test]
+fn a_test_fakes_the_service_a_route_calls() {
+    let root = new_project("http", &["--no-example", "--minimal"]);
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("\"http\""), "{manifest}");
+    std::fs::create_dir_all(root.join("src/rates")).unwrap();
+    std::fs::write(
+        root.join("src/rates/mod.rs"),
+        include_str!("fixtures/rates_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/rates/tests.rs"),
+        include_str!("fixtures/rates_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod rates;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+}
+
 /// Bodies the rules of `Check` judge, written as the API reads them.
 const CASES: &[&str] = &[
     r#"{ "quantity": 3, "name": "ab", "address": { "city": "Lyon" } }"#,
@@ -1445,7 +1466,7 @@ fn mcp_tools_answer_from_the_project() {
         "{text}"
     );
     assert!(
-        text.contains("\n  orders  GET     /api/orders       ?OrderFilters  → 200 Page<OrderView>  list    src/orders/mod.rs:"),
+        text.contains("\n  orders  GET     /api/orders       ?OrderFilters  → 200 Page<OrderView>  orders.list    src/orders/mod.rs:"),
         "{text}"
     );
     assert!(
@@ -1488,13 +1509,13 @@ fn introspect_details_a_resource() {
         "{out}"
     );
     for expected in [
-        "\nPATCH /api/orders/{id}  orders::update  src/orders/mod.rs:",
+        "\nPATCH /api/orders/{id}  orders.update  orders::update  src/orders/mod.rs:",
         "\n  path     id: Id<Order>\n  body     UpdateOrder\n  uses     Db\n  answers  200 OrderView\n",
         "\n           409 ORD0001 This order is cancelled: src/orders/mod.rs:",
         "\n  page     20 per page, at most 100 (config)\n",
         "\nWith `Db`, each route can also answer: 404 DB0042 Row not found, ",
         "\n    quantity          u32             default 1 · min = 1, max = 100 (Order)\n",
-        "\n    quantity  u32             optional: unchanged when left out · min = 1, max = 100 (Order)\n",
+        "\n    quantity    u32             optional: unchanged when left out · min = 1, max = 100 (Order)\n",
         "\n  OrderStatus · enum: pending, cancelled · src/orders/model.rs:",
         "\n  status            pending | cancelled  default pending\n",
         "\nTests\n  a_new_order_is_pending ",
@@ -1514,6 +1535,16 @@ fn introspect_details_a_resource() {
         panic!("{out}")
     };
     assert_eq!(tests.len(), 3, "{out}");
+    // Each route has its name in the client, as the generator computes it.
+    let Some(Value::Array(routes)) = field(&value, "routes") else {
+        panic!("{out}")
+    };
+    assert!(
+        routes
+            .iter()
+            .all(|route| matches!(field(route, "client"), Some(Value::String(c)) if c.starts_with("orders."))),
+        "{out}"
+    );
 
     let (out, code) = balise(&root, &["introspect", "--resource", "shops"], false);
     assert_eq!(code, 1);
@@ -1627,6 +1658,18 @@ fn a_react_front_end_builds() {
         "{out}"
     );
     assert!(out.contains("more: balise explain TS2339"), "{out}");
+    // A route under the wrong resource names the route of that name and its file.
+    std::fs::write(
+        &list,
+        format!("{page}\nexport const wrong = orders.liveOrders;\n"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("`shops.liveOrders` (`shops::live_orders`, from src/shops/mod.rs)"),
+        "{out}"
+    );
     std::fs::write(&list, page).unwrap();
 
     // A protection lowered is said until its line says why.
@@ -1892,6 +1935,64 @@ fn every_setting_is_explained_with_its_default_and_variable() {
         out.contains("\nlog.format = \"text\" in dev; \"json\" in test, prod\n"),
         "{out}"
     );
+}
+
+#[test]
+fn part_of_a_section_of_the_api_is_read_with_grep() {
+    let (whole, _) = balise(Path::new("."), &["explain", "api", "data"], false);
+    let (part, code) = balise(
+        Path::new("."),
+        &["explain", "api", "data", "--grep", "OWNED"],
+        false,
+    );
+    assert_eq!(code, 0, "{part}");
+    assert!(part.starts_with("# Balise "), "{part}");
+    assert!(part.to_lowercase().contains("owned"), "{part}");
+    assert!(part.len() < whole.len(), "{} < {}", part.len(), whole.len());
+    for block in part.split("\n## ").skip(1) {
+        assert!(block.to_lowercase().contains("owned"), "{block}");
+    }
+    assert!(!part.contains("Names from other frameworks"), "{part}");
+    let (all, code) = balise(
+        Path::new("."),
+        &["explain", "api", "all", "--grep", "owned"],
+        false,
+    );
+    assert_eq!(code, 0, "{all}");
+    assert!(all.len() >= part.len(), "{all}");
+    let (none, code) = balise(
+        Path::new("."),
+        &["explain", "api", "data", "--grep", "zzzqqq"],
+        false,
+    );
+    assert_eq!(code, 0, "{none}");
+    assert!(
+        none.starts_with("No entry of data matches \"zzzqqq\""),
+        "{none}"
+    );
+    let (out, code) = balise(
+        Path::new("."),
+        &["explain", "api", "--grep", "owned"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("CLI0004"), "{out}");
+    for args in [
+        &["explain", "config", "--grep", "owned"][..],
+        &["explain", "budgets", "--grep", "owned"],
+        &["explain", "HTTP0003", "--grep", "owned"],
+    ] {
+        let (out, code) = balise(Path::new("."), args, false);
+        assert_eq!(code, 2, "{args:?}: {out}");
+        assert!(out.contains("CLI0004"), "{out}");
+        assert!(out.contains("`api <section>`"), "{out}");
+    }
+    let (out, code) = balise(
+        Path::new("."),
+        &["explain", "api", "nope", "--grep", "owned"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
 }
 
 #[test]

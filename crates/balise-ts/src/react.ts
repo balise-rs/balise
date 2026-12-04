@@ -247,7 +247,8 @@ export interface ChannelResult<E, Err> {
  * Subscribes to a channel while the component is shown, `useChannel(orders.live, { params:
  * { shopId } })`: each event makes the reads of the channel's resource stale, and so does a
  * connection opened again after it was lost, when events may have been missed. The
- * components of a page share one connection.
+ * components of a page share one connection; when a page's channels change, the new
+ * connection opens before the old closes, so a channel kept loses no event and gets none twice.
  */
 export function useChannel<H extends AnyChannel>(
   channel: H,
@@ -334,14 +335,19 @@ export interface FieldProps {
 }
 
 /** A form's options: the route's path parameters, its first values, what to do once sent. */
-export type FormOptions<R extends AnyRoute> = {
+export type FormOptions<R extends AnyRoute, Q extends AnyRoute = never> = {
   values?: Partial<BodyOf<R>>;
+  /**
+   * The `GET` route of the same row, `orders.get`, with the same `params`: read again when a
+   * save is refused as `DB0049` (409), it gives `form.conflict` the row as it is now.
+   */
+  read?: Q;
   onSuccess?: (data: DataOf<R>) => void;
   onError?: (error: ErrorOf<R>) => void;
 } & (ParamsOf<R> extends undefined ? { params?: undefined } : { params: ParamsOf<R> });
 
 /** A form, by field: its values, its errors, and how it is sent. */
-export interface FormResult<R extends AnyRoute> {
+export interface FormResult<R extends AnyRoute, Q extends AnyRoute = never> {
   /** The props of the field at `path`, to spread on its input. */
   field: (path: FieldPath<BodyOf<R>>) => FieldProps;
   /** Checks the values with the API's rules, then sends them: the form's `onSubmit`. */
@@ -351,6 +357,15 @@ export interface FormResult<R extends AnyRoute> {
   /** An error of the API that belongs to no field. */
   error: ErrorOf<R> | null;
   isPending: boolean;
+  /**
+   * After a save refused as `DB0049` (409), once `read` gave the row as it is now: that row
+   * and what the person typed, which `values` still holds. Null otherwise.
+   */
+  conflict: { current: DataOf<Q>; mine: Partial<BodyOf<R>> } | null;
+  /** Ends the conflict, keeping what was typed: the next `submit` replaces the other change. */
+  keepMine: () => void;
+  /** Ends the conflict with the row as it is now: what was typed is dropped. */
+  takeCurrent: () => void;
   values: Partial<BodyOf<R>>;
   setValue: (path: FieldPath<BodyOf<R>>, value: unknown) => void;
   /** Back to the first values, or to those of the last save of a row, without errors. */
@@ -367,11 +382,13 @@ type WithBody<R> = R & (NonNullable<ArgsOf<R>> extends { body: unknown } ? unkno
  * sent, the reads of its resource are stale, as after `useMutation`. `values` is read once;
  * after a save by a `PATCH` or `PUT` route, the form holds the row the route returned, its
  * fields the body shares: its `updated_at`, which the next save sends back, with them.
+ * When someone else saved the row first (`DB0049`, 409) and `read` is given, the values stay
+ * and `form.conflict` holds the row as it is now: `keepMine()` or `takeCurrent()` ends it.
  */
-export function useForm<R extends AnyRoute>(
+export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
   route: WithBody<R>,
-  ...[options]: ParamsOf<R> extends undefined ? [options?: FormOptions<R>] : [options: FormOptions<R>]
-): FormResult<R> {
+  ...[options]: ParamsOf<R> extends undefined ? [options?: FormOptions<R, Q>] : [options: FormOptions<R, Q>]
+): FormResult<R, Q> {
   const [first] = useState(() => (options?.values ?? {}) as Record<string, unknown>);
   // What `reset` goes back to: the first values, then those of the last save of a row.
   const base = useRef(first);
@@ -383,27 +400,46 @@ export function useForm<R extends AnyRoute>(
   const [submitted, setSubmitted] = useState(false);
   const [checked, setChecked] = useState<Record<string, FieldError>>({});
   const [refused, setRefused] = useState<Record<string, FieldError>>({});
+  const [conflicted, setConflicted] = useState(false);
+  const client = useQueryClient();
+  /** Takes from `data`, a row, the fields of the body that `take` says; `rebase` makes them what `reset` goes back to. */
+  function adopt(data: unknown, take: (name: string) => boolean, rebase: boolean): void {
+    const row = data as Record<string, unknown> | null | undefined;
+    if (route.body === null || typeof row !== "object" || row === null) return;
+    const saved = { ...latest.current };
+    for (const name of Object.keys(route.body.rules)) {
+      if (!(name in row) || !take(name)) continue;
+      // An empty field is absent, as the form sends it.
+      if (row[name] === null) delete saved[name];
+      else saved[name] = row[name];
+    }
+    latest.current = saved;
+    setValues(saved);
+    if (rebase) {
+      // What `reset` goes back to, and no number as typed any more.
+      base.current = saved;
+      setTyped({});
+    }
+  }
+  // The row as it is now, once a conflict asks for it and it is read again.
+  const readRoute = (options?.read ?? route) as unknown as AnyRoute;
+  const readArgs = options?.params === undefined ? undefined : { params: options.params };
+  const current = useQuery(readRoute, ...([readArgs, { enabled: conflicted && options?.read !== undefined }] as never as Read<AnyRoute>));
+  const currentRow = conflicted && current.isSuccess && !current.isFetching ? current.data : undefined;
   // Its types are the hook's: the mutation's are those of any route.
   const mutation = useMutation(route as unknown as AnyRoute, {
     onSuccess: (data) => {
       // A row saved: the form holds it as the route returned it, to save it again.
-      const row = data as Record<string, unknown> | null | undefined;
-      if ((route.method === "PATCH" || route.method === "PUT") && route.body !== null && typeof row === "object" && row !== null) {
-        const saved = { ...latest.current };
-        for (const name of Object.keys(route.body.rules)) {
-          if (!(name in row)) continue;
-          // An empty field is absent, as the form sends it.
-          if (row[name] === null) delete saved[name];
-          else saved[name] = row[name];
-        }
-        base.current = saved;
-        latest.current = saved;
-        setValues(saved);
-        setTyped({});
-      }
+      setConflicted(false);
+      if (route.method === "PATCH" || route.method === "PUT") adopt(data, () => true, true);
       options?.onSuccess?.(data as DataOf<R>);
     },
     onError: (error) => {
+      if (error.status === 409 && error.code === "DB0049" && options?.read !== undefined) {
+        // Someone saved first: what was typed stays, and the row is read as it is now.
+        setConflicted(true);
+        void client.invalidateQueries({ queryKey: [route.resource] });
+      }
       setRefused(error.fields);
       options?.onError?.(error as ErrorOf<R>);
     },
@@ -472,11 +508,33 @@ export function useForm<R extends AnyRoute>(
     setChecked(broken);
     if (Object.keys(broken).length > 0) return;
     setRefused({});
+    setConflicted(false);
     const args = options?.params === undefined ? { body: current } : { params: options.params, body: current };
     mutation.mutate(args as never);
   };
 
+  const endConflict = () => {
+    setConflicted(false);
+    mutation.reset();
+  };
+
+  const keepMine = () => {
+    // What the person did not change takes the row's value: its `updated_at`, sent back.
+    const mine = latest.current;
+    adopt(currentRow, (name) => name in mine && mine[name] === base.current[name], false);
+    endConflict();
+  };
+
+  const takeCurrent = () => {
+    adopt(currentRow, () => true, true);
+    setSubmitted(false);
+    setChecked({});
+    setRefused({});
+    endConflict();
+  };
+
   const reset = () => {
+    setConflicted(false);
     latest.current = base.current;
     setValues(base.current);
     setTyped({});
@@ -487,12 +545,17 @@ export function useForm<R extends AnyRoute>(
   };
 
   const error = mutation.error as ApiError | null;
+  // A conflict is shown by `conflict` once the row is read; if that fails, as an error.
+  const inConflict = conflicted && !current.isError;
   return {
     field: field as FormResult<R>["field"],
     submit,
     errors: { ...refused, ...checked } as FormResult<R>["errors"],
-    error: (error !== null && Object.keys(error.fields).length === 0 ? error : null) as ErrorOf<R> | null,
+    error: (error !== null && Object.keys(error.fields).length === 0 && !inConflict ? error : null) as ErrorOf<R> | null,
     isPending: mutation.isPending,
+    conflict: (currentRow === undefined ? null : { current: currentRow, mine: values }) as FormResult<R, Q>["conflict"],
+    keepMine,
+    takeCurrent,
     values: values as Partial<BodyOf<R>>,
     setValue: setValue as FormResult<R>["setValue"],
     reset,

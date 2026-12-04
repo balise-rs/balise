@@ -762,7 +762,9 @@ under the lock, before writing. Balise sets `updated_at` at every write, bulk up
 `apply_to` sets only the `Patch` fields: the input's `updated_at` is compared, never written.
 The output gives `updated_at` with the row. After a save, `useForm` holds the row the route
 returned, its new `updated_at` with it: the same person saves twice without a refusal. On a
-409 the page shows the row as it is now, and the person decides.
+409, `useForm(orders.update, { …, read: orders.get })` keeps what was typed and gives the row as
+it is now in `form.conflict`: the page shows both, and the person decides with `keepMine()` or
+`takeCurrent()`.
 
 Only rows that several people edit from a form need it: a row of one owner, or one written by
 code under its lock, which reads it as it is, does not.

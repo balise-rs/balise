@@ -46,6 +46,7 @@ dependencies = [
  "balise-auth",
  "balise-core",
  "balise-engine",
+ "balise-http",
  "balise-macros",
  "balise-mail",
  "balise-orm",
@@ -108,6 +109,21 @@ dependencies = [
  "hyper",
  "hyper-util",
  "tokio",
+]
+
+[[package]]
+name = "balise-http"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "balise-core",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
 ]
 
 [[package]]

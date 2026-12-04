@@ -1,0 +1,101 @@
+//! The `http` module: another service a route calls, and what it answers when it fails.
+//! Messages name the host only, never the URL: a key often travels in its query.
+
+codes! {
+    UPS0001 {
+        title: "Service unreachable",
+        message: "`{host}` cannot be reached: {cause}",
+        fix: "Check the host in the URL, that the service is up, and that it is reachable from where the app runs: DNS, firewall, and its TLS certificate for `https`.",
+        explanation: r#"
+The app could not open a connection to a service it calls with `http`: the name does not
+resolve, nothing listens at that address, the connection was cut, or the TLS handshake
+failed (an expired or unknown certificate). The request never reached the service, and the
+route answers `502`: the failure is the service's or the network's, not the client's.
+
+In production the response body is the generic `HTTP0500`, with the `502` status; the code,
+the host and the cause are in the logs.
+"#,
+    }
+    UPS0002 {
+        title: "Service answered an error",
+        message: "`{host}` answered {status}",
+        fix: "A `5xx` is the service failing: see its status page, and show the user a message that says to try again. A `4xx` means the request is wrong: its path, its parameters or its body. A `429` means the app calls it too often: keep its answers instead of asking each time. A `3xx` is a redirect, followed up to `http.max_redirects`.",
+        explanation: r#"
+The service answered with a status that is not a success, and the route asked for its body
+(`.json()` or `.text()`). The route answers `502`. A route that has its own answer for such
+a status, a `404` meaning "no such rate", reads the response of `.send()` and looks at its
+`status()` first.
+
+A `401` or a `403` is `UPS0005`. In production the response body is the generic `HTTP0500`,
+with the `502` status; the code, the host and the status are in the logs.
+"#,
+    }
+    UPS0003 {
+        title: "Service too slow",
+        message: "`{host}` did not answer within {limit}",
+        fix: "Check that the service is up. If it is slow by nature, give the call more time: `http.timeout` in `balise.toml` for every call, or `.timeout(Duration::from_secs(30))` on this one.",
+        explanation: r#"
+The service did not connect, answer or finish its answer in time. `http.connect_timeout`
+(5 seconds by default) bounds the connection, and `http.timeout` (10 seconds) the whole
+call, or the `.timeout()` of the request. The route answers `504`.
+
+A route is itself limited by `limits.timeout`: a call cannot outlast it.
+"#,
+    }
+    UPS0004 {
+        title: "Service answer not understood",
+        message: "`{host}` answered something the route cannot read: {cause}",
+        fix: "Compare the `Input` of the route with what the service documents: a field of another type, a missing one, or an answer that is not JSON (an error page of a proxy). Unknown fields and rules are ignored.",
+        explanation: r#"
+`.json::<T>()` reads the answer as the `Input` `T`: its types, not its rules, and a field
+that `T` does not declare is ignored. The answer is not valid JSON, is not an object where
+`T` expects one, or has a field of another type or without a value. The route answers `502`:
+the service does not answer what it promised.
+
+The cause lists each field that did not fit. A field that is sometimes absent is an
+`Option<T>`.
+"#,
+    }
+    UPS0005 {
+        title: "Service refused the credentials",
+        message: "`{host}` refused the credentials: {status}",
+        fix: "Check the key or token the route sends: that it is set in this environment (`balise.toml` or its environment variable), that it has not expired, and that it may call this path.",
+        explanation: r#"
+The service answered `401` or `403`. The app is not allowed to call it, so the failure is
+the app's configuration, not the user's request: the route answers `502`, never the `401`
+that would make a client sign in again. The key is never in the message nor in the logs.
+"#,
+    }
+    UPS0006 {
+        title: "Answer too large",
+        message: "`{host}` answered more than {limit}",
+        fix: "If the answer is meant to be that large, raise `http.max_response` in `balise.toml`; otherwise ask the service for less: a filter, a page, fewer fields.",
+        explanation: r#"
+An answer is read into memory, so it is bounded by `http.max_response` (5 MB by default). A
+service that sends more is cut off, and the route answers `502`.
+"#,
+    }
+    UPS0007 {
+        title: "Invalid service URL",
+        message: "The URL cannot be called: {reason}",
+        fix: "Write the URL with its scheme and host: `https://api.example.com/v1/latest`. `http` and `https` are the schemes called.",
+        explanation: r#"
+The URL given to `http.get(…)` is not an absolute `http://` or `https://` URL with a host.
+It is a mistake in the code, or in the setting the URL is read from, so the route answers
+`500`. The message does not repeat the URL: it may hold a key.
+"#,
+    }
+    UPS0008 {
+        title: "No fake for this call",
+        message: "A test called `{method} {target}`, which no fake answers",
+        fix: "Declare the answer before the request: `app.fake_http(\"{target}\").json(json!({ … }))`. If `fake_http` does not exist, the test is built without the `test` feature of `balise`: a project from `balise new` has it in its dev-dependencies. A test never reaches the network.",
+        explanation: r#"
+In a test, `http` never opens a connection. `app.fake_http(url)` declares what a service
+answers, with `.json(…)`, `.text(…)`, `.status(…)`, `.timeout()` or `.unreachable()`; a call
+with no fake fails with this error instead of calling the real service, also when the
+test is built without the `test` feature of `balise`, where `fake_http` does not exist. A fake matches the
+method (any, unless `.method(…)`) and the URL without its query. `app.http_calls()` gives
+the calls the app made.
+"#,
+    }
+}

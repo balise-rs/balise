@@ -60,6 +60,8 @@ export type Result<T, C extends string = string> =
   | { ok: false; error: ApiError<C> };
 
 /** The fields of a type: its name in the API, its name here, and the type it holds. */
+/** A field by its name on the wire: its name here, and the shape of the struct it holds, written
+ * `{}Name` when the field is a map of them, whose keys are left as they are. */
 export type Shape = Record<string, readonly [string, string?]>;
 
 /** How a form reads a field: `number` from a text, `boolean` from a checkbox, `file` and
@@ -330,6 +332,10 @@ function convert(value: unknown, shape: string | null | undefined, shapes: Recor
   if (value === null || value === undefined || shape === null || shape === undefined) return value;
   if (Array.isArray(value)) return value.map((item) => convert(item, shape, shapes, toWire));
   if (typeof value !== "object" || isFile(value)) return value;
+  if (shape.startsWith("{}")) {
+    const values = Object.entries(value as Record<string, unknown>);
+    return Object.fromEntries(values.map(([key, item]) => [key, convert(item, shape.slice(2), shapes, toWire)]));
+  }
   const fields = shapes[shape];
   if (fields === undefined) return value;
   const source = value as Record<string, unknown>;
@@ -370,6 +376,11 @@ function fieldPath(path: string, shape: string | null, shapes: Record<string, Sh
     .split(".")
     .map((segment) => {
       if (/^\d+$/.test(segment)) return segment;
+      // The key of a map: as it is, then the struct its values are.
+      if (current?.startsWith("{}")) {
+        current = current.slice(2);
+        return segment;
+      }
       const field: readonly [string, string?] | undefined =
         current === null || current === undefined ? undefined : shapes[current]?.[segment];
       if (field === undefined) {
@@ -533,8 +544,11 @@ function isUrl(text: string): boolean {
 /**
  * Subscribes to one instance of a channel, `subscribe(orders.live, { params: { shopId } },
  * { onEvent })`, until the function it gives is called. The subscriptions of a page share one
- * connection, which is opened again when they change, and after it is lost: sooner, then
- * later, up to 30 s apart. A subscription refused is not asked again.
+ * connection. When they change, the new connection opens first and the old one closes once
+ * the new is subscribed to every channel (or refused it), so no event of a channel kept is
+ * missed; each event carries a number, and one already seen is not told twice. After a
+ * connection is lost, it opens again: sooner, then later, up to 30 s apart. A subscription
+ * refused is not asked again.
  */
 export function subscribe<A, E, C extends string>(
   channel: Channel<A, E, C>,
@@ -546,7 +560,7 @@ export function subscribe<A, E, C extends string>(
   const name = path.startsWith(live.base) ? path.slice(live.base.length) : path;
   let found = live.instances.get(name);
   if (found === undefined) {
-    found = { spec: channel, subscribers: new Set(), status: "connecting", error: null };
+    found = { spec: channel, subscribers: new Set(), status: "connecting", error: null, told: null };
     live.instances.set(name, found);
     changed();
   }
@@ -565,12 +579,14 @@ interface Instance {
   subscribers: Set<ChannelHandlers<unknown, string>>;
   status: ChannelStatus;
   error: ApiError | null;
+  /** The numbers of the events told, of one epoch: those below what every connection has read are forgotten. */
+  told: { epoch: string; seqs: Set<number> } | null;
 }
 
 /** What a connection brings, one JSON object each, whatever its transport. */
 type Frame =
   | { channel: string; subscribed: true }
-  | { channel: string; event: unknown }
+  | { channel: string; event: unknown; epoch?: string; seq?: number }
   | { channel: string; status: number; error: Record<string, unknown> }
   | { closed: { code: string; message: string } };
 
@@ -581,6 +597,18 @@ type Frame =
 interface Transport {
   open(channels: string[], frame: (frame: Frame) => void, lost: (error: ApiError) => void): () => void;
 }
+
+/** A connection, and the channels it was opened with that it has not yet answered for. */
+interface Connection {
+  channels: string[];
+  close: () => void;
+  waiting: Set<string>;
+  /** The number of the last event it brought, by channel: each connection's frames come in order. */
+  last: Map<string, { epoch: string; seq: number }>;
+}
+
+/** How long a connection replaced is still listened to, in ms: what it had already sent arrives. */
+const DRAIN_MS = 2000;
 
 /** One `EventSource` for every channel of the page, each frame a message. */
 const sse: Transport = {
@@ -612,10 +640,15 @@ const live = {
   base: "",
   shapes: {} as Record<string, Shape>,
   instances: new Map<string, Instance>(),
-  /** The channels the connection is opened with. */
+  /** The channels the newest connection is opened with. */
   opened: [] as string[],
-  /** Closes the connection, while it is open. */
-  close: null as (() => void) | null,
+  /** The connection whose frames are told, while one is open. */
+  current: null as Connection | null,
+  /** A connection opened for a change of channels, which replaces the current once subscribed. */
+  pending: null as Connection | null,
+  /** The connection replaced, listened to for events already sent on it, until `drain` ends. */
+  draining: null as Connection | null,
+  drain: null as ReturnType<typeof setTimeout> | null,
   /** The connection lost since a channel was last allowed: the wait grows with them. */
   failures: 0,
   /** Opens the connection again, once it was lost. */
@@ -633,7 +666,29 @@ function changed(): void {
   });
 }
 
-/** Opens the connection with the channels the page has, when they are not those it has. */
+/** Opens a connection for `channels`, whose frames `received` tells. */
+function connect(channels: string[]): Connection {
+  const connection: Connection = { channels, close: () => {}, waiting: new Set(channels), last: new Map() };
+  connection.close = sse.open(
+    channels,
+    (frame) => received(frame, connection),
+    (error) => lost(error, connection),
+  );
+  return connection;
+}
+
+/** Closes the connection replaced, if there is one. */
+function endDrain(): void {
+  if (live.drain !== null) clearTimeout(live.drain);
+  live.drain = null;
+  live.draining?.close();
+  live.draining = null;
+}
+
+/**
+ * Opens the connection with the channels the page has, when they are not those it has. When
+ * one is open, the new one opens beside it and replaces it once subscribed.
+ */
 function reopen(): void {
   for (const [name, instance] of live.instances) {
     if (instance.subscribers.size === 0) live.instances.delete(name);
@@ -643,31 +698,41 @@ function reopen(): void {
     .map(([name]) => name)
     .sort();
   const same = wanted.join("\n") === live.opened.join("\n");
-  if (same && (live.close !== null || live.timer !== null)) return;
-  live.close?.();
-  live.close = null;
+  if (same && (live.current !== null || live.pending !== null || live.timer !== null)) return;
+  // A connection not yet subscribed is of no use any more; the current one still is.
+  endDrain();
+  live.pending?.close();
+  live.pending = null;
   live.opened = wanted;
   if (wanted.length === 0) {
+    live.current?.close();
+    live.current = null;
     if (live.timer !== null) clearTimeout(live.timer);
     live.timer = null;
     live.failures = 0;
     return;
   }
   // Once lost, the connection waits for its time.
-  if (live.timer === null) live.close = sse.open(wanted, received, lost);
+  if (live.timer !== null) return;
+  if (live.current === null) live.current = connect(wanted);
+  else if (live.current.channels.join("\n") !== wanted.join("\n")) live.pending = connect(wanted);
 }
 
-function received(frame: Frame): void {
+function received(frame: Frame, connection: Connection): void {
+  if (connection !== live.current && connection !== live.pending && connection !== live.draining) return;
   if ("closed" in frame) {
-    lost({ status: 0, code: frame.closed.code, message: frame.closed.message, fields: {} });
+    lost({ status: 0, code: frame.closed.code, message: frame.closed.message, fields: {} }, connection);
     return;
   }
+  // What a connection replaced still sends are events; its answers are no longer wanted.
+  if (connection === live.draining && !("event" in frame)) return;
   const instance = live.instances.get(frame.channel);
   if (instance === undefined) return;
   if ("subscribed" in frame) {
     live.failures = 0;
     tell(instance, "open", null);
   } else if ("event" in frame) {
+    if (isKnown(instance, frame, connection)) return;
     const event = convert(frame.event, instance.spec.event, live.shapes, false);
     for (const subscriber of [...instance.subscribers]) subscriber.onEvent?.(event);
   } else {
@@ -681,12 +746,64 @@ function received(frame: Frame): void {
       requestId: error.request_id === undefined ? undefined : String(error.request_id),
     });
   }
+  if ("event" in frame) return;
+  connection.waiting.delete(frame.channel);
+  if (connection === live.pending && connection.waiting.size === 0) {
+    // Subscribed to everything: the old connection has nothing the new one lacks.
+    endDrain();
+    const old = live.current;
+    live.current = connection;
+    live.pending = null;
+    if (old !== null) {
+      live.draining = old;
+      live.drain = setTimeout(endDrain, DRAIN_MS);
+    }
+  }
+}
+
+/**
+ * Whether this event, brought by `connection`, was already told: its epoch and number were,
+ * for this channel. The two connections of a change each bring the events in order, but
+ * one may be ahead of the other, so a number below the last told is not a duplicate. A new
+ * epoch (the server restarted, numbers start again) is never known, and an event without a
+ * number always is told.
+ */
+function isKnown(instance: Instance, frame: { channel: string; epoch?: string; seq?: number }, connection: Connection): boolean {
+  const { epoch, seq } = frame;
+  if (epoch === undefined || seq === undefined) return false;
+  connection.last.set(frame.channel, { epoch, seq });
+  let known = true;
+  if (instance.told === null || instance.told.epoch !== epoch) {
+    instance.told = { epoch, seqs: new Set([seq]) };
+    known = false;
+  } else if (!instance.told.seqs.has(seq)) {
+    instance.told.seqs.add(seq);
+    known = false;
+  }
+  // A number below what every connection of the channel has read can not come again.
+  let floor = seq;
+  for (const other of [live.current, live.pending, live.draining]) {
+    if (other === null || !other.channels.includes(frame.channel)) continue;
+    const last = other.last.get(frame.channel);
+    floor = Math.min(floor, last !== undefined && last.epoch === epoch ? last.seq : 0);
+  }
+  for (const told of [...instance.told.seqs]) if (told < floor) instance.told.seqs.delete(told);
+  return known;
 }
 
 /** The connection is lost: opened again after a wait that doubles each time, from 1 s to 30 s. */
-function lost(error: ApiError): void {
-  live.close?.();
-  live.close = null;
+function lost(error: ApiError, connection: Connection): void {
+  if (connection === live.draining) {
+    // It had nothing left to say that the page needs: the current connection goes on.
+    endDrain();
+    return;
+  }
+  if (connection !== live.current && connection !== live.pending) return;
+  endDrain();
+  live.current?.close();
+  live.pending?.close();
+  live.current = null;
+  live.pending = null;
   for (const instance of live.instances.values()) {
     if (instance.status !== "refused") tell(instance, "closed", error);
   }

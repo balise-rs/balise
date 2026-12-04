@@ -14,6 +14,8 @@ orm = ["dep:balise-orm", "balise-mail?/orm"]
 auth = ["orm", "dep:balise-auth"]
 # Mails: SMTP in production, captured in dev and tests.
 mail = ["dep:balise-mail"]
+# Calls to other services: `http: Http`, faked in tests.
+http = ["dep:balise-http"]
 # The ORM with the driver of its database: what a project with a database enables.
 postgres = ["orm", "balise-orm/postgres"]
 sqlite = ["orm", "balise-orm/sqlite"]
@@ -23,12 +25,13 @@ dev = [
     "balise-orm?/dev",
     "balise-auth?/dev",
     "balise-mail?/dev",
+    "balise-http?/dev",
     "balise-core/fake",
     "balise-orm?/fake",
 ]
 # Test builds, through the project's dev-dependencies: `#[balise::test]`, factories, and
 # counters for budgets.
-test = ["balise-engine/test", "balise-core/fake", "balise-orm?/fake"]
+test = ["balise-engine/test", "balise-core/fake", "balise-orm?/fake", "balise-http?/test"]
 
 [dependencies]
 balise-core.workspace = true
@@ -37,6 +40,7 @@ balise-engine.workspace = true
 balise-orm = { workspace = true, optional = true }
 balise-auth = { workspace = true, optional = true }
 balise-mail = { workspace = true, optional = true }
+balise-http = { workspace = true, optional = true }
 balise-realtime.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
@@ -44,7 +48,7 @@ mimalloc.workspace = true
 
 [dev-dependencies]
 # The tests cover the optional modules too.
-balise = { path = ".", features = ["postgres", "sqlite", "auth", "mail", "test", "dev"] }
+balise = { path = ".", features = ["postgres", "sqlite", "auth", "mail", "http", "test", "dev"] }
 balise-core.workspace = true
 balise-engine.workspace = true
 balise-mail = { workspace = true, features = ["orm"] }

@@ -43,6 +43,7 @@ async fn create(input: Body<CreateOrder>, db: Db) -> Result<Created<OrderView>> 
 #[patch("/orders/{id}")]
 async fn update(id: Path<OrderId>, input: Body<UpdateOrder>, db: Db) -> Result<OrderView> {
     let order = Order::get(db, id).for_update().await?;
+    order.unchanged_since(input.updated_at)?;
     if order.status == OrderStatus::Cancelled {
         return Err(OrderError::Cancelled.into());
     }

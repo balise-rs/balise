@@ -59,6 +59,7 @@ async fn update(
     db: Db,
 ) -> Result<OrderView> {
     let order = Order::owned_by(&user).get(db, id).for_update().await?;
+    order.unchanged_since(input.updated_at)?;
     if order.status == OrderStatus::Cancelled {
         return Err(OrderError::Cancelled.into());
     }

@@ -406,7 +406,7 @@ fn calls(found: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// The failure the app recorded: a user unknown, no user model.
-fn from_event(event: &Value) -> Failure {
+pub(crate) fn from_event(event: &Value) -> Failure {
     let code = text(event, "code").and_then(error_codes::find);
     match code {
         Some(code) => Failure {
@@ -419,7 +419,7 @@ fn from_event(event: &Value) -> Failure {
     }
 }
 
-fn unexpected(cause: &str) -> Failure {
+pub(crate) fn unexpected(cause: &str) -> Failure {
     Failure::problem(EXT0001, &[("cause", cause)], &[])
 }
 
@@ -456,7 +456,7 @@ fn wait_for_browser(address: &str) -> Result<(), Failure> {
 }
 
 /// Whether something listens on this machine's `port`: the app of `balise dev --native`.
-fn listens(port: u16) -> bool {
+pub(crate) fn listens(port: u16) -> bool {
     let address = (Ipv4Addr::LOCALHOST, port).into();
     TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok()
 }
@@ -499,7 +499,7 @@ fn http(address: &str, method: &str, path: &str) -> Option<String> {
 
 /// 128 bits for the rendering's token, from the seeds the standard library draws from the
 /// system for its hash maps: a token another page of this machine cannot guess.
-fn token() -> String {
+pub(crate) fn token() -> String {
     let mut out = String::new();
     for round in 0..2u64 {
         let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn a_failure_the_app_recorded_keeps_its_code() {
         let failure = from_event(&found(
-            r#"{"level":"error","code":"DEV0025","message":"`balise page --as bob`: no user has this email","fix":"Use the email of a user."}"#,
+            r#"{"level":"error","code":"DEV0025","message":"`--as bob`: no user has this email","fix":"Use the email of a user."}"#,
         ));
         assert_eq!(failure.code.code(), "DEV0025");
         assert_eq!(failure.fix, "Use the email of a user.");

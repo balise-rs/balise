@@ -782,6 +782,8 @@ mod tests {
         let call = |method: &str, path: &str, function: &str| balise_ts::Call {
             group: "orders".into(),
             function: function.into(),
+            handler: String::new(),
+            location: String::new(),
             method: method.into(),
             path: path.into(),
             channel: false,

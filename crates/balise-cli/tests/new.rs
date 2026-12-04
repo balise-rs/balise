@@ -169,7 +169,9 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("name = \"shop\""));
     assert!(
-        manifest.contains("balise = { features = [\"postgres\", \"auth\", \"mail\"], path = "),
+        manifest.contains(
+            "balise = { features = [\"postgres\", \"auth\", \"mail\", \"http\"], path = "
+        ),
         "{manifest}"
     );
     assert!(root.join("build.rs").is_file());

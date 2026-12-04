@@ -11,12 +11,13 @@ Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section, and the
   names of other frameworks; `balise explain api http` (`app`, `data`, `query`, `write`,
-  `test`) a section whole, each name with its signature and doc. Read the list once before
-  writing code that uses Balise, and a section before using its names.
+  `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
+  entries that mention the word. Read the list once before writing code that uses Balise, and
+  a section before using its names.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
-  and each model{{#if front}}, and each page with the routes it calls{{/if}}. `balise introspect --resource orders`: one
+  its name in the TypeScript client (`orders.list`) and each model{{#if front}}, and each page with the routes it calls{{/if}}. `balise introspect --resource orders`: one
   resource in detail, with its types' fields and rules, the errors of each route, its
   limits{{#if front}}, its pages{{/if}} and its tests.
 
@@ -153,6 +154,17 @@ says where.
   it: `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
   `app.mails().await`.
+- Another service (the `"http"` feature, already in this project): `http: Http`, then
+  `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
+  `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
+  object of any keys, `{"USD": 1.08}`. Read keys from settings, never write them in the code.
+  A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
+  UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
+  `.send().await?` and `response.status()`. In tests nothing reaches the network:
+  `app.fake_http(url).json(json!({ … }))`, `.status(503).empty()`, `.timeout()`, and
+  `app.http_calls()`; a call with no fake fails with `UPS0008`. An `AppError` may be a `502`,
+  `503` or `504` for a service the route depends on. JSON kept as text is read by
+  `from_json_text(&text)?` on any `Input`.
 
 {{#if orm}}## Data
 
@@ -202,7 +214,8 @@ says where.
   `"250k"`): from 100k, `balise check` warns about a query no index serves, and a list
   counts with `.with_estimated_total()`, not `.with_total()`.
 - Rules and constraints go on the model's fields, once: `#[field(min = 1, max = 100)]`,
-  `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`,
+  `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`
+  (the default, `restrict`, refuses to delete a parent with children: `409` `DB0029`),
   `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
   `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
   rules, never loosen them. A violation is an error naming the field (`409`, `422`).
@@ -275,8 +288,8 @@ says where.
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
   id from an input.
 - A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`; the
-  next requests of its `app` carry the session. The routes of `src/auth/` have their own
-  tests.
+  next requests of its `app` carry the session; it skips sign-in, so no email
+  confirmation. The routes of `src/auth/` have their own tests.
 {{/if}}{{#if email}}- In dev, sign in as `ann@example.com`, password `password`: the `dev` dataset creates this account.
 - Sign-up answers the same whether an email has an account or not, and a mail says the
   rest: keep it so, or anyone can list the accounts. `auth.sign_up` in `balise.toml` says
@@ -329,7 +342,10 @@ says where.
     `<form onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
     `form.errors.quantity?.message` under it, `form.error` for one of no field,
     `form.isPending`. It checks the API's rules before sending, and puts the API's
-    refusals under their fields: write no validation of your own;
+    refusals under their fields: write no validation of your own. A save refused as a
+    concurrent edit (`DB0049`) keeps what was typed; with `read: orders.get` in its options
+    `form.conflict` is `{ current, mine }`, then `form.keepMine()` or `form.takeCurrent()`:
+    write no recovery of your own;
   - a channel: `const live = useChannel(orders.shopOrders, { params: { shopId } }, {
     onEvent })` while the component is shown; each event reads its resource again, so the
     reads above stay as they are on the server; `live.last`, `live.status`.
@@ -420,4 +436,9 @@ Investigate through Balise, never inside its dependencies:
   browser, signed in as a user of the dev database or as a visitor: its text, links,
   fields, console errors, calls to the API, each failed one with its `request_id`, and
   channels;
+- `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
+  `balise dev` runs, called as a user of the dev database (`--as` left out: a visitor): the
+  status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
+  (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
+  with a cookie file and a sign-in first, to check a route after a change;
 - `balise config check --env prod`: the configuration, without starting the app.

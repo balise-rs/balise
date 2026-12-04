@@ -53,11 +53,16 @@ Sources, from highest to lowest priority:
 | `log.level` | `info` | `BALISE_LOG_LEVEL` |
 | `build.output` (read by `balise build`) | `image`, or `binary` | `BALISE_BUILD_OUTPUT` |
 | `page.timeout` (read by `balise page`) | `15s` | `BALISE_PAGE_TIMEOUT` |
+| `call.timeout` (read by `balise call`) | `15s` | `BALISE_CALL_TIMEOUT` |
 | `database.engine` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE_ENGINE` |
 | `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |
 | `database.pool_wait` (`orm` module) | `5s` | `BALISE_DATABASE_POOL_WAIT` |
 | `database.migrations` (`orm` module) | `at_startup`, or `separate` | `BALISE_DATABASE_MIGRATIONS` |
+| `http.timeout` (`http` module) | `10s` | `BALISE_HTTP_TIMEOUT` |
+| `http.connect_timeout` (`http` module) | `5s` | `BALISE_HTTP_CONNECT_TIMEOUT` |
+| `http.max_response` (`http` module) | `5MB` | `BALISE_HTTP_MAX_RESPONSE` |
+| `http.max_redirects` (`http` module) | `0` | `BALISE_HTTP_MAX_REDIRECTS` |
 
 Error details in responses are not a setting: they follow the environment (on in dev and test), so they cannot be turned on in production by mistake.
 

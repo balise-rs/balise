@@ -113,9 +113,10 @@ value. For a fixed set of values, an enum is usually clearer than `one_of`.
         explanation: r#"
 Every field of an `Input` is read from JSON or a query string, and every field of an
 `Output` is written as JSON, so Balise must know how. It knows `String`, `bool`, integers,
-`f64` and `Vec` of them; in an `Input`, `Option<T>` for an optional field and `Patch<T>` for
-a partial update; in an `Output`, `Option<T>` (written `null`) and other structs that derive
-`Output`; `DateTime`, `Date` and enums that derive `Enum` in both. A model's fields are
+`f64` and `Vec` of them; `Map<T>` for an object whose keys are not known, `{"USD": 1.08}`;
+in an `Input`, `Option<T>` for an optional field and `Patch<T>` for a partial update; in an
+`Output`, `Option<T>` (written `null`) and other structs that derive `Output`; `DateTime`,
+`Date` and enums that derive `Enum` in both. A model's fields are
 columns: text, numbers, booleans, dates, enums, ids, `BelongsTo<T>`, `Json<T>`,
 `StoredFile` and `Option` of them.
 
@@ -127,13 +128,16 @@ generated client gives that route's URL for an `<img src>`.
     CMP0011 {
         title: "Invalid AppError declaration",
         message: "Invalid `AppError` declaration: {reason}",
-        fix: "Write each variant as `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`, with a 4xx status, a code made of your own prefix and four digits, and in `message` and `fix` only `{field}`s of the variant, other braces doubled: `/orders/{{id}}`.",
+        fix: "Write each variant as `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`, with a 4xx status (or 502, 503 or 504 for a failing service), a code made of your own prefix and four digits, and in `message` and `fix` only `{field}`s of the variant, other braces doubled: `/orders/{{id}}`.",
         explanation: r#"
 `#[derive(AppError)]` goes on an enum without generics, whose variants have no fields or
 named fields. Each variant has one `#[error(…)]` attribute with:
 
-- `status`: a `4xx`. A `5xx` comes from a real failure (a database down, a bug), never from
-  a choice of the application;
+- `status`: a `4xx`, or `502`, `503` or `504` for a service the route calls that failed
+  (`http`: `502` it answered wrong, `503` it is down, `504` it did not answer). Any other
+  `5xx` comes from a real failure (a database down, a bug), never from a choice of the
+  application. In production a `5xx` answers its status with the generic `HTTP0500` body;
+  its own code is in the logs;
 - `code`: a prefix of 2 to 4 uppercase letters and four digits (`ORD0001`). The prefix is
   the application's own: Balise's areas (`HTTP`, `VAL`, `DB`…) are reserved. A code is
   used once;
@@ -583,12 +587,13 @@ The reason of `.unbounded()` is required: every unbounded relation is listed in 
     CMP0039 {
         title: "A relation to rows of their owners",
         message: "The rows of `{model}` belong to their owners: say whose before loading them through a relation",
-        fix: "Choose the scope on the relation: `.with(|s| s.orders.owned_by(owner).limit(20))`, or `.all_owners(\"reason\")` for an admin screen or a job.",
+        fix: "Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
         explanation: r#"
 A relation leads to the rows of another model. When they belong to their owners
 (`owned_by`, `owned_through`), loading them says whose, as a query does:
 
     Shop::get(db, id).with(|s| s.orders.owned_by(owner).limit(20))
+    Review::query().with(|r| r.order.owned_by(owner)).limit(20).all(db)
     Review::query().with(|r| r.order.all_owners("moderation screen"))
 
 A relation that follows the ownership needs nothing: the lines of an order owned through it

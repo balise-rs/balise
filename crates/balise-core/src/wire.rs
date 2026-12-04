@@ -6,6 +6,7 @@
 use crate::document::Json;
 use crate::input::{InputValue, Patch};
 use crate::json::{self, Value};
+use crate::map::Map;
 use crate::output::OutputValue;
 use crate::page::{NumberedPage, Page};
 use crate::time::{Date, DateTime, Time};
@@ -104,6 +105,21 @@ impl<T: SendJson> SendJson for Vec<T> {
     }
 }
 
+impl<T: SendJson> SendJson for Map<T> {
+    fn write_sent(&self, out: &mut String) {
+        out.push('{');
+        for (i, (key, item)) in self.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            json::write_string(out, key);
+            out.push(':');
+            item.write_sent(out);
+        }
+        out.push('}');
+    }
+}
+
 impl<T: SendJson> SendJson for Json<T> {
     fn write_sent(&self, out: &mut String) {
         self.0.write_sent(out);
@@ -178,6 +194,21 @@ impl<T: ReadJson> ReadJson for Vec<T> {
                 .map(|(i, item)| T::read_json(item).map_err(|e| at(&i.to_string(), &e)))
                 .collect(),
             other => Err(format!("expected a list, found {}", other.kind())),
+        }
+    }
+}
+
+impl<T: ReadJson> ReadJson for Map<T> {
+    fn read_json(value: Value) -> Result<Map<T>, String> {
+        match value {
+            Value::Object(entries) => entries
+                .into_iter()
+                .map(|(key, item)| match T::read_json(item) {
+                    Ok(item) => Ok((key, item)),
+                    Err(error) => Err(at(&key, &error)),
+                })
+                .collect(),
+            other => Err(format!("expected an object, found {}", other.kind())),
         }
     }
 }

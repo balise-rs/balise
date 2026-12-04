@@ -85,14 +85,15 @@ Declare what the handler needs as parameters. Balise provides them.
 | `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
 | `Db` | The app's database, passed to every query and write: `Order::owned_by(&user).get(db, id)`. The request's writes form one transaction, committed when the handler returns `Ok` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
-| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`); `Order::owned_by(&user)` reads their rows, `user.owner()` owns a new one; written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
+| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`), the session of a sign-in, which by email only a confirmed account gets (`403` `AUTH0002`; `app.sign_in_as` skips it); `Order::owned_by(&user)` reads their rows, `user.owner()` owns a new one; written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
+| `Http` | Calls another service: `http.get(url).query("base", "EUR").bearer(&key).json::<Rates>().await?`, see [Calling another service](#calling-another-service); faked in tests, never reaching the network (requires the `http` feature, which `balise new` adds) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
-| `RequestId` | The request identifier, as it appears in logs |
+| `RequestId` | The request identifier, as it appears in logs and in the `X-Request-Id` header of every response |
  
 At most one `Body` per handler. The order of parameters does not matter: the body is always read last, so a request that another parameter rejects (a wrong path, a missing user) is answered without reading it.
 
-`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer` and `RequestId` are services, used as they are.
+`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer`, `Http` and `RequestId` are services, used as they are.
 
 A type Balise cannot provide as a parameter is a compile error (`CMP0006`), and so is a return type that is not a response (`CMP0007`).
  
@@ -106,6 +107,7 @@ Inputs are structs that derive `Input`. One rule for every field:
 - `Option<T>`: optional; absent or `null` gives `None`.
 - `#[input(default = ...)]`: optional, with a default value.
 - `Patch<T>`: in an update input, absent leaves the field unchanged, a value sets it, `null` clears it. Apply it with `order.update(db, |o| input.apply_to(o))`.
+- The methods a derive writes on your type (`Input::apply_to`, `Input::fake`, `Input::from_json_text`, `Model::fake`, and `User::authenticate`, `link` and `redeem` of `#[auth::user]`) are found by name with their doc: `balise search apply_to`.
 
 An `Input` never goes to the database as a whole: the handler copies the fields it accepts into the model's `NewOrder` ([data.md](data.md#naming)).
 ```rust
@@ -139,7 +141,9 @@ If validation fails, Balise answers `422` (`VAL0001`) with a code and a message 
 
 A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`.
  
-Fields hold text (`String`), numbers, `bool`, dates, times, enums and lists of them (`Vec<T>`), another `Input` for an object (`address: Address`, `lines: Vec<OrderLine>`), and with the `orm` module a model's id (`OrderId`). The errors of an object's fields are named from the field that holds it: `address.city`, `lines.0.sku`. On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
+Fields hold text (`String`), numbers, `bool`, dates, times, enums and lists of them (`Vec<T>`), another `Input` for an object (`address: Address`, `lines: Vec<OrderLine>`), `Map<T>` for an object whose keys are not known (`rates: Map<f64>` reads `{"USD": 1.08}`; its keys are text, in alphabetical order, read with `rates.get("USD")`, `.iter()`, `.keys()`; an `Output` writes it the same, and the generated client types it `Record<string, number>`), and with the `orm` module a model's id (`OrderId`). The errors of an object's fields are named from the field that holds it: `address.city`, `lines.0.sku`. On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
+
+JSON kept as text, a webhook's payload or a value stored as text, is read with the same rules as a body by `CreateOrder::from_json_text(&text)?`, a function every `Input` has: text that is not a JSON object is `422` `VAL0008`, and a field that does not pass `422` `VAL0001`, so `?` answers both. The JSON another service answers is read by [`Http`](#calling-another-service), without the rules.
 
 Each field gets at most one error: its type first, then its rules in the order written. All fields are read before answering, so one `422` lists everything to fix.
 
@@ -275,13 +279,63 @@ if order.status != OrderStatus::Pending {
 }
 ```
 
-- `status` is a `4xx`: a `5xx` comes from a real failure, never from a choice of the application.
+- `status` is a `4xx`, or `502`, `503` or `504` for a service the route depends on that failed (`502` it answered wrong, `503` it is down, `504` it did not answer); any other `5xx` comes from a real failure, never from a choice of the application. Any other status is refused when it compiles (`CMP0011`). In production the body of a `5xx` is the generic `HTTP0500` and keeps the status: the code and message are in the logs, and in dev and tests the response.
 - `code` is your own prefix (2 to 4 letters, not one of Balise's: `HTTP`, `VAL`, `DB`…) and four digits. A code is used once in the application.
 - `message` and `fix` can use the variant's fields: `{max}`. Other braces are doubled, a route's path: `PUT /orders/{{id}}/photo`; a `{name}` that is no field of the variant is refused when it compiles (`CMP0011`).
 - The response and the logs give the place where the error was returned, in your code.
 
 They appear in logs and responses in the same format as Balise's own errors.
  
+## Calling another service
+
+`http: Http`, a handler or task parameter, calls an API and reads its JSON as an `Input`. Balise's own client does it: no `reqwest` or `hyper` in the code, and the `http` feature, which `balise new` enables, builds it.
+
+```rust
+// src/rates/mod.rs
+#[derive(Input)]
+pub struct Rates {
+    pub base: String,
+    pub rates: Map<f64>,                 // {"USD": 1.08, "GBP": 0.85}
+}
+
+#[get("/rates")]
+async fn rates(http: Http) -> Result<RatesView> {
+    let rates: Rates = http
+        .get("https://api.frankfurter.dev/v1/latest")
+        .query("base", "EUR")
+        .json()                          // the type comes from `rates`
+        .await?;
+    Ok(RatesView { base: rates.base, rates: rates.rates })
+}
+```
+
+- `http.get`, `post`, `put`, `patch` and `delete` give a request. `.query(name, value)` is encoded for you; `.header("X-Api-Key", key)` and `.bearer(token)` send a key, which is never written in the code (it comes from the environment, read once in a `#[balise::state]`) and never logged; `.body(&value)` sends an `Output` as JSON; `.timeout(Duration::from_secs(30))` replaces the setting for this call.
+- `.json::<T>()` reads the answer as the `Input` `T`: its types are checked, but not its rules, and a field `T` does not declare is ignored, since the service's contract is not yours to enforce. A field that is sometimes absent is an `Option<T>`. `.text()` gives the answer as a `String`.
+- `.json()` and `.text()` turn any status that is not a success into an error; `.send()` gives the `HttpResponse` whatever its status, to answer a `404` yourself: `let response = http.get(url).send().await?; if response.status() == 404 { … } else { response.json::<Rates>()? }`. `response.header("retry-after")` reads a header.
+- A service that fails is an error with its code, which `?` answers: `UPS0001` unreachable (`502`), `UPS0002` an error status (`502`), `UPS0005` credentials refused, `401` or `403` (`502`, never the `401` that would sign the user out), `UPS0004` an answer `T` cannot read (`502`), `UPS0006` an answer over `http.max_response` (`502`), `UPS0003` too slow (`504`), `UPS0007` a URL that cannot be called (`500`). In production the body of a `5xx` is the generic `HTTP0500` with that status, and the logs hold the code, the service's host and the cause; messages hold the host only, never the URL, whose query may hold a key. To answer with a code and a message of the app's own, map the error: `.await.map_err(|_| RatesError::Unavailable)?`, `RatesError` an `AppError` with `status = 503`.
+- Settings, the `[http]` table of `balise.toml` or `BALISE_HTTP_…`: `http.timeout` (`10s`, a whole call), `http.connect_timeout` (`5s`), `http.max_response` (`5MB`, an answer is read into memory), `http.max_redirects` (`0`; a redirect is followed up to it, and once a redirect leaves for another host, or falls from `https` to `http`, every header but `Accept` and `Content-Type` is dropped, so no key follows). A route is also bound by `limits.timeout`. A call opens a connection, with TLS by rustls and the roots of Mozilla, and no retry is made: a call that may be repeated is repeated by the route.
+- A rate that does not change every second is kept: in `State<Shared<T>>` with the time it was read, and read again when it is older than the hour. Do not call the service for each request.
+- In a test, nothing reaches the network. `app.fake_http(url)` says what a service answers, for the URL without its query, ending with `.json(json!({ … }))`, `.text("…")`, `.empty()`, `.timeout()` or `.unreachable()`; `.status(503)` before them sets the status, `.method("POST")` the method, `.header(name, value)` an answer's header. A newer fake of a URL replaces the older. `app.http_calls()` gives each call the app made, with `method()`, `url()`, `header(name)` and `body()`. A call no fake answers fails with `UPS0008`.
+
+```rust
+#[balise::test]
+async fn converts_with_the_rates(app: TestApp) {
+    app.fake_http("https://api.frankfurter.dev/v1/latest")
+        .json(json!({ "base": "EUR", "date": "2026-12-03", "rates": { "USD": 1.08 } }));
+    let res = app.get("/rates").send().await;
+    res.assert_status(200);
+    assert_eq!(app.http_calls()[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
+}
+
+#[balise::test]
+async fn says_so_when_the_service_is_down(app: TestApp) {
+    app.fake_http("https://api.frankfurter.dev/v1/latest").status(503).empty();
+    let res = app.get("/rates").send().await;
+    res.assert_status(502);
+    assert_eq!(res.error().code(), "UPS0002");
+}
+```
+
 ## Ownership
 
 A model that belongs to a user declares it, and every query on it says whose rows it reads. Forgetting is a compile error, not a data leak.
@@ -300,7 +354,7 @@ let order = Order::create(db, NewOrder { user: user.owner(), … }).await?;   //
 - `user` is the handler's `CurrentUser` parameter.
 - Someone else's row answers `404`, as if it did not exist.
 - Screens that need every row (admin, jobs) use `.all_owners("reason")`, a [sensitive decision](agent-experience.md#sensitive-decisions). It protects in the app, not in the database: a [guard](#guards) of the route decides who reads the rows, and `balise check` warns of one in a route without a guard (`DEV0022`).
-- A relation to an owned model says whose too: `Shop::get(db, id).with(|s| s.orders.owned_by(&user).limit(20))`. The lines of an order owned through it need nothing: they have the order's owner.
+- A relation to an owned model says whose too: `Shop::get(db, id).with(|s| s.orders.owned_by(&user).limit(20))`, and to one row (`BelongsTo`) `Review::query().with(|r| r.order.owned_by(&user))`. The lines of an order owned through it need nothing: they have the order's owner.
 - Details, and models owned through another model: [data.md](data.md#ownership).
 
 ## Guards
@@ -381,7 +435,7 @@ balise::spawn(async move |cache: State<PriceCache>| {
 - What comes from the request (the current user, the input) is not a service: capture it with `move`.
 - Work that must happen only if the request's writes are saved goes in `db.after_commit(async move { ... })`.
 - To change a row you read, lock it: `Order::owned_by(&user).get(db, id).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).
-- To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise ([data.md](data.md#two-people-editing-one-row)).
+- To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise; `useForm(…, { read: orders.get })` keeps what was typed and gives `form.conflict` on it ([data.md](data.md#two-people-editing-one-row)).
 - Do not call `tokio::spawn` or `std::thread::spawn` directly.
 
 ## Logging
@@ -448,8 +502,9 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()` and `fields()`.
 - A channel is subscribed to as a page does: `let mut live = app.subscribe("/shops/shop_1/orders").await;`, then `live.next().await` gives the next event published on it, read with `.json::<OrderEvent>()`, or `None` when none comes within a second; `live.assert_status(403)` checks a refusal ([web.md](web.md#realtime)).
 - What the app logs goes with the test's output, shown when it fails.
-- With the `auth` module, `app.sign_in_as(&user)` signs in as a user of the test, `User::fake().create(db)`, without a password: the next requests carry the session.
+- With the `auth` module, `app.sign_in_as(&user)` signs in as a user of the test, `User::fake().create(db)`, without a password: the next requests carry the session. It skips sign-in: the password, the lockout and the email confirmation, so an unconfirmed user (`confirmed_at: None`) is signed in, where the sign-in route answers `403` `AUTH0002`; `CurrentUser` only checks that a session exists. `User::fake()` fills `confirmed_at`; to test the unconfirmed flow, set it to `None` and call the sign-in route.
 - Mails are captured, never sent: `app.mails().await` gives those the test's requests sent, in order, each with `to`, `subject`, `text`, `html` and `links()`, as `balise mails` does in dev.
+- A service the app calls is faked: `app.fake_http(url).json(json!({ … }))` before the request, `app.http_calls()` after ([Calling another service](#calling-another-service)).
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
  
 ### Datasets

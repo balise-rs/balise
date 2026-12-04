@@ -266,31 +266,43 @@ Done !
 `#[model(public)]` with an owner: rows everyone reads, which only their owner changes, and `balise generate resource --public --owner`. Agents chose `--public` and repeated the owner's check by hand in each route that writes, each with an error of its own.
 
 #### 11.4.12 Owned relations in messages and search
+Done !
+
 `CMP0039` shows only a `HasMany` in its fix, not how to load a `BelongsTo` to an owned model, and `owned_through` has no entry of `balise search` of its own.
 
 #### 11.4.13 Call a route on the running app
+Done !
+
 `balise call <METHOD> <path> [--as <user>] [--body '<json>']`, and its MCP tool: signed in as a user of the dev database as `balise page --as` is, it answers with the status, the body and the `request_id`. Agents called signed-in routes with curl, a cookie file and a sign-in first, and most never checked a route on the running app.
 
 #### 11.4.14 Call another service
 How a route reads an API of another site: no HTTP client, no search entry (`reqwest`, `http client`, `fetch`), Balise's JSON not public (`Input::from_json`), and what to answer when the service fails, which `AppError` cannot say (4xx only, `CMP0011`). Both currency runs stopped or parsed JSON by hand.
 
 #### 11.4.15 Keep the values a save refused
-On a `409` (`DB0049`), `useForm` shows the row as it is now and keeps what the person typed beside it, as Opus wrote by hand; Haiku's page lost it.
+Done !
 
 #### 11.4.16 What `balise search` does not find
+Done !
+
 The methods derives write (`apply_to`, `fake`), and words agents searched for in vain: `http client`, `api key`, `Bearer`, `token`.
 
 #### 11.4.17 Undocumented answers
+Done !
+
 What deleting a parent that still has children answers, next to `on_delete`; that `CurrentUser` is a confirmed user, while `TestApp::sign_in_as` skips the confirmation.
 
 #### 11.4.18 The client's name of a route
+Done !
+
 `introspect` gives each route's name in the TypeScript client, and a `TS2339` on a route object says where the route is: `orders.shopOrders`, from `src/orders/mod.rs`.
 
 #### 11.4.19 Part of a section of the API
+Done !
+
 `balise explain api <section> --grep <word>`: agents piped a 30 KB section through grep again and again.
 
 #### 11.4.20 Events of the channels a page keeps
-When a page changes its channels, the connection opens with the new list before the old one closes, and each event carries a number per channel, so that the client drops those it already has: none missed, none twice (the log of alternatives, "SSE connection when a page's channels change").
+Done !
 
 ### 11.5 Settle the log of alternatives
 Close every remaining entry with its measurement and update the design documents accordingly.
