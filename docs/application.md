@@ -1,6 +1,6 @@
 # Writing a Balise application
  
-Status: draft. This describes the target design; nothing is implemented yet.
+Status: implemented.
  
 This document describes the code you write in a Balise project. It is meant to be read by coding agents and can be given to one as is. It does not cover framework internals ([engine.md](engine.md)), the ORM ([data.md](data.md)) or realtime features ([web.md](web.md)).
  
@@ -540,7 +540,3 @@ Investigate through Balise, never in the framework's dependencies. Everything be
 | What happened earlier | `balise logs`, filtered with `--code`, `--level`, `--request` or `--since` |
 | A network or connection error | its `HTTP` or `EXT` code, then `balise explain <CODE>` |
 | A panic | its `RUN0006` event: the line that panicked and your frames, framework frames folded |
-
-## Open questions
-
-From the review of the mock-up by agents (2026-10-11):
