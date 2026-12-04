@@ -315,6 +315,7 @@ Their tasks are written in `tools/agent-eval/tasks/`, not run yet: `just eval --
 - Rules and tests: `order-rules`, rules added to a model, and whether a broken one is seen.
 
 #### 11.5.2 Write the status of the entries the evaluation held
+Done !
 Read on 2026-12-02 from the evaluation of 22 runs (`~/.local/share/balise-evals/d364ff7-dirty-1796153775/summary.md`, table Entries) and settled with A by review, their status not written yet in `alternatives.md`: CLI arguments, Handler execution, Handler inputs, Extractor syntax, Handler names, Query API, Optional fields at creation, Amounts, Rules inherited from a model (its agent part), Setting a factory's fields, Hook timing, Errors of `Db` in a route's description (`DB0049` was missing, now listed), Calls to the API by hand in the front end, Where a generator writes outside a resource. Each gets its runs, held / problem, and what changed since.
 
 #### 11.5.3 The entries no evaluation measures
