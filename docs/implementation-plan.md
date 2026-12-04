@@ -319,6 +319,7 @@ Done !
 Read on 2026-12-02 from the evaluation of 22 runs (`~/.local/share/balise-evals/d364ff7-dirty-1796153775/summary.md`, table Entries) and settled with A by review, their status not written yet in `alternatives.md`: CLI arguments, Handler execution, Handler inputs, Extractor syntax, Handler names, Query API, Optional fields at creation, Amounts, Rules inherited from a model (its agent part), Setting a factory's fields, Hook timing, Errors of `Db` in a route's description (`DB0049` was missing, now listed), Calls to the API by hand in the front end, Where a generator writes outside a resource. Each gets its runs, held / problem, and what changed since.
 
 #### 11.5.3 The entries no evaluation measures
+Done !
 Settle by review, or say what would measure them: CLI and versions, `config check`, Where `balise build`'s output is chosen, TLS between tokio-postgres and rustls, Where production findings are kept, Where sessions are kept (the delay before a revocation counts, to weigh). Those "to test when a real case appears" (API versions, Converting a page, Types of PostgreSQL only, Enums in the database, the answer of a sign-up by email) stay open by design; Codegen backend in dev stays blocked until Cranelift is on stable.
 
 #### 11.5.4 The results in the design documents
