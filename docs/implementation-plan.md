@@ -276,6 +276,8 @@ Done !
 `balise call <METHOD> <path> [--as <user>] [--body '<json>']`, and its MCP tool: signed in as a user of the dev database as `balise page --as` is, it answers with the status, the body and the `request_id`. Agents called signed-in routes with curl, a cookie file and a sign-in first, and most never checked a route on the running app.
 
 #### 11.4.14 Call another service
+Done !
+
 How a route reads an API of another site: no HTTP client, no search entry (`reqwest`, `http client`, `fetch`), Balise's JSON not public (`Input::from_json`), and what to answer when the service fails, which `AppError` cannot say (4xx only, `CMP0011`). Both currency runs stopped or parsed JSON by hand.
 
 #### 11.4.15 Keep the values a save refused
@@ -323,6 +325,8 @@ Done !
 Settle by review, or say what would measure them: CLI and versions, `config check`, Where `balise build`'s output is chosen, TLS between tokio-postgres and rustls, Where production findings are kept, Where sessions are kept (the delay before a revocation counts, to weigh). Those "to test when a real case appears" (API versions, Converting a page, Types of PostgreSQL only, Enums in the database, the answer of a sign-up by email) stay open by design; Codegen backend in dev stays blocked until Cranelift is on stable.
 
 #### 11.5.4 The results in the design documents
+Done !
+
 A Results section in `agent-experience.md`: what the evaluations of 2026-12-02 measured, entry by entry, with what each changed, and the tasks of `tools/agent-eval/tasks/` with the entry each looks at (`tools/agent-eval/entries.md`).
 
 #### 11.5.5 Review

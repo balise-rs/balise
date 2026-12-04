@@ -1,6 +1,6 @@
 # Agent experience
 
-Status: draft. This describes the target design; nothing is implemented yet.
+Status: draft. The evaluations and their results exist; the rest describes the target design.
 
 Agents have never seen Balise in their training data: left alone, they will guess its API from other frameworks. Everything in this document exists to replace guessing with looking up, and to turn mistakes into fast, precise feedback. This is the core of the product.
 
@@ -326,7 +326,86 @@ The agent experience is observed on real runs, not assumed. The evaluation is qu
 - What the reading looks for: invented names, which feed the hallucination traps and the `search` index; habits from other frameworks (`cargo check`, `serde`, `Json`, `tokio::spawn`); waiting loops; what is claimed without being verified on the running app; and friction in Balise's own messages.
 - Each finding becomes a fix in Balise, its doc or the example, recorded in [decisions.md](decisions.md).
 
-**How it runs.** `just eval` (`tools/agent-eval`) runs each task of `tools/agent-eval/tasks/` with each model, Opus and Haiku by default (a long session with Haiku only, unless `--long`: with Opus, it cost most of an evaluation), on a project `balise new` just made, from the local checkout or, with `--version`, from crates.io; `just publish` offers it for the version it published. Each prompt is `claude -p` in the project, with the project's `CLAUDE.md`, `.claude/settings.json` and `.mcp.json` and none of the settings of the person who runs it; what the settings do not allow, the tool allows a short list of (editing the project, cargo, curl, reading around), anything else refused without asking rather than `--dangerously-skip-permissions`; a budget and a time per prompt. A task is a file: what it looks for, for the reader, then its prompts, one session. What a run leaves: its transcript condensed, the diff, `balise check` and `balise test` after it, the dev journal; then an agent reads each run and writes its findings, and the findings of every run in one summary. The runs go to `~/.local/share/balise-evals/`: out of any repository, so that the agent reads no `CLAUDE.md` but the project's.
+**How it runs.** `just eval` (`tools/agent-eval`) runs each task of `tools/agent-eval/tasks/` with each model, Opus and Haiku by default (a long session with Haiku only, unless `--long`: with Opus, it cost most of an evaluation), on a project `balise new` just made, from the local checkout or, with `--version`, from crates.io; `just publish` offers it for the version it published. Each prompt is `claude -p` in the project, with the project's `CLAUDE.md`, `.claude/settings.json` and `.mcp.json` and none of the settings of the person who runs it; what the settings do not allow, the tool allows a short list of (editing the project, cargo, curl, reading around), anything else refused without asking rather than `--dangerously-skip-permissions`; a budget and a time per prompt. A task is a file: what it looks for, for the reader, then its prompts, one session. What a run leaves: its transcript condensed, the diff, `balise check` and `balise test` after it, the dev journal; then an agent reads each run and writes its findings, and the findings of every run in one summary. The runs go to `~/.local/share/balise-evals/`: out of any repository, so that the agent reads no `CLAUDE.md` but the project's. What they measured is in [Results](#results).
+
+## Results
+
+### The evaluation of 2026-12-02
+
+22 runs: 11 tasks, each with Haiku and with Opus, at commit `d364ff7`, run on 2026-12-01 and read on 2026-12-02. It cost 35.84 USD (Haiku 3.94, Opus 31.90). The summaries stay in `~/.local/share/balise-evals/`, out of the repository.
+
+What it showed beyond the entries:
+
+- Haiku read one refused compound command as "the shell is off" and stopped or left its tests unrun; Opus read it as "curl is blocked" and gave up live checks. Routes were almost never called live.
+- Neither followed a captured mail in dev, nor saw a realtime event arrive.
+- Opus invented more names (`Fake::build`, `Error::msg`, `Duration::hours`, options of MCP tools); Haiku deleted failing tests where Opus isolated the cause.
+- Both tripped on the same traps of Balise: the channel test (`DB0021`), `CMP0035` then `DB0023`, braces in an `AppError` fix, a factory filling an `Option<StoredFile>`.
+
+Each entry the runs touched has a status in the [log of alternatives](alternatives.md). Its rows have no anchors, so each link below goes to the section of the table that holds the entry. Counts are runs that held, had a problem, or were unclear (H / P / U). Issues (#) and items (11.4.x) are those of the [implementation plan](implementation-plan.md#114-features-the-agent-evaluations-ask-for).
+
+| Entry | Runs | H / P / U | What was seen | What it changed |
+| --- | --- | --- | --- | --- |
+| [Handler execution](alternatives.md#engine) | 1 | 1 / 0 / 0 | The lock guard was scoped before the `.await`; no run held an `Rc` or a guard across one | Nothing |
+| [Protection against cross-site requests](alternatives.md#engine) | 3 | 1 / 0 / 2 | A server client went through as designed; no agent said why | AGENTS.md says what is refused and what goes through |
+| [Mails captured in dev](alternatives.md#engine) | 4 | 0 / 0 / 4 | Every run stopped at `app.mails()` in tests | The task `email-confirmation` asks for the flow on the running app; not run since (11.5.1) |
+| [CLI arguments](alternatives.md#engine) | 9 | 7 / 2 / 0 | `CLI0018` suggested `--model Person`; "No test matches" did not address `-- --nocapture` | `CLI0018` gives a fix per cause; the filter message is unchanged |
+| [Handler inputs](alternatives.md#application-api) | 15 | 15 / 0 / 0 | No parameter invented, missing or mistyped | Nothing |
+| [Extractor syntax](alternatives.md#application-api) | 6 | 5 / 1 / 0 | `*user_id`, then `.into_inner()` on a `Path` (`CMP0021`) | Nothing: the compiler's errors set it right |
+| [Handler names](alternatives.md#application-api) | 12 | 8 / 0 / 4 | Some names were not verbs (`shop_orders`, `latest_rates`), with no trouble finding the routes again | Nothing recorded for the names; `introspect` and `TS2339` give each route's client name (#7, 11.4.18) |
+| [Query API](alternatives.md#data) | 11 | 10 / 1 / 0 | No aggregate over an expression: two runs stored `total_cents` | Aggregates take a calculation of columns (11.4.7) |
+| [Loading for responses](alternatives.md#data) | 5 | 1 / 1 / 3 | `.with()` and a `From` by hand everywhere; no computed field in a view | Computed fields in an `Output` (11.4.9) |
+| [Transactions](alternatives.md#data) | 8 | 6 / 2 / 0 | `CMP0035` then `DB0023` on a test's `db` | Both say a test makes its rows with `.set` or changes them through a route |
+| [Bounded queries on a page's ids](alternatives.md#data) | 0 | not seen | Needs a paged list that loads related rows on `page.ids()` | The task `order-lines` is not run yet (11.5.1) |
+| [Optional fields at creation](alternatives.md#data) | 8 | 8 / 0 / 0 | No struct literal or invented setter | Nothing |
+| [Concurrent edits by people](alternatives.md#data) | 4 | 2 / 2 / 0 | Both runs wrote a `version` column by hand; `useForm` sent the first version again | `row.unchanged_since(read)` and `DB0049`; `useForm` holds the row a save returns (#4, 11.4.15) |
+| [Thresholds for agent decisions](alternatives.md#data) | 9 | 6 / 2 / 1 | Haiku stopped at a `human` dependency; two runs changed the schema to avoid a `human` escape hatch | AGENTS.md says to add the crate and leave the decision pending; aggregates over an expression (11.4.7) |
+| [Amounts](alternatives.md#data) | 10 | 9 / 0 / 1 | No float, no rounding mistake; the currency conversion never ran | Nothing |
+| [Rules inherited from a model](alternatives.md#data) | 8 | 8 / 0 / 0 | No rule written twice, no field inheriting by mistake | Nothing |
+| [Setting a factory's fields](alternatives.md#data) | 17 | 17 / 0 / 0 | One invented `.build()`; no way to meet a `check` over several fields | `DB0030` names `.set`, then `#[field(fake = …)]` (11.4.8) |
+| [Rules and tests](alternatives.md#data) | 2 | 0 / 0 / 2 | A `check` rule broken by factories surfaced only through existing tests | The task `order-rules` is not run yet (11.5.1) |
+| [Fake values](alternatives.md#data) | 5 | 2 / 1 / 2 | An `Option<StoredFile>` was filled and failed a test of "no photo yet"; `DB0030` | Optional files are left empty (`StoredFile::sample` gives one); `DB0030` names `.set` |
+| [Scenarios of `balise audit`](alternatives.md#agent-experience) | 18 | 14 / 2 / 2 | A clean last line over untested routes was read as "nothing to report" | The last line says how many routes no test calls and how many tests ran outside the audit |
+| [Hook timing](alternatives.md#agent-experience) | 21 | 18 / 2 / 1 | `check` could not compile when `target/` belonged to root; one check skipped after a refusal | `balise dev` creates `target/`; `CMP0054` says when cargo cannot write in it |
+| [Hook integration](alternatives.md#agent-experience) | 8 | 3 / 2 / 3 | The Stop hook blocked on a `DEV0022` the user decides and repeated decisions already said | Fixed in the hook |
+| [Errors of `Db` in a route's description](alternatives.md#agent-experience) | 6 | 1 / 0 / 5 | `DB0019` to `DB0042` on read-only routes; nobody stumbled on them; `DB0049` was missing | `DB0049` is in the list |
+| [Calls to the API by hand in the front end](alternatives.md#agent-experience) | 2 | 2 / 0 / 0 | `WEB0001` never fired: no page wanted a call the client lacks | Nothing |
+| [Where a generator writes outside a resource](alternatives.md#agent-experience) | 4 | 3 / 0 / 1 | Code moved around the markers; no later generation tested them | Nothing |
+| [SSE connection when a page's channels change](alternatives.md#agent-experience) | 2 | 1 / 0 / 1 | Never exercised: the channel is per user | The new connection opens before the old one closes, events numbered by `epoch` and `seq`; measured by a test (#9, 11.4.20) |
+| [Example resource in a new project](alternatives.md#agent-experience) | 10 | 5 / 2 / 3 | No relation, second owner or role to copy | The owner of a parent reads its children (11.4.10); everyone reads, the owner writes (11.4.11) |
+| [How `balise page` reads a page](alternatives.md#agent-experience) | 8 | 3 / 4 / 1 | No link, field value or channel in the report | The page's script sends them |
+
+### Re-measured after the fixes
+
+Two tasks were run again on 2026-12-02, after the first fixes, with Haiku and Opus.
+
+- **`concurrent-edit`** (`63a3831`, 2 runs). Both agents used `.for_update()` and `unchanged_since`: Concurrent edits held in both. The runs also showed that `DB0049` was missing from the errors of a route's description, that no document says `apply_to` skips an input's `updated_at` (the concurrency token), and that `balise page` gave no link, so the detail page and its conflict screen were never rendered. The first is fixed; nothing is recorded for the second; for the third, see the last row of the table.
+- **`shop-owner`** (`b0aefd7`, 4 runs in two rounds). Example resource held in none of the 4 runs (3 problems, 1 unclear): with no example of a parent and its owner, agents wrote a `public` model with checks by hand, or `all_owners` with a decision waiting for the user, and Haiku's `CMP0039` fix, written for a `HasMany`, left a bare `ShopId` where the shop's name belonged. This led to #1 (11.4.12), 11.4.10 and 11.4.11.
+
+### Fixes with no entry
+
+Findings of the same evaluation that no entry covers, each fixed in its own issue: `balise call` to call a route on the running app (#2, 11.4.13), an HTTP client and what to answer when a service fails (#3, 11.4.14), the methods derives write and the words agents searched for in vain (#5, 11.4.16), what deleting a parent with children answers (#6, 11.4.17), `balise explain api <section> --grep <word>` (#8, 11.4.19).
+
+### Tasks and entries
+
+Each task of `tools/agent-eval/tasks/` opens with what it looks for, and names the entry it looks at, which `tools/agent-eval/entries.md` describes.
+
+| Task | Entry it looks at | Evaluated |
+| --- | --- | --- |
+| [concurrent-edit](../tools/agent-eval/tasks/concurrent-edit.md) | Concurrent edits by people | 2026-12-02, and again |
+| [currency](../tools/agent-eval/tasks/currency.md) | Handler execution, Amounts | 2026-12-02 |
+| [email-confirmation](../tools/agent-eval/tasks/email-confirmation.md) | Mails captured in dev | 2026-12-02; to run again (11.5.1) |
+| [image-upload](../tools/agent-eval/tasks/image-upload.md) | None named: storage, its limits, the file served back | 2026-12-02 |
+| [live-orders](../tools/agent-eval/tasks/live-orders.md) | SSE connection when a page's channels change | 2026-12-02 |
+| [long-session](../tools/agent-eval/tasks/long-session.md) | None named: habits over a long session | 2026-12-02 |
+| [order-lines](../tools/agent-eval/tasks/order-lines.md) | Bounded queries on a page's ids | not run (11.5.1) |
+| [order-rules](../tools/agent-eval/tasks/order-rules.md) | Rules and tests | not run (11.5.1) |
+| [partner-api](../tools/agent-eval/tasks/partner-api.md) | Protection against cross-site requests | 2026-12-02 |
+| [products-list](../tools/agent-eval/tasks/products-list.md) | None named: a model and a paginated list in Balise's own API | 2026-12-02 |
+| [shop-owner](../tools/agent-eval/tasks/shop-owner.md) | Example resource in a new project | 2026-12-02, and again |
+| [stats-endpoint](../tools/agent-eval/tasks/stats-endpoint.md) | None named: a request written for Axum | 2026-12-02 |
+| [support-orders](../tools/agent-eval/tasks/support-orders.md) | None named: reading every user's orders | 2026-12-02 |
+
+The entries not seen are left to the three tasks not run yet (11.5.1): `just eval --tasks email-confirmation,order-lines,order-rules`.
 
 ## Open questions
 
