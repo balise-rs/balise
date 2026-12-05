@@ -2642,7 +2642,7 @@ session.lifetime = "30d"
 - `CFG0005` Secret in balise.toml
 - `CFG0006` Secret file unreadable
 - `CFG0007` Secret set twice
-- `CFG0008` Unknown command
+- `CFG0008` Unknown command of the app's binary
 - `CFG0009` Budget for an unknown handler
 - `CFG0010` Invalid budget
 - `CFG0011` Body budget below the declared files
@@ -2778,13 +2778,13 @@ session.lifetime = "30d"
 - `DB0050` A fake value a rule refuses
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
-- `DEP0003` A package that runs a script when installed
+- `DEP0003` Install script refused by pnpm
 - `DEP0004` A protection of the dependencies lowered
 - `DEP0005` No such package
 - `DEP0006` No version old enough
 - `DEP0007` A name close to a popular package
 - `DEP0008` A version with known advisories
-- `DEP0009` A package that runs a script when installed
+- `DEP0009` A package to add runs a script when installed
 - `DEP0010` A registry that does not answer
 - `DEP0011` Nothing to install with
 - `DEP0012` A dependency that could not be added
