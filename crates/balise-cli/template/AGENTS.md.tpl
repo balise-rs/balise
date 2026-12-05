@@ -42,7 +42,7 @@ under the same names: use the tools when you have them.
    the test database first.
 5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
    what their requests did, the most frequent first, each with its line and its fix: a
-   budget gone past, a query in a loop, a full scan; the routes no test calls; the errors
+   budget gone past, a query in a loop, a full scan; the routes no test calls, with those whose input has other rules since the last audit, said once (write the test that calls them); the errors
    seen in `balise dev` since the last audit; and what changed since then, so that you see
    whether a fix helped. Fix each warning{{#if orm}}: `balise fix` applies the fixes that are
    safe, an index a query needs with its migration, an estimated total on a large table{{/if}}.{{#if orm}} `balise audit --scale` runs the tests again on

@@ -10,7 +10,7 @@ use balise_core::json::{Number, Value};
 use balise_core::text::{format_duration, format_size};
 
 use super::escapes::Escape;
-use super::{Request, Run, TestRun};
+use super::{InputRules, Request, RouteRules, Run, TestRun};
 use crate::fix::Edit;
 use crate::style::Painter;
 use crate::value::{array, get, number, text};
@@ -119,6 +119,14 @@ pub struct Changes {
     pub routes: Vec<String>,
 }
 
+/// A route no test calls whose input has other rules than at the last audit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedRules {
+    pub handler: String,
+    /// Each input that changed, with the fields whose rules differ.
+    pub inputs: Vec<(String, Vec<String>)>,
+}
+
 /// The report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Audit {
@@ -132,6 +140,8 @@ pub struct Audit {
     pub routes: Vec<RouteStat>,
     /// The handlers no test calls; `None` when the app could not say its routes.
     pub untested: Option<Vec<String>>,
+    /// Among them, the routes whose input has other rules than at the last audit.
+    pub untested_changed: Vec<ChangedRules>,
     pub scale: Option<Scale>,
     pub seen: Vec<Seen>,
     pub escapes: Vec<Escape>,
@@ -144,6 +154,10 @@ pub struct Inputs<'a> {
     pub scaled: Option<(u64, &'a Run)>,
     /// The handlers of the app's routes.
     pub handlers: Option<&'a [String]>,
+    /// The rules of the inputs of the routes, when the app said them.
+    pub rules: Option<&'a RouteRules>,
+    /// The rules the last audit saw; none on a first audit.
+    pub previous_rules: Option<&'a InputRules>,
     pub seen: Vec<Seen>,
     pub escapes: Vec<Escape>,
     /// The last report, as [`last`] writes it.
@@ -182,13 +196,17 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
         )
     });
     let routes = routes(run, inputs.scaled.map(|(_, scaled)| scaled));
-    let untested = inputs.handlers.map(|handlers| {
+    let untested: Option<Vec<String>> = inputs.handlers.map(|handlers| {
         handlers
             .iter()
             .filter(|handler| !routes.iter().any(|route| route.handler == **handler))
             .cloned()
             .collect()
     });
+    let untested_changed = match (&untested, inputs.rules, inputs.previous_rules) {
+        (Some(untested), Some(rules), Some(previous)) => changed_rules(untested, rules, previous),
+        _ => Vec::new(),
+    };
     let mut audit = Audit {
         tests: run.tests.len(),
         unaudited: run.unaudited,
@@ -197,6 +215,7 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
         known,
         routes,
         untested,
+        untested_changed,
         scale,
         seen: inputs.seen,
         escapes: inputs.escapes,
@@ -204,6 +223,46 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
     };
     audit.changes = inputs.last.map(|last| changes(&audit, last));
     audit
+}
+
+/// The untested routes whose inputs had other rules at the last audit. An input that audit
+/// did not know is new, not changed.
+fn changed_rules(
+    untested: &[String],
+    rules: &RouteRules,
+    previous: &InputRules,
+) -> Vec<ChangedRules> {
+    let mut changed = Vec::new();
+    for handler in untested {
+        let mut inputs = Vec::new();
+        for input in rules.inputs_of(handler) {
+            let (Some(now), Some(before)) = (rules.inputs.get(input), previous.get(input)) else {
+                continue;
+            };
+            let mut fields: Vec<String> = now
+                .iter()
+                .filter(|field| !before.contains(field))
+                .chain(before.iter().filter(|field| !now.contains(field)))
+                .map(|(field, _)| field.clone())
+                .collect();
+            let mut seen = Vec::new();
+            fields.retain(|field| {
+                let new = !seen.contains(field);
+                seen.push(field.clone());
+                new
+            });
+            if !fields.is_empty() {
+                inputs.push((input.clone(), fields));
+            }
+        }
+        if !inputs.is_empty() {
+            changed.push(ChangedRules {
+                handler: handler.clone(),
+                inputs,
+            });
+        }
+    }
+    changed
 }
 
 fn unscaled(key: &str) -> String {
@@ -720,6 +779,35 @@ impl Audit {
                 Value::Array(untested.iter().map(|h| text(h)).collect()),
             ));
         }
+        if !self.untested_changed.is_empty() {
+            fields.push((
+                "untested_changed".into(),
+                Value::Array(
+                    self.untested_changed
+                        .iter()
+                        .map(|route| {
+                            let inputs = route
+                                .inputs
+                                .iter()
+                                .map(|(input, changed)| {
+                                    Value::Object(vec![
+                                        ("input".into(), text(input)),
+                                        (
+                                            "fields".into(),
+                                            Value::Array(changed.iter().map(|f| text(f)).collect()),
+                                        ),
+                                    ])
+                                })
+                                .collect();
+                            Value::Object(vec![
+                                ("handler".into(), text(&route.handler)),
+                                ("inputs".into(), Value::Array(inputs)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
         if let Some(scale) = &self.scale {
             let fills = scale
                 .fills
@@ -940,6 +1028,22 @@ impl Audit {
                 p.warn("Called by no test:"),
                 untested.join(", ")
             ));
+            for route in &self.untested_changed {
+                let inputs: Vec<String> = route
+                    .inputs
+                    .iter()
+                    .map(|(input, fields)| {
+                        let fields: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+                        format!("rules of `{input}` changed ({})", fields.join(", "))
+                    })
+                    .collect();
+                lines.push(format!(
+                    "  {} {}; no test calls `{}`",
+                    p.warn("!"),
+                    inputs.join(", "),
+                    route.handler
+                ));
+            }
         }
         lines.join("\n")
     }
@@ -978,6 +1082,12 @@ impl Audit {
                 " · {} called by no test",
                 plural(untested.len(), "route")
             ));
+            if !self.untested_changed.is_empty() {
+                counts.push_str(&format!(
+                    " ({} with changed rules)",
+                    self.untested_changed.len()
+                ));
+            }
         }
         match self.failed() {
             true => p.error(&format!("✗ {counts}")),
@@ -1118,11 +1228,117 @@ mod tests {
         Inputs {
             scaled: None,
             handlers: None,
+            rules: None,
+            previous_rules: None,
             seen: Vec::new(),
             escapes: Vec::new(),
             last: None,
             baseline: Vec::new(),
         }
+    }
+
+    /// `UpdateOrder` with `quantity` allowed up to `max`.
+    fn rules_of(max: &str) -> RouteRules {
+        RouteRules {
+            inputs: [(
+                "UpdateOrder".to_string(),
+                vec![
+                    ("quantity".to_string(), format!("min: 1, max: {max}")),
+                    ("note".to_string(), "length: 200".to_string()),
+                ],
+            )]
+            .into(),
+            routes: vec![
+                ("orders::update".into(), vec!["UpdateOrder".into()]),
+                ("shops::get".into(), Vec::new()),
+            ],
+        }
+    }
+
+    fn audit_of(now: &RouteRules, previous: Option<&InputRules>, handlers: &[String]) -> Audit {
+        build(
+            &Run::read(RUN),
+            Inputs {
+                handlers: Some(handlers),
+                rules: Some(now),
+                previous_rules: previous,
+                ..inputs()
+            },
+        )
+    }
+
+    #[test]
+    fn changed_rules_on_an_untested_route_are_said() {
+        let handlers = ["orders::list".to_string(), "orders::update".to_string()];
+        let previous = rules_of("50").inputs;
+        let audit = audit_of(&rules_of("20"), Some(&previous), &handlers);
+        let text = audit.render(Painter(false));
+        assert!(
+            text.contains("Called by no test: orders::update\n  ! rules of `UpdateOrder` changed (`quantity`); no test calls `orders::update`"),
+            "{text}"
+        );
+        assert!(
+            audit
+                .summary(Painter(false))
+                .ends_with(" · 1 route called by no test (1 with changed rules)"),
+            "{}",
+            audit.summary(Painter(false))
+        );
+        let mut json = String::new();
+        balise_core::json::write_value(&mut json, &audit.to_value());
+        assert!(
+            json.contains(r#""untested_changed":[{"handler":"orders::update","inputs":[{"input":"UpdateOrder","fields":["quantity"]}]}]"#)
+        );
+    }
+
+    #[test]
+    fn an_audit_with_nothing_changed_repeats_only_the_old_line() {
+        let handlers = ["orders::update".to_string()];
+        let previous = rules_of("20").inputs;
+        let audit = audit_of(&rules_of("20"), Some(&previous), &handlers);
+        let text = audit.render(Painter(false));
+        assert!(text.contains("Called by no test: orders::update"), "{text}");
+        assert!(!text.contains("rules of"), "{text}");
+        assert!(!audit.summary(Painter(false)).contains("changed rules"));
+    }
+
+    #[test]
+    fn a_first_audit_and_a_new_input_say_nothing() {
+        let handlers = ["orders::update".to_string()];
+        let first = audit_of(&rules_of("20"), None, &handlers);
+        assert!(first.untested_changed.is_empty());
+        let other: InputRules = [("Other".to_string(), Vec::new())].into();
+        let new = audit_of(&rules_of("20"), Some(&other), &handlers);
+        assert!(new.untested_changed.is_empty());
+    }
+
+    #[test]
+    fn a_route_a_test_calls_is_not_reported() {
+        // `orders::list` is called by the run; give it the changed input.
+        let mut now = rules_of("20");
+        now.routes
+            .push(("orders::list".into(), vec!["UpdateOrder".into()]));
+        let handlers = ["orders::list".to_string()];
+        let previous = rules_of("50").inputs;
+        let audit = audit_of(&now, Some(&previous), &handlers);
+        assert!(audit.untested.as_ref().unwrap().is_empty());
+        assert!(audit.untested_changed.is_empty());
+        assert!(!audit.render(Painter(false)).contains("rules of"));
+    }
+
+    #[test]
+    fn without_the_rules_of_the_app_nothing_is_said() {
+        let handlers = ["orders::update".to_string()];
+        let previous = rules_of("50").inputs;
+        let audit = build(
+            &Run::read(RUN),
+            Inputs {
+                handlers: Some(&handlers),
+                previous_rules: Some(&previous),
+                ..inputs()
+            },
+        );
+        assert!(audit.untested_changed.is_empty());
     }
 
     #[test]

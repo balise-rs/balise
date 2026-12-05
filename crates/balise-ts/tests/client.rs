@@ -131,3 +131,32 @@ fn routes_and_structs_are_named_as_the_client_names_them() {
     assert!(view.fields.iter().any(|f| f == "unitPriceCents"));
     assert!(view.location.starts_with("src/orders/"));
 }
+
+/// What the audit compares from one run to the next: each input's rules by field, and the
+/// inputs a route takes, the nested ones too.
+#[test]
+fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
+    let rules = balise_ts::input_rules(&description());
+    let update = rules.iter().find(|r| r.input == "UpdateOrder").unwrap();
+    let fields: Vec<&str> = update.fields.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(fields, ["quantity", "note", "updatedAt"]);
+    assert!(
+        update.fields[0].1.contains("max: 100"),
+        "{:?}",
+        update.fields
+    );
+    let routes = balise_ts::route_inputs(&description());
+    let inputs = |handler: &str| {
+        routes
+            .iter()
+            .find(|(h, _)| h == handler)
+            .map(|(_, inputs)| inputs.clone())
+            .unwrap()
+    };
+    assert_eq!(inputs("orders::update"), ["UpdateOrder"]);
+    assert_eq!(inputs("orders::delete"), Vec::<String>::new());
+    assert_eq!(
+        inputs("shops::create"),
+        ["AddressInput", "CreateShop", "LineInput"]
+    );
+}

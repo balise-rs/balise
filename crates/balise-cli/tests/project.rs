@@ -2571,6 +2571,45 @@ mod tests {{
     );
 }
 
+/// A route no test calls that takes an input whose rules just changed says so once: not on
+/// the first audit, and not again when nothing changed since.
+#[test]
+fn the_audit_says_when_the_rules_of_an_untested_route_changed() {
+    let root = new_project("audit_rules", &["--db", "sqlite"]);
+    let said = "rules of `UpdateOrder` changed (`quantity`); no test calls `";
+    let (out, code) = balise(&root, &["audit"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Called by no test:"), "{out}");
+    assert!(out.contains("update"), "{out}");
+    assert!(
+        !out.contains("rules of `"),
+        "a first audit says nothing: {out}"
+    );
+
+    // `UpdateOrder` tightens `quantity` (a model's rule would need a migration, and the tests
+    // would stop); no test calls the route.
+    let api = root.join("src/orders/api.rs");
+    let text = std::fs::read_to_string(&api).unwrap();
+    let tightened = text.replace(
+        "    pub quantity: Patch<u32>,",
+        "    #[input(max = 20)]\n    pub quantity: Patch<u32>,",
+    );
+    assert_ne!(text, tightened);
+    std::fs::write(&api, tightened).unwrap();
+    let (out, code) = balise(&root, &["audit"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(said), "{out}");
+    assert!(out.contains("(1 with changed rules)"), "{out}");
+    let (out, _) = balise(&root, &["audit", "--json"], false);
+    assert!(!out.contains("untested_changed"), "said once: {out}");
+
+    // Nothing changed since: only the old line.
+    let (out, _) = balise(&root, &["audit"], false);
+    assert!(out.contains("Called by no test:"), "{out}");
+    assert!(!out.contains("rules of `"), "{out}");
+    assert!(!out.contains("with changed rules"), "{out}");
+}
+
 /// A whole number of JSON.
 fn whole(value: Option<&Value>) -> Option<u64> {
     match value? {
