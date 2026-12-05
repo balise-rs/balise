@@ -468,6 +468,8 @@ the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it i
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 without the rules.
 
+Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(secret)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
+
 Methods it writes:
 
 - `Input::from_json_text(text: &str) -> Result<Input, Error>`: reads JSON text as the
@@ -485,6 +487,84 @@ Methods it writes:
 - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
   fields, sets each `Patch` field the client sent on the field of the same name of `row`,
   inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.
+
+### #[input(min = …)]
+
+`#[input(min = …)]` · option of `#[derive(Input)]`
+
+the lower bound of a number. Below it is `422`, `VAL0006` in `VAL0001`, `must be at least 1`. The generated client checks it too (`rules.ts`); an input linked with `#[input(model = Order)]` adds it to the model's.
+
+### #[input(max = …)]
+
+`#[input(max = …)]` · option of `#[derive(Input)]`
+
+the upper bound of a number. Above it is `422`, `VAL0006` in `VAL0001`, `must be at most 100`. The generated client checks it too (`rules.ts`).
+
+### #[input(length(min = …, max = …))]
+
+`#[input(length(min = …, max = …))]` · option of `#[derive(Input)]`
+
+the characters of a text, the items of a list (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`. The generated client checks it too.
+
+### #[input(email)]
+
+`#[input(email)]` · option of `#[derive(Input)]`
+
+the field is a text in the form of an email address. Anything else is `422`, `VAL0006`. The generated client checks it too.
+
+### #[input(url)]
+
+`#[input(url)]` · option of `#[derive(Input)]`
+
+the field is a text in the form of a URL. Anything else is `422`, `VAL0006`. The generated client checks it too.
+
+### #[input(one_of("a", "b"))]
+
+`#[input(one_of("a", "b"))]` · option of `#[derive(Input)]`
+
+the values a text may take. Any other is `422`, `VAL0006`. For a fixed set the app also uses in code, derive `Enum` instead.
+
+### #[input(default = …)]
+
+`#[input(default = …)]` · option of `#[derive(Input)]`
+
+the value when the field is absent, which makes it optional. It is not an error, so there is no code.
+
+### #[input(secret)]
+
+`#[input(secret)]` · option of `#[derive(Input)]`
+
+the value is never repeated in messages or logs, written `***`. A field named `password`, `token` or `secret` is already one.
+
+### #[input(max_size = "2MB")]
+
+`#[input(max_size = "2MB")]` · option of `#[derive(Input)]`
+
+on a `File` field, the largest file; a larger one is `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client rejects a file that is too large before sending it.
+
+### #[input(types("image/png", "image/jpeg"))]
+
+`#[input(types("image/png", "image/jpeg"))]` · option of `#[derive(Input)]`
+
+on a `File` field, the accepted types, checked against the file's content; another is `415`, `FILE0002`. The generated client knows them.
+
+### #[input(max_count = …)]
+
+`#[input(max_count = …)]` · option of `#[derive(Input)]`
+
+on a `Vec<File>`, how many files at most; more is `413`, `FILE0003`.
+
+### #[input(model = Order)]
+
+`#[input(model = Order)]` · option of `#[derive(Input)]`
+
+on the struct, links it to a model: the model's rules apply to the fields of the same name, and the input can add rules, never loosen them (`RUN0011`). Naming a struct that is not a model is `CMP0036`.
+
+### #[input(allow_unknown_fields)]
+
+`#[input(allow_unknown_fields)]` · option of `#[derive(Input)]`
+
+on the struct, a field it does not declare is accepted instead of `422` `VAL0007`: for the payload of a third party, such as a webhook.
 
 ### Input::from_json_text
 
@@ -1097,6 +1177,8 @@ cascade | set_null)]` says what happens to this row when its parent is deleted:
 `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 `Output`, with `#[output(from = Order)]`.
 
+Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`.
+
 Methods it writes:
 
 - `Model::fake() -> Fake<Model>`: a factory, a valid row of fake values, realistic for each
@@ -1110,6 +1192,84 @@ Methods it writes:
 - `NewModel::with_field(value) -> ModelInsert`: for each field with a default, sets it on a
   new row, for `Order::create`: `NewOrder { … }.with_status(…)`; named after the field,
   `with_<field>`.
+
+### #[field(column = "…")]
+
+`#[field(column = "…")]` · option of `#[derive(Model)]`
+
+the column's name, when it is not the field's.
+
+### #[field(min = …)]
+
+`#[field(min = …)]` · option of `#[derive(Model)]`
+
+the lower bound of a number, a `CHECK` of the column: a write below it is `422`, `DB0030`, with the field named. An input linked with `#[input(model = Order)]` inherits it, refuses the value before the database and gives it to the client (`rules.ts`).
+
+### #[field(max = …)]
+
+`#[field(max = …)]` · option of `#[derive(Model)]`
+
+the upper bound of a number, a `CHECK` of the column: a write above it is `422`, `DB0030`. A linked input and the client check it too.
+
+### #[field(length(min = …, max = …))]
+
+`#[field(length(min = …, max = …))]` · option of `#[derive(Model)]`
+
+the characters of a text; either bound alone. A `CHECK` of the column (the size of a `varchar` on PostgreSQL for `max`), `422`, `DB0030`; the linked input and the client check it too.
+
+### #[field(email)]
+
+`#[field(email)]` · option of `#[derive(Model)]`
+
+the field is a text in the form of an email address. Checked by the app only, never by the database: through a linked input, `422`, `VAL0006`; the client checks it too.
+
+### #[field(url)]
+
+`#[field(url)]` · option of `#[derive(Model)]`
+
+the field is a text in the form of a URL. Checked by the app only, as `email` is: through a linked input, `422`, `VAL0006`.
+
+### #[field(unique)]
+
+`#[field(unique)]` · option of `#[derive(Model)]`
+
+no two rows hold the same value; for several fields, `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the field.
+
+### #[field(default = …)]
+
+`#[field(default = …)]` · option of `#[derive(Model)]`
+
+a Rust value of the field's type, written into the migration (`DEFAULT`). The field is not in `NewOrder`: set it with `.with_<field>(…)`.
+
+### #[field(fake = …)]
+
+`#[field(fake = …)]` · option of `#[derive(Model)]`
+
+the value `Model::fake()` gives the field, when the generated one does not meet its rules: a `check` that ties several fields together, or a rule that accepts only certain values. Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain; a rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`. Inputs have no `fake` option: a test sets a value with `.set(|i| …)`.
+
+### #[field(on_delete = restrict | cascade | set_null)]
+
+`#[field(on_delete = restrict | cascade | set_null)]` · option of `#[derive(Model)]`
+
+on a `BelongsTo`, what happens to this row when its parent is deleted; `restrict`, the default, refuses it with `409`, `DB0029`.
+
+### #[field(check = "…")]
+
+`#[field(check = "…")]` · option of `#[derive(Model)]`
+
+a SQL condition on the table's columns, a `CHECK` of the column, checked by the database only. A write that breaks it is `422`, `DB0030`, with the field and the rule. A word of the expression that is no column is a compile error listing them. It is not sent to the client, and it has no message of its own.
+
+### #[field(constraint = "…")]
+
+`#[field(constraint = "…")]` · option of `#[derive(Model)]`
+
+the name of the `CHECK` of a column of an existing database, declared with `check`, `min`, `max` or `length`.
+
+### #[field(sql_type = "…")]
+
+`#[field(sql_type = "…")]` · option of `#[derive(Model)]`
+
+on PostgreSQL, a type Balise does not map (`inet`, `citext`, `interval`…): the field is a `String`, written and read as text.
 
 ### Model::fake
 

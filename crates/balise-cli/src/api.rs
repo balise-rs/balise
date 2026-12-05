@@ -22,12 +22,13 @@ pub struct Item {
     pub members: Vec<String>,
     /// Words people use for it: `upload` for `File`.
     pub aliases: Vec<String>,
-    /// Its section of `balise explain api`: `http`, `app`, `data`, `query`, `write`, `test`.
+    /// Its section of `balise explain api`: `http`, `app`, `data`, `rules`, `query`, `write`, `test`.
     pub section: String,
 }
 
 /// The sections of the API, each read whole with `balise explain api <section>`, as the
-/// facade declares them with a `// Section: <name>.` line.
+/// facade declares them with a `// Section: <name>.` line. `rules` is the exception: the
+/// options of the derives are in it, whatever the section of their derive.
 pub const SECTIONS: &[(&str, &str)] = &[
     (
         "http",
@@ -38,6 +39,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
         "what runs around the routes: state, tasks, time, sessions, mails, logs",
     ),
     ("data", "models, the database, relations and owners"),
+    (
+        "rules",
+        "the options of `#[input(…)]` and `#[field(…)]`: rules, files, defaults, constraints",
+    ),
     (
         "query",
         "the queries of models: filters, sorts, pages, relations",
@@ -59,6 +64,7 @@ impl Item {
             "attribute" => format!("#[{}]", self.name),
             "derive" => format!("#[derive({})]", self.name),
             "macro" => format!("{}!", self.name),
+            "option" => self.signature.clone(),
             _ => self.name.clone(),
         }
     }
@@ -75,6 +81,13 @@ impl Item {
                 .join(", "),
             (false, "module") => format!("`use {}::*;`", self.path),
             (false, "macro") => format!("`{}`", self.path),
+            (false, "option") => {
+                let owner = match self.name.split_once("::") {
+                    Some(("field", _)) => "Model",
+                    _ => "Input",
+                };
+                format!("option of `#[derive({owner})]`")
+            }
             (false, "method") => {
                 let owner = self.name.rsplit_once("::").map_or("", |(owner, _)| owner);
                 format!("method of `{owner}`")
