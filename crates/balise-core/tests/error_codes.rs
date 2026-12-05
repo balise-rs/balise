@@ -1,6 +1,7 @@
 //! Consistency of the error code registry.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -49,6 +50,32 @@ fn codes_are_unique_and_sorted() {
             "codes in the {prefix} area must be sorted"
         );
     }
+}
+
+#[test]
+fn titles_are_unique() {
+    let mut first_with_title = HashMap::new();
+    let mut shared = Vec::new();
+    for code in error_codes::all() {
+        match first_with_title.entry(code.title()) {
+            Entry::Vacant(entry) => {
+                entry.insert(code.code());
+            }
+            Entry::Occupied(entry) => {
+                shared.push(format!(
+                    "{} and {} share the title `{}`",
+                    entry.get(),
+                    code.code(),
+                    code.title()
+                ));
+            }
+        }
+    }
+    assert!(
+        shared.is_empty(),
+        "codes must have distinct titles, since `balise explain` and `balise search` show them:\n{}",
+        shared.join("\n")
+    );
 }
 
 #[test]
