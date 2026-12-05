@@ -2,9 +2,10 @@
 //!
 //! Checks first, so that nothing is half done: a valid semantic version, above every
 //! existing tag and not tagged yet; nothing uncommitted, nothing stashed; the manifests at
-//! that version; a successful `cargo publish --dry-run`. After a confirmation, tags the
-//! current commit, pushes the branch and the tag to the remote, then publishes the crates,
-//! and offers to run the agent evaluation of the version published.
+//! that version; a `CHANGELOG.md` section for it; a successful `cargo publish --dry-run`.
+//! After a confirmation, tags the current commit, pushes the branch and the tag to the
+//! remote, then publishes the crates, and offers to run the agent evaluation of the version
+//! published.
 
 use std::cmp::Ordering;
 use std::io::Write;
@@ -17,7 +18,7 @@ fn main() -> ExitCode {
         [version, remote] => (version.as_str(), remote.as_str()),
         _ => {
             return fail(
-                "usage: just publish <version> [remote], such as `just publish 0.1.0-alpha.2`",
+                "usage: just publish <version> [remote], such as `just publish 0.1.0-beta.1`",
             );
         }
     };
@@ -67,6 +68,15 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
         ));
     }
 
+    step("Checking the changelog");
+    let changelog =
+        std::fs::read_to_string("CHANGELOG.md").map_err(|e| format!("CHANGELOG.md: {e}"))?;
+    let notes = changelog_section(&changelog, text).ok_or_else(|| {
+        format!(
+            "CHANGELOG.md has no section `## {text}` with notes under it; write it, then commit"
+        )
+    })?;
+
     step("Checking the tags");
     git(&["remote", "get-url", remote]).map_err(|_| {
         format!("no remote named `{remote}`: add it with `git remote add {remote} <url>`")
@@ -96,6 +106,7 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
     step("Packaging every crate (dry run)");
     run("cargo", &["publish", "--workspace", "--dry-run"])?;
 
+    println!("\nRelease notes of {text} (CHANGELOG.md):\n\n{notes}");
     print!(
         "\nPublish {text} to crates.io, from {branch} to `{remote}`? It cannot be undone. [y/N]: "
     );
@@ -223,6 +234,29 @@ fn manifest_problems(manifest: &str, version: &str) -> Vec<String> {
     problems
 }
 
+/// The notes under the `## <version>` heading of the changelog, up to the next `## `
+/// heading, or `None` when there is no such heading or nothing under it. The heading must
+/// name exactly the version: `0.1.0-beta.1` is not found in `## 0.1.0-beta.10`.
+fn changelog_section<'a>(changelog: &'a str, version: &str) -> Option<&'a str> {
+    let mut start = None;
+    let mut offset = 0;
+    for line in changelog.split_inclusive('\n') {
+        let heading = line.strip_prefix("## ").map(str::trim);
+        match (start, heading) {
+            (None, Some(name)) if name == version => start = Some(offset + line.len()),
+            (Some(from), Some(_)) => return nonempty(&changelog[from..offset]),
+            _ => {}
+        }
+        offset += line.len();
+    }
+    nonempty(&changelog[start?..])
+}
+
+fn nonempty(notes: &str) -> Option<&str> {
+    let notes = notes.trim();
+    (!notes.is_empty()).then_some(notes)
+}
+
 /// A semantic version: `1.2.3`, or `1.2.3-alpha.2`. Build metadata is not used.
 #[derive(Debug, PartialEq, Eq)]
 struct Version {
@@ -338,5 +372,26 @@ mod tests {
         let manifest = "[workspace.package]\nversion = \"0.1.0-alpha.1\"\n\n[workspace.dependencies]\nbalise = { path = \"crates/balise\", version = \"=0.1.0-alpha.1\" }\n";
         assert!(manifest_problems(manifest, "0.1.0-alpha.1").is_empty());
         assert_eq!(manifest_problems(manifest, "0.1.0-alpha.2").len(), 2);
+    }
+
+    #[test]
+    fn the_changelog_needs_notes_for_exactly_the_version() {
+        let changelog = "# Changelog\n\n## 0.1.0-beta.10\n\nTen.\n\n## 0.1.0-beta.1\n\nOne.\nMore.\n\n## 0.1.0-alpha.6\n\nOld.\n";
+        assert_eq!(
+            changelog_section(changelog, "0.1.0-beta.1"),
+            Some("One.\nMore.")
+        );
+        assert_eq!(changelog_section(changelog, "0.1.0-beta.10"), Some("Ten."));
+        assert_eq!(changelog_section(changelog, "0.1.0-alpha.6"), Some("Old."));
+        assert_eq!(changelog_section(changelog, "0.1.0-beta"), None);
+        assert_eq!(changelog_section(changelog, "0.2.0"), None);
+    }
+
+    #[test]
+    fn an_empty_section_is_no_notes() {
+        let changelog = "## 0.2.0\n\n\n## 0.1.0\n\nNotes.\n";
+        assert_eq!(changelog_section(changelog, "0.2.0"), None);
+        assert_eq!(changelog_section("## 0.2.0\n  \n", "0.2.0"), None);
+        assert_eq!(changelog_section("## 0.1.0\nNotes", "0.1.0"), Some("Notes"));
     }
 }

@@ -29,7 +29,7 @@ which `balise check` reports (`DEP0004`).
 "#,
     }
     DEP0003 {
-        title: "A package that runs a script when installed",
+        title: "Install script refused by pnpm",
         message: "pnpm refused to install: {packages} run a script when installed, which `allowBuilds` does not allow",
         fix: "Use a package that needs no script, if one does the same. If this one needs it (a native module to build), allowing it is the user's decision: tell them; they add it under `allowBuilds` in `frontend/pnpm-workspace.yaml`, with `true`.",
         explanation: r#"
@@ -97,7 +97,7 @@ packages that come with it are asked after, and said.
 "#,
     }
     DEP0009 {
-        title: "A package that runs a script when installed",
+        title: "A package to add runs a script when installed",
         message: "`{name}@{version}` runs a script when installed ({scripts})",
         fix: "Use a package that needs no script, if one does the same. If this one needs it, allowing it is the user's decision: tell them; they add `{name}: true` under `allowBuilds` in `frontend/pnpm-workspace.yaml`, then `balise add` adds it.",
         explanation: r#"

@@ -145,6 +145,7 @@ Test and prod (one JSON object per line, on stdout):
 - `Input` fields marked `#[input(secret)]`, and any field whose name contains `password`, `token` or `secret`, are replaced by `***` in logs and error messages. The same rule applies to the fields of `balise::log`.
 - Query strings are never logged.
 - Database URLs are logged without their password.
+- A database error's cause is its code and message, never the values of a row: PostgreSQL's detail (`Key (email)=(…) already exists`) is dropped, SQLite's messages name columns, and a value a message quotes (a data exception, SQLSTATE class 22: `invalid input syntax for type integer: "***"`) is replaced by `***`, a type's name kept. A `4xx` is logged without its cause, and a `5xx`'s is left out of production's responses. A panic's message is the application's own text.
 
 ## Compile-time errors
 
@@ -262,9 +263,3 @@ A panic in a handler becomes a `500`, and in a task stops the task, with one `RU
 A panic Balise raises for a bug of the code has its own code instead: reading a relation that was not loaded is `DB0032`, at the line that reads it, with its fix; an integer beyond 2⁵³ in a response is `RUN0012`. Its message starts with the code, which the event takes, so a test shows it too.
 
 A panic that cannot be caught leaves a crash report, published by the next start (`RUN0007`). Details: [engine.md](engine.md#panics-and-supervision).
-
-## Open questions
-
-From the review of the mock-up by agents (2026-10-11):
-
-- **`cause` kept in full can leak personal data**: a driver error quotes the row's values (a unique violation repeats the email). The redaction rules must apply to causes too.

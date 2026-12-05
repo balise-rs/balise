@@ -24,7 +24,8 @@ await_holding_lock = "deny"
 disallowed_types = "deny"
 disallowed_macros = "deny"
 disallowed_methods = "deny"
-# Two indexes of a model share columns: `#[index(shop, created_at)]` and `#[index(created_at)]`.
+# Two indexes of a model may share columns, such as `#[index(user, created_at)]` and
+# `#[index(created_at)]`: that is correct code, and clippy would warn on it.
 duplicated_attributes = "allow"
 
 # Fast edit-compile loop: dependencies optimized once, your code compiled quickly.

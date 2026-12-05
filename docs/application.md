@@ -302,7 +302,7 @@ async fn logo(user: CurrentUser, id: Path<ShopId>, db: Db) -> Result<StoredFile>
 }
 ```
 
-- The file is streamed from the disk with the type it was stored as, `X-Content-Type-Options: nosniff`, an `ETag` (its name, which no other file is given) and `Cache-Control: private, no-cache`: a browser that has it asks again and is answered `304`. No `Range` and no download name yet.
+- The file is streamed from the disk with the type it was stored as, `X-Content-Type-Options: nosniff`, an `ETag` (its name, which no other file is given) and `Cache-Control: private, no-cache`: a browser that has it asks again and is answered `304`. There is no `Range` and no download name.
 - A `StoredFile` is never a field of an `Input` or an `Output` (`CMP0010`): its path stays on the server. The generated client gives the URL of the route instead, for the browser to load with the session's cookie: `<img src={shops.logo.url({ params: { id } })} />`.
 - `stored.read().await?` loads it in memory; `stored.delete().await?` removes it from the disk, one already gone being no error, before the row is updated: `shop.update(db, |s| s.logo = Some(new)).await?` after deleting the old one. A row whose file is missing from the disk is a `500` (`FILE0007`): the volume of `storage.dir` is not mounted, or the file was deleted by hand.
 - A path read back from the database is checked to be one Balise stored, `<folder>/<name>.<extension>` within `storage.dir`; any other value is a `DB0018`. A factory leaves an `Option<StoredFile>` empty; `StoredFile::sample("logo.png")` writes a PNG of one pixel to `storage.dir/fakes`, that a page shows, for factories and seeds.

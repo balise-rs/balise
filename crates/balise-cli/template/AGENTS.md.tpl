@@ -10,10 +10,10 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section, and the
-  names of other frameworks; `balise explain api http` (`app`, `data`, `query`, `write`,
-  `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
-  entries that mention the word. Read the list once before writing code that uses Balise, and
-  a section before using its names.
+  names of other frameworks; `balise explain api http` (`app`, `data`, `rules`, `query`,
+  `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>`
+  only the entries that mention the word. Read the list once before writing code that uses
+  Balise, and a section before using its names.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
@@ -37,8 +37,8 @@ under the same names: use the tools when you have them.
    a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
    answers, or with why it does not (it does not build, it stopped); then call the routes you
    changed. After a change, `balise dev status` waits for the rebuild the same way.
-   `balise dev stop` stops it. What a person does on a page (type, press a button, follow
-   a mail's link) is tested with `balise page --fill … --click …`, not only through the API.
+   `balise dev stop` stops it.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
+   a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
 5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
@@ -85,6 +85,8 @@ build.rs          builds the app again when a migration changes
   src/App.tsx     the routes of the pages
 {{/if}}balise.toml       configuration; secrets come from environment variables, never from here
 budgets.toml      per-handler budgets (`queries`, `response_size`, `body_size`, `timeout`)
+clippy.toml       what application code does not use: `balise check` reports it
+.balise/          the user's decisions (`policy.toml`) and approvals: never edited by hand
 ```
 
 A new resource starts with `balise generate resource <name>`, its name in the plural
@@ -458,24 +460,24 @@ Investigate through Balise, never inside its dependencies:
 - `balise why GET /api/orders/order_…`: which route answers a request, or why none does;
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
-- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
-  links to follow (it waits for one just queued, up to `call.settle`); a link of the app
-  comes with `balise page '<path>'` to open it and press its button;
-- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:
+{{#if mail}}- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
+  links to follow (it waits for one just queued, up to `call.settle`){{/if}}{{#if mail_front}}; a link of the app
+  comes with `balise page '<path>'` to open it and press its button{{/if}}{{#if mail}};
+{{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:
   a page of the front end rendered in a headless browser, signed in as a user of the dev
   database or as a visitor: its text, links, fields, console errors, calls to the API, each
   failed one with its `request_id`, and channels. `--fill` and `--click` act on it in order
-  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`), and a mail's
-  link, `balise page '<path>'` as `balise mails` says, is opened and pressed the same way.
+  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`){{/if}}{{#if mail_front}}, and a mail's
+  link, `balise page '<path>'` as `balise mails` says, is opened and pressed the same way{{/if}}{{#if front}}.
   A session lasts across commands only when asked: `--session <name>` on `balise page` and
   `balise call` keeps the sign-in of `--as` and the cookies the app sets (a confirmation
   page opens one), and says so in a `session:` line;
-- `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
+{{/if}}- `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
   `balise dev` runs, called as a user of the dev database without signing in (`--as` left
   out: a visitor; a `note:` says when a real sign-in would refuse that account): the
   status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
   (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
-  with a cookie file and a sign-in first, to check a route after a change. The mails the
-  request sent are shown under the body, with their links: no `balise mails` after it.
+  with a cookie file and a sign-in first, to check a route after a change.{{#if mail}} The mails the
+  request sent are shown under the body, with their links: no `balise mails` after it.{{/if}}
   `--session <name>` sends the session kept under that name and keeps what the app sets;
 - `balise config check --env prod`: the configuration, without starting the app.

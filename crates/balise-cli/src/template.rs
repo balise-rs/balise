@@ -82,6 +82,7 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("owned_orders", choices.example && choices.auth.is_some()),
         ("public_orders", choices.example && choices.auth.is_none()),
         ("mail", choices.mail),
+        ("mail_front", choices.mail && choices.front.is_some()),
     ];
     let mut files: Vec<(String, Vec<u8>)> = files::FILES
         .iter()
@@ -672,9 +673,11 @@ mod tests {
                     "AGENTS.md names `balise {name}`, which does not exist"
                 );
             }
+            // `page` needs a front end, and its Debugging entry comes with it.
             for command in crate::COMMANDS.iter().filter(|c| c.for_agents) {
                 assert!(
-                    named.iter().any(|name| name == command.name),
+                    named.iter().any(|name| name == command.name)
+                        || (!example && command.name == "page"),
                     "AGENTS.md does not say when to use `balise {}`",
                     command.name
                 );

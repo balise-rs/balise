@@ -1,6 +1,6 @@
 //! Cookies: read from a request, and set on its response once it succeeds, so that a session
-//! started in a transaction that rolled back is never given to the client. No public API for
-//! now: the `auth` module's sessions and devices are the only cookies.
+//! started in a transaction that rolled back is never given to the client. No public API:
+//! the `auth` module's sessions and devices are the only cookies.
 
 use std::cell::RefCell;
 use std::future::Future;

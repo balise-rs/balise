@@ -44,8 +44,7 @@
 {{#if mail}}      "Bash(balise mails)",
       "Bash(balise mails:*)",
 {{/if}}{{#if front}}      "Bash(balise page:*)",
-{{/if}}
-      "Bash(balise approve)",
+{{/if}}      "Bash(balise approve)",
       "Bash(balise approve:*)",
       "Bash(balise approvals)",
       "Bash(balise approvals:*)",
@@ -53,6 +52,7 @@
       "Bash(balise dev start)",
       "Bash(balise dev status)",
       "Bash(balise dev stop)",
+      "Bash(balise call:*)",
       "Bash(balise config check)",
       "Bash(balise config check:*)"
     ],

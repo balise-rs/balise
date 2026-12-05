@@ -1,6 +1,6 @@
 //! The database goes down while the app runs: `POST /orders` answers `DB0003` at the line of
-//! the handler's write, as `mockup/outputs/1-server-error/` shows it. The mock-up's handler
-//! needs `CurrentUser`: this one writes the same way, without it.
+//! the handler's write, as `crates/balise-core/tests/outputs/1-server-error/` shows it. The
+//! reference handler needs `CurrentUser`: this one writes the same way, without it.
 
 use std::sync::{Arc, Mutex};
 
@@ -39,16 +39,16 @@ async fn create(db: Db) -> Result<Created<OrderView>> {
     Ok(Created(order.into()))
 }
 
-/// The mock-up's file, with what changes from a run to the next replaced.
+/// The reference file, with what changes from a run to the next replaced.
 fn expected(file: &str) -> String {
     let path = format!(
-        "{}/../../mockup/outputs/1-server-error/{file}",
+        "{}/../balise-core/tests/outputs/1-server-error/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read_to_string(path).unwrap()
 }
 
-/// What changes from a run to the next, and what the mock-up's project has another way:
+/// What changes from a run to the next, and what the reference project has another way:
 /// the address of its database and the file of its handler.
 fn normalize(text: &str) -> String {
     let here = format!("crates/balise/tests/unreachable.rs:{WRITE_LINE}");

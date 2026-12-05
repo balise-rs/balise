@@ -15,7 +15,7 @@ check:
 freshness *args:
     cargo run --quiet -p freshness -- {{args}}
 
-# Check, tag the current commit, push it and publish the crates: `just publish 0.1.0-alpha.2`
+# Check, tag the current commit, push it and publish the crates: `just publish 0.1.0-beta.1`
 publish version remote="public":
     cargo run --quiet -p release -- {{version}} {{remote}}
 
@@ -53,7 +53,7 @@ popular:
     cargo run --quiet -p popular
 
 # The agent evaluation: each task of tools/agent-eval/tasks/ run headless on a new project,
-# with each model, then read by an agent: `just eval`, or `just eval --version 0.1.0-alpha.7`
+# with each model, then read by an agent: `just eval`, or `just eval --version 0.1.0-beta.1`
 # for a published version; `--long` runs the long session with Opus too. Needs Claude Code,
 # Docker, and its usage: an hour or two of it
 eval *args:

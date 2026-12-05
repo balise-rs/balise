@@ -2414,6 +2414,12 @@ fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 /// `balise audit` runs the tests with the instrumentation of dev: what their requests did,
 /// the escape hatches of the code, and at scale, an N+1 the few rows of a test hide; then,
 /// once fixed, what changed. The end-of-task hook blocks on a warning of the audit.
+///
+/// KNOWN FLAKY (#45): this test fails now and then under load (once `PERF0003` came back where
+/// none was expected), whatever the change. When it fails, run it alone before looking for the
+/// cause in your change:
+/// `cargo test -p balise-cli --test project the_audit_reports_what_the_tests_did`.
+/// If it passes alone, it is this flake: add its failure output to #45.
 #[test]
 fn the_audit_reports_what_the_tests_did() {
     let root = new_project("audit", &["--db", "sqlite"]);

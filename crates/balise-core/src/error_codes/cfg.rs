@@ -80,7 +80,7 @@ Balise cannot know which one is meant to win.
 "#,
     }
     CFG0008 {
-        title: "Unknown command",
+        title: "Unknown command of the app's binary",
         message: "Unknown command `{command}`",
         fix: "Run the app without arguments to serve, with `config check [--env dev|test|prod]` to check its configuration, with `report` for what an agent needs of production, and, with the `orm` module, with `migrate` to apply its migrations.",
         explanation: r#"

@@ -2531,7 +2531,7 @@ None of these exists in Balise; write what follows instead.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
 - `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
-- `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): No handler returns a file yet: `File::store` keeps an upload under `storage.dir`, and no route serves it. Tell the user it is not supported, rather than reading `storage.dir` or storing the bytes in a column.
+- `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
@@ -2642,7 +2642,7 @@ session.lifetime = "30d"
 - `CFG0005` Secret in balise.toml
 - `CFG0006` Secret file unreadable
 - `CFG0007` Secret set twice
-- `CFG0008` Unknown command
+- `CFG0008` Unknown command of the app's binary
 - `CFG0009` Budget for an unknown handler
 - `CFG0010` Invalid budget
 - `CFG0011` Body budget below the declared files
@@ -2778,13 +2778,13 @@ session.lifetime = "30d"
 - `DB0050` A fake value a rule refuses
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
-- `DEP0003` A package that runs a script when installed
+- `DEP0003` Install script refused by pnpm
 - `DEP0004` A protection of the dependencies lowered
 - `DEP0005` No such package
 - `DEP0006` No version old enough
 - `DEP0007` A name close to a popular package
 - `DEP0008` A version with known advisories
-- `DEP0009` A package that runs a script when installed
+- `DEP0009` A package to add runs a script when installed
 - `DEP0010` A registry that does not answer
 - `DEP0011` Nothing to install with
 - `DEP0012` A dependency that could not be added
