@@ -325,7 +325,6 @@ fn scalar(
     })
 }
 
-/// A value as SQL writes it in a `DEFAULT`.
 /// The `CHECK` of a value a `refuse` rule matches, the same on both engines: `lower()` folds
 /// ASCII letters, `!` escapes the wildcards of `LIKE`. A null column passes, as in the input.
 fn refusal(column: &str, by: Match, value: &str) -> String {
@@ -345,6 +344,7 @@ fn refusal(column: &str, by: Match, value: &str) -> String {
     format!("lower({column}) NOT LIKE '{pattern}' ESCAPE '!'")
 }
 
+/// A value as SQL writes it in a `DEFAULT`.
 fn literal(value: &Stored, engine: Engine) -> String {
     let postgres = engine == Engine::Postgres;
     let text = |text: &str| format!("'{}'", text.replace('\'', "''"));

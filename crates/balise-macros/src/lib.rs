@@ -131,7 +131,7 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   address"))]`: refuses the texts that match, with its own message, which continues the
 ///   field's name (`contact must be a work address`). The matchers are `equals`,
 ///   `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring
-///   ASCII case; `message` is required, and the rule can be declared again for another matcher
+///   ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher
 ///   or message. A text field only. A match is `422`, `VAL0006` on the field, in `VAL0001`,
 ///   with that message; the client checks it too (`rules.ts`), and `Input::fake()` draws a
 ///   text it lets through. On a model field, `#[field(refuse(…))]` is the same rule, inherited
@@ -345,7 +345,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   address"))]`: refuses the texts that match, with its own message, which continues the
 ///   field's name (`contact must be a work address`). The matchers are `equals`,
 ///   `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring
-///   ASCII case; `message` is required, and the rule can be declared again for another matcher
+///   ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher
 ///   or message. A text field only. One rule in all its places: a linked input refuses the
 ///   value, `422`, `VAL0006` on the field with the message; the client checks it (`rules.ts`);
 ///   `Model::fake()` and the seed draw values it lets through; the column gets a `CHECK` on

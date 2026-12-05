@@ -30,4 +30,16 @@ struct DefaultRefused {
     login: String,
 }
 
+#[derive(Input)]
+struct NotAscii {
+    #[input(refuse(equals("ébc"), message = "is refused"))]
+    contact: String,
+}
+
+#[derive(Input)]
+struct OneOfRefused {
+    #[input(one_of("pro", "root", "guest"), refuse(equals("Root"), message = "is reserved"))]
+    login: String,
+}
+
 fn main() {}

@@ -233,7 +233,7 @@ says where.
   a message a customer reads, such as refusing free webmail addresses, is declared on the
   field, never in the handler: `#[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message
   = "must be a work address"))]` (`equals`, `starts_with`, `ends_with`, `contains`, ignoring
-  ASCII case; the message continues the field's name). The factory and the seed then draw
+  ASCII case, texts in ASCII; the message continues the field's name). The factory and the seed then draw
   values it lets through. `length` counts the items of a `Vec` too: "at least one line, at
   most 50" is `#[input(length(min = 1, max = 50))] lines: Vec<…>`, `422` `VAL0006`
   on `lines`.

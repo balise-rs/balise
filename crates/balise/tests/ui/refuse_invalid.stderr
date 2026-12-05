@@ -30,6 +30,22 @@ error: CMP0046: `login` can hold no value: its default is refused by a `refuse` 
 29 |     #[input(refuse(equals("root"), message = "is reserved"), default = "Root")]
    |                                                                        ^^^^^^
 
+error: CMP0008: Invalid `Input` declaration: `refuse` compares ignoring ASCII case, so its values must be ASCII: PostgreSQL's `lower()` would fold a letter such as `É` where the input does not
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/refuse_invalid.rs:35:27
+   |
+35 |     #[input(refuse(equals("ébc"), message = "is refused"))]
+   |                           ^^^^^
+
+error: CMP0046: `login` can hold no value: `one_of` allows "root", which a `refuse` rule matches: the factory could draw it
+         fix: Change the rule, the default or the `fake`, so that a value meets all of them.
+         more: balise explain CMP0046
+  --> tests/ui/refuse_invalid.rs:41:27
+   |
+41 |     #[input(one_of("pro", "root", "guest"), refuse(equals("Root"), message = "is reserved"))]
+   |                           ^^^^^^
+
 error[E0277]: CMP0009: `email`, `url`, `one_of` and `refuse` do not apply to `u32`
   --> tests/ui/refuse_invalid.rs:23:13
    |

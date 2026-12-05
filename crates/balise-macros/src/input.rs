@@ -595,15 +595,18 @@ impl FieldRules {
                 format!("`length(min = {low}, max = {high})` has its minimum above its maximum"),
             );
         }
-        if let Some((ident, values)) = &self.one_of
-            && values
-                .iter()
-                .all(|v| self.refuse.iter().any(|r| r.matches(&v.value())))
-        {
-            return refuse(
-                ident.span(),
-                "`refuse` rules the values of `one_of` all match".to_string(),
-            );
+        if let Some((_, values)) = &self.one_of {
+            for value in values {
+                if self.refuse.iter().any(|r| r.matches(&value.value())) {
+                    return refuse(
+                        value.span(),
+                        format!(
+                            "`one_of` allows {:?}, which a `refuse` rule matches: the factory could draw it",
+                            value.value()
+                        ),
+                    );
+                }
+            }
         }
         let Some(Expr::Lit(default)) = default else {
             return Ok(());
@@ -728,6 +731,13 @@ impl FieldRules {
                         .parse_terminated(|input| input.parse::<LitStr>(), syn::Token![,])?
                         .into_iter()
                         .collect();
+                    if let Some(value) = values.iter().find(|v| !v.value().is_ascii()) {
+                        return Err(invalid(
+                            value.span(),
+                            derive,
+                            "`refuse` compares ignoring ASCII case, so its values must be ASCII: PostgreSQL's `lower()` would fold a letter such as `É` where the input does not",
+                        ));
+                    }
                     if values.is_empty() || values.iter().any(|v| v.value().is_empty()) {
                         return Err(invalid(
                             inner.path.span(),
