@@ -104,6 +104,53 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 /// without the rules.
 ///
+/// Options it reads:
+///
+/// - `#[input(min = …)]`: the lower bound of a number. Below it is `422`, `VAL0006` in
+///   `VAL0001`, `must be at least 1`. The generated client checks it too (`rules.ts`); an
+///   input linked with `#[input(model = Order)]` adds it to the model's.
+///   Search words: minimum, lower bound, range.
+/// - `#[input(max = …)]`: the upper bound of a number. Above it is `422`, `VAL0006` in
+///   `VAL0001`, `must be at most 100`. The generated client checks it too (`rules.ts`).
+///   Search words: maximum, upper bound, range.
+/// - `#[input(length(min = …, max = …))]`: the characters of a text, the items of a list
+///   (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`. The
+///   generated client checks it too.
+///   Search words: min length, max length, min length of a list, vec of inputs, items of a list.
+/// - `#[input(email)]`: the field is a text in the form of an email address. Anything else is
+///   `422`, `VAL0006`. The generated client checks it too.
+///   Search words: mail address, email address.
+/// - `#[input(url)]`: the field is a text in the form of a URL. Anything else is `422`,
+///   `VAL0006`. The generated client checks it too.
+///   Search words: link, web address.
+/// - `#[input(one_of("a", "b"))]`: the values a text may take. Any other is `422`, `VAL0006`.
+///   For a fixed set the app also uses in code, derive `Enum` instead.
+///   Search words: allowed values, choices.
+/// - `#[input(default = …)]`: the value when the field is absent, which makes it optional. It
+///   is not an error, so there is no code.
+///   Search words: default value.
+/// - `#[input(secret)]`: the value is never repeated in messages or logs, written `***`. A
+///   field named `password`, `token` or `secret` is already one.
+///   Search words: password, hide.
+/// - `#[input(max_size = "2MB")]`: on a `File` field, the largest file; a larger one is
+///   `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client
+///   rejects a file that is too large before sending it.
+///   Search words: file size, upload limit.
+/// - `#[input(types("image/png", "image/jpeg"))]`: on a `File` field, the accepted types,
+///   checked against the file's content; another is `415`, `FILE0002`. The generated client
+///   knows them.
+///   Search words: file type, mime type, content type.
+/// - `#[input(max_count = …)]`: on a `Vec<File>`, how many files at most; more is `413`,
+///   `FILE0003`.
+///   Search words: number of files, vec of files.
+/// - `#[input(model = Order)]`: on the struct, links it to a model: the model's rules apply to
+///   the fields of the same name, and the input can add rules, never loosen them (`RUN0011`).
+///   Naming a struct that is not a model is `CMP0036`.
+///   Search words: linked input, inherit rules, same rules as the model.
+/// - `#[input(allow_unknown_fields)]`: on the struct, a field it does not declare is accepted
+///   instead of `422` `VAL0007`: for the payload of a third party, such as a webhook.
+///   Search words: extra fields, unknown field, webhook.
+///
 /// Methods it writes:
 ///
 /// - `Input::from_json_text(text: &str) -> Result<Input, Error>`: reads JSON text as the
@@ -239,6 +286,60 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// `Option<BelongsTo<…>>`. On a `HasMany` whose model has several fields to this one,
 /// `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 /// `Output`, with `#[output(from = Order)]`.
+///
+/// Options it reads:
+///
+/// - `#[field(column = "…")]`: the column's name, when it is not the field's.
+///   Search words: column name, rename column.
+/// - `#[field(min = …)]`: the lower bound of a number, a `CHECK` of the column: a write below
+///   it is `422`, `DB0030`, with the field named. An input linked with
+///   `#[input(model = Order)]` inherits it, refuses the value before the database and gives
+///   it to the client (`rules.ts`).
+///   Search words: minimum, lower bound, range.
+/// - `#[field(max = …)]`: the upper bound of a number, a `CHECK` of the column: a write above
+///   it is `422`, `DB0030`. A linked input and the client check it too.
+///   Search words: maximum, upper bound, range.
+/// - `#[field(length(min = …, max = …))]`: the characters of a text; either bound alone. A
+///   `CHECK` of the column (the size of a `varchar` on PostgreSQL for `max`), `422`,
+///   `DB0030`; the linked input and the client check it too.
+///   Search words: text length, string length.
+/// - `#[field(email)]`: the field is a text in the form of an email address. Checked by the app
+///   only, never by the database: through a linked input, `422`, `VAL0006`; the client checks
+///   it too.
+///   Search words: mail address, email address.
+/// - `#[field(url)]`: the field is a text in the form of a URL. Checked by the app only, as
+///   `email` is: through a linked input, `422`, `VAL0006`.
+///   Search words: link, web address.
+/// - `#[field(unique)]`: no two rows hold the same value; for several fields,
+///   `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the
+///   field.
+///   Search words: unique key, duplicate.
+/// - `#[field(default = …)]`: a Rust value of the field's type, written into the migration
+///   (`DEFAULT`). The field is not in `NewOrder`: set it with `.with_<field>(…)`.
+///   Search words: default value.
+/// - `#[field(fake = …)]`: the value `Model::fake()` gives the field, when the generated one
+///   does not meet its rules: a `check` that ties several fields together, or a rule that
+///   accepts only certain values. Fake emails and URLs use the reserved domains
+///   `example.com`, `example.org` or `example.net`, so a fake value never lands on a real
+///   domain; a rule that accepts only other domains, such as a company address, is set with
+///   `#[field(fake = …)]`. Inputs have no `fake` option: a test sets a value with
+///   `.set(|i| …)`.
+///   Search words: factory value, fake value, faker, seed value.
+/// - `#[field(on_delete = restrict | cascade | set_null)]`: on a `BelongsTo`, what happens to
+///   this row when its parent is deleted; `restrict`, the default, refuses it with `409`,
+///   `DB0029`.
+///   Search words: delete cascade, foreign key, parent deleted.
+/// - `#[field(check = "…")]`: a SQL condition on the table's columns, a `CHECK` of the column,
+///   checked by the database only. A write that breaks it is `422`, `DB0030`, with the field
+///   and the rule. A word of the expression that is no column is a compile error listing
+///   them. It is not sent to the client, and it has no message of its own.
+///   Search words: regex, message, custom rule, sql condition, sql check.
+/// - `#[field(constraint = "…")]`: the name of the `CHECK` of a column of an existing
+///   database, declared with `check`, `min`, `max` or `length`.
+///   Search words: constraint name, legacy database.
+/// - `#[field(sql_type = "…")]`: on PostgreSQL, a type Balise does not map (`inet`, `citext`,
+///   `interval`…): the field is a `String`, written and read as text.
+///   Search words: postgres type, inet, citext, column type.
 ///
 /// Methods it writes:
 ///
