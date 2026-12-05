@@ -1,9 +1,9 @@
-//! Dev instrumentation end to end: the N+1 of `crates/balise-core/tests/outputs/3-n-plus-one/`, logged as the
-//! the reference file shows it, then each finding and what is not one: duplicates, writes in a loop,
-//! full scans in the plans of new queries, ranked by the size their table declares, a
-//! transaction held open without a query; and a task that captured the request's `db`. On
-//! SQLite, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a database the
-//! tests may empty.
+//! Dev instrumentation end to end: the N+1 of
+//! `crates/balise-core/tests/outputs/3-n-plus-one/`, logged as the reference file shows it,
+//! then each finding and what is not one: duplicates, writes in a loop, full scans in the
+//! plans of new queries, ranked by the size their table declares, a transaction held open
+//! without a query; and a task that captured the request's `db`. On SQLite, and on PostgreSQL
+//! when `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
 
 use std::sync::{Arc, Mutex};
 
@@ -389,7 +389,7 @@ fn durations(text: &str) -> String {
 
 fn expected(file: &str) -> String {
     let path = format!(
-        "{}/../../crates/balise-core/tests/outputs/3-n-plus-one/{file}",
+        "{}/../balise-core/tests/outputs/3-n-plus-one/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read_to_string(path).unwrap()

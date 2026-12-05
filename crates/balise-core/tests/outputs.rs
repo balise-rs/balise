@@ -1,8 +1,8 @@
-//! The error bodies and the logs of `crates/balise-core/tests/outputs/` are what the renderers write, key order
-//! included.
+//! The error bodies and the logs of `crates/balise-core/tests/outputs/` are what the renderers
+//! write, key order included.
 //!
 //! Each case is built with the values written in the files. The same files are checked end to
-//! end on the routes of the reference case once the ORM writes rows.
+//! end by `crates/balise/tests/unreachable.rs` and `perf.rs`.
 
 use std::path::Path;
 

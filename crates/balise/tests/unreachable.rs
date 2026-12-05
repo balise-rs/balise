@@ -1,6 +1,6 @@
 //! The database goes down while the app runs: `POST /orders` answers `DB0003` at the line of
-//! the handler's write, as `crates/balise-core/tests/outputs/1-server-error/` shows it. The reference handler
-//! needs `CurrentUser`: this one writes the same way, without it.
+//! the handler's write, as `crates/balise-core/tests/outputs/1-server-error/` shows it. The
+//! reference handler needs `CurrentUser`: this one writes the same way, without it.
 
 use std::sync::{Arc, Mutex};
 
