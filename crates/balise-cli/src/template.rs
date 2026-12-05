@@ -712,6 +712,34 @@ mod tests {
         }
     }
 
+    /// The example of a list view that counts a `HasMany` compiles and is tested in
+    /// `crates/balise/tests/list_counts.rs`: the docs show it word for word, and
+    /// `AGENTS.md` its closures.
+    #[test]
+    fn the_counting_view_of_the_docs_is_the_one_compiled() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source =
+            std::fs::read_to_string(root.join("crates/balise/tests/list_counts.rs")).unwrap();
+        let excerpt = source
+            .split("// docs: begin\n")
+            .nth(1)
+            .and_then(|rest| rest.split("// docs: end").next())
+            .expect("the markers `// docs: begin` and `// docs: end`");
+        let docs = std::fs::read_to_string(root.join("docs/application.md")).unwrap();
+        assert!(
+            docs.contains(excerpt),
+            "docs/application.md does not hold the excerpt of list_counts.rs word for word"
+        );
+        let text = agents(false);
+        for closure in [
+            "#[output(from = |order| order.lines.loaded().len() as u64)]",
+            "#[output(from = |_| 0)]",
+        ] {
+            assert!(source.contains(closure), "list_counts.rs lacks {closure}");
+            assert!(text.contains(closure), "AGENTS.md lacks {closure}");
+        }
+    }
+
     /// The Claude Code settings allow only commands that exist, every command for agents
     /// that changes nothing among them, and its hook is `check`'s; with a front end, they
     /// forbid editing the generated client.
