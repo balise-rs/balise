@@ -11,7 +11,7 @@ export const rules = {
     quantity: { kind: "number", min: 1, max: 100 },
     unitPriceCents: { kind: "number", required: true, min: 1 },
     note: { kind: "text", length: { max: 500 } },
-    contact: { kind: "text", required: true, length: { max: 254 }, email: true },
+    contact: { kind: "text", required: true, length: { max: 254 }, email: true, refuse: [{ by: "endsWith", values: ["@gmail.com", "@Yahoo.fr"], message: "must be a \"work\" address" }] },
   },
   CreateShop: {
     displayName: { kind: "text", required: true, length: { min: 2, max: 80 } },

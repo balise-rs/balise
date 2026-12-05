@@ -450,6 +450,9 @@ The rules of a field, in `#[input(…)]`:
 - `min = …`, `max = …`: the bounds of a number;
 - `length(min = …, max = …)`: the characters of a text, the items of a list;
 - `email`, `url`: the form of a text;
+- `refuse(ends_with("@gmail.com"), message = "must be a work address")`: texts refused
+  with their own message (`equals`, `starts_with`, `ends_with`, `contains`, ignoring ASCII
+  case);
 - `one_of("a", "b")`: the values a text may take;
 - `default = …`: the value when the field is absent;
 - `secret`: the value is never repeated in messages;
@@ -468,6 +471,8 @@ the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it i
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 without the rules.
 
+Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(secret)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
+
 Methods it writes:
 
 - `Input::from_json_text(text: &str) -> Result<Input, Error>`: reads JSON text as the
@@ -477,11 +482,98 @@ Methods it writes:
 - `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
   for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
   and test builds only.
+  Emails and URLs use the reserved domains `example.com`, `example.org` or
+  `example.net`, so a fake value never lands on a real domain. A test that needs another
+  domain, such as a company address, sets it with `.set(|i| …)`.
 - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
 - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
   fields, sets each `Patch` field the client sent on the field of the same name of `row`,
   inside a locked row's update: `order.update(db, |o| input.apply_to(o))`.
+
+### #[input(min = …)]
+
+`#[input(min = …)]` · option of `#[derive(Input)]`
+
+the lower bound of a number. Below it is `422`, `VAL0006` in `VAL0001`, `must be at least 1`. The generated client checks it too (`rules.ts`); an input linked with `#[input(model = Order)]` adds it to the model's.
+
+### #[input(max = …)]
+
+`#[input(max = …)]` · option of `#[derive(Input)]`
+
+the upper bound of a number. Above it is `422`, `VAL0006` in `VAL0001`, `must be at most 100`. The generated client checks it too (`rules.ts`).
+
+### #[input(length(min = …, max = …))]
+
+`#[input(length(min = …, max = …))]` · option of `#[derive(Input)]`
+
+the characters of a text, the items of a list (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`, `must have from 1 to 50 items`. The generated client checks it too. "At least one line" is `#[input(length(min = 1))] lines: Vec<LineInput>`, with no handler code.
+
+### #[input(email)]
+
+`#[input(email)]` · option of `#[derive(Input)]`
+
+the field is a text in the form of an email address. Anything else is `422`, `VAL0006`. The generated client checks it too.
+
+### #[input(url)]
+
+`#[input(url)]` · option of `#[derive(Input)]`
+
+the field is a text in the form of a URL. Anything else is `422`, `VAL0006`. The generated client checks it too.
+
+### #[input(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+
+`#[input(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work` · option of `#[derive(Input)]`
+
+ address"))]`: refuses the texts that match, with its own message, which continues the field's name (`contact must be a work address`). The matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher or message. A text field only. A match is `422`, `VAL0006` on the field, in `VAL0001`, with that message; the client checks it too (`rules.ts`), and `Input::fake()` draws a text it lets through. On a model field, `#[field(refuse(…))]` is the same rule, inherited by a linked input and written as a `CHECK` of the column. values, blacklist, domain, webmail, reserved, banned words.
+
+### #[input(one_of("a", "b"))]
+
+`#[input(one_of("a", "b"))]` · option of `#[derive(Input)]`
+
+the values a text may take. Any other is `422`, `VAL0006`. For a fixed set the app also uses in code, derive `Enum` instead.
+
+### #[input(default = …)]
+
+`#[input(default = …)]` · option of `#[derive(Input)]`
+
+the value when the field is absent, which makes it optional. It is not an error, so there is no code.
+
+### #[input(secret)]
+
+`#[input(secret)]` · option of `#[derive(Input)]`
+
+the value is never repeated in messages or logs, written `***`. A field named `password`, `token` or `secret` is already one.
+
+### #[input(max_size = "2MB")]
+
+`#[input(max_size = "2MB")]` · option of `#[derive(Input)]`
+
+on a `File` field, the largest file; a larger one is `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client rejects a file that is too large before sending it.
+
+### #[input(types("image/png", "image/jpeg"))]
+
+`#[input(types("image/png", "image/jpeg"))]` · option of `#[derive(Input)]`
+
+on a `File` field, the accepted types, checked against the file's content; another is `415`, `FILE0002`. The generated client knows them.
+
+### #[input(max_count = …)]
+
+`#[input(max_count = …)]` · option of `#[derive(Input)]`
+
+on a `Vec<File>`, how many files at most; more is `413`, `FILE0003`.
+
+### #[input(model = Order)]
+
+`#[input(model = Order)]` · option of `#[derive(Input)]`
+
+on the struct, links it to a model: the model's rules apply to the fields of the same name, and the input can add rules, never loosen them (`RUN0011`). Naming a struct that is not a model is `CMP0036`.
+
+### #[input(allow_unknown_fields)]
+
+`#[input(allow_unknown_fields)]` · option of `#[derive(Input)]`
+
+on the struct, a field it does not declare is accepted instead of `422` `VAL0007`: for the payload of a third party, such as a webhook.
 
 ### Input::from_json_text
 
@@ -493,7 +585,7 @@ reads JSON text as the struct, with its rules, as a request's body is: `CreateOr
 
 `pub fn fake() -> Input` · method of `Input`
 
-a valid value of fake values, realistic for each field's name, for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev and test builds only.
+a valid value of fake values, realistic for each field's name, for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A test that needs another domain, such as a company address, sets it with `.set(|i| …)`.
 
 ### Input::set
 
@@ -519,7 +611,10 @@ Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, `Op
 
 `#[output(from = Product)]` on the struct writes `From<Product>`: `product.into()` copies
 the fields of the same name. A field that is not one of the model's is computed from the
-row: `#[output(from = |product| product.photo.is_some())] has_photo: bool`.
+row: `#[output(from = |product| product.photo.is_some())] has_photo: bool`. A count over a
+`HasMany` is one too, `#[output(from = |order| order.lines.loaded().len() as u64)]`: a
+display value, cut by the `.limit(n)` that loaded the relation; the exact one is set by
+the handler from the grouped query (AGENTS.md, Relations).
 
 ### #[channel]
 
@@ -1094,6 +1189,8 @@ cascade | set_null)]` says what happens to this row when its parent is deleted:
 `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 `Output`, with `#[output(from = Order)]`.
 
+Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`.
+
 Methods it writes:
 
 - `Model::fake() -> Fake<Model>`: a factory, a valid row of fake values, realistic for each
@@ -1101,15 +1198,102 @@ Methods it writes:
   `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`,
   `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds
   only.
+  Emails and URLs use the reserved domains `example.com`, `example.org` or
+  `example.net`, so a fake value never lands on a real domain. A rule that accepts only
+  other domains, such as a company address, is set with `#[field(fake = …)]`.
 - `NewModel::with_field(value) -> ModelInsert`: for each field with a default, sets it on a
   new row, for `Order::create`: `NewOrder { … }.with_status(…)`; named after the field,
   `with_<field>`.
+
+### #[field(column = "…")]
+
+`#[field(column = "…")]` · option of `#[derive(Model)]`
+
+the column's name, when it is not the field's.
+
+### #[field(min = …)]
+
+`#[field(min = …)]` · option of `#[derive(Model)]`
+
+the lower bound of a number, a `CHECK` of the column: a write below it is `422`, `DB0030`, with the field named. An input linked with `#[input(model = Order)]` inherits it, refuses the value before the database and gives it to the client (`rules.ts`).
+
+### #[field(max = …)]
+
+`#[field(max = …)]` · option of `#[derive(Model)]`
+
+the upper bound of a number, a `CHECK` of the column: a write above it is `422`, `DB0030`. A linked input and the client check it too.
+
+### #[field(length(min = …, max = …))]
+
+`#[field(length(min = …, max = …))]` · option of `#[derive(Model)]`
+
+the characters of a text; either bound alone. A `CHECK` of the column (the size of a `varchar` on PostgreSQL for `max`), `422`, `DB0030`; the linked input and the client check it too.
+
+### #[field(email)]
+
+`#[field(email)]` · option of `#[derive(Model)]`
+
+the field is a text in the form of an email address. Checked by the app only, never by the database: through a linked input, `422`, `VAL0006`; the client checks it too.
+
+### #[field(url)]
+
+`#[field(url)]` · option of `#[derive(Model)]`
+
+the field is a text in the form of a URL. Checked by the app only, as `email` is: through a linked input, `422`, `VAL0006`.
+
+### #[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+
+`#[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work` · option of `#[derive(Model)]`
+
+ address"))]`: refuses the texts that match, with its own message, which continues the field's name (`contact must be a work address`). The matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher or message. A text field only. One rule in all its places: a linked input refuses the value, `422`, `VAL0006` on the field with the message; the client checks it (`rules.ts`); `Model::fake()` and the seed draw values it lets through; the column gets a `CHECK` on PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`. A `fake = …` that it refuses is a compile error (`CMP0046`), or `DB0050` when the factory makes its first row. values, blacklist, domain, webmail, reserved, banned words.
+
+### #[field(unique)]
+
+`#[field(unique)]` · option of `#[derive(Model)]`
+
+no two rows hold the same value; for several fields, `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the field.
+
+### #[field(default = …)]
+
+`#[field(default = …)]` · option of `#[derive(Model)]`
+
+a Rust value of the field's type, written into the migration (`DEFAULT`). The field is not in `NewOrder`: set it with `.with_<field>(…)`.
+
+### #[field(fake = …)]
+
+`#[field(fake = …)]` · option of `#[derive(Model)]`
+
+the value `Model::fake()` gives the field, when the generated one does not meet its rules: a `check` that ties several fields together, or a rule that accepts only certain values. Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain; a rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`. Inputs have no `fake` option: a test sets a value with `.set(|i| …)`.
+
+### #[field(on_delete = restrict | cascade | set_null)]
+
+`#[field(on_delete = restrict | cascade | set_null)]` · option of `#[derive(Model)]`
+
+on a `BelongsTo`, what happens to this row when its parent is deleted; `restrict`, the default, refuses it with `409`, `DB0029`.
+
+### #[field(check = "…")]
+
+`#[field(check = "…")]` · option of `#[derive(Model)]`
+
+a SQL condition on the table's columns, a `CHECK` of the column, checked by the database only. A write that breaks it is `422`, `DB0030`, with the field and the SQL, never a message a customer reads. A word of the expression that is no column is a compile error listing them. It is never evaluated in Rust: a linked input does not check it, `rules.ts` does not have it, and `Model::fake()` does not read it, so a value that meets it comes from `fake = …`. A rule with its own message, a refused text, is `refuse`; a bound is `min`, `max` or `length`, which the client knows.
+
+### #[field(constraint = "…")]
+
+`#[field(constraint = "…")]` · option of `#[derive(Model)]`
+
+the name of the `CHECK` of a column of an existing database, declared with `check`, `min`, `max` or `length`.
+
+### #[field(sql_type = "…")]
+
+`#[field(sql_type = "…")]` · option of `#[derive(Model)]`
+
+on PostgreSQL, a type Balise does not map (`inet`, `citext`, `interval`…): the field is a `String`, written and read as text.
 
 ### Model::fake
 
 `pub fn fake() -> Fake<Model>` · method of `Model`
 
-a factory, a valid row of fake values, realistic for each field's name, written by `.create(db)`, which creates the rows it refers to: `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`, `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds only.
+a factory, a valid row of fake values, realistic for each field's name, written by `.create(db)`, which creates the rows it refers to: `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`, `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`.
 
 ### NewModel::with_field
 
@@ -2335,7 +2519,7 @@ None of these exists in Balise; write what follows instead.
 - `Extension` (Axum), `Data` (Actix Web), `lazy_static!`, `once_cell`: Shared state is a `#[balise::state]` function, read by a handler with `State<T>`; when it changes, return `Shared<T>` and read it with `State<Shared<T>>`.
 - `#[derive(Serialize)]`, `#[derive(Deserialize)]`, `serde` (serde), `serde_json`: Derive `Input` for what a request sends and `Output` for what a response returns: Balise reads and writes the JSON.
 - `#[serde]`: Fields are read and written under their Rust name; a default is `#[input(default = …)]` on a field of an `Input`.
-- `#[derive(Validate)]`, `#[validate]`, `validator` (validator): Declare rules on the fields of an `Input`: `#[input(min = 1, max = 100)]`, `#[input(length(max = 500))]`, `#[input(email)]`, `#[input(one_of("a", "b"))]`. Balise checks them before the handler runs, and answers `422` with every field in error.
+- `#[derive(Validate)]`, `#[validate]`, `validator` (validator): Declare rules on the fields of an `Input`: `#[input(min = 1, max = 100)]`, `#[input(length(max = 500))]`, `#[input(email)]`, `#[input(one_of("a", "b"))]`, and a refused text with its own message, `#[input(refuse(ends_with("@gmail.com"), message = "must be a work address"))]`. Balise checks them before the handler runs, and answers `422` with every field in error.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
@@ -2394,16 +2578,52 @@ page.timeout = "15s"
   a duration such as `15s` or `500ms`; variable BALISE_PAGE_TIMEOUT
 call.timeout = "15s"
   a duration such as `15s` or `500ms`; variable BALISE_CALL_TIMEOUT
-database.url = (not set)
-  a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
+call.settle = "2s"
+  a duration such as `2s` or `500ms`, or `0s` to not wait; variable BALISE_CALL_SETTLE
+app.url = "http://localhost:3000" in dev, test; (not set) in prod
+  the address users open the app at: `https://shop.example.com`; variable BALISE_APP_URL
+auth.confirm_ttl = "1d"
+  a duration such as `24h` or `3d`; variable BALISE_AUTH_CONFIRM_TTL
+auth.lockout = "15min"
+  a duration such as `15min` or `1h`; variable BALISE_AUTH_LOCKOUT
+auth.max_failures = 10
+  a number of failed sign-ins, from 1: `10`; variable BALISE_AUTH_MAX_FAILURES
+auth.reset_ttl = "1h"
+  a duration such as `1h` or `30min`; variable BALISE_AUTH_RESET_TTL
+auth.sign_up = "link"
+  `link`, the password chosen from the confirmation mail's link, or `password`, at sign-up; variable BALISE_AUTH_SIGN_UP
 database.engine = (not set)
   `postgres` or `sqlite`; variable BALISE_DATABASE_ENGINE
+database.migrations = "at_startup"
+  `at_startup` or `separate`; variable BALISE_DATABASE_MIGRATIONS
 database.pool_size = 10
   a number of connections from 1 to 1000; variable BALISE_DATABASE_POOL_SIZE
 database.pool_wait = "5s"
   a duration such as `5s` or `500ms`; variable BALISE_DATABASE_POOL_WAIT
-database.migrations = "at_startup"
-  `at_startup` or `separate`; variable BALISE_DATABASE_MIGRATIONS
+database.url = (not set)
+  a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
+http.connect_timeout = "5s"
+  a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_CONNECT_TIMEOUT
+http.max_redirects = 0
+  a number of redirects from 0 to 10; variable BALISE_HTTP_MAX_REDIRECTS
+http.max_response = "5MB"
+  a size such as `512KB` or `5MB`; variable BALISE_HTTP_MAX_RESPONSE
+http.timeout = "10s"
+  a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_TIMEOUT
+mail.from = (not set)
+  an address, or a name and an address: `Shop <no-reply@example.com>`; variable BALISE_MAIL_FROM
+mail.max_attempts = 10
+  a number of attempts from 1 to 100; variable BALISE_MAIL_MAX_ATTEMPTS
+mail.poll = "5s"
+  a duration such as `5s` or `1m`; variable BALISE_MAIL_POLL
+mail.smtp_url = (not set)
+  a URL: `smtps://user:password@smtp.example.com:465`, or `smtp://…:587` with STARTTLS (`?tls=none` for a relay on this machine); variable BALISE_MAIL_SMTP_URL or SMTP_URL
+session.cache = "10s"
+  `0` to keep nothing, or a duration such as `10s` or `1min`; variable BALISE_SESSION_CACHE
+session.idle = "7d"
+  a duration such as `7d`, `12h` or `30min`; variable BALISE_SESSION_IDLE
+session.lifetime = "30d"
+  a duration such as `30d`, `12h` or `30min`; variable BALISE_SESSION_LIFETIME
 
 ## Error codes
 
@@ -2555,6 +2775,7 @@ database.migrations = "at_startup"
 - `DB0047` The draft migration fails on existing rows
 - `DB0048` A test's code ran outside its database
 - `DB0049` The row changed since it was read
+- `DB0050` A fake value a rule refuses
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` A package that runs a script when installed
@@ -2597,6 +2818,9 @@ database.migrations = "at_startup"
 - `DEV0028` `--body` is not valid JSON
 - `DEV0029` `--body` on a method without a body
 - `DEV0030` The route did not answer in time
+- `DEV0031` No field or control matches an action
+- `DEV0032` Several fields or controls match an action
+- `DEV0033` An action cannot be done on what it found
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -2699,8 +2923,8 @@ database.migrations = "at_startup"
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
-- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database.
-- `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE.
+- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.
+- `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
 - `balise explain <CODE> | api [section] [--grep <word>]`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.

@@ -8,8 +8,10 @@
 use std::path::Path;
 
 use balise_core::json::Value;
+use std::collections::HashSet;
 use syn::visit::Visit;
-use syn::{Expr, ExprCall, ExprMethodCall, Lit};
+
+use syn::{Expr, ExprCall, ExprMethodCall, ImplItemFn, ItemFn, Lit, Local, Pat};
 
 use crate::check::source;
 
@@ -25,6 +27,9 @@ pub struct Escape {
     /// For an `all_owners`, who calls it, once the app gives its routes: `behind
     /// `admin::staff_only``, `behind no guard`, `outside a route handler`.
     pub reach: Option<String>,
+    /// For an `unbounded`: its query filters on `is_in(page.ids())`, so it reads at most the
+    /// children of one page of rows. It is listed, but is no decision for the user.
+    pub page_bounded: bool,
 }
 
 impl Escape {
@@ -38,6 +43,9 @@ impl Escape {
         }
         if let Some(reach) = &self.reach {
             fields.push(("reach".into(), Value::String(reach.clone())));
+        }
+        if self.page_bounded {
+            fields.push(("bounded_by".into(), Value::String("a page's ids".into())));
         }
         Value::Object(fields)
     }
@@ -84,6 +92,7 @@ pub fn find(root: &Path) -> Vec<Escape> {
         let mut reader = Reader {
             file: &name,
             found: &mut in_file,
+            page_ids: HashSet::new(),
         };
         reader.visit_file(&file);
         in_file.sort_by_key(|escape| line_of(&escape.location));
@@ -95,6 +104,8 @@ pub fn find(root: &Path) -> Vec<Escape> {
 struct Reader<'a> {
     file: &'a str,
     found: &'a mut Vec<Escape>,
+    /// The locals of the function being read that hold `<page>.ids()`.
+    page_ids: HashSet<String>,
 }
 
 impl Reader<'_> {
@@ -104,11 +115,102 @@ impl Reader<'_> {
             location: format!("{}:{}", self.file, span.start().line),
             reason,
             reach: None,
+            page_bounded: false,
         });
+    }
+
+    /// Whether the query of an `.unbounded(…)` filters on `is_in(<page>.ids())`: a page of
+    /// rows bounds the rows that go with it. Read from the source: `.ids()` without an
+    /// argument is `PageIds::ids`, and a list of ids from a client is a field or a variable.
+    fn on_page_ids(&self, receiver: &Expr) -> bool {
+        let mut current = receiver;
+        while let Expr::MethodCall(call) = current {
+            if call.method == "filter" {
+                let mut finder = IsInPageIds {
+                    locals: &self.page_ids,
+                    found: false,
+                };
+                for arg in &call.args {
+                    if let Expr::Closure(closure) = arg {
+                        finder.visit_expr_closure(closure);
+                    }
+                }
+                if finder.found {
+                    return true;
+                }
+            }
+            current = &call.receiver;
+        }
+        false
     }
 }
 
+/// Finds `x.is_in(<page>.ids())` in a filter's closure.
+struct IsInPageIds<'a> {
+    locals: &'a HashSet<String>,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for IsInPageIds<'_> {
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        if call.method == "is_in" && call.args.len() == 1 && is_page_ids(&call.args[0], self.locals)
+        {
+            self.found = true;
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+}
+
+/// `page.ids()`, or a local bound to it, behind `&`, parentheses or `.clone()`.
+fn is_page_ids(expr: &Expr, locals: &HashSet<String>) -> bool {
+    match expr {
+        Expr::Paren(inner) => is_page_ids(&inner.expr, locals),
+        Expr::Reference(inner) => is_page_ids(&inner.expr, locals),
+        Expr::MethodCall(call) if call.method == "ids" && call.args.is_empty() => true,
+        Expr::MethodCall(call) if call.method == "clone" && call.args.is_empty() => {
+            is_page_ids(&call.receiver, locals)
+        }
+        Expr::Path(path) => path
+            .path
+            .get_ident()
+            .is_some_and(|ident| locals.contains(&ident.to_string())),
+        _ => false,
+    }
+}
+
+/// The locals a function binds with `let ids = <page>.ids();`.
+struct LocalIds(HashSet<String>);
+
+impl<'ast> Visit<'ast> for LocalIds {
+    fn visit_local(&mut self, local: &'ast Local) {
+        if let (Pat::Ident(ident), Some(init)) = (&local.pat, &local.init)
+            && is_page_ids(&init.expr, &self.0)
+        {
+            self.0.insert(ident.ident.to_string());
+        }
+        syn::visit::visit_local(self, local);
+    }
+}
+
+fn page_id_locals(block: &syn::Block) -> HashSet<String> {
+    let mut locals = LocalIds(HashSet::new());
+    locals.visit_block(block);
+    locals.0
+}
+
 impl<'ast> Visit<'ast> for Reader<'_> {
+    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+        let outer = std::mem::replace(&mut self.page_ids, page_id_locals(&item.block));
+        syn::visit::visit_item_fn(self, item);
+        self.page_ids = outer;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+        let outer = std::mem::replace(&mut self.page_ids, page_id_locals(&item.block));
+        syn::visit::visit_impl_item_fn(self, item);
+        self.page_ids = outer;
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         let method = call.method.to_string();
         let first = call.args.first().and_then(text);
@@ -120,6 +222,12 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                     _ => "raw_unscoped",
                 };
                 self.push(kind, call.method.span(), first);
+                if kind == "unbounded"
+                    && self.on_page_ids(&call.receiver)
+                    && let Some(last) = self.found.last_mut()
+                {
+                    last.page_bounded = true;
+                }
             }
             "accept" => {
                 let code = match call.args.first() {
@@ -241,6 +349,62 @@ async fn export(db: Db) -> Result<()> {
                 ("raw_unscoped", at(9), some("totals of every user")),
                 ("raw_sql", at(10), some("UPDATE shops SET visits = 0")),
                 ("accept", at(11), some("PERF0007: a few shops")),
+            ]
+        );
+    }
+
+    /// Which `.unbounded` are bounded by a page's ids, from the source alone.
+    #[test]
+    fn an_unbounded_filtered_on_a_page_ids_is_bounded_by_the_page() {
+        let root = std::env::temp_dir().join("balise-escapes-page-ids");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/orders")).unwrap();
+        std::fs::write(
+            root.join("src/orders/mod.rs"),
+            r#"
+async fn direct(db: Db, orders: Page<Order>) {
+    OrderLine::query().filter(|l| l.order.is_in(orders.ids())).unbounded("a").all(db).await;
+}
+async fn by_reference(db: Db, orders: Page<Order>) {
+    OrderLine::query().filter(|l| l.order.is_in(&orders.ids())).unbounded("b").all(db).await;
+}
+async fn by_local(db: Db, orders: Page<Order>) {
+    let ids = orders.ids();
+    OrderLine::query().filter(|l| l.order.is_in(ids.clone())).unbounded("c").all(db).await;
+}
+async fn from_the_client(db: Db, ids: Vec<OrderId>, body: Body) {
+    OrderLine::query().filter(|l| l.order.is_in(ids)).unbounded("d").all(db).await;
+    OrderLine::query().filter(|l| l.order.is_in(body.ids)).unbounded("e").all(db).await;
+}
+async fn mixed(db: Db, orders: Page<Order>, more: Vec<OrderId>) {
+    OrderLine::query().filter(|l| l.order.is_in(orders.ids().into_iter().chain(more))).unbounded("f").all(db).await;
+}
+async fn not_in_a_filter(db: Db, orders: Page<Order>) {
+    let n = orders.ids().len();
+    OrderLine::query().unbounded("g").all(db).await;
+}
+async fn another_function_local(db: Db) {
+    OrderLine::query().filter(|l| l.order.is_in(ids)).unbounded("h").all(db).await;
+}
+"#,
+        )
+        .unwrap();
+        let found: Vec<(Option<String>, bool)> = find(&root)
+            .into_iter()
+            .map(|e| (e.reason, e.page_bounded))
+            .collect();
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(
+            found,
+            [
+                (some("a"), true),
+                (some("b"), true),
+                (some("c"), true),
+                (some("d"), false),
+                (some("e"), false),
+                (some("f"), false),
+                (some("g"), false),
+                (some("h"), false),
             ]
         );
     }

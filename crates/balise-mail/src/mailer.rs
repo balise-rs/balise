@@ -33,6 +33,7 @@ impl Mailer {
     /// not one, `MAIL0001`; what the mail server answers comes later, in the logs.
     pub async fn send(&self, mail: Mail) -> Result<(), Error> {
         let mail = Outgoing::new(mail)?;
+        queued_in_dev(&mail);
         #[cfg(feature = "orm")]
         {
             crate::outbox::write(self.db, &mail).await?;
@@ -42,6 +43,33 @@ impl Mailer {
         balise_core::after::on_success(move || crate::outbox_less::send(mail));
         Ok(())
     }
+}
+
+/// In dev, a mail queued inside a request is told to the journal at once, with the request's
+/// id, before its commit: `balise call` then knows how many mails to wait for, and which. A
+/// request that fails leaves a record the mail never follows, which the readers ignore once
+/// it is old.
+fn queued_in_dev(mail: &Outgoing) {
+    #[cfg(feature = "dev")]
+    {
+        use balise_core::json::{Number, Value};
+        let Some(request) = balise_core::log::context() else {
+            return;
+        };
+        let text = |text: &str| Value::String(text.to_string());
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        balise_core::journal::record(&Value::Object(vec![
+            ("kind".into(), text("mail_queued")),
+            ("ms".into(), Value::Number(Number::Unsigned(ms))),
+            ("request_id".into(), text(&request.request_id)),
+            ("message_id".into(), text(&mail.message_id)),
+            ("to".into(), text(&mail.to)),
+        ]));
+    }
+    #[cfg(not(feature = "dev"))]
+    let _ = mail;
 }
 
 impl FromRequest for Mailer {

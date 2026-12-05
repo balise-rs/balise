@@ -76,7 +76,7 @@ pub fn ask_in_container(
 ) -> Result<Answer, Failure> {
     let compose = Compose::new(root, context.machine, false)?;
     if database {
-        compose.database_up()?;
+        compose.database_up(context.machine)?;
     }
     let running = compose.running(context.machine)?;
     let note = docker::note(running);

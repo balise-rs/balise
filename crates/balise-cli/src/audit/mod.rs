@@ -7,6 +7,7 @@
 pub mod escapes;
 pub mod report;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -22,6 +23,8 @@ use crate::{Context, Failure, project};
 pub const DIR: &str = ".balise/dev/audit";
 /// The last report, which the next one is compared with.
 pub const LAST: &str = ".balise/dev/audit/last.json";
+/// The rules of each input as the last audit that knew them saw them.
+pub const RULES: &str = ".balise/dev/audit/rules.json";
 
 /// How a test ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +209,7 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
             }
             let compose = Compose::new(root, context.machine, false)?;
             if postgres {
-                compose.database_up()?;
+                compose.database_up(context.machine)?;
             }
             let running = compose.running(context.machine)?;
             let script = format!(
@@ -267,11 +270,106 @@ fn errors(stderr: &str) -> String {
     }
 }
 
-/// The routes the app gives, whose handlers the tests should call; none when the app cannot
-/// say.
+/// The rules of each input, by field: `UpdateOrder` → `quantity` → `min: 1, max: 20`.
+pub type InputRules = BTreeMap<String, Vec<(String, String)>>;
+
+/// What the app says of the inputs of its routes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouteRules {
+    /// The rules of every input.
+    pub inputs: InputRules,
+    /// The inputs each handler takes, the nested ones too.
+    pub routes: Vec<(String, Vec<String>)>,
+}
+
+impl RouteRules {
+    /// What the description of the app says; none when it is only the list of routes.
+    pub fn of(description: &Value) -> Option<RouteRules> {
+        get(description, "types")?;
+        Some(RouteRules {
+            inputs: balise_ts::input_rules(description)
+                .into_iter()
+                .map(|rules| (rules.input, rules.fields))
+                .collect(),
+            routes: balise_ts::route_inputs(description),
+        })
+    }
+
+    /// The inputs `handler` takes.
+    pub fn inputs_of(&self, handler: &str) -> &[String] {
+        self.routes
+            .iter()
+            .find(|(h, _)| h == handler)
+            .map_or(&[], |(_, inputs)| inputs)
+    }
+}
+
+/// The rules the last audit saw, as it kept them; none when there was no audit before, or
+/// its file cannot be read.
+pub fn read_rules(root: &Path) -> Option<InputRules> {
+    let value = json::parse(&std::fs::read(root.join(RULES)).ok()?).ok()?;
+    let Some(Value::Object(inputs)) = get(&value, "inputs") else {
+        return None;
+    };
+    Some(
+        inputs
+            .iter()
+            .map(|(input, fields)| {
+                let fields = match fields {
+                    Value::Object(fields) => fields
+                        .iter()
+                        .filter_map(|(field, rules)| {
+                            Some((field.clone(), text_of(rules)?.to_string()))
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (input.clone(), fields)
+            })
+            .collect(),
+    )
+}
+
+fn text_of(value: &Value) -> Option<&str> {
+    match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// Keeps the rules of the inputs, for the next audit to compare with.
+pub fn write_rules(root: &Path, rules: &InputRules) {
+    let inputs = rules
+        .iter()
+        .map(|(input, fields)| {
+            let fields = fields
+                .iter()
+                .map(|(field, rules)| (field.clone(), Value::String(rules.clone())))
+                .collect();
+            (input.clone(), Value::Object(fields))
+        })
+        .collect();
+    let mut out = String::new();
+    json::write_value(
+        &mut out,
+        &Value::Object(vec![("inputs".into(), Value::Object(inputs))]),
+    );
+    let _ = std::fs::create_dir_all(root.join(DIR));
+    let _ = std::fs::write(root.join(RULES), out);
+}
+
+/// What the app says of its routes, whose handlers the tests should call: its description,
+/// which holds the rules of the inputs too; the list of its routes when it cannot describe
+/// itself; none when it cannot say.
 pub fn routes(root: &Path, context: &mut Context) -> Option<Value> {
-    let routes = crate::app::ask(context, root, "audit", &["routes"]).ok()?;
-    routes.json("audit").ok()
+    for command in ["describe", "routes"] {
+        if let Ok(answer) = crate::app::ask(context, root, "audit", &[command])
+            && let Ok(value) = answer.json("audit")
+        {
+            return Some(value);
+        }
+    }
+    None
 }
 
 /// The handlers of `routes`.
@@ -285,12 +383,32 @@ pub fn handlers(routes: &Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ran;
+    use super::{InputRules, RULES, RouteRules, ran, read_rules, write_rules};
 
     #[test]
     fn the_tests_cargo_ran_are_counted_from_its_results() {
         let stdout = "running 14 tests\n\ntest result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s\n\n   Doc-tests shop\n\ntest result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
         assert_eq!(ran(stdout), 14);
         assert_eq!(ran(""), 0);
+    }
+
+    #[test]
+    fn the_rules_kept_are_read_back_and_a_missing_file_says_nothing() {
+        let root = std::env::temp_dir().join(format!("balise-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(read_rules(&root), None);
+        let rules: InputRules = [(
+            "UpdateOrder".to_string(),
+            vec![("quantity".to_string(), "min: 1, max: 20".to_string())],
+        )]
+        .into();
+        write_rules(&root, &rules);
+        assert_eq!(read_rules(&root), Some(rules));
+        std::fs::write(root.join(RULES), "garbage").unwrap();
+        assert_eq!(read_rules(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+        // A list of routes without types has no rules to compare.
+        let routes = balise_core::json::parse(br#"{"routes":[]}"#).unwrap();
+        assert_eq!(RouteRules::of(&routes), None);
     }
 }

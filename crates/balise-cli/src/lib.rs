@@ -34,6 +34,7 @@ mod value;
 
 // The settings of the optional modules, so that a `balise.toml` that uses them is understood.
 use balise_orm as _;
+use balise_settings as _;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -302,7 +303,12 @@ fn help(command: Option<&str>) -> Report {
                 command.name, command.arguments, command.summary
             ));
             out.push_str("\nOptions:\n");
-            for opt in command.options.iter().chain(GLOBAL) {
+            for opt in command
+                .options
+                .iter()
+                .filter(|opt| !opt.tool_list)
+                .chain(GLOBAL)
+            {
                 let mut line = format!("  {:<26} {}", args::usage(opt), opt.help);
                 if !opt.values.is_empty() {
                     line.push_str(&format!(" ({})", opt.values.join(", ")));

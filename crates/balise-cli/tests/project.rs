@@ -1671,6 +1671,29 @@ fn a_react_front_end_builds() {
         "{out}"
     );
     std::fs::write(&list, page).unwrap();
+    // The path of a field in a list is written as a template literal: one put together with
+    // `+` is a `string`, which no field is.
+    let restock = root.join("frontend/src/pages/shops/Restock.tsx");
+    let page = std::fs::read_to_string(&restock).unwrap();
+    std::fs::write(
+        &restock,
+        page.replace(
+            "form.field(`lines.${index}.product`)",
+            "form.field(\"lines.\" + index + \".product\")",
+        ),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "error TS2345  Argument of type 'string' is not assignable to parameter of type"
+        ) && out.contains("frontend/src/pages/shops/Restock.tsx:")
+            && out.contains("fix: `field` and `setValue` take a path of the body")
+            && out.contains("`lines.${index}.product`"),
+        "{out}"
+    );
+    std::fs::write(&restock, page).unwrap();
 
     // A protection lowered is said until its line says why.
     let workspace = frontend.join("pnpm-workspace.yaml");
@@ -1842,6 +1865,10 @@ fn complex_api(root: &Path) {
     write(
         "frontend/src/pages/shops/ShopOrders.tsx",
         include_str!("fixtures/complex/ShopOrders.tsx"),
+    );
+    write(
+        "frontend/src/pages/shops/Restock.tsx",
+        include_str!("fixtures/complex/Restock.tsx"),
     );
     let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
     let app = app
@@ -2544,6 +2571,45 @@ mod tests {{
     );
 }
 
+/// A route no test calls that takes an input whose rules just changed says so once: not on
+/// the first audit, and not again when nothing changed since.
+#[test]
+fn the_audit_says_when_the_rules_of_an_untested_route_changed() {
+    let root = new_project("audit_rules", &["--db", "sqlite"]);
+    let said = "rules of `UpdateOrder` changed (`quantity`); no test calls `";
+    let (out, code) = balise(&root, &["audit"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Called by no test:"), "{out}");
+    assert!(out.contains("update"), "{out}");
+    assert!(
+        !out.contains("rules of `"),
+        "a first audit says nothing: {out}"
+    );
+
+    // `UpdateOrder` tightens `quantity` (a model's rule would need a migration, and the tests
+    // would stop); no test calls the route.
+    let api = root.join("src/orders/api.rs");
+    let text = std::fs::read_to_string(&api).unwrap();
+    let tightened = text.replace(
+        "    pub quantity: Patch<u32>,",
+        "    #[input(max = 20)]\n    pub quantity: Patch<u32>,",
+    );
+    assert_ne!(text, tightened);
+    std::fs::write(&api, tightened).unwrap();
+    let (out, code) = balise(&root, &["audit"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(said), "{out}");
+    assert!(out.contains("(1 with changed rules)"), "{out}");
+    let (out, _) = balise(&root, &["audit", "--json"], false);
+    assert!(!out.contains("untested_changed"), "said once: {out}");
+
+    // Nothing changed since: only the old line.
+    let (out, _) = balise(&root, &["audit"], false);
+    assert!(out.contains("Called by no test:"), "{out}");
+    assert!(!out.contains("rules of `"), "{out}");
+    assert!(!out.contains("with changed rules"), "{out}");
+}
+
 /// A whole number of JSON.
 fn whole(value: Option<&Value>) -> Option<u64> {
     match value? {
@@ -2655,4 +2721,61 @@ async fn lookups(db: Db) -> Result<NoContent> {{
     assert_eq!(code, 0, "{out}");
     let baseline = std::fs::read_to_string(root.join("perf-baseline.toml")).unwrap();
     assert!(!baseline.contains("lookups::lookups"), "{baseline}");
+}
+
+/// Every crate that registers settings is one the CLI links, so that it reads a project's
+/// `balise.toml` as the app does. A module that declares its settings elsewhere than in
+/// `balise-settings`, which the CLI links, would make `balise build` refuse them.
+#[test]
+fn the_cli_links_every_crate_that_registers_settings() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest = std::fs::read_to_string(crates.join("balise-cli/Cargo.toml")).unwrap();
+    let linked = |name: &str| {
+        manifest.lines().any(|line| {
+            line.starts_with(name) && line[name.len()..].trim_start().starts_with(['=', '.'])
+        })
+    };
+    let mut registering = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let dir = entry.unwrap().path();
+        let mut sources = vec![dir.join("src")];
+        while let Some(path) = sources.pop() {
+            let Ok(entries) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                match path.extension().and_then(|e| e.to_str()) {
+                    _ if path.is_dir() => sources.push(path),
+                    Some("rs")
+                        if std::fs::read_to_string(&path)
+                            .unwrap()
+                            .contains("__register_setting!(") =>
+                    {
+                        registering.push(dir.file_name().unwrap().to_string_lossy().to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    registering.sort();
+    registering.dedup();
+    // The macro's own definition is in the core, which the CLI links.
+    assert!(
+        registering.contains(&"balise-settings".to_string()),
+        "{registering:?}"
+    );
+    let unlinked: Vec<_> = registering.iter().filter(|name| !linked(name)).collect();
+    assert!(
+        unlinked.is_empty(),
+        "balise-cli does not link {unlinked:?}, which register settings: `balise build` would \
+         refuse them in a balise.toml (CFG0001). Declare the settings in `balise-settings`, or link \
+         the crate in crates/balise-cli/Cargo.toml"
+    );
+    // The facade's optional modules: each one's settings are known to the CLI.
+    let facade = std::fs::read_to_string(crates.join("balise/Cargo.toml")).unwrap();
+    for module in ["auth", "mail", "http"] {
+        assert!(facade.contains(&format!("dep:balise-{module}")), "{module}");
+    }
 }

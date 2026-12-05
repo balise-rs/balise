@@ -86,6 +86,9 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `min = …`, `max = …`: the bounds of a number;
 /// - `length(min = …, max = …)`: the characters of a text, the items of a list;
 /// - `email`, `url`: the form of a text;
+/// - `refuse(ends_with("@gmail.com"), message = "must be a work address")`: texts refused
+///   with their own message (`equals`, `starts_with`, `ends_with`, `contains`, ignoring ASCII
+///   case);
 /// - `one_of("a", "b")`: the values a text may take;
 /// - `default = …`: the value when the field is absent;
 /// - `secret`: the value is never repeated in messages;
@@ -104,6 +107,65 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 /// without the rules.
 ///
+/// Options it reads:
+///
+/// - `#[input(min = …)]`: the lower bound of a number. Below it is `422`, `VAL0006` in
+///   `VAL0001`, `must be at least 1`. The generated client checks it too (`rules.ts`); an
+///   input linked with `#[input(model = Order)]` adds it to the model's.
+///   Search words: minimum, lower bound, range.
+/// - `#[input(max = …)]`: the upper bound of a number. Above it is `422`, `VAL0006` in
+///   `VAL0001`, `must be at most 100`. The generated client checks it too (`rules.ts`).
+///   Search words: maximum, upper bound, range.
+/// - `#[input(length(min = …, max = …))]`: the characters of a text, the items of a list
+///   (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`, `must
+///   have from 1 to 50 items`. The generated client checks it too. "At least one line" is
+///   `#[input(length(min = 1))] lines: Vec<LineInput>`, with no handler code.
+///   Search words: min length, max length, min length of a list, vec of inputs, items of a list.
+/// - `#[input(email)]`: the field is a text in the form of an email address. Anything else is
+///   `422`, `VAL0006`. The generated client checks it too.
+///   Search words: mail address, email address.
+/// - `#[input(url)]`: the field is a text in the form of a URL. Anything else is `422`,
+///   `VAL0006`. The generated client checks it too.
+///   Search words: link, web address.
+/// - `#[input(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+///   address"))]`: refuses the texts that match, with its own message, which continues the
+///   field's name (`contact must be a work address`). The matchers are `equals`,
+///   `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring
+///   ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher
+///   or message. A text field only. A match is `422`, `VAL0006` on the field, in `VAL0001`,
+///   with that message; the client checks it too (`rules.ts`), and `Input::fake()` draws a
+///   text it lets through. On a model field, `#[field(refuse(…))]` is the same rule, inherited
+///   by a linked input and written as a `CHECK` of the column.
+///   Search words: message, own message, field error, custom message, refuse, forbidden
+///   values, blacklist, domain, webmail, reserved, banned words.
+/// - `#[input(one_of("a", "b"))]`: the values a text may take. Any other is `422`, `VAL0006`.
+///   For a fixed set the app also uses in code, derive `Enum` instead.
+///   Search words: allowed values, choices.
+/// - `#[input(default = …)]`: the value when the field is absent, which makes it optional. It
+///   is not an error, so there is no code.
+///   Search words: default value.
+/// - `#[input(secret)]`: the value is never repeated in messages or logs, written `***`. A
+///   field named `password`, `token` or `secret` is already one.
+///   Search words: password, hide.
+/// - `#[input(max_size = "2MB")]`: on a `File` field, the largest file; a larger one is
+///   `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client
+///   rejects a file that is too large before sending it.
+///   Search words: file size, upload limit.
+/// - `#[input(types("image/png", "image/jpeg"))]`: on a `File` field, the accepted types,
+///   checked against the file's content; another is `415`, `FILE0002`. The generated client
+///   knows them.
+///   Search words: file type, mime type, content type.
+/// - `#[input(max_count = …)]`: on a `Vec<File>`, how many files at most; more is `413`,
+///   `FILE0003`.
+///   Search words: number of files, vec of files.
+/// - `#[input(model = Order)]`: on the struct, links it to a model: the model's rules apply to
+///   the fields of the same name, and the input can add rules, never loosen them (`RUN0011`).
+///   Naming a struct that is not a model is `CMP0036`.
+///   Search words: linked input, inherit rules, same rules as the model.
+/// - `#[input(allow_unknown_fields)]`: on the struct, a field it does not declare is accepted
+///   instead of `422` `VAL0007`: for the payload of a third party, such as a webhook.
+///   Search words: extra fields, unknown field, webhook.
+///
 /// Methods it writes:
 ///
 /// - `Input::from_json_text(text: &str) -> Result<Input, Error>`: reads JSON text as the
@@ -113,6 +175,9 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
 ///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
 ///   and test builds only.
+///   Emails and URLs use the reserved domains `example.com`, `example.org` or
+///   `example.net`, so a fake value never lands on a real domain. A test that needs another
+///   domain, such as a company address, sets it with `.set(|i| …)`.
 /// - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
 ///   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
 /// - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
@@ -146,8 +211,24 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 ///
 /// `#[output(from = Product)]` on the struct writes `From<Product>`: `product.into()` copies
 /// the fields of the same name. A field that is not one of the model's is computed from the
-/// row: `#[output(from = |product| product.photo.is_some())] has_photo: bool`.
-#[doc(alias("response", "serialize", "dto", "json", "float", "decimal"))]
+/// row: `#[output(from = |product| product.photo.is_some())] has_photo: bool`. A count over a
+/// `HasMany` is one too, `#[output(from = |order| order.lines.loaded().len() as u64)]`: a
+/// display value, cut by the `.limit(n)` that loaded the relation; the exact one is set by
+/// the handler from the grouped query (AGENTS.md, Relations).
+#[doc(alias(
+    "response",
+    "serialize",
+    "dto",
+    "json",
+    "float",
+    "decimal",
+    "count_lines",
+    "count_children",
+    "hasmany_count",
+    "has_many_count",
+    "line_count",
+    "total_quantity"
+))]
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
     derive(item, output::expand)
@@ -237,6 +318,76 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 /// `Output`, with `#[output(from = Order)]`.
 ///
+/// Options it reads:
+///
+/// - `#[field(column = "…")]`: the column's name, when it is not the field's.
+///   Search words: column name, rename column.
+/// - `#[field(min = …)]`: the lower bound of a number, a `CHECK` of the column: a write below
+///   it is `422`, `DB0030`, with the field named. An input linked with
+///   `#[input(model = Order)]` inherits it, refuses the value before the database and gives
+///   it to the client (`rules.ts`).
+///   Search words: minimum, lower bound, range.
+/// - `#[field(max = …)]`: the upper bound of a number, a `CHECK` of the column: a write above
+///   it is `422`, `DB0030`. A linked input and the client check it too.
+///   Search words: maximum, upper bound, range.
+/// - `#[field(length(min = …, max = …))]`: the characters of a text; either bound alone. A
+///   `CHECK` of the column (the size of a `varchar` on PostgreSQL for `max`), `422`,
+///   `DB0030`; the linked input and the client check it too.
+///   Search words: text length, string length.
+/// - `#[field(email)]`: the field is a text in the form of an email address. Checked by the app
+///   only, never by the database: through a linked input, `422`, `VAL0006`; the client checks
+///   it too.
+///   Search words: mail address, email address.
+/// - `#[field(url)]`: the field is a text in the form of a URL. Checked by the app only, as
+///   `email` is: through a linked input, `422`, `VAL0006`.
+///   Search words: link, web address.
+/// - `#[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+///   address"))]`: refuses the texts that match, with its own message, which continues the
+///   field's name (`contact must be a work address`). The matchers are `equals`,
+///   `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring
+///   ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher
+///   or message. A text field only. One rule in all its places: a linked input refuses the
+///   value, `422`, `VAL0006` on the field with the message; the client checks it (`rules.ts`);
+///   `Model::fake()` and the seed draw values it lets through; the column gets a `CHECK` on
+///   PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`. A
+///   `fake = …` that it refuses is a compile error (`CMP0046`), or `DB0050` when the factory
+///   makes its first row.
+///   Search words: message, own message, field error, custom message, refuse, forbidden
+///   values, blacklist, domain, webmail, reserved, banned words.
+/// - `#[field(unique)]`: no two rows hold the same value; for several fields,
+///   `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the
+///   field.
+///   Search words: unique key, duplicate.
+/// - `#[field(default = …)]`: a Rust value of the field's type, written into the migration
+///   (`DEFAULT`). The field is not in `NewOrder`: set it with `.with_<field>(…)`.
+///   Search words: default value.
+/// - `#[field(fake = …)]`: the value `Model::fake()` gives the field, when the generated one
+///   does not meet its rules: a `check` that ties several fields together, or a rule that
+///   accepts only certain values. Fake emails and URLs use the reserved domains
+///   `example.com`, `example.org` or `example.net`, so a fake value never lands on a real
+///   domain; a rule that accepts only other domains, such as a company address, is set with
+///   `#[field(fake = …)]`. Inputs have no `fake` option: a test sets a value with
+///   `.set(|i| …)`.
+///   Search words: factory value, fake value, faker, seed value.
+/// - `#[field(on_delete = restrict | cascade | set_null)]`: on a `BelongsTo`, what happens to
+///   this row when its parent is deleted; `restrict`, the default, refuses it with `409`,
+///   `DB0029`.
+///   Search words: delete cascade, foreign key, parent deleted.
+/// - `#[field(check = "…")]`: a SQL condition on the table's columns, a `CHECK` of the column,
+///   checked by the database only. A write that breaks it is `422`, `DB0030`, with the field
+///   and the SQL, never a message a customer reads. A word of the expression that is no
+///   column is a compile error listing them. It is never evaluated in Rust: a linked input
+///   does not check it, `rules.ts` does not have it, and `Model::fake()` does not read it,
+///   so a value that meets it comes from `fake = …`. A rule with its own message, a refused
+///   text, is `refuse`; a bound is `min`, `max` or `length`, which the client knows.
+///   Search words: regex, message, custom rule, sql condition, sql check, rules.ts.
+/// - `#[field(constraint = "…")]`: the name of the `CHECK` of a column of an existing
+///   database, declared with `check`, `min`, `max` or `length`.
+///   Search words: constraint name, legacy database.
+/// - `#[field(sql_type = "…")]`: on PostgreSQL, a type Balise does not map (`inet`, `citext`,
+///   `interval`…): the field is a `String`, written and read as text.
+///   Search words: postgres type, inet, citext, column type.
+///
 /// Methods it writes:
 ///
 /// - `Model::fake() -> Fake<Model>`: a factory, a valid row of fake values, realistic for each
@@ -244,6 +395,9 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   `Order::fake().set(|o| o.quantity = 3).create(db).await?`. `.set`, `.owned_by(&user)`,
 ///   `.create(db)` and `.create_many(db, n)` are those of `test::Fake`. Dev and test builds
 ///   only.
+///   Emails and URLs use the reserved domains `example.com`, `example.org` or
+///   `example.net`, so a fake value never lands on a real domain. A rule that accepts only
+///   other domains, such as a company address, is set with `#[field(fake = …)]`.
 /// - `NewModel::with_field(value) -> ModelInsert`: for each field with a default, sets it on a
 ///   new row, for `Order::create`: `NewOrder { … }.with_status(…)`; named after the field,
 ///   `with_<field>`.

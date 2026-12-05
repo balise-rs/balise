@@ -70,10 +70,7 @@ fn the_methods_derives_write_exist_in_the_macros() {
     for file in rust_files(&crates().join("balise-macros/src")) {
         source.push_str(&std::fs::read_to_string(file).unwrap());
     }
-    let methods: Vec<Entry> = entries()
-        .into_iter()
-        .filter(|e| e.kind == "method")
-        .collect();
+    let methods: Vec<&Entry> = entries().iter().filter(|e| e.kind == "method").collect();
     let mut checked = 0;
     for entry in methods.iter().filter(|e| {
         e.signature.starts_with("pub fn ")
@@ -96,9 +93,78 @@ fn the_methods_derives_write_exist_in_the_macros() {
     assert!(checked >= 8, "only {checked} generated methods found");
 }
 
+/// The options a derive accepts are the source of `balise search`'s entries for them: one
+/// `field::<option>` or `input::<option>` per option of the lists the macros give in their
+/// errors, and none for an option the macros no longer have. A new option fails here until it
+/// has its bullet under `Options it reads:` in the doc of its derive.
+#[test]
+fn every_option_of_the_derives_has_an_entry() {
+    let entries = entries();
+    let sources = [
+        (
+            "balise-macros/src/model.rs",
+            "field",
+            vec!["FIELD_ATTRIBUTES"],
+        ),
+        (
+            "balise-macros/src/input.rs",
+            "input",
+            vec!["FIELD_ATTRIBUTES", "STRUCT_ATTRIBUTES"],
+        ),
+    ];
+    let mut checked = 0;
+    for (file, attribute, constants) in sources {
+        let source = std::fs::read_to_string(crates().join(file)).unwrap();
+        let mut declared: Vec<String> = Vec::new();
+        for constant in constants {
+            let line = source
+                .lines()
+                .find(|line| line.starts_with(&format!("const {constant}: &str = ")))
+                .unwrap_or_else(|| panic!("`const {constant}` is not in {file}"));
+            // Each option is code in the list: `min`, `length(min = …, max = …)`, `one_of(…)`.
+            declared.extend(line.split('`').skip(1).step_by(2).map(|code| {
+                code.chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect::<String>()
+            }));
+        }
+        for option in &declared {
+            let name = format!("{attribute}::{option}");
+            let entry = entries
+                .iter()
+                .find(|e| e.kind == "option" && e.name == name);
+            assert!(
+                entry.is_some_and(|e| !e.doc.is_empty()),
+                "`#[{attribute}({option})]` is accepted by {file} and has no entry: add a bullet under `Options it reads:` in the doc of its derive in crates/balise-macros/src/lib.rs"
+            );
+            checked += 1;
+        }
+        for entry in entries.iter().filter(|e| e.kind == "option") {
+            let Some(option) = entry.name.strip_prefix(&format!("{attribute}::")) else {
+                continue;
+            };
+            assert!(
+                declared.iter().any(|d| d == option),
+                "`{}` is documented, and {file} does not accept `{option}`",
+                entry.name
+            );
+        }
+    }
+    assert!(checked >= 24, "only {checked} options found");
+    let mut names: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.kind == "option")
+        .map(|e| e.name.as_str())
+        .collect();
+    names.sort_unstable();
+    let before = names.len();
+    names.dedup();
+    assert_eq!(before, names.len(), "two options have the same name");
+}
+
 #[test]
 fn the_api_index_and_llms_txt_follow_the_source() {
-    let index = render(&entries());
+    let index = render(entries());
     let llms = balise_cli::llms_txt(&index);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, expected) in [(INDEX, &index), (LLMS, &llms)] {
@@ -118,7 +184,13 @@ fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn entries() -> Vec<Entry> {
+/// Read once: the tests of this file share it, and parsing every crate's source is what they cost.
+fn entries() -> &'static [Entry] {
+    static ENTRIES: std::sync::OnceLock<Vec<Entry>> = std::sync::OnceLock::new();
+    ENTRIES.get_or_init(read_entries)
+}
+
+fn read_entries() -> Vec<Entry> {
     let (text, facade) = parse(&crates().join("balise/src/lib.rs"));
     // The section of each line of the facade: the last `// Section: <name>.` above it.
     let mut sections = Vec::new();
@@ -170,13 +242,15 @@ fn add(
             Item::Use(item) if is_pub(&item.vis) => {
                 for (name, target) in uses(&item.tree, Vec::new()) {
                     let found = resolve(&target, &name);
+                    // The options have their own entries: the derive says which, once.
+                    let options = options(&found.doc);
                     entries.push(Entry {
                         prelude: prelude.contains(&name),
                         path: format!("balise::{name}"),
                         name: name.clone(),
                         kind: found.kind,
                         signature: found.signature,
-                        doc: found.doc.clone(),
+                        doc: without_options(&found.doc, &options),
                         members: Vec::new(),
                         aliases: found.aliases,
                         section: String::new(),
@@ -185,6 +259,7 @@ fn add(
                         entries.extend(methods(&found.src, &found.ident, &name));
                     }
                     if matches!(found.kind, "derive" | "attribute") {
+                        entries.extend(options);
                         entries.extend(generated(&found.doc));
                     }
                 }
@@ -267,8 +342,9 @@ fn add(
                         let found = resolve(target, inner);
                         if matches!(found.kind, "derive" | "attribute") {
                             // `#[auth::user]`: the methods it writes.
-                            let mut generated = generated(&found.doc);
-                            for method in &mut generated {
+                            let mut generated = options(&found.doc);
+                            generated.extend(self::generated(&found.doc));
+                            for method in generated.iter_mut().filter(|e| e.kind != "option") {
                                 method.section = section.clone();
                             }
                             module_methods.extend(generated);
@@ -342,6 +418,106 @@ fn generated(doc: &str) -> Vec<Entry> {
             }
         })
         .collect()
+}
+
+/// The options a derive reads on the user's type, which no item of the facade shows: the
+/// bullets between `Options it reads:` and `Methods it writes:` (or the end) of its doc, each
+/// ``- `#[field(check = "…")]`: what it does``, continued on indented lines. A line
+/// `Search words: a, b.` in a bullet gives its aliases and is not part of its doc. The name
+/// is the attribute and the option: `field::check`.
+fn options(doc: &str) -> Vec<Entry> {
+    let mut found: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut lines = doc.lines().skip_while(|line| *line != "Options it reads:");
+    lines.next();
+    for line in lines.take_while(|line| *line != "Methods it writes:") {
+        match line.strip_prefix("- `") {
+            Some(bullet) => {
+                let (code, text) = bullet.split_once("`: ").unwrap_or((bullet, ""));
+                found.push((code.to_string(), text.to_string(), Vec::new()));
+            }
+            None if line.starts_with("  ") => {
+                let Some((_, text, aliases)) = found.last_mut() else {
+                    continue;
+                };
+                match line.trim().strip_prefix("Search words: ") {
+                    Some(words) => aliases.extend(
+                        words
+                            .trim_end_matches('.')
+                            .split(", ")
+                            .map(|word| word.trim().to_string()),
+                    ),
+                    None => {
+                        text.push(' ');
+                        text.push_str(line.trim());
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    found
+        .into_iter()
+        .map(|(code, doc, aliases)| {
+            // `#[field(check = "…")]`: `field`, then the first word after the parenthesis.
+            let attribute = code
+                .strip_prefix("#[")
+                .and_then(|rest| rest.split_once('('))
+                .expect("`#[attribute(option …)]` in a bullet");
+            let option: String = attribute
+                .1
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let name = format!("{}::{option}", attribute.0);
+            Entry {
+                path: format!("balise::{name}"),
+                name,
+                kind: "option",
+                prelude: false,
+                signature: code,
+                doc,
+                members: Vec::new(),
+                aliases,
+                section: "rules".into(),
+            }
+        })
+        .collect()
+}
+
+/// A derive's doc without the bullets of its options, which are entries of their own: one
+/// line names them, so that the doc and the entries are not read twice.
+fn without_options(doc: &str, options: &[Entry]) -> String {
+    if options.is_empty() {
+        return doc.to_string();
+    }
+    let names: Vec<String> = options
+        .iter()
+        .map(|option| {
+            let (attribute, name) = option.name.split_once("::").unwrap_or_default();
+            format!("`#[{attribute}({name})]`")
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut lines = doc.lines();
+    for line in lines.by_ref() {
+        if line == "Options it reads:" {
+            break;
+        }
+        out.push(line.to_string());
+    }
+    out.push(format!(
+        "Options it reads, each with its own entry (`balise search <option>`): {}.",
+        names.join(", ")
+    ));
+    // Whatever follows the bullets: the methods it writes.
+    let rest: Vec<&str> = lines
+        .skip_while(|line| *line != "Methods it writes:")
+        .collect();
+    if !rest.is_empty() {
+        out.push(String::new());
+        out.extend(rest.into_iter().map(str::to_string));
+    }
+    out.join("\n")
 }
 
 /// The names a `use` brings, with the path each one comes from.

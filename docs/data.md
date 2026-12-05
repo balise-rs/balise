@@ -388,15 +388,15 @@ Declared in the model:
 
 | Constraint | Declaration |
 | --- | --- |
-| rules | `#[field(min = 1, max = 100)]`, `#[field(length(max = 500))]`, `#[field(email)]`, `#[field(url)]` |
+| rules | `#[field(min = 1, max = 100)]`, `#[field(length(max = 500))]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse(ends_with("@gmail.com"), message = "must be a work address"))]` |
 | check | `#[field(check = "quantity % 2 = 0")]` |
 | unique | `#[field(unique)]`, or `#[unique(shop, reference)]` on the model |
 | foreign key | a `BelongsTo<Shop>` field; `#[field(on_delete = cascade)]` or `set_null` (on an `Option<BelongsTo<…>>`), `restrict` by default |
 | default | `#[field(default = OrderStatus::Pending)]`, a Rust value of the field's type |
 | index | `#[index(shop, created_at)]` on the model |
 
-- **One vocabulary of rules**, the same as inputs': `min`, `max`, `length(min = …, max = …)`, `email`, `url`. `min`, `max` and `length` are a `CHECK` of the column too (`length(max)` is the size of a `varchar` on PostgreSQL); `email` and `url` are checked by the app only. A fixed set of values is an enum that derives `Enum`.
-- **`check = "…"`** is the escape hatch, in the project's SQL dialect, checked by the database only. The words of the expression that are neither SQL nor a function must be columns of the table: another one is a compile error that lists the columns.
+- **One vocabulary of rules**, the same as inputs': `min`, `max`, `length(min = …, max = …)`, `email`, `url`. `min`, `max` and `length` are a `CHECK` of the column too (`length(max)` is the size of a `varchar` on PostgreSQL); `email` and `url` are checked by the app only. `refuse` is both: a text that matches is `VAL0006` through a linked input and in `rules.ts`, with its own message, and a `CHECK` of the column on both engines (`lower(contact) NOT LIKE '%@gmail.com'`). A fixed set of values is an enum that derives `Enum`.
+- **`check = "…"`** is the escape hatch, in the project's SQL dialect, checked by the database only: no input, no client (`rules.ts`) and no factory reads it, and a write that breaks it is `DB0030` with the SQL; a rule with a message a customer reads is `refuse`. The words of the expression that are neither SQL nor a function must be columns of the table: another one is a compile error that lists the columns.
 - **Every foreign key gets an index**, unless a key or an index of the model starts with its column: a row's children are found, and a delete is checked, without reading the whole table.
 - Names are derived (`orders_user_id_reference_key`, `orders_shop_id_idx`, `orders_quantity_check`); `#[field(constraint = "…")]` names the `CHECK` of a column of an existing database.
 - A default is written into the migration too (`DEFAULT 'pending'`), so that a required column with a default needs no data step.

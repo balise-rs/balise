@@ -75,7 +75,7 @@ Measured on 2026-11-25, on the reference project, Linux x86_64, 24 threads, Rust
 | `new` | 0.22 s |
 | `new_ready_native` | 19 s |
 | `new_ready_docker` | 47 s, of which 28 s before the supervisor starts: the image, and the CLI built in the container from the checkout, which a published version installs once in the image instead |
-| `check_cold` | 14.2 s |
+| `check_cold` | 14.2 s with the build with `dev` already there; 30.6 s (29.3 to 30.6, n=5) on a project nothing was built in: the check and the build with `dev` then compile every proc macro and build script twice, in two folders, and run one after the other, almost |
 | `check_after_body`, `_field`, `_model` | 0.73 s, 0.76 s, 1.04 s (1.15 s, 1.21 s, 1.54 s before the app was built while clippy runs) |
 | `dev_native_cold`, `dev_docker_cold` | 19.6 s, 48.7 s |
 | `reload_native_after_body`, `_field`, `_model` | 0.94 s, 1.00 s, 1.87 s (1.42 s, 1.44 s, 2.17 s before the supervisor polled faster); in Docker, the same within 4% |
@@ -99,6 +99,27 @@ Leads measured, each against its own baseline, settled in the [log of alternativ
 | sqlx 0.9 in place of tokio-postgres and rusqlite: the drivers, TLS and Tokio alone, built cold with the template's profiles | 31.9 s against 28.4 s, 37.5 s against 35.4 s in release; 151 crates against 88; SQLite's C takes most of both |
 | The supervisor's pass over the files, which it makes every 100 ms | 0.5 ms for 400 files, 3.5 ms for 4,000, 49 ms for 40,000, the same through a mount into a container (Linux); 8.7 ms for 4,000 before reading each entry's type from its directory, without a `stat` more |
 | The `dev` feature (descriptions, fakes, instrumentation) | 0.035 s per clippy and 0.06 s per build after an edit, 3 to 4% of a `balise check` or a reload |
+
+### Issue #14: what a user waits for, 2026-12-05
+
+Measured on this machine (24 threads, governor `powersave`), interleaved when two variants were compared. The reload, `balise test` and the TypeScript check are medians with their spread.
+
+| Change | Before | After |
+| --- | --- | --- |
+| The supervisor reads the files every 25 ms and settles after 40 ms, not 100 and 150 (reload on a new project, native, n=12 each) | 562 ms (535 to 599) | 411 ms (387 to 436) |
+| `balise test` leaves the dev database alone when it runs and is healthy: `compose ps` (0.12 s), not `compose up --wait` (0.67 s even then) (reference project, Docker, n=4 each) | 1.65 s (1.58 to 1.67) | 1.20 s (1.16 to 1.23) |
+| `balise check` of a project with a React front end, on a Linux host with pnpm and the packages: TypeScript runs on the host (0.1 to 0.3 s), not in a temporary container (`compose build` 1.1 s, `run` 0.7 s, install and `tsc` 2.6 to 3.0 s) (n=5 each) | 4.5 s (4.36 to 4.63) | 0.95 s (0.88 to 1.04) |
+| `idna_adapter` 1.1.0 in the lockfiles, not 1.2: without the ICU4X crates, 28 less (reference project, cold, n=3) | `build` 21.0 s, `clippy` 13.9 s | `build` 17.9 s, `clippy` 11.7 s |
+
+The first `balise check` of a project is two cold builds. A project nothing was built in: 30.6 s. The same with the build with `dev` there (what `check_cold` measures): 13 s.
+
+Measured and not taken (the [log of alternatives](alternatives.md) says why):
+
+| Lead | Effect | Why not |
+| --- | --- | --- |
+| The proc macros and their libraries (`syn`, `proc-macro2`, `quote`, `balise-macros`, `async-trait`…) at `opt-level = 0` in the template | cold `build` 21.0 s to 17.0 s, cold `clippy` 13.9 s to 11.0 s, first `balise check` of a new project 30.6 s to 21.2 s | after an edit, `check` 0.38 to 0.41 s, 0.41 to 0.44 s, 0.48 to 0.52 s, `build` 0.60 to 0.64 s (two runs of five each, interleaved): 7 to 8 % slower, beyond the 4 % two runs of one version differ by, since the macros expand the project's code unoptimized |
+| Dependencies at `opt-level = 1` in the template | cold `build` 21.0 s to 17.0 s (14.3 s with the proc macros at 0), first `balise check` 30.6 s to 18.5 s (with them at 0) | one Argon2 hash of a sign-in in dev, 19 MiB and two passes: 17 ms to 24 ms (median of ten, +41 %), against a limit of 3 % |
+| `[profile.release] lto = "off"` in the template | `build` after an edit 3.6 s to 2.55 s native, cold release 17.0 s to 14.2 s | not settled: the runtime benchmark could not tell a loss of 2 to 3 %; other builds ran on the machine (load of 40 to 56 on 24 threads) and the governor is `powersave`, with which [runtime.md](runtime.md#noise) measures run-to-run differences of 60 to 230 %. To measure with the governor on `performance`, then adopt if the loss is within 3 % |
 
 Where the time of the loop went, after an edit of a handler body, and what changed:
 

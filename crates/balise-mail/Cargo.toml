@@ -9,13 +9,14 @@ publish = true
 
 [features]
 # The outbox: mails written in the transaction of the request, sent by a worker.
-orm = ["dep:balise-orm"]
+orm = ["dep:balise-orm", "balise-settings/orm"]
 # Mails captured in the dev journal, for `balise mails`; the description of `Mailer`.
 dev = ["balise-core/dev", "balise-orm?/dev"]
 
 [dependencies]
 balise-core = { workspace = true, features = ["runtime"] }
+balise-settings = { workspace = true, features = ["mailbox"] }
 balise-orm = { workspace = true, optional = true }
-lettre.workspace = true
+lettre = { workspace = true, features = ["smtp-transport", "pool", "hostname", "builder", "tokio1-rustls", "ring", "webpki-roots"] }
 tokio = { workspace = true, features = ["time", "sync"] }
 uuid.workspace = true

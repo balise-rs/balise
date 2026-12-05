@@ -4,6 +4,7 @@
 //! error before answering, so that a client can fix all of them at once.
 
 use balise_core::error_codes::{CMP0008, CMP0017, CMP0046};
+use balise_core::input::Match;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
@@ -13,7 +14,7 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, Lit, LitInt, LitStr};
 
 use crate::error;
 
-const FIELD_ATTRIBUTES: &str = "`min`, `max`, `length(min = …, max = …)`, `email`, `url`, `one_of(\"a\", \"b\")`, `default = …`, `secret`, and for files `max_size = …`, `types(…)`, `max_count = …`";
+const FIELD_ATTRIBUTES: &str = "`min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `one_of(\"a\", \"b\")`, `default = …`, `secret`, and for files `max_size = …`, `types(…)`, `max_count = …`";
 const STRUCT_ATTRIBUTES: &str = "`model = …`, `allow_unknown_fields`";
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -256,7 +257,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // A valid value of fake data: what an API test sends. An input with files has none.
     let fake = files.is_empty().then(|| {
         let doc = format!(
-            "A valid `{name}` of fake values, realistic for each field's name, for tests and seeds: `{name}::fake().set(|i| …)`. Dev and test builds only."
+            "A valid `{name}` of fake values, realistic for each field's name, for tests and seeds: `{name}::fake().set(|i| …)`. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A test that needs another domain, such as a company address, sets it with `.set(|i| …)`."
         );
         quote! {
             #private::fakes! {
@@ -425,6 +426,34 @@ pub(crate) fn float_if(lit: Lit, float: bool) -> Lit {
     }
 }
 
+/// A `refuse(ends_with("@gmail.com"), message = "…")` rule.
+pub(crate) struct Refusal {
+    pub(crate) ident: Ident,
+    pub(crate) by: Match,
+    pub(crate) values: Vec<LitStr>,
+    pub(crate) message: LitStr,
+}
+
+impl Refusal {
+    fn by_tokens(&self, private: &TokenStream) -> TokenStream {
+        let name = match self.by {
+            Match::Equals => "Equals",
+            Match::StartsWith => "StartsWith",
+            Match::EndsWith => "EndsWith",
+            Match::Contains => "Contains",
+        };
+        let name = format_ident!("{name}");
+        quote!(#private::Match::#name)
+    }
+
+    /// Whether `text` is one the rule refuses.
+    pub(crate) fn matches(&self, text: &str) -> bool {
+        let values: Vec<String> = self.values.iter().map(LitStr::value).collect();
+        let values: Vec<&str> = values.iter().map(String::as_str).collect();
+        self.by.matches(text, &values)
+    }
+}
+
 /// The rules declared on one field, each with the span of its attribute.
 #[derive(Default)]
 pub(crate) struct FieldRules {
@@ -433,6 +462,7 @@ pub(crate) struct FieldRules {
     length: Option<(Ident, Option<LitInt>, Option<LitInt>)>,
     email: Option<Ident>,
     url: Option<Ident>,
+    pub(crate) refuse: Vec<Refusal>,
     one_of: Option<(Ident, Vec<LitStr>)>,
     default: Option<Expr>,
     secret: bool,
@@ -565,6 +595,19 @@ impl FieldRules {
                 format!("`length(min = {low}, max = {high})` has its minimum above its maximum"),
             );
         }
+        if let Some((_, values)) = &self.one_of {
+            for value in values {
+                if self.refuse.iter().any(|r| r.matches(&value.value())) {
+                    return refuse(
+                        value.span(),
+                        format!(
+                            "`one_of` allows {:?}, which a `refuse` rule matches: the factory could draw it",
+                            value.value()
+                        ),
+                    );
+                }
+            }
+        }
         let Some(Expr::Lit(default)) = default else {
             return Ok(());
         };
@@ -587,6 +630,12 @@ impl FieldRules {
                 }
             }
             Lit::Str(text) => {
+                if self.refuse.iter().any(|r| r.matches(&text.value())) {
+                    return refuse(
+                        default.span(),
+                        "its default is refused by a `refuse` rule".to_string(),
+                    );
+                }
                 let length = text.value().chars().count();
                 if let Some((_, low, high)) = &self.length {
                     let fits = bound(low).is_none_or(|low| length >= low)
@@ -658,6 +707,73 @@ impl FieldRules {
                 if rules.length.replace((ident.clone(), min, max)).is_some() {
                     return Err(twice());
                 }
+            }
+            "refuse" => {
+                let (mut by, mut message) = (None, None);
+                meta.parse_nested_meta(|inner| {
+                    if inner.path.is_ident("message") {
+                        if message.replace(inner.value()?.parse::<LitStr>()?).is_some() {
+                            return Err(invalid(inner.path.span(), derive, "`message` is declared twice"));
+                        }
+                        return Ok(());
+                    }
+                    let matcher = inner.path.get_ident().map(|i| i.to_string());
+                    let Some(kind) = matcher.as_deref().and_then(Match::from_name) else {
+                        return Err(invalid(
+                            inner.path.span(),
+                            derive,
+                            "`refuse` takes one of `equals(…)`, `starts_with(…)`, `ends_with(…)` or `contains(…)`, and `message = \"…\"`",
+                        ));
+                    };
+                    let content;
+                    syn::parenthesized!(content in inner.input);
+                    let values: Vec<LitStr> = content
+                        .parse_terminated(|input| input.parse::<LitStr>(), syn::Token![,])?
+                        .into_iter()
+                        .collect();
+                    if let Some(value) = values.iter().find(|v| !v.value().is_ascii()) {
+                        return Err(invalid(
+                            value.span(),
+                            derive,
+                            "`refuse` compares ignoring ASCII case, so its values must be ASCII: PostgreSQL's `lower()` would fold a letter such as `É` where the input does not",
+                        ));
+                    }
+                    if values.is_empty() || values.iter().any(|v| v.value().is_empty()) {
+                        return Err(invalid(
+                            inner.path.span(),
+                            derive,
+                            &format!("`{}` needs at least one text, none empty: `{}(\"@gmail.com\")`", kind.name(), kind.name()),
+                        ));
+                    }
+                    if by.replace((kind, values)).is_some() {
+                        return Err(invalid(
+                            inner.path.span(),
+                            derive,
+                            "`refuse` takes one matcher: declare a second `refuse(…)` for another",
+                        ));
+                    }
+                    Ok(())
+                })?;
+                let Some((by, values)) = by else {
+                    return Err(invalid(
+                        ident.span(),
+                        derive,
+                        "`refuse` needs a matcher: `refuse(ends_with(\"@gmail.com\"), message = \"must be a work address\")`",
+                    ));
+                };
+                let Some(message) = message.filter(|m| !m.value().is_empty()) else {
+                    return Err(invalid(
+                        ident.span(),
+                        derive,
+                        "`refuse` needs its `message = \"…\"`, which continues the field's name: `must be a work address`",
+                    ));
+                };
+                rules.refuse.push(Refusal {
+                    ident: ident.clone(),
+                    by,
+                    values,
+                    message,
+                });
             }
             "email" | "url" => {
                 let slot = if ident == "email" {
@@ -762,6 +878,7 @@ impl FieldRules {
             self.max.as_ref().map(|(i, _)| i),
             self.email.as_ref(),
             self.url.as_ref(),
+            self.refuse.first().map(|r| &r.ident),
             self.one_of.as_ref().map(|(i, _)| i),
         ];
         if let Some(ident) = rules.into_iter().flatten().next() {
@@ -814,6 +931,13 @@ impl FieldRules {
         }
         if self.url.is_some() {
             data.push(quote!(#rule::Url));
+        }
+        for refusal in &self.refuse {
+            let by = refusal.by_tokens(private);
+            let (values, message) = (&refusal.values, &refusal.message);
+            data.push(
+                quote!(#rule::Refuse { by: #by, values: &[#(#values),*], message: #message }),
+            );
         }
         quote!(&[#(#data),*])
     }
@@ -885,6 +1009,7 @@ impl FieldRules {
             || self.length.is_some()
             || self.email.is_some()
             || self.url.is_some()
+            || !self.refuse.is_empty()
     }
 
     /// One call per rule, each spanned on its attribute so that a rule on the wrong type
@@ -911,6 +1036,13 @@ impl FieldRules {
         }
         if let Some(ident) = &self.url {
             checks.push(quote_spanned!(ident.span()=> #rules::url(__balise_value)));
+        }
+        for refusal in &self.refuse {
+            let by = refusal.by_tokens(private);
+            let (values, message) = (&refusal.values, &refusal.message);
+            checks.push(quote_spanned!(refusal.ident.span()=>
+                #rules::refuse(__balise_value, #by, &[#(#values),*], #message)
+            ));
         }
         if let Some((ident, values)) = &self.one_of {
             checks.push(

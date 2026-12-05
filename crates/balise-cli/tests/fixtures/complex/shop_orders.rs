@@ -20,3 +20,26 @@ async fn live_orders(shop_id: Path<ShopId>, db: Db) -> Result<Channel<ShopOrder>
     Shop::get(db, shop_id).await?;
     Ok(Channel::open())
 }
+
+/// One line of a restock.
+#[derive(Input)]
+pub struct RestockLine {
+    #[input(length(min = 1))]
+    pub product: String,
+    #[input(min = 1)]
+    pub quantity: u32,
+}
+
+/// What a shop orders again: a list of lines, each with its own rules.
+#[derive(Input)]
+pub struct Restock {
+    pub note: Option<String>,
+    pub lines: Vec<RestockLine>,
+}
+
+#[post("/shops/{shop_id}/restock")]
+async fn restock(shop_id: Path<ShopId>, input: Body<Restock>, db: Db) -> Result<NoContent> {
+    Shop::get(db, shop_id).await?;
+    let _ = input;
+    Ok(NoContent)
+}

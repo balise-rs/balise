@@ -1,7 +1,8 @@
-//! `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
-//! browser, on the app `balise dev` runs, and what it showed: its text, its links, the values
-//! of its fields, its console errors, its calls to the API with their status, and the
-//! channels it listens to. The browser is the `browser` service of
+//! `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"]`: a page of the
+//! front end rendered in a headless browser, on the app `balise dev` runs, and what it showed:
+//! its text, its links, the values of its fields, its console errors, its calls to the API
+//! with their status, and the channels it listens to. The actions run in order once the page
+//! has settled, each by the page's own script, and the report is of the page they lead to. The browser is the `browser` service of
 //! `compose.yaml`, started at the first use; the page's own script, added by `balise dev`,
 //! says once the page has settled.
 
@@ -12,8 +13,11 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use balise_core::error_codes::{self, CLI0004, DEV0023, DEV0024, DEV0027, EXT0001};
+use balise_core::error_codes::{
+    self, CLI0004, DEV0023, DEV0024, DEV0027, DEV0031, DEV0032, DEV0033, EXT0001,
+};
 use balise_core::json::{Number, Value};
+use balise_core::sessions::{self, Jar};
 use balise_core::text::format_duration;
 
 use crate::args::{Arg, Opt, Parsed};
@@ -23,21 +27,48 @@ use crate::{Command, Context, Failure, Report, journal, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "page",
-    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database.",
+    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.",
     arguments: "<path>",
-    options: &[Opt::value(
-        "--as",
-        "identifier",
-        &[],
-        "the email or username of the user to sign in as, without a password; without it, a visitor",
-    )],
+    options: &[
+        Opt::value(
+            "--as",
+            "identifier",
+            &[],
+            "the email or username of the user to sign in as, without a password, and without the checks of sign-in: an account whose email is not confirmed, which a real sign-in refuses (AUTH0002), is signed in anyway, with a note; without it, a visitor",
+        ),
+        Opt::value(
+            "--fill",
+            "label=value",
+            &[],
+            "type into a field, as a person does; repeatable, run in order with `--click`. The field is found by its label, else its `name` (a list's lines: `lines.1.product`), else its placeholder, whole, ignoring case and extra spaces. A checkbox or a radio takes `checked` or `not checked`, a select an option's text or value. Several fields (DEV0032) or none (DEV0031) stop the run",
+        )
+        .cli_only(),
+        Opt::value(
+            "--click",
+            "text",
+            &[],
+            "press the button, link or control whose visible text (or aria-label) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it; repeatable, in order with `--fill`. The report is of the page it leads to",
+        )
+        .cli_only(),
+        Opt::value(
+            "--session",
+            "name",
+            &[],
+            "keep the session in `.balise/dev/sessions/<name>.json` for the next `balise page` and `balise call` that pass the same name: the sign-in of `--as` (which replaces it), and the cookies the app sets, such as the session a confirmation page opens. Without it nothing is kept. A name is lower-case letters, digits, `-` and `_`, up to 32",
+        ),
+        Opt::tool_list(
+            "--actions",
+            "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"click Add\", \"click Create\"]`; `fill label=value` and `click text` as the command line's `--fill` and `--click`",
+        ),
+    ],
     for_agents: true,
     tool: Some(&[Arg::required(
         "path",
         "the page's path, as the browser's address bar shows it: `/orders/42`",
     )]),
+    // A click can send what the page sends: a change of the dev database.
     exclusive: &[],
-    writes: false,
+    writes: true,
     run,
 };
 
@@ -70,6 +101,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         ));
     }
     let user = parsed.value("--as");
+    let actions = actions(parsed)?;
+    let session = session_name(parsed)?;
     let root = project::require(&context.cwd, "page")?;
     if !crate::dev::front::wanted(&root) {
         return Err(Failure::problem(DEV0024, &[], &[]));
@@ -108,6 +141,13 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     if let Some(user) = user {
         request.push(("as".to_string(), Value::String(user.to_string())));
     }
+    if !actions.is_empty() {
+        let list = actions.iter().cloned().map(Value::String).collect();
+        request.push(("actions".to_string(), Value::Array(list)));
+    }
+    if let Some(name) = session {
+        request.push(("session".to_string(), Value::String(name.to_string())));
+    }
     let mut body = String::new();
     balise_core::json::write_value(&mut body, &Value::Object(request));
     std::fs::create_dir_all(&pages)
@@ -128,7 +168,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let _ = http(&browser, "GET", &format!("/json/close/{tab}"));
     // Never read: the page did not even start.
     let unread = std::fs::remove_file(&asked).is_ok();
-    let Some(found) = found else {
+    let Some(mut found) = found else {
         let cause = match unread {
             true => "the app never received the browser",
             false => "the page never reported: it did not load, or its scripts failed first",
@@ -146,8 +186,25 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             )],
         ));
     };
+    // What the app said of the session `--as` opened, said with the page.
+    if let (Value::Object(fields), Some(notes)) = (&mut found, session_notes(&root, &token)) {
+        fields.push(("notes".into(), notes));
+    }
     if let Some(failed) = get(&found, "failed") {
         return Err(from_event(failed));
+    }
+    // What the session keeps after this rendering, said with the page.
+    if let (Value::Object(fields), Some(name)) = (&mut found, session) {
+        let jar = Jar::read(&root.join(balise_core::journal::DIR), name);
+        fields.push((
+            "session".into(),
+            Value::String(session_line(name, jar.as_ref())),
+        ));
+    }
+    if let Some(action) = get(&found, "failed_action").filter(|action| **action != Value::Null) {
+        let mut failure = refused_action(action, path);
+        failure.message = format!("{}\n\n{}", failure.message, show(&found, path, user));
+        return Err(failure);
     }
     if get(&found, "settled") == Some(&Value::Bool(false)) {
         let waiting: Vec<String> = calls(&found)
@@ -206,12 +263,214 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     ))
 }
 
+/// The actions asked, in the order of the command line: `fill label=value`, `click text`.
+fn actions(parsed: &Parsed) -> Result<Vec<String>, Failure> {
+    let mut out = Vec::new();
+    for (name, value) in &parsed.values {
+        match *name {
+            "--fill" => {
+                let labeled = value
+                    .split_once('=')
+                    .is_some_and(|(label, _)| !label.trim().is_empty());
+                if !labeled {
+                    return Err(Failure::usage(
+                        CLI0004,
+                        &[
+                            ("value", value),
+                            ("option", "--fill"),
+                            ("expected", "a label and a value, `\"Quantity=2\"`"),
+                        ],
+                        &[],
+                    ));
+                }
+                out.push(format!("fill {value}"));
+            }
+            "--click" => {
+                if value.trim().is_empty() {
+                    return Err(Failure::usage(
+                        CLI0004,
+                        &[
+                            ("value", value),
+                            ("option", "--click"),
+                            ("expected", "the text of a button or a link, `\"Create\"`"),
+                        ],
+                        &[],
+                    ));
+                }
+                out.push(format!("click {value}"));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The name given to `--session`, when it is one.
+pub(crate) fn session_name(parsed: &Parsed) -> Result<Option<&str>, Failure> {
+    match parsed.value("--session") {
+        Some(name) if !sessions::valid_name(name) => Err(Failure::usage(
+            CLI0004,
+            &[
+                ("value", name),
+                ("option", "--session"),
+                (
+                    "expected",
+                    "lower-case letters, digits, `-` and `_`, up to 32, such as `ann`",
+                ),
+            ],
+            &[],
+        )),
+        name => Ok(name),
+    }
+}
+
+/// What a command says of the session it kept: who it is, and how to go on with it.
+pub(crate) fn session_line(name: &str, jar: Option<&Jar>) -> String {
+    let who = match jar {
+        Some(Jar {
+            user: Some(user), ..
+        }) => format!("signed in as {user}"),
+        Some(jar) if !jar.cookies.is_empty() => format!(
+            "cookies {}",
+            jar.cookies
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => "nothing set yet".to_string(),
+    };
+    format!(
+        "`{name}` kept in .balise/dev/sessions ({who}); `--session {name}` continues it, with `balise page` or `balise call`"
+    )
+}
+
+/// The failure of an action the page's script could not do, with what the page has.
+fn refused_action(action: &Value, path: &str) -> Failure {
+    let kind = text(action, "kind").unwrap_or("fill");
+    let given = text(action, "text").unwrap_or_default();
+    let label = given
+        .split_once('=')
+        .filter(|_| kind == "fill")
+        .map_or(given, |(l, _)| l);
+    let detail = text(action, "detail").unwrap_or_default();
+    let candidates: Vec<String> = match get(action, "candidates") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(item) => Some(format!("`{item}`")),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let what = match kind {
+        "fill" => "fields",
+        _ => "controls",
+    };
+    let list = match candidates.is_empty() {
+        true => format!("The page shows no {what}."),
+        false => format!("The page has these {what}: {}.", candidates.join(", ")),
+    };
+    let quoted = format!("\"{given}\"");
+    match text(action, "cause") {
+        Some("none") => {
+            let fix = match kind {
+                "fill" => {
+                    "Use one of these labels or names as written; if the field comes after another action (a click on Add, a page that loads it), put that action first."
+                }
+                _ => {
+                    "Use the text of one of these controls as the page shows it, whole; if it appears after another action, put that action first."
+                }
+            };
+            Failure::problem(
+                DEV0031,
+                &[
+                    ("page", path),
+                    ("action", kind),
+                    ("text", &quoted),
+                    ("have", &list),
+                ],
+                &[("fix", fix)],
+            )
+        }
+        Some("several") => {
+            let fix = match kind {
+                "fill" => format!(
+                    "Name the field by its `name`, the part in brackets, which tells a list's lines apart: `--fill \"lines.1.product=pear\"`; `{label}` is the label of several."
+                ),
+                _ => "Change the page so that two controls do not say the same, or click the one that is alone with its text.".to_string(),
+            };
+            Failure::problem(
+                DEV0032,
+                &[
+                    ("page", path),
+                    ("action", kind),
+                    ("text", &quoted),
+                    ("count", &candidates.len().to_string()),
+                    ("have", &candidates.join(", ")),
+                ],
+                &[("fix", &fix)],
+            )
+        }
+        _ => {
+            let cause = match candidates.is_empty() {
+                true => detail.to_string(),
+                false => format!("{detail}; it has {}", candidates.join(", ")),
+            };
+            Failure::problem(
+                DEV0033,
+                &[
+                    ("page", path),
+                    ("action", kind),
+                    ("text", &quoted),
+                    ("cause", &cause),
+                ],
+                &[(
+                    "fix",
+                    "Do what the page allows: a field or a control that is disabled waits for an earlier action (a field filled, a form sent), a file is not filled, a checkbox is `checked` or `not checked`, a select takes one of its options.",
+                )],
+            )
+        }
+    }
+}
+
 /// The page as an agent reads it: who saw it, its text, its errors, its calls.
 fn show(found: &Value, path: &str, user: Option<&str>) -> String {
     let mut out = match user {
         Some(user) => format!("{path}, signed in as {user}"),
         None => format!("{path}, as a visitor"),
     };
+    for note in list(found, "notes") {
+        if let Value::String(note) = note {
+            let _ = write!(out, "\nnote: {note}");
+        }
+    }
+    if let Some(session) = text(found, "session") {
+        let _ = write!(out, "\nsession: {session}");
+    }
+    let actions = list(found, "actions");
+    if !actions.is_empty() {
+        out.push_str("\n\nActions:");
+        for action in actions {
+            let _ = write!(
+                out,
+                "\n  {} {}",
+                text(action, "kind").unwrap_or_default(),
+                text(action, "text").unwrap_or_default()
+            );
+        }
+    }
+    let visited: Vec<&str> = list(found, "visited")
+        .iter()
+        .filter_map(|page| match page {
+            Value::String(page) => Some(page.as_str()),
+            _ => None,
+        })
+        .collect();
+    if visited.len() > 1 {
+        let _ = write!(out, "\n\nPages: {}", visited.join(" → "));
+    }
     let (shown, cut) = page_text(found);
     out.push_str("\n\nText:\n");
     match shown.trim() {
@@ -374,6 +633,13 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
             "as".into(),
             user.map_or(Value::Null, |user| Value::String(user.to_string())),
         ),
+        ("notes".into(), kept("notes")),
+        (
+            "session".into(),
+            get(found, "session").cloned().unwrap_or(Value::Null),
+        ),
+        ("actions".into(), kept("actions")),
+        ("visited".into(), kept("visited")),
         ("text".into(), Value::String(shown)),
         (
             "text_cut".into(),
@@ -439,6 +705,15 @@ fn wait_for_report(root: &Path, token: &str, timeout: Duration) -> Option<Value>
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The notes the app recorded for the session of the rendering `token`, when it has any.
+fn session_notes(root: &Path, token: &str) -> Option<Value> {
+    journal::read(root)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|record| record.kind() == "page_note" && text(&record.value, "token") == Some(token))
+        .and_then(|record| get(&record.value, "notes").cloned())
 }
 
 /// Waits until the browser's port answers, once its container runs.
@@ -531,6 +806,22 @@ mod tests {
     }
 
     #[test]
+    fn a_page_says_the_notes_of_its_session_under_who_saw_it() {
+        let page = found(
+            r#"{"settled":true,"text":"Orders\n","notes":["this account has not confirmed its email (AUTH0002)"]}"#,
+        );
+        assert!(
+            show(&page, "/orders", Some("bob@example.com")).starts_with(
+                "/orders, signed in as bob@example.com\nnote: this account has not confirmed its email (AUTH0002)\n\nText:"
+            )
+        );
+        assert_eq!(
+            get(&data(&page, "/orders", Some("bob@example.com")), "notes"),
+            get(&page, "notes")
+        );
+    }
+
+    #[test]
     fn a_page_shows_its_text_errors_and_calls() {
         let page = found(
             r#"{"kind":"page","token":"t","settled":true,"text":"Orders\n\nNo order yet\n","errors":[{"message":"x is undefined","location":"frontend/src/pages/Orders.tsx:12"}],"calls":[{"method":"GET","path":"/api/orders","status":200},{"method":"POST","path":"/api/orders","status":403,"code":"AUTH0002","request_id":"req_1"}]}"#,
@@ -620,5 +911,125 @@ mod tests {
             Some("{\"id\":\"T1\"}")
         );
         assert_eq!(http(&address, "GET", "/json/close/T1"), None);
+    }
+
+    fn parsed(args: &[&str]) -> Result<Parsed, Failure> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        crate::args::parse("page", &args, COMMAND.options, COMMAND.exclusive)
+    }
+
+    #[test]
+    fn actions_run_in_the_order_the_command_line_gives_them() {
+        let given = parsed(&[
+            "/orders/new",
+            "--fill",
+            "Quantity=2",
+            "--click",
+            "Add",
+            "--fill=Note=a=b",
+            "--click",
+            "Create",
+        ])
+        .unwrap();
+        assert_eq!(
+            actions(&given).unwrap(),
+            [
+                "fill Quantity=2",
+                "click Add",
+                "fill Note=a=b",
+                "click Create"
+            ]
+        );
+        assert!(actions(&parsed(&["/"]).unwrap()).unwrap().is_empty());
+        for bad in [["--fill", "no value"], ["--fill", "=2"], ["--click", " "]] {
+            let failure = actions(&parsed(&["/", bad[0], bad[1]]).unwrap()).unwrap_err();
+            assert_eq!(failure.code.code(), "CLI0004");
+        }
+    }
+
+    #[test]
+    fn a_session_name_is_a_file_name_and_the_command_says_what_it_kept() {
+        let name =
+            |args: &[&str]| session_name(&parsed(args).unwrap()).map(|n| n.map(str::to_string));
+        assert_eq!(
+            name(&["/", "--session", "ann"]).unwrap().as_deref(),
+            Some("ann")
+        );
+        assert_eq!(name(&["/"]).unwrap(), None);
+        assert_eq!(
+            name(&["/", "--session", "../x"]).unwrap_err().code.code(),
+            "CLI0004"
+        );
+        let mut jar = Jar {
+            user: Some("ann".into()),
+            cookies: Vec::new(),
+        };
+        assert!(session_line("ann", Some(&jar)).starts_with(
+            "`ann` kept in .balise/dev/sessions (signed in as ann); `--session ann` continues it"
+        ));
+        jar.user = None;
+        jar.set("balise_session=abc");
+        assert!(session_line("s", Some(&jar)).contains("(cookies balise_session)"));
+        assert!(session_line("s", None).contains("(nothing set yet)"));
+    }
+
+    #[test]
+    fn the_actions_and_the_way_they_went_are_shown() {
+        let page = found(
+            r#"{"text":"New order","actions":[{"kind":"fill","text":"Quantity=0"},{"kind":"click","text":"Create"}],"visited":["/orders/new","/orders/order_1"],"session":"`s` kept"}"#,
+        );
+        let shown = show(&page, "/orders/new", None);
+        assert!(
+            shown.starts_with("/orders/new, as a visitor\nsession: `s` kept\n\nActions:\n  fill Quantity=0\n  click Create\n\nPages: /orders/new → /orders/order_1\n\nText:"),
+            "{shown}"
+        );
+        assert_eq!(
+            get(&data(&page, "/orders/new", None), "visited"),
+            get(&page, "visited")
+        );
+    }
+
+    #[test]
+    fn an_action_that_cannot_be_done_has_its_own_code_and_lists_what_the_page_has() {
+        let refused = |json: &str| refused_action(&found(json), "/restock");
+        let none = refused(
+            r#"{"kind":"fill","text":"Colour=red","cause":"none","candidates":["product (lines.0.product)","quantity"]}"#,
+        );
+        assert_eq!(none.code.code(), "DEV0031");
+        assert!(
+            none.message
+                .contains("`--fill \"Colour=red\"` matches nothing"),
+            "{}",
+            none.message
+        );
+        assert!(
+            none.message
+                .contains("`product (lines.0.product)`, `quantity`"),
+            "{}",
+            none.message
+        );
+        let several = refused(
+            r#"{"kind":"fill","text":"Product=a","cause":"several","candidates":["product (lines.0.product)","product (lines.1.product)"]}"#,
+        );
+        assert_eq!(several.code.code(), "DEV0032");
+        assert!(
+            several.message.contains("matches 2 on the page"),
+            "{}",
+            several.message
+        );
+        assert!(several.fix.contains("lines.1.product"), "{}", several.fix);
+        let click = refused(
+            r#"{"kind":"click","text":"Go","cause":"several","candidates":["go (a)","go (button)"]}"#,
+        );
+        assert!(!click.fix.contains("--fill"), "{}", click.fix);
+        let unusable = refused(
+            r#"{"kind":"click","text":"Create","cause":"unusable","detail":"`Create` is disabled"}"#,
+        );
+        assert_eq!(unusable.code.code(), "DEV0033");
+        assert!(
+            unusable.message.contains("`Create` is disabled"),
+            "{}",
+            unusable.message
+        );
     }
 }

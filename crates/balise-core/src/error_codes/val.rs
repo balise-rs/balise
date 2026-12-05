@@ -12,7 +12,7 @@ that did not pass, each with its own code, so that all of them can be fixed at o
 
 - `VAL0004`: a required field is missing;
 - `VAL0005`: a value has the wrong type;
-- `VAL0006`: a value breaks a rule (`min`, `max`, `length`, `email`…);
+- `VAL0006`: a value breaks a rule (`min`, `max`, `length`, `email`, `refuse`…);
 - `VAL0007`: a field is not declared by the `Input`.
 
 The same rules run in the browser, generated from the same `Input`, so a form usually shows
@@ -67,8 +67,10 @@ every value is text, and numbers and booleans are read from it. It appears in `f
         fix: "Send a value that satisfies the rule the message states, or change the rule on the `Input` if it is wrong.",
         explanation: r#"
 A field has the right type, but breaks a rule declared on the `Input`: `min`, `max`,
-`length`, `email`, `url` or `one_of`. The message states the rule and its bound
-(`must be at most 100`). It appears in `fields` of a `VAL0001` error.
+`length`, `email`, `url`, `one_of` or `refuse`. The message states the rule and its bound
+(`must be at most 100`), or is the message the rule declares: `refuse(ends_with("@gmail.com"),
+message = "must be a work address")` gives `must be a work address`: the message continues
+the field's name. It appears in `fields` of a `VAL0001` error.
 "#,
     }
     VAL0007 {

@@ -37,12 +37,13 @@ under the same names: use the tools when you have them.
    a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
    answers, or with why it does not (it does not build, it stopped); then call the routes you
    changed. After a change, `balise dev status` waits for the rebuild the same way.
-   `balise dev stop` stops it.
+   `balise dev stop` stops it. What a person does on a page (type, press a button, follow
+   a mail's link) is tested with `balise page --fill … --click …`, not only through the API.
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
 5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
    what their requests did, the most frequent first, each with its line and its fix: a
-   budget gone past, a query in a loop, a full scan; the routes no test calls; the errors
+   budget gone past, a query in a loop, a full scan; the routes no test calls, with those whose input has other rules since the last audit, said once (write the test that calls them); the errors
    seen in `balise dev` since the last audit; and what changed since then, so that you see
    whether a fix helped. Fix each warning{{#if orm}}: `balise fix` applies the fixes that are
    safe, an index a query needs with its migration, an estimated total on a large table{{/if}}.{{#if orm}} `balise audit --scale` runs the tests again on
@@ -204,9 +205,16 @@ says where.
   `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, or, loaded or not,
   into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
   field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`, not a conversion written by hand.
+  A count or a sum over a `HasMany` is such a field,
+  `#[output(from = |order| order.lines.loaded().len() as u64)] line_count: u64`, a display
+  value: a relation loaded with `.limit(n)` stops at `n`. An exact one comes from the grouped
+  query below: the field takes a placeholder, `#[output(from = |_| 0)] line_count: u64`, and
+  `.map(…)` sets it from `lines.take(order.id).len()`. Never fill a plain `Output` field by field.
 - What goes with a page and is not a relation: read it in one query with
-  `.filter(|o| o.user.is_in(users.ids()))`, then `.group_by(|o| o.user.id())` (or
-  `.index_by(…)` for one each), and `take(user.id)` in `.map(…)`.
+  `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
+  `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and
+  `take(user.id)` in `.map(…)`. That `.unbounded` is no decision for the user: the page
+  bounds it. Do not swap it for a `.with(…limit(n))` that truncates what you count.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`;
   `balise check` reads it against the models. On a table whose rows have an owner, it says
   why it reads them without that scope: `db.raw_unscoped("reason").sql::<T>(…)`.
@@ -219,6 +227,17 @@ says where.
   `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
   `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
   rules, never loosen them. A violation is an error naming the field (`409`, `422`).
+- Which rule reaches the client: `min`, `max`, `length`, `email`, `url`, `one_of` and `refuse`
+  are checked on an input, answered `422` `VAL0006` on the field, and written to `rules.ts`,
+  so a form shows them next to the field; `check = "…"` is SQL, for the database only, never
+  evaluated by an input, the client or the factory (`422` `DB0030`, with the SQL). A rule with
+  a message a customer reads, such as refusing free webmail addresses, is declared on the
+  field, never in the handler: `#[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message
+  = "must be a work address"))]` (`equals`, `starts_with`, `ends_with`, `contains`, ignoring
+  ASCII case, texts in ASCII; the message continues the field's name). The factory and the seed then draw
+  values it lets through. `length` counts the items of a `Vec` too: "at least one line, at
+  most 50" is `#[input(length(min = 1, max = 50))] lines: Vec<…>`, `422` `VAL0006`
+  on `lines`.
 - Insert: `Shop::create(db, NewShop { … }).await?`, `NewShop` written by the derive with
   every field but `id`, the timestamps and those with a default, set with
   `NewShop { … }.with_<field>(value)`. Insert or update on a unique key:
@@ -325,6 +344,11 @@ says where.
   its text, its links with where they lead, the values of its fields, its console errors
   at their line, its calls with their status, and the channels it listens to. Run it after
   a change of a page, before saying it works; a detail page is opened by a link of the list.
+  To type and press as a person does, add `--fill "Quantity=2"` and `--click "Create"`,
+  as many as needed, run in order once the page has settled: the report is of the page
+  they lead to, with the calls they made and the errors the page shows under its fields
+  (a label or a text must match whole, a list's lines by `name`: `lines.1.product`). One
+  budget, `page.timeout`, covers the whole run.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
   (`DEP0001` to `DEP0003`), follow the fix; never lower these settings yourself: it is the
@@ -383,6 +407,9 @@ says where.
   that ties several fields is met once, on the model: `#[field(check = "…", fake = 0)]` says
   what the factory gives that field; one test that needs another value uses `.set`. A test needs no lock: it makes its rows as
   they must be, or changes them through their route.
+- Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`,
+  so a fake value never lands on a real domain. A rule that accepts only other domains, such
+  as a company address, is set with `#[field(fake = …)]`.
 - An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.
 - Fake values come from a seed: a failing test prints it, and `BALISE_SEED=… cargo test name`
   draws the same values again.
@@ -413,7 +440,8 @@ says where.
   `balise approve <id> --reason "…"`, why it is right, or change the code instead; when it
   gives it to the user, tell them what you changed and why, and ask them to run
   `balise approve`. A decision of the user is no reason to stop or to work around it: make
-  the change it needs, finish the task, and leave the decision pending. `balise approvals`
+  the change it needs, finish the task, and leave the decision pending. An `.unbounded`
+  on a filter of `is_in(page.ids())` is none: `balise check` does not list it. `balise approvals`
   lists the decisions taken.
 - Add a dependency only with `balise add crate <name>`{{#if front}} or `balise add npm <package>`{{/if}}, never with
   `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is
@@ -431,14 +459,23 @@ Investigate through Balise, never inside its dependencies:
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their
-  links to follow;
-- `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
-  browser, signed in as a user of the dev database or as a visitor: its text, links,
-  fields, console errors, calls to the API, each failed one with its `request_id`, and
-  channels;
+  links to follow (it waits for one just queued, up to `call.settle`); a link of the app
+  comes with `balise page '<path>'` to open it and press its button;
+- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:
+  a page of the front end rendered in a headless browser, signed in as a user of the dev
+  database or as a visitor: its text, links, fields, console errors, calls to the API, each
+  failed one with its `request_id`, and channels. `--fill` and `--click` act on it in order
+  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`), and a mail's
+  link, `balise page '<path>'` as `balise mails` says, is opened and pressed the same way.
+  A session lasts across commands only when asked: `--session <name>` on `balise page` and
+  `balise call` keeps the sign-in of `--as` and the cookies the app sets (a confirmation
+  page opens one), and says so in a `session:` line;
 - `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
-  `balise dev` runs, called as a user of the dev database (`--as` left out: a visitor): the
+  `balise dev` runs, called as a user of the dev database without signing in (`--as` left
+  out: a visitor; a `note:` says when a real sign-in would refuse that account): the
   status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
   (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
-  with a cookie file and a sign-in first, to check a route after a change;
+  with a cookie file and a sign-in first, to check a route after a change. The mails the
+  request sent are shown under the body, with their links: no `balise mails` after it.
+  `--session <name>` sends the session kept under that name and keeps what the app sets;
 - `balise config check --env prod`: the configuration, without starting the app.

@@ -107,6 +107,7 @@ Inputs are structs that derive `Input`. One rule for every field:
 - `Option<T>`: optional; absent or `null` gives `None`.
 - `#[input(default = ...)]`: optional, with a default value.
 - `Patch<T>`: in an update input, absent leaves the field unchanged, a value sets it, `null` clears it. Apply it with `order.update(db, |o| input.apply_to(o))`.
+- The options of the derives' attributes (`#[input(length(…))]`, `#[field(check = "…")]`, `#[field(fake = …)]`…) are found by name or by what they do, with their error code: `balise search check`, `balise search length`.
 - The methods a derive writes on your type (`Input::apply_to`, `Input::fake`, `Input::from_json_text`, `Model::fake`, and `User::authenticate`, `link` and `redeem` of `#[auth::user]`) are found by name with their doc: `balise search apply_to`.
 
 An `Input` never goes to the database as a whole: the handler copies the fields it accepts into the model's `NewOrder` ([data.md](data.md#naming)).
@@ -133,10 +134,13 @@ Validation attributes:
 | `min = n`, `max = n` | numbers |
 | `length(min = n, max = n)` | strings (characters), lists (items); either bound alone |
 | `email`, `url` | strings |
+| `refuse(ends_with("@gmail.com"), message = "must be a work address")` | strings; texts refused with their own message |
 | `one_of("a", "b")` | strings |
 | `default = value` | any field |
 | `secret` | any field: its value is never repeated in messages or logs |
  
+`refuse` is the rule that carries its own message. Its matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case (`Gmail.COM` matches `gmail.com`) and written in ASCII: a text with an accented letter is refused when it compiles, because PostgreSQL's `lower()` would fold it where Rust and the browser do not. `message` is required and continues the field's name, as the messages of the other rules do: `contact must be a work address`. A field takes several `refuse` rules. A match is `422`, `VAL0006` on the field with that message, in the generated `rules.ts` too, so a form shows it next to the field. On a model's field, `#[field(refuse(…))]` is the same rule: inherited by a linked input, honoured by `Order::fake()` and the seed (a text it refuses is drawn again), and written as a `CHECK` of the column on PostgreSQL and SQLite, so a write that skips the input is `422`, `DB0030`. A `fake = …` the rule refuses is `CMP0046` when it is a text, `DB0050` when the factory makes its first row. A SQL `check = "…"` is the database's only: no input, no client and no factory reads it, so a rule a customer reads is a `refuse` or one of the bounds above. `length` counts the items of a `Vec`: `#[input(length(min = 1, max = 50))] lines: Vec<OrderLine>` is "from 1 to 50 lines".
+
 If validation fails, Balise answers `422` (`VAL0001`) with a code and a message per field: missing (`VAL0004`), wrong type (`VAL0005`), rule not met (`VAL0006`) or unknown (`VAL0007`). The handler is not called.
 
 A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`.
@@ -183,6 +187,56 @@ struct OrderView {
 ```
 
 A field the model does not have is computed from the row, with a closure on the field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`. The closure reads the row before the other fields are copied; it reads a relation only when it is loaded. A new field of the view is then declared once, in the view. A field with `from = …` needs `#[output(from = Model)]` on the struct.
+
+A count or a sum over a `HasMany` is a computed field too. The closure reads the lines the query loaded, so it is a display value: a relation loaded with `.limit(n)` stops at `n` lines, and one not loaded panics (`DB0032`). An exact count comes from the grouped query for the page's ids, which a closure cannot see: the field takes a placeholder, `#[output(from = |_| 0)]`, and the handler sets it from `lines.take(order.id)`. That `.unbounded` is no decision for the user, the page bounds it; do not swap it for a `.with(…limit(n))` that truncates what you count.
+
+```rust
+// A display value: it counts the lines the query loaded, here the first 2 of each order.
+#[derive(Output)]
+#[output(from = Order)]
+struct OrderSummary {
+    id: OrderId,
+    note: Option<String>,
+    #[output(from = |order| order.lines.loaded().len() as u64)]
+    line_count: u64,
+    #[output(from = |order| order.lines.loaded().iter().map(|l| u64::from(l.quantity)).sum())]
+    total_quantity: u64,
+}
+
+async fn display_counts(db: Db, page: PageParams) -> Result<Page<OrderSummary>> {
+    let orders = Order::query().with(|o| o.lines.limit(2));
+    Ok(orders.page(db, page).await?.map(OrderSummary::from))
+}
+
+// Exact: the closures read nothing, the handler sets the fields from the grouped query.
+#[derive(Output)]
+#[output(from = Order)]
+struct OrderRow {
+    id: OrderId,
+    note: Option<String>,
+    #[output(from = |_| 0)]
+    line_count: u64,
+    #[output(from = |_| 0)]
+    total_quantity: u64,
+}
+
+async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
+    let page = Order::query().page(db, page).await?;
+    let mut lines = OrderLine::query()
+        .filter(|l| l.order.is_in(page.ids()))
+        .unbounded("the lines of one page of orders")
+        .all(db)
+        .await?
+        .group_by(|l| l.order.id());
+    Ok(page.map(|order| {
+        let lines = lines.take(order.id);
+        let mut row = OrderRow::from(order);
+        row.line_count = lines.len() as u64;
+        row.total_quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
+        row
+    }))
+}
+```
 
 A field of the model that is a relation becomes the view of what it loaded: `ShopView` for a `BelongsTo<Shop>`, `Vec<LineView>` for a `HasMany<Line>`, `Option<ShopView>` for an `Option<BelongsTo<Shop>>`. Load it with the row (`Order::owned_by(&user).get(db, id).with(|o| o.shop)`): a relation not loaded panics with `DB0032` ([data.md](data.md#loaded-data)).
  
@@ -466,7 +520,7 @@ async fn a_new_order_is_pending(db: Db) -> Result<()> {
  
 - A test is an `async fn` with `#[balise::test]`, in the resource's `tests.rs`, declared with `#[cfg(test)] mod tests;`. It returns nothing or `Result<()>`.
 - With `db: Db`, a test has a database of its own: the schema of the project's migrations, no rows, emptied or dropped when the test ends. Tests run in parallel without seeing each other's rows.
-- Factories build valid rows of fake values, realistic for each field's name (`email`, `name`, `city`, `unit_price_cents`), within the field's rules: a test only sets what it checks. `Order::fake().create(db)` creates the rows the order refers to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a parent, `.owned_by(&user)` an owner, `.create_many(db, 20)` several rows. An optional field is filled; an optional reference or file is left empty, `StoredFile::sample("logo.png")` gives a file.
+- Factories build valid rows of fake values, realistic for each field's name (`email`, `name`, `city`, `unit_price_cents`), within the field's rules: a test only sets what it checks. `Order::fake().create(db)` creates the rows the order refers to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a parent, `.owned_by(&user)` an owner, `.create_many(db, 20)` several rows. An optional field is filled; an optional reference or file is left empty, `StoredFile::sample("logo.png")` gives a file. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`.
 - An input has one too: `CreateOrder::fake()` is a valid value, `.set(|i| …)` changes it.
 - Fake values come from a seed. A failing test prints it: `BALISE_SEED=… cargo test orders::tests::name` draws the same values again.
 - `balise test` starts the test database, then runs `cargo test` with its arguments; `cargo test` works as is on SQLite.

@@ -19,6 +19,9 @@ use crate::{frontend, pnpm};
 /// this machine; or nowhere, without one.
 pub enum Runner {
     Here,
+    /// On this machine, with the packages installed and the same system as the container's;
+    /// where it does not start, in a temporary container.
+    HereOrTemporary(Box<Compose>),
     Container(Box<Compose>),
     Temporary(Box<Compose>),
     Nowhere,
@@ -41,7 +44,16 @@ impl Runner {
                 return Runner::Container(Box::new(compose));
             }
             if compose.built(machine) {
-                return Runner::Temporary(Box::new(compose));
+                // A Linux host runs what the container's Linux installed, in a tenth of the
+                // time of a container (0.2 s, against 4 s). Elsewhere the packages are not
+                // those of this machine.
+                if machine.os().contains("Linux")
+                    && machine.installed("pnpm")
+                    && not_installed(&root.join("frontend")).is_none()
+                {
+                    return Runner::HereOrTemporary(Box::new(compose.assume_built()));
+                }
+                return Runner::Temporary(Box::new(compose.assume_built()));
             }
         }
         match machine.installed("pnpm") {
@@ -53,6 +65,13 @@ impl Runner {
     fn tsc(&self, dir: &Path) -> Option<std::io::Result<Output>> {
         const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
         match self {
+            Runner::HereOrTemporary(compose) => {
+                let here = Runner::Here.tsc(dir);
+                match here {
+                    Some(Ok(_)) => here,
+                    _ => Some(in_temporary(compose)),
+                }
+            }
             Runner::Here => Some(
                 Command::new("pnpm")
                     .args(ARGS)
@@ -69,20 +88,21 @@ impl Runner {
                         .map_err(|failure| std::io::Error::other(failure.message)),
                 )
             }
-            // The packages installed first, in the container as `balise dev` installs them;
-            // up to date, it takes a second.
-            Runner::Temporary(compose) => {
-                let script = r#"cd frontend && if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#;
-                Some(
-                    compose
-                        .run_in(false, script, &ARGS)
-                        .map(|(_, output)| output)
-                        .map_err(|failure| std::io::Error::other(failure.message)),
-                )
-            }
+            Runner::Temporary(compose) => Some(in_temporary(compose)),
             Runner::Nowhere => None,
         }
     }
+}
+
+/// `tsc` in a temporary container, the packages installed first, in the container as `balise
+/// dev` installs them; up to date, it takes a second.
+fn in_temporary(compose: &Compose) -> std::io::Result<Output> {
+    const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
+    let script = r#"cd frontend && if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#;
+    compose
+        .run_in(false, script, &ARGS)
+        .map(|(_, output)| output)
+        .map_err(|failure| std::io::Error::other(failure.message))
 }
 
 /// TypeScript's errors in the front end, with the packages `balise dev` installed; or,
@@ -140,6 +160,7 @@ pub fn typescript(
     for diagnostic in &mut found {
         explain_field(diagnostic, declarations);
         explain_route(root, diagnostic, calls);
+        explain_path(root, diagnostic);
     }
     if found.is_empty() && !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -347,6 +368,48 @@ fn explain_field(diagnostic: &mut Diagnostic, declarations: &[Declaration]) {
                 .join(", "),
         },
         declared.location,
+    ));
+}
+
+/// A path `form.field` or `form.setValue` refuses (`TS2345`): what a path is, in a list too,
+/// and the paths of the level, when TypeScript says them.
+fn explain_path(root: &Path, diagnostic: &mut Diagnostic) {
+    if diagnostic.fix.is_some() || diagnostic.code != "TS2345" {
+        return;
+    }
+    let Some(file) = &diagnostic.file else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+        return;
+    };
+    let Some(line) = text.lines().nth(diagnostic.line.saturating_sub(1)) else {
+        return;
+    };
+    let before: String = line
+        .chars()
+        .take(diagnostic.column.saturating_sub(1))
+        .collect();
+    let before = before.trim_end();
+    if !(before.ends_with(".field(") || before.ends_with(".setValue(")) {
+        return;
+    }
+    // `to parameter of type '"contact" | "lines" | "note"'`, unless TypeScript cut it short.
+    let accepted = diagnostic
+        .message
+        .split_once("to parameter of type '")
+        .and_then(|(_, rest)| rest.strip_suffix("'.").or_else(|| rest.strip_suffix('\'')))
+        .filter(|names| !names.contains("..."))
+        .map(|names| {
+            let names: Vec<String> = names
+                .split(" | ")
+                .map(|name| format!("`{}`", name.trim_matches('"')))
+                .collect();
+            format!(" The paths at the first level are {}.", names.join(", "))
+        })
+        .unwrap_or_default();
+    diagnostic.fix = Some(format!(
+        "`field` and `setValue` take a path of the body: a field (`contact`), a field of an object (`address.zipCode`), or a field of an item of a list (`lines.${{index}}.product`). Write the path as a template literal: one put together with `+`, or typed `string`, is no path. A whole list is set with `setValue(\"lines\", [...])`.{accepted}"
     ));
 }
 
@@ -621,6 +684,41 @@ mod tests {
     }
 
     #[test]
+    fn a_path_the_form_refuses_says_what_a_path_is() {
+        let root = std::env::temp_dir().join(format!("balise-path-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("frontend/src")).unwrap();
+        std::fs::write(
+            root.join("frontend/src/a.tsx"),
+            "<input {...form.field(\"lines.\" + i)} />\nfoo(\"x\");\n",
+        )
+        .unwrap();
+        let fix = |out: &str| {
+            let mut d = parse(&root, out).remove(0);
+            explain_path(&root, &mut d);
+            d.fix
+        };
+        let said = fix("src/a.tsx(1,23): error TS2345: Argument of type 'string' is not assignable to parameter of type '\"contact\" | \"lines\" | \"note\"'.\n").unwrap();
+        assert!(
+            said.contains("`lines.${index}.product`")
+                && said.contains("template literal")
+                && said.contains("`contact`, `lines`, `note`"),
+            "{said}"
+        );
+        // A union TypeScript cut short is not repeated.
+        let cut = fix("src/a.tsx(1,23): error TS2345: Argument of type 'string' is not assignable to parameter of type '\"a\" | \"b\" | ... 4 more ... | \"f\"'.\n").unwrap();
+        assert!(!cut.contains("first level"), "{cut}");
+        // Another call, or another code: nothing to say.
+        assert!(fix("src/a.tsx(2,5): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\n").is_none());
+        assert!(
+            fix(
+                "src/a.tsx(1,23): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+            )
+            .is_none()
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn the_fix_calls_the_route_as_the_client_does() {
         let call = |method: &str, path: &str, function: &str| Call {
             group: "orders".into(),
@@ -663,5 +761,103 @@ mod tests {
             how(&call("CHANNEL", "/api/live", "live"), false),
             "`subscribe(orders.live, {}, { onEvent })`"
         );
+    }
+
+    /// A machine with Docker and its image built, no container running, and pnpm as it says.
+    struct Host {
+        os: &'static str,
+        pnpm: bool,
+        running: bool,
+    }
+
+    impl Machine for Host {
+        fn installed(&self, program: &str) -> bool {
+            program == "docker" || (program == "pnpm" && self.pnpm)
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            self.os.into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _: &str,
+            args: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            Ok(match args {
+                ["compose", "ps", ..] if self.running => "id\n".into(),
+                ["compose", "ps", ..] => String::new(),
+                ["compose", "config", ..] => "image\n".into(),
+                _ => "sha256:1\n".into(),
+            })
+        }
+    }
+
+    /// A project with a front end that depends on TypeScript, its packages installed or not.
+    fn typed(name: &str, installed: bool) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join("balise-front-runner").join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        let front = root.join("frontend");
+        std::fs::create_dir_all(front.join("node_modules")).unwrap();
+        std::fs::write(
+            front.join("package.json"),
+            r#"{"devDependencies":{"typescript":"7.0.2"}}"#,
+        )
+        .unwrap();
+        if installed {
+            std::fs::write(front.join("node_modules/.modules.yaml"), "").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_linux_host_with_the_packages_runs_typescript_itself() {
+        let host = Host {
+            os: "Ubuntu 24.04 Linux",
+            pnpm: true,
+            running: false,
+        };
+        let runner = Runner::of(&typed("linux", true), &host);
+        assert!(matches!(runner, Runner::HereOrTemporary(_)));
+    }
+
+    #[test]
+    fn the_container_runs_typescript_elsewhere_or_without_what_the_host_needs() {
+        let linux = |pnpm| Host {
+            os: "Linux",
+            pnpm,
+            running: false,
+        };
+        let mac = Host {
+            os: "macOS",
+            pnpm: true,
+            running: false,
+        };
+        let installed = typed("mac", true);
+        assert!(matches!(Runner::of(&installed, &mac), Runner::Temporary(_)));
+        assert!(matches!(
+            Runner::of(&installed, &linux(false)),
+            Runner::Temporary(_)
+        ));
+        // Packages not installed yet: the temporary container installs them.
+        assert!(matches!(
+            Runner::of(&typed("bare", false), &linux(true)),
+            Runner::Temporary(_)
+        ));
+        let running = Host {
+            os: "Linux",
+            pnpm: true,
+            running: true,
+        };
+        assert!(matches!(
+            Runner::of(&installed, &running),
+            Runner::Container(_)
+        ));
     }
 }

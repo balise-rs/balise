@@ -8,6 +8,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_HACK_VERSION: 0.6.46
+  # Incremental artifacts are never reused in CI and make the cached `target` much larger.
+  CARGO_INCREMENTAL: 0
 
 jobs:
   check:
@@ -28,13 +30,17 @@ jobs:
           curl -sSfL "https://github.com/taiki-e/cargo-hack/releases/download/v${CARGO_HACK_VERSION}/cargo-hack-x86_64-unknown-linux-gnu.tar.gz" \
             | tar xz -C "$HOME/.cargo/bin"
 
-      - uses: actions/cache@v4
+      # The restore is by the lockfile and the toolchain alone, so an edit of a manifest that
+      # leaves them as they are keeps the cache. After a change of either, the latest cache is
+      # restored by prefix and only what changed is built.
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock', '**/Cargo.toml') }}
+          key: cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: cargo-
 
       # A month after the last pass over the versions the repository pins, a pass is due.
@@ -54,7 +60,33 @@ jobs:
       - name: Feature combinations
         run: cargo hack check --feature-powerset --depth 2
 
-      # A signal, never a failure: lists versions younger than 7 days with the command to pin them.
+      # Saved only by a push to main, after every step passed and when the key was not found:
+      # compressing `target` takes minutes, a pull request never pays for it, and a broken
+      # state is never kept.
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+  # A signal, never a failure: lists versions younger than 7 days with the command to pin them.
+  # A job of its own, since it makes one request per package and waits for crates.io; it does
+  # not delay the checks.
+  release-age:
+    runs-on: docker
+    container:
+      image: node:26-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Release age (report only)
         run: cargo run -q -p release-age -- Cargo.lock
 
@@ -79,11 +111,12 @@ jobs:
           key: bench-${{ github.sha }}
           restore-keys: bench-
 
+      # Built in dev: only the compilations it launches are measured, not its own speed.
       # The compilations of `balise check` and `balise dev` on the reference project; the
       # commands themselves need Docker, measured by hand (docs/compilation.md).
       - name: Measure compile times
         run: |
-          cargo build --release -p compile-bench
-          target/release/compile-bench generate target/bench/reference
-          target/release/compile-bench measure target/bench/reference \
+          cargo build -p compile-bench
+          target/debug/compile-bench generate target/bench/reference
+          target/debug/compile-bench measure target/bench/reference \
             --baseline bench-results/full.txt --out bench-results/full.txt

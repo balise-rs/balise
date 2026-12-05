@@ -283,7 +283,9 @@ async fn balise_page_signs_in_as_a_user_without_a_password() {
         let ann = new_user(db, "ann@example.com", "correct horse", true).await;
 
         let sign_in = balise::__private::auth::dev_sign_in::<User>;
-        let cookie = sign_in(Some(" Ann@Example.com ".into())).await.unwrap();
+        let opened = sign_in(Some(" Ann@Example.com ".into())).await.unwrap();
+        assert!(opened.notes.is_empty(), "{:?}", opened.notes);
+        let cookie = opened.cookie;
         assert!(
             cookie.starts_with("balise_session="),
             "{engine:?}: {cookie}"
@@ -301,8 +303,20 @@ async fn balise_page_signs_in_as_a_user_without_a_password() {
             "`--as eve@example.com`: no user has this email"
         );
 
+        // An account that has not confirmed its email: the session opens, with a note, since a
+        // real sign-in refuses it.
+        new_user(db, "bob@example.com", "battery staple", false).await;
+        let bob = sign_in(Some("bob@example.com".into())).await.unwrap();
+        assert!(bob.cookie.starts_with("balise_session="), "{}", bob.cookie);
+        assert_eq!(bob.notes.len(), 1);
+        for part in ["AUTH0002", "skips sign-in", "balise mails"] {
+            assert!(bob.notes[0].contains(part), "{}", bob.notes[0]);
+        }
+
         // A visitor: the session the browser had ends.
         let visitor = sign_in(None).await.unwrap();
+        assert!(visitor.notes.is_empty());
+        let visitor = visitor.cookie;
         assert!(visitor.starts_with("balise_session=; "), "{visitor}");
         assert!(visitor.contains("Max-Age=0"), "{visitor}");
     }
@@ -383,7 +397,7 @@ async fn a_link_works_once_and_only_the_last_one() {
         let db = test_database(engine, &url).await.unwrap();
         let mut config = Config::defaults(Environment::Test);
         config.port = 4321;
-        config.set_module("auth.confirm_ttl", "1s".into());
+        config.set_module("auth.confirm_ttl", "300ms".into());
         let _app = server(config);
         let ann = new_user(db, "ann@example.com", "correct horse", true).await;
         let refused = |result: Result<UserId>| result.err().map(|e| e.code());
@@ -411,7 +425,7 @@ async fn a_link_works_once_and_only_the_last_one() {
 
         // Past `auth.confirm_ttl`, a link no longer works.
         let link = ann.link(db, confirm).await.unwrap().unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
         assert_eq!(refused(redeem(db, confirm, &link).await), Some("AUTH0005"));
     }
 }

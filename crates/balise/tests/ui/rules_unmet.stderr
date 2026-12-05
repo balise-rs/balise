@@ -1,5 +1,5 @@
 error: CMP0046: `limit` can hold no value: `min = 10` is above `max = 5`
-         fix: Change the rule or the default, so that a value meets all of them.
+         fix: Change the rule, the default or the `fake`, so that a value meets all of them.
          more: balise explain CMP0046
  --> tests/ui/rules_unmet.rs:5:23
   |
@@ -7,7 +7,7 @@ error: CMP0046: `limit` can hold no value: `min = 10` is above `max = 5`
   |                       ^^^
 
 error: CMP0046: `number` can hold no value: its default, 0, is below `min = 1`
-         fix: Change the rule or the default, so that a value meets all of them.
+         fix: Change the rule, the default or the `fake`, so that a value meets all of them.
          more: balise explain CMP0046
   --> tests/ui/rules_unmet.rs:11:23
    |
@@ -15,7 +15,7 @@ error: CMP0046: `number` can hold no value: its default, 0, is below `min = 1`
    |                       ^
 
 error: CMP0046: `by` can hold no value: its default has 2 characters, outside its `length`
-         fix: Change the rule or the default, so that a value meets all of them.
+         fix: Change the rule, the default or the `fake`, so that a value meets all of them.
          more: balise explain CMP0046
   --> tests/ui/rules_unmet.rs:17:40
    |

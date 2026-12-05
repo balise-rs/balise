@@ -255,3 +255,129 @@ fn what_the_app_writes_is_read_back() {
     assert!(sent.starts_with(r#"{"shop":"shop_"#), "{sent}");
     assert!(sent.ends_with(r#""contacts":[]}"#), "{sent}");
 }
+
+#[derive(Input, Debug)]
+pub struct Contact {
+    #[input(email)]
+    pub email: String,
+    #[input(url)]
+    pub site: String,
+}
+
+#[test]
+fn fake_emails_and_urls_use_the_reserved_domains_the_template_names() {
+    // The template says which domains, on one line of its text: read it the same way.
+    let template = include_str!("../../balise-cli/template/AGENTS.md.tpl");
+    let template = template.split_whitespace().collect::<Vec<_>>().join(" ");
+    const DOMAINS: [&str; 3] = ["example.com", "example.org", "example.net"];
+    assert!(
+        template.contains("reserved domains `example.com`, `example.org` or `example.net`"),
+        "the template does not name the domains fake values use"
+    );
+    for _ in 0..200 {
+        let contact = Contact::fake();
+        let email_domain = contact.email.rsplit('@').next().unwrap();
+        assert!(DOMAINS.contains(&email_domain), "{}", contact.email);
+        let site_domain = contact
+            .site
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .unwrap();
+        assert!(DOMAINS.contains(&site_domain), "{}", contact.site);
+    }
+}
+
+/// A field that refuses texts with its own message, which the factory, the linked input and
+/// the column all know.
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Lead {
+    pub id: LeadId,
+    #[field(
+        email,
+        refuse(
+            ends_with("@example.com", "@EXAMPLE.org"),
+            message = "must be a work address"
+        ),
+        refuse(starts_with("spam"), message = "is not welcome")
+    )]
+    pub contact: String,
+}
+
+#[derive(Input, Debug)]
+#[input(model = Lead)]
+pub struct CreateLead {
+    pub contact: String,
+}
+
+/// A `fake` that is not a text is checked when the factory makes a row.
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Strict {
+    pub id: StrictId,
+    #[field(refuse(equals("root"), message = "is reserved"), fake = "ro".to_string() + "ot")]
+    pub login: String,
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_factory_never_breaks_a_refuse_rule_and_the_column_holds_it() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("lead") {
+        let db = test_database(engine, &url).await.unwrap();
+        // The reserved domains are three: two are refused, so every draw lands on the third.
+        let leads = Lead::fake().create_many(db, 100).await.unwrap();
+        assert!(
+            leads.iter().all(|l| l.contact.ends_with("@example.net")),
+            "{engine:?}"
+        );
+        // A value written by hand breaks the column's check, in any case.
+        for contact in ["ana@Example.COM", "ana@example.org", "spamlord@acme.fr"] {
+            let error = Lead::fake()
+                .set(|l| l.contact = contact.to_string())
+                .create(db)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "DB0030", "{engine:?} {contact}");
+        }
+        let kept = Lead::fake()
+            .set(|l| l.contact = "ana@acme.fr".to_string())
+            .create(db)
+            .await;
+        assert!(kept.is_ok(), "{engine:?} {:?}", kept.err());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[should_panic(expected = "DB0050")]
+async fn a_fake_that_its_own_refuse_rule_refuses_stops_the_factory() {
+    let _one = ONE.lock().await;
+    let (engine, url) = databases("strict").remove(0);
+    let db = test_database(engine, &url).await.unwrap();
+    let _ = Strict::fake().create(db).await;
+}
+
+#[test]
+fn a_linked_input_refuses_a_text_with_the_message_of_the_rule() {
+    let read = |contact: &str| {
+        let json = format!(r#"{{"contact": "{contact}"}}"#);
+        let value = balise_core::json::parse(json.as_bytes()).unwrap();
+        CreateLead::from_fields(balise::__private::Fields::from_json(value).unwrap())
+    };
+    for (contact, message) in [
+        ("ana@Example.com", "must be a work address"),
+        ("SPAM@acme.fr", "is not welcome"),
+    ] {
+        let error = read(contact).expect_err(contact);
+        let text = format!("{error:?}");
+        assert!(
+            text.contains("contact") && text.contains(message) && text.contains("VAL0006"),
+            "{text}"
+        );
+    }
+    assert!(read("ana@acme.fr").is_ok());
+    // What the factory of the input makes is read back.
+    for _ in 0..100 {
+        let input = CreateLead::fake();
+        assert!(input.contact.ends_with("@example.net"), "{}", input.contact);
+    }
+}

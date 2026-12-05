@@ -510,3 +510,77 @@ test("changing a page's channels keeps the events of a channel kept, once each",
   unmount();
   await waitFor(() => assert.ok(old.closed));
 });
+
+const ADDRESS = { street: "1 rue" };
+
+test("a list stays a list as an item is added, edited and removed", () => {
+  serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  const lines = () => result.current.values.lines as unknown;
+  act(() => result.current.setValue("lines.0", { sku: "a", quantity: 1 }));
+  assert.deepEqual(lines(), [{ sku: "a", quantity: 1 }]);
+  act(() => result.current.setValue("lines.1", { sku: "b", quantity: 2 }));
+  act(() => result.current.field("lines.0.sku").onChange(typed("z")));
+  assert.ok(Array.isArray(lines()));
+  assert.deepEqual(lines(), [{ sku: "z", quantity: 1 }, { sku: "b", quantity: 2 }]);
+  assert.equal(result.current.field("lines.1.sku").value, "b");
+  act(() => result.current.setValue("lines.0", undefined));
+  assert.deepEqual(lines(), [{ sku: "b", quantity: 2 }]);
+  assert.equal(result.current.field("lines.0.sku").value, "b");
+  // A path into an item that is not there makes it, in a list.
+  act(() => result.current.field("lines.2.sku").onChange(typed("c")));
+  assert.ok(Array.isArray(lines()));
+  assert.equal((lines() as unknown[]).length, 3);
+});
+
+test("a number in a list is a number, and the rules of its item apply", async () => {
+  const sent = serve(() => [422, {
+    error: {
+      code: "VAL0001",
+      message: "Invalid fields: lines.0.quantity",
+      fields: { "lines.0.quantity": { code: "VAL0006", message: "must be at least 1" } },
+    },
+  }]);
+  const { result } = renderHook(() => useForm(shops.create, { values: { lines: [{ sku: "a", quantity: 1 }, { sku: "b", quantity: 1 }] } }), { wrapper });
+  act(() => result.current.field("lines.1.quantity").onChange(typed("3")));
+  assert.deepEqual((result.current.values.lines as unknown[])[1], { sku: "b", quantity: 3 });
+  // The rules of the item, before sending: nothing is sent.
+  act(() => result.current.field("lines.0.sku").onChange(typed("")));
+  act(() => result.current.field("lines.1.quantity").onChange(typed("0")));
+  act(() => result.current.submit());
+  assert.equal(result.current.errors["lines.0.sku"]?.code, "VAL0004");
+  assert.equal(result.current.errors["lines.1.quantity"]?.message, "must be at least 1");
+  assert.equal(sent.length, 0);
+  // The API's refusal of an item is under its path, and leaves it as the field changes.
+  act(() => result.current.field("lines.0.sku").onChange(typed("a")));
+  act(() => result.current.field("lines.1.quantity").onChange(typed("2")));
+  act(() => result.current.field("address.street").onChange(typed("1 rue")));
+  act(() => result.current.field("displayName").onChange(typed("Corner")));
+  act(() => result.current.field("size").onChange(typed("small")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.errors["lines.0.quantity"]?.code, "VAL0006"));
+  act(() => result.current.field("lines.0.quantity").onChange(typed("2")));
+  assert.equal(result.current.errors["lines.0.quantity"], undefined);
+});
+
+test("what the API refused in a list goes when the list is written, and a removed item leaves no text behind", async () => {
+  serve(() => [422, {
+    error: {
+      code: "VAL0001",
+      message: "Invalid fields: lines.1.sku",
+      fields: { "lines.1.sku": { code: "VAL0006", message: "is taken" } },
+    },
+  }]);
+  const { result } = renderHook(() => useForm(shops.create, {
+    values: { displayName: "Corner", size: "small", address: ADDRESS, lines: [{ sku: "a", quantity: 1 }, { sku: "b", quantity: 1 }] },
+  }), { wrapper });
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.errors["lines.1.sku"]?.message, "is taken"));
+  act(() => result.current.setValue("lines", [{ sku: "b", quantity: 1 }]));
+  assert.equal(result.current.errors["lines.1.sku"], undefined);
+  // Text typed in the number of one line is not shown for the line that takes its place.
+  act(() => result.current.field("lines.0.quantity").onChange(typed("1.")));
+  assert.equal(result.current.field("lines.0.quantity").value, "1.");
+  act(() => result.current.setValue("lines", [{ sku: "c", quantity: 7 }]));
+  assert.equal(result.current.field("lines.0.quantity").value, "7");
+});

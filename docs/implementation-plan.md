@@ -311,7 +311,7 @@ Close every remaining entry with its measurement and update the design documents
 - More: [alternatives.md](alternatives.md)
 
 #### 11.5.1 Entries left for a run of their task
-Their tasks are written in `tools/agent-eval/tasks/`, not run yet: `just eval --tasks email-confirmation,order-lines,order-rules`, Haiku and Opus, about 3 USD.
+Done on 2026-12-05 with Haiku only (#10, 0.24 USD for 3 runs; summary `~/.local/share/balise-evals/d507ccb-1796462082/summary.md`): each entry has a measured status in `alternatives.md`, still open until an Opus run (`--models opus`). What remains: `just eval --tasks email-confirmation,order-lines,order-rules --models opus` (about 9 USD), to settle them.
 - Mails captured in dev: `email-confirmation` now asks to try the flow on the running app, where every earlier run stopped at the tests.
 - Bounded queries on a page's ids: `order-lines`, a list that counts the lines of the orders of its page.
 - Rules and tests: `order-rules`, rules added to a model, and whether a broken one is seen.

@@ -176,11 +176,15 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 }
 
 /// The name without what surrounds it in code: `#[derive(Input)]` is `Input`,
-/// `balise::spawn()` is `spawn`.
+/// `balise::spawn()` is `spawn`, `#[field(check = "…")]` is `check`.
 fn bare(query: &str) -> String {
     let mut name = query.trim();
-    for prefix in ["#[", "derive(", "balise::"] {
+    for prefix in ["#[", "derive(", "balise::", "field(", "input("] {
         name = name.strip_prefix(prefix).unwrap_or(name);
+    }
+    // An option as written in code, `check = "…"` or `length(min = 1)`: its name.
+    if let Some((option, _)) = name.split_once(['=', '(']) {
+        name = option;
     }
     name.trim_end_matches([']', ')', '(', '!', ';'])
         .trim()
@@ -257,11 +261,13 @@ fn related<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
         .iter()
         .filter_map(|item| {
             let name = item.name.to_ascii_lowercase();
-            let score = if item
-                .aliases
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(&joined))
-            {
+            let score = if item.aliases.iter().any(|alias| {
+                let alias = alias.to_ascii_lowercase().replace([' ', '-'], "_");
+                // A phrase of a longer question: `min length of a list` has `min length`.
+                // One word is not enough, `list` is `Page`'s and every question has some.
+                alias == joined
+                    || alias.contains('_') && format!("_{joined}_").contains(&format!("_{alias}_"))
+            }) {
                 4
             } else if query.len() >= 3 && name.contains(&query)
                 || name.len() >= 3 && query.contains(&name)
@@ -399,6 +405,102 @@ mod tests {
         );
     }
 
+    /// The options of `#[field(…)]` and `#[input(…)]` are found by the word an agent has.
+    #[test]
+    fn an_option_of_a_rule_is_found_by_its_name_or_what_it_does() {
+        // The first entry: the first line of an answer, or the first of a list of results.
+        let first = |query: &str| {
+            let (_, text) = search(query);
+            let line = match text.contains(" for \"") {
+                true => text.lines().nth(2),
+                false => text.lines().next(),
+            };
+            line.unwrap_or_default().to_string()
+        };
+        for query in [
+            "check",
+            "check=",
+            "#[field(check = \"x > 0\")]",
+            "regex",
+            "custom rule",
+        ] {
+            let line = first(query);
+            let line = line.trim_start_matches("1. ");
+            assert!(
+                line.starts_with("#[field(check = \"…\")] · option"),
+                "{query}: {line}"
+            );
+        }
+        // `message` is a method's name too: the option follows it.
+        let (_, text) = search("message");
+        assert!(
+            text.contains("Also about \"message\":")
+                && text.contains("#[field(check = \"…\")] · option"),
+            "{text}"
+        );
+        // Both derives have it: the input's first, the model's with it.
+        let (_, text) = search("length");
+        assert!(
+            text.starts_with(
+                "#[input(length(min = …, max = …))] · option · option of `#[derive(Input)]`"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("#[field(length(min = …, max = …))] · option"),
+            "{text}"
+        );
+        let line = first("min length of a list");
+        assert!(
+            line.trim_start_matches("1. ")
+                .starts_with("#[input(length(min = …, max = …))] · option"),
+            "{line}"
+        );
+        // The option, then the methods that share its name.
+        let (_, text) = search("fake");
+        let option = text.find("#[field(fake = …)] · option").expect(&text);
+        assert!(
+            option < text.find("Model::fake · method").expect(&text),
+            "{text}"
+        );
+        assert!(
+            text.contains("example.com") && text.contains("Inputs have no `fake` option"),
+            "{text}"
+        );
+        for (query, expected) in [
+            ("email", "#[input(email)] · option"),
+            ("one_of", "#[input(one_of(\"a\", \"b\"))] · option"),
+            ("secret", "#[input(secret)] · option"),
+            ("max_size", "#[input(max_size = \"2MB\")] · option"),
+            ("max_count", "#[input(max_count = …)] · option"),
+            (
+                "types",
+                "#[input(types(\"image/png\", \"image/jpeg\"))] · option",
+            ),
+            (
+                "allow_unknown_fields",
+                "#[input(allow_unknown_fields)] · option",
+            ),
+            (
+                "on_delete",
+                "#[field(on_delete = restrict | cascade | set_null)] · option",
+            ),
+            ("sql_type", "#[field(sql_type = \"…\")] · option"),
+            ("constraint", "#[field(constraint = \"…\")] · option"),
+            ("column", "#[field(column = \"…\")] · option"),
+        ] {
+            let (_, text) = search(query);
+            let line = first(query);
+            assert!(
+                line.trim_start_matches("1. ").starts_with(expected),
+                "{query}: {text}"
+            );
+        }
+        // One word of an alias stays an alias of its own item: `list` is the page's.
+        let (_, text) = search("list");
+        assert!(!text.contains("option of"), "{text}");
+    }
+
     #[test]
     fn a_name_from_another_framework_says_what_to_write() {
         let (result, text) = search("axum::Router");
@@ -528,23 +630,23 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_finds_the_derive_that_declares_it() {
+    fn a_rule_finds_its_option_and_the_derive_that_reads_it() {
         for rule in ["length", "one_of", "max_size"] {
             let (result, text) = search(rule);
-            assert_eq!(result, "related", "{rule}");
+            assert_eq!(result, "found", "{rule}");
             assert!(
-                text.contains("\n1. #[derive(Input)] · in the prelude\n"),
+                text.contains(" · option · option of `#[derive("),
                 "{rule}: {text}"
             );
         }
-        // A query's `min` too: the rule follows it.
+        // A query's `min` too: the options come before the method.
         let (result, text) = search("min");
         assert_eq!(result, "found");
-        assert!(text.starts_with("query::Query::min · method"), "{text}");
-        assert!(
-            text.contains("#[derive(Input)] · in the prelude\n"),
-            "{text}"
-        );
+        assert!(text.starts_with("#[input(min = …)] · option"), "{text}");
+        assert!(text.contains("query::Query::min · method"), "{text}");
+        // The derive keeps its name, with the options it reads.
+        let (_, text) = search("Input");
+        assert!(text.contains("`balise search <option>`"), "{text}");
     }
 
     #[test]

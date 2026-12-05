@@ -142,6 +142,80 @@ pub fn calls(description: &Value) -> Vec<Call> {
         .collect()
 }
 
+/// The rules of an input, by field: what the client checks before it sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputRules {
+    /// The input as the client names it: `UpdateOrder`.
+    pub input: String,
+    /// Each field that has rules, with them: `("quantity", "min: 1, max: 20")`.
+    pub fields: Vec<(String, String)>,
+}
+
+/// The rules of each input of `description`, own and inherited.
+pub fn input_rules(description: &Value) -> Vec<InputRules> {
+    let api = Api::read(description);
+    api.declared()
+        .into_iter()
+        .filter_map(|(input, _, declared)| {
+            let (n, Role::Input) = declared? else {
+                return None;
+            };
+            Some(InputRules {
+                input,
+                fields: api.field_rules(n),
+            })
+        })
+        .collect()
+}
+
+/// The inputs each route takes, by handler: its query or body, and the inputs they hold.
+pub fn route_inputs(description: &Value) -> Vec<(String, Vec<String>)> {
+    let api = Api::read(description);
+    let declared = api.declared();
+    let fields_of = |name: &str| -> Vec<&Value> {
+        declared
+            .iter()
+            .find_map(|(declared, _, d)| match d {
+                Some((n, Role::Input)) if declared == name => n.input.map(|(_, f)| f),
+                _ => None,
+            })
+            .unwrap_or_default()
+            .iter()
+            .collect()
+    };
+    api.routes
+        .iter()
+        .map(|route| {
+            let mut reached: Vec<String> = Vec::new();
+            let mut pending: Vec<String> = array(route, "params")
+                .iter()
+                .filter(|param| matches!(text(param, "in"), Some("query" | "body")))
+                .filter_map(|param| get(param, "type"))
+                .filter_map(|ty| api.shape_of(ty, Role::Input))
+                .collect();
+            while let Some(name) = pending.pop() {
+                let name = name.trim_start_matches("{}").to_string();
+                if reached.contains(&name) {
+                    continue;
+                }
+                for field in fields_of(&name) {
+                    if let Some(nested) =
+                        get(field, "type").and_then(|ty| api.shape_of(ty, Role::Input))
+                    {
+                        pending.push(nested);
+                    }
+                }
+                reached.push(name);
+            }
+            reached.sort();
+            (
+                text(route, "handler").unwrap_or_default().to_string(),
+                reached,
+            )
+        })
+        .collect()
+}
+
 /// A struct as the client declares it: its name, its fields as the client names them, and
 /// where its Rust type is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,6 +661,30 @@ impl<'a> Api<'a> {
         out
     }
 
+    /// The rules of the fields of an input that have some, as `(name in the client, rules)`.
+    fn field_rules(&self, n: &Named<'a>) -> Vec<(String, String)> {
+        n.input
+            .map(|(_, f)| f)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|field| {
+                let mut rules = Rules {
+                    kind: get(field, "type").map_or("text", |ty| self.form_kind(ty)),
+                    required: text(field, "absent") == Some("required"),
+                    ..Rules::default()
+                };
+                for key in ["inherited", "rules"] {
+                    if let Some(declared) = get(field, key) {
+                        rules.add(declared);
+                    }
+                }
+                rules.of = get(field, "type").and_then(|ty| self.shape_of(ty, Role::Input));
+                let ts = rules.ts();
+                (!ts.is_empty()).then(|| (camel(text(field, "name").unwrap_or_default()), ts))
+            })
+            .collect()
+    }
+
     /// The rules of each input, its own and its model's together, by field.
     fn rules(&self) -> String {
         let mut out = format!(
@@ -596,31 +694,10 @@ impl<'a> Api<'a> {
             let Some((n, Role::Input)) = declared else {
                 continue;
             };
-            let entries: Vec<String> = n
-                .input
-                .map(|(_, f)| f)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|field| {
-                    let mut rules = Rules {
-                        kind: get(field, "type").map_or("text", |ty| self.form_kind(ty)),
-                        required: text(field, "absent") == Some("required"),
-                        ..Rules::default()
-                    };
-                    for key in ["inherited", "rules"] {
-                        if let Some(declared) = get(field, key) {
-                            rules.add(declared);
-                        }
-                    }
-                    rules.of = get(field, "type").and_then(|ty| self.shape_of(ty, Role::Input));
-                    let ts = rules.ts();
-                    (!ts.is_empty()).then(|| {
-                        format!(
-                            "    {}: {{ {ts} }},",
-                            camel(text(field, "name").unwrap_or_default())
-                        )
-                    })
-                })
+            let entries: Vec<String> = self
+                .field_rules(n)
+                .into_iter()
+                .map(|(field, ts)| format!("    {field}: {{ {ts} }},"))
                 .collect();
             match entries.is_empty() {
                 true => {
@@ -969,6 +1046,8 @@ struct Rules {
     email: bool,
     url: bool,
     one_of: Option<Vec<String>>,
+    /// The `refuse` rules: how they compare, with which values, and their message.
+    refuse: Vec<(String, Vec<String>, String)>,
     of: Option<String>,
 }
 
@@ -994,6 +1073,23 @@ impl Rules {
                             .map(str::to_string)
                             .collect(),
                     );
+                }
+                ("refuse", Value::Array(refused)) => {
+                    for refusal in refused {
+                        let by = get(refusal, "by").and_then(as_text);
+                        let message = get(refusal, "message").and_then(as_text);
+                        let Some(Value::Array(values)) = get(refusal, "values") else {
+                            continue;
+                        };
+                        if let (Some(by), Some(message)) = (by, message) {
+                            let values = values.iter().filter_map(as_text);
+                            self.refuse.push((
+                                camel(by),
+                                values.map(str::to_string).collect(),
+                                message.to_string(),
+                            ));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1025,14 +1121,36 @@ impl Rules {
             parts.push("url: true".into());
         }
         if let Some(values) = &self.one_of {
-            let values: Vec<String> = values.iter().map(|v| format!("\"{v}\"")).collect();
+            let values: Vec<String> = values.iter().map(|v| quoted(v)).collect();
             parts.push(format!("oneOf: [{}]", values.join(", ")));
+        }
+        if !self.refuse.is_empty() {
+            let refusals: Vec<String> = self
+                .refuse
+                .iter()
+                .map(|(by, values, message)| {
+                    let values: Vec<String> = values.iter().map(|v| quoted(v)).collect();
+                    format!(
+                        "{{ by: \"{by}\", values: [{}], message: {} }}",
+                        values.join(", "),
+                        quoted(message)
+                    )
+                })
+                .collect();
+            parts.push(format!("refuse: [{}]", refusals.join(", ")));
         }
         if let Some(of) = &self.of {
             parts.push(format!("of: \"{of}\""));
         }
         parts.join(", ")
     }
+}
+
+/// A TypeScript string literal: JSON's escapes are TypeScript's.
+fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    balise_core::json::write_string(&mut out, text);
+    out
 }
 
 fn stricter<T: Copy>(current: Option<T>, new: Option<T>, pick: fn(T, T) -> T) -> Option<T> {

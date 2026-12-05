@@ -87,7 +87,7 @@ are the ones listed in the documentation, and nothing else:
 
 - on an `Input`: `#[input(model = Order)]` and `#[input(allow_unknown_fields)]`;
 - on an `Input` field: `min`, `max`, `length(min = …, max = …)`, `email`, `url`,
-  `one_of("a", "b")`, `default = …` and `secret`;
+  `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …` and `secret`;
 - on an `Output`: `#[output(from = Order)]`;
 - on a field of an `Output` with `from`: `#[output(from = |order| order.photo.is_some())]`, a
   value computed from the row.
@@ -98,10 +98,10 @@ The message names what is wrong and the fix gives the right form.
     CMP0009 {
         title: "Validation rule on the wrong type",
         message: "`{rule}` does not apply to `{type}`",
-        fix: "Use `min` and `max` on numbers, `length` on text and lists, and `email`, `url` and `one_of` on text.",
+        fix: "Use `min` and `max` on numbers, `length` on text and lists, and `email`, `url`, `one_of` and `refuse` on text.",
         explanation: r#"
 Each validation rule of an `Input` applies to some types only: `min` and `max` to numbers,
-`length` to `String` and `Vec` (characters or items), `email`, `url` and `one_of` to
+`length` to `String` and `Vec` (characters or items), `email`, `url`, `one_of` and `refuse` to
 `String`. On an `Option<T>` or `Patch<T>` field, the rule applies to `T` when there is a
 value. For a fixed set of values, an enum is usually clearer than `one_of`.
 "#,
@@ -723,7 +723,7 @@ Declared without it, the project compiles in dev, and the release build fails.
     CMP0046 {
         title: "Rules no value meets",
         message: "`{field}` can hold no value: {reason}",
-        fix: "Change the rule or the default, so that a value meets all of them.",
+        fix: "Change the rule, the default or the `fake`, so that a value meets all of them.",
         explanation: r#"
 The rules of a field are checked on each value it receives; a declaration they contradict
 is refused when it compiles, before a request finds it out:
@@ -734,7 +734,10 @@ is refused when it compiles, before a request finds it out:
     #[input(default = 0, min = 1)]       // the default itself is refused
     pub page: u32,
 
-A rule and a default are compared when they are written as literals.
+A rule and a default are compared when they are written as literals. So are a `refuse` rule
+and a text that is the field's default, a value of its `one_of`, or its `fake` on a model:
+
+    #[field(refuse(ends_with("@gmail.com"), message = "must be a work address"), fake = "a@gmail.com")]
 "#,
     }
     CMP0047 {
