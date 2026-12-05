@@ -1,5 +1,5 @@
-//! Dev instrumentation end to end: the N+1 of `mockup/outputs/3-n-plus-one/`, logged as the
-//! mock-up shows it, then each finding and what is not one: duplicates, writes in a loop,
+//! Dev instrumentation end to end: the N+1 of `crates/balise-core/tests/outputs/3-n-plus-one/`, logged as the
+//! the reference file shows it, then each finding and what is not one: duplicates, writes in a loop,
 //! full scans in the plans of new queries, ranked by the size their table declares, a
 //! transaction held open without a query; and a task that captured the request's `db`. On
 //! SQLite, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a database the
@@ -24,7 +24,7 @@ pub struct User {
     pub email: String,
 }
 
-/// The mock-up's model is owned by its user, and its index starts with it: here, an index
+/// The reference case's model is owned by its user, and its index starts with it: here, an index
 /// that serves the dashboard's sort, which is not what the case is about. Rows with the same
 /// time are sorted by id: the index ends with it.
 #[derive(Model)]
@@ -293,6 +293,12 @@ fn logs() -> Arc<Mutex<Vec<String>>> {
 }
 
 fn server() -> Arc<Server> {
+    balise_core::file::set_storage(
+        &std::env::temp_dir()
+            .join("balise-perf-tests")
+            .display()
+            .to_string(),
+    );
     let config = Config::defaults(Environment::Test);
     let router = Router::build(routes(), &config.api_base()).unwrap();
     Arc::new(Server::new(router, &config))
@@ -320,7 +326,7 @@ async fn twenty_orders(db: Db) {
     Order::fake().create_many(db, 20).await.unwrap();
 }
 
-/// The mock-up's file, with what changes from a run to the next replaced, and the logs the
+/// The reference file, with what changes from a run to the next replaced, and the logs the
 /// same way: this file's name and lines, and SQLite's parameters, written `?1`.
 fn normalize(text: &str) -> String {
     let here = "crates/balise/tests/perf.rs";
@@ -383,16 +389,16 @@ fn durations(text: &str) -> String {
 
 fn expected(file: &str) -> String {
     let path = format!(
-        "{}/../../mockup/outputs/3-n-plus-one/{file}",
+        "{}/../../crates/balise-core/tests/outputs/3-n-plus-one/{file}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read_to_string(path).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_n_plus_one_of_the_mockup() {
+async fn the_n_plus_one_of_the_reference_output() {
     let _one = ONE.lock().await;
-    for (engine, url) in databases("mockup") {
+    for (engine, url) in databases("n_plus_one") {
         let lines = logs();
         let db = test_database(engine, &url).await.unwrap();
         twenty_orders(db).await;

@@ -1,8 +1,8 @@
-//! The error bodies and the logs of `mockup/outputs/` are what the renderers write, key order
+//! The error bodies and the logs of `crates/balise-core/tests/outputs/` are what the renderers write, key order
 //! included.
 //!
 //! Each case is built with the values written in the files. The same files are checked end to
-//! end on the mock-up's routes once the ORM writes rows.
+//! end on the routes of the reference case once the ORM writes rows.
 
 use std::path::Path;
 
@@ -135,7 +135,7 @@ fn n_plus_one_events() -> Vec<Event> {
 }
 
 #[test]
-fn n_plus_one_logs_match_the_mockup() {
+fn n_plus_one_logs_match_the_reference_files() {
     let events = n_plus_one_events();
     assert_eq!(text(&events), raw("3-n-plus-one/dev.txt"));
     // The JSON lines of the first request: the file does not have the second.
@@ -143,14 +143,14 @@ fn n_plus_one_logs_match_the_mockup() {
 }
 
 #[test]
-fn server_error_logs_match_the_mockup() {
+fn server_error_logs_match_the_reference_files() {
     let events = server_error_events();
     assert_eq!(text(&events), raw("1-server-error/dev.txt"));
     assert_eq!(json(&events), raw("1-server-error/prod.jsonl"));
 }
 
 #[test]
-fn not_found_logs_match_the_mockup() {
+fn not_found_logs_match_the_reference_files() {
     let events = not_found_events();
     assert_eq!(text(&events), raw("2-not-found/dev.txt"));
     assert_eq!(json(&events), raw("2-not-found/prod.jsonl"));
@@ -166,13 +166,13 @@ fn json(events: &[Event]) -> String {
 
 fn raw(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../mockup/outputs")
+        .join("tests/outputs")
         .join(name);
     std::fs::read_to_string(path).unwrap()
 }
 
 #[test]
-fn server_error_bodies_match_the_mockup() {
+fn server_error_bodies_match_the_reference_files() {
     let error = server_error();
     let dev = error.render(REQUEST_ID_SERVER_ERROR, true);
     let prod = error.render(REQUEST_ID_SERVER_ERROR, false);
@@ -183,7 +183,7 @@ fn server_error_bodies_match_the_mockup() {
 }
 
 #[test]
-fn not_found_bodies_match_the_mockup() {
+fn not_found_bodies_match_the_reference_files() {
     let error = not_found();
     let dev = error.render(REQUEST_ID_NOT_FOUND, true);
     let prod = error.render(REQUEST_ID_NOT_FOUND, false);

@@ -1,7 +1,7 @@
 //! Events: everything Balise reports, in one shape, and its two renderings.
 //!
 //! Both renderings are pure functions of the event: time and request ID come from it, so the
-//! reference files of `mockup/outputs/` can be compared byte for byte. Writing events is the
+//! reference files of `crates/balise-core/tests/outputs/` can be compared byte for byte. Writing events is the
 //! job of [`log`](crate::log).
 
 use std::fmt::Write as _;

@@ -605,9 +605,15 @@ mod tests {
         }
     }
 
-    fn run<F: std::future::Future>(future: F) -> F::Output {
+    /// Every test names the storage before anything reads it: the first reader would fix the
+    /// default, `storage/` of the crate.
+    fn use_temp_storage() {
         let storage = std::env::temp_dir().join("balise-core-tests");
         file::set_storage(&storage.display().to_string());
+    }
+
+    fn run<F: std::future::Future>(future: F) -> F::Output {
+        use_temp_storage();
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
@@ -841,6 +847,7 @@ mod tests {
 
     #[test]
     fn a_damaged_body_is_refused_with_a_code_and_leaves_no_file() {
+        use_temp_storage();
         let uploads = || -> std::collections::BTreeSet<std::ffi::OsString> {
             std::fs::read_dir(file::uploads())
                 .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
