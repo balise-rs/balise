@@ -54,6 +54,7 @@ Sources, from highest to lowest priority:
 | `build.output` (read by `balise build`) | `image`, or `binary` | `BALISE_BUILD_OUTPUT` |
 | `page.timeout` (read by `balise page`) | `15s` | `BALISE_PAGE_TIMEOUT` |
 | `call.timeout` (read by `balise call`) | `15s` | `BALISE_CALL_TIMEOUT` |
+| `call.settle` (read by `balise call` and `balise mails`) | `2s`, or `0s` to not wait | `BALISE_CALL_SETTLE` |
 | `session.cache` (`auth` module) | `10s`, or `0` | `BALISE_SESSION_CACHE` |
 | `database.engine` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE_ENGINE` |
 | `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |

@@ -7,7 +7,10 @@
 //!
 //! Each line is one record: `{"kind":"event","ms":…,"text":"…","event":{…}}`, the event as
 //! the JSON logs write it and as text; `{"kind":"route","ms":…,"request_id":…,…}`; or
-//! `{"kind":"mail","ms":…,"to":…,"subject":…,…}`, a mail captured instead of sent.
+//! `{"kind":"mail","ms":…,"to":…,"subject":…,…}`, a mail captured instead of sent; or
+//! `{"kind":"mail_queued","ms":…,"request_id":…,"message_id":…,"to":…}`, a mail a request
+//! queued, written before its commit: the `mail` record with the same `message_id` follows
+//! a few ms after the response, and never does when the request fails.
 //!
 //! `balise audit` runs the tests with the `dev` feature and [`AUDIT`] naming another file:
 //! the tests write their journal there, each record with the test it ran for, along with

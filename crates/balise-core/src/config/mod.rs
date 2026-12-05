@@ -50,6 +50,9 @@ pub struct Config {
     /// How long `balise call` waits for the answer of a route. Read by the CLI; the app
     /// never uses it.
     pub call_timeout: Duration,
+    /// How long `balise call` and `balise mails` wait for a mail the app queued to be
+    /// captured; zero does not wait. Read by the CLI; the app never uses it.
+    pub call_settle: Duration,
     /// The settings of optional modules, by key, as their setting wrote them: `database`.
     pub modules: Vec<(&'static str, String)>,
 }
@@ -181,6 +184,7 @@ impl Config {
             build_output: BuildOutput::Image,
             page_timeout: Duration::from_secs(15),
             call_timeout: Duration::from_secs(15),
+            call_settle: Duration::from_secs(2),
             modules: Vec::new(),
         }
     }
@@ -579,6 +583,20 @@ pub const SETTINGS: &[Setting] = &[
             _ => false,
         },
         value: |config| Some(toml_duration(config.call_timeout)),
+    },
+    Setting {
+        key: "call.settle",
+        kind: Kind::Safe,
+        expected: "a duration such as `2s` or `500ms`, or `0s` to not wait",
+        also: &[],
+        apply: |config, raw| match raw.text().and_then(crate::text::parse_duration) {
+            Some(settle) => {
+                config.call_settle = settle;
+                true
+            }
+            None => false,
+        },
+        value: |config| Some(toml_duration(config.call_settle)),
     },
 ];
 
