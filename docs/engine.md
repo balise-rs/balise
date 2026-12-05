@@ -1,6 +1,6 @@
 # Engine
  
-Status: draft. This describes the target design; nothing is implemented yet.
+Status: implemented. The open question at the end is still open.
  
 This document covers what Balise does underneath application code: crate structure, startup, routing, request handling, errors, and process lifecycle. For what application code looks like, see [application.md](application.md).
  
@@ -227,6 +227,6 @@ Compiled only in dev builds. A binary built with `dev` refuses to start with `BA
 - Every request outside the API base passed to the front end's dev server, on the port `balise dev` gives in `BALISE_DEV_FRONT_PORT`, WebSocket upgrades included; `HTTP0016` when it does not answer ([web.md](web.md#dev-server)).
 ## Open questions
 
+Settled since: handlers run on Tokio's multi-threaded runtime, and routes are collected with distributed slices (`linkme`); see the [log of alternatives](alternatives.md#engine).
+
 - Readiness checks: `/ready` only says the process accepts traffic. Modules such as the database pool will add their checks; whether an application can add its own (a service it cannot work without) is decided when a real case appears.
-- Handler execution: multi-threaded runtime (futures must be `Send`) or `spawn_local` on a runtime per core (no `Send` requirement). Also in the log of alternatives.
-- Compile-time route collection mechanism: distributed slices (`linkme`) or registration at startup (`inventory`).

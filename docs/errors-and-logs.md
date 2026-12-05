@@ -1,6 +1,6 @@
 # Errors and logs
 
-Status: draft. This describes the target design; nothing is implemented yet.
+Status: implemented. The open question at the end is still open.
 
 Everything Balise reports, at compile time or at runtime, follows one format that both a human and an agent can act on. This document defines that format. For how errors become HTTP responses, see [engine.md](engine.md#response-format).
 

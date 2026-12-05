@@ -124,7 +124,7 @@ On 1,000 orders, the same within 3 %. A write still waits for the disk's flush: 
 | Lead | Measured | Outcome |
 | --- | --- | --- |
 | `BEGIN` sent with the first statement | 1 to 3 % on writes, within the noise; with `--latency 0.5` (a round trip of 0.7 ms through the proxy), on 1,000 orders without the flush, `order_create` alone 2.90 to 2.32 ms, at most 3,600 to 4,700/s, `order_update` 3.61 to 2.99 ms, 2,900 to 3,600/s, `order_get` unchanged | kept 2026-11-30 ([alternatives](alternatives.md)) |
-| No session read (an upper bound for sessions kept in cookies) | `order_get` alone 0.066 to 0.052 ms, at most +38 %; `order_refused` −28 % | A kept for now: sessions in cookies save the read only if a revocation may wait ([alternatives](alternatives.md)) |
+| No session read (an upper bound for sessions kept in cookies) | `order_get` alone 0.066 to 0.052 ms, at most +38 %; `order_refused` −28 % | A settled 2026-12-04: sessions in cookies save the read only if a revocation may wait; C, a short in-memory cache of each lookup, is #16 ([alternatives](alternatives.md)) |
 | glibc with its own allocator | latency 3 to 10 % better, throughput 12 to 19 % worse on two scenarios, memory −20 % | A kept |
 | glibc with mimalloc | latency 6 to 15 % better, throughput 1 to 10 % better, memory +5 % | not kept: a few µs, against a binary that no longer starts on every Linux ([alternatives](alternatives.md)) |
 
