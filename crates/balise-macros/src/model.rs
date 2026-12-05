@@ -730,7 +730,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     };
     let filler = format_ident!("__BALISE_FILLER_{}", snake.to_uppercase());
     let fake_doc = format!(
-        "A factory of `{name}`: a valid row of fake values, realistic for each field's name, written by `.create(db)`, which creates the rows it refers to unless they are given. `{name}::fake().set(|r| …).create(db)`. Dev and test builds only."
+        "A factory of `{name}`: a valid row of fake values, realistic for each field's name, written by `.create(db)`, which creates the rows it refers to unless they are given. `{name}::fake().set(|r| …).create(db)`. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`."
     );
     let factory = quote! {
         #private::fakes! {

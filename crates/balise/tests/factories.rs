@@ -255,3 +255,34 @@ fn what_the_app_writes_is_read_back() {
     assert!(sent.starts_with(r#"{"shop":"shop_"#), "{sent}");
     assert!(sent.ends_with(r#""contacts":[]}"#), "{sent}");
 }
+
+#[derive(Input, Debug)]
+pub struct Contact {
+    #[input(email)]
+    pub email: String,
+    #[input(url)]
+    pub site: String,
+}
+
+#[test]
+fn fake_emails_and_urls_use_the_reserved_domains_the_template_names() {
+    // The template says which domains, on one line of its text: read it the same way.
+    let template = include_str!("../../balise-cli/template/AGENTS.md.tpl");
+    let template = template.split_whitespace().collect::<Vec<_>>().join(" ");
+    const DOMAINS: [&str; 3] = ["example.com", "example.org", "example.net"];
+    assert!(
+        template.contains("reserved domains `example.com`, `example.org` or `example.net`"),
+        "the template does not name the domains fake values use"
+    );
+    for _ in 0..200 {
+        let contact = Contact::fake();
+        let email_domain = contact.email.rsplit('@').next().unwrap();
+        assert!(DOMAINS.contains(&email_domain), "{}", contact.email);
+        let site_domain = contact
+            .site
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .unwrap();
+        assert!(DOMAINS.contains(&site_domain), "{}", contact.site);
+    }
+}
