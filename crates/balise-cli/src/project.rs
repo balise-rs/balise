@@ -111,3 +111,40 @@ pub fn loaded(root: &Path, variables: &[(String, String)]) -> Result<Config, Vec
     let dev = Environment::Dev;
     load::load(&files, dev, dev, variables, Mode::Start).map(|loaded| loaded.config)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"
+port = 4100
+
+[session]
+idle = "2d"
+cache = "0"
+
+[auth]
+lockout = "30min"
+
+[mail]
+from = "Shop <no-reply@example.com>"
+
+[http]
+timeout = "20s"
+"#;
+
+    #[test]
+    fn the_settings_of_the_modules_are_known_to_the_cli() {
+        let root = std::env::temp_dir().join("balise-project-module-settings");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("balise.toml"), FILE).unwrap();
+        let variables = vec![("BALISE_SESSION_CACHE".to_string(), "0".to_string())];
+        let loaded = loaded(&root, &variables).unwrap_or_else(|events| {
+            let messages: Vec<_> = events.iter().map(|e| e.message.clone()).collect();
+            panic!("the file is rejected: {messages:?}")
+        });
+        assert_eq!(loaded.port, 4100);
+        assert_eq!(config(&root, &variables).port, 4100);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

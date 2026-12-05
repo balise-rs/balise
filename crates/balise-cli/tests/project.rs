@@ -2656,3 +2656,60 @@ async fn lookups(db: Db) -> Result<NoContent> {{
     let baseline = std::fs::read_to_string(root.join("perf-baseline.toml")).unwrap();
     assert!(!baseline.contains("lookups::lookups"), "{baseline}");
 }
+
+/// Every crate that registers settings is one the CLI links, so that it reads a project's
+/// `balise.toml` as the app does. A module that declares its settings elsewhere than in
+/// `balise-settings`, which the CLI links, would make `balise build` refuse them.
+#[test]
+fn the_cli_links_every_crate_that_registers_settings() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest = std::fs::read_to_string(crates.join("balise-cli/Cargo.toml")).unwrap();
+    let linked = |name: &str| {
+        manifest.lines().any(|line| {
+            line.starts_with(name) && line[name.len()..].trim_start().starts_with(['=', '.'])
+        })
+    };
+    let mut registering = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let dir = entry.unwrap().path();
+        let mut sources = vec![dir.join("src")];
+        while let Some(path) = sources.pop() {
+            let Ok(entries) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                match path.extension().and_then(|e| e.to_str()) {
+                    _ if path.is_dir() => sources.push(path),
+                    Some("rs")
+                        if std::fs::read_to_string(&path)
+                            .unwrap()
+                            .contains("__register_setting!(") =>
+                    {
+                        registering.push(dir.file_name().unwrap().to_string_lossy().to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    registering.sort();
+    registering.dedup();
+    // The macro's own definition is in the core, which the CLI links.
+    assert!(
+        registering.contains(&"balise-settings".to_string()),
+        "{registering:?}"
+    );
+    let unlinked: Vec<_> = registering.iter().filter(|name| !linked(name)).collect();
+    assert!(
+        unlinked.is_empty(),
+        "balise-cli does not link {unlinked:?}, which register settings: `balise build` would \
+         refuse them in a balise.toml (CFG0001). Declare the settings in `balise-settings`, or link \
+         the crate in crates/balise-cli/Cargo.toml"
+    );
+    // The facade's optional modules: each one's settings are known to the CLI.
+    let facade = std::fs::read_to_string(crates.join("balise/Cargo.toml")).unwrap();
+    for module in ["auth", "mail", "http"] {
+        assert!(facade.contains(&format!("dep:balise-{module}")), "{module}");
+    }
+}

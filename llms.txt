@@ -2400,16 +2400,50 @@ page.timeout = "15s"
   a duration such as `15s` or `500ms`; variable BALISE_PAGE_TIMEOUT
 call.timeout = "15s"
   a duration such as `15s` or `500ms`; variable BALISE_CALL_TIMEOUT
-database.url = (not set)
-  a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
+app.url = "http://localhost:3000" in dev, test; (not set) in prod
+  the address users open the app at: `https://shop.example.com`; variable BALISE_APP_URL
+auth.confirm_ttl = "1d"
+  a duration such as `24h` or `3d`; variable BALISE_AUTH_CONFIRM_TTL
+auth.lockout = "15min"
+  a duration such as `15min` or `1h`; variable BALISE_AUTH_LOCKOUT
+auth.max_failures = 10
+  a number of failed sign-ins, from 1: `10`; variable BALISE_AUTH_MAX_FAILURES
+auth.reset_ttl = "1h"
+  a duration such as `1h` or `30min`; variable BALISE_AUTH_RESET_TTL
+auth.sign_up = "link"
+  `link`, the password chosen from the confirmation mail's link, or `password`, at sign-up; variable BALISE_AUTH_SIGN_UP
 database.engine = (not set)
   `postgres` or `sqlite`; variable BALISE_DATABASE_ENGINE
+database.migrations = "at_startup"
+  `at_startup` or `separate`; variable BALISE_DATABASE_MIGRATIONS
 database.pool_size = 10
   a number of connections from 1 to 1000; variable BALISE_DATABASE_POOL_SIZE
 database.pool_wait = "5s"
   a duration such as `5s` or `500ms`; variable BALISE_DATABASE_POOL_WAIT
-database.migrations = "at_startup"
-  `at_startup` or `separate`; variable BALISE_DATABASE_MIGRATIONS
+database.url = (not set)
+  a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
+http.connect_timeout = "5s"
+  a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_CONNECT_TIMEOUT
+http.max_redirects = 0
+  a number of redirects from 0 to 10; variable BALISE_HTTP_MAX_REDIRECTS
+http.max_response = "5MB"
+  a size such as `512KB` or `5MB`; variable BALISE_HTTP_MAX_RESPONSE
+http.timeout = "10s"
+  a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_TIMEOUT
+mail.from = (not set)
+  an address, or a name and an address: `Shop <no-reply@example.com>`; variable BALISE_MAIL_FROM
+mail.max_attempts = 10
+  a number of attempts from 1 to 100; variable BALISE_MAIL_MAX_ATTEMPTS
+mail.poll = "5s"
+  a duration such as `5s` or `1m`; variable BALISE_MAIL_POLL
+mail.smtp_url = (not set)
+  a URL: `smtps://user:password@smtp.example.com:465`, or `smtp://…:587` with STARTTLS (`?tls=none` for a relay on this machine); variable BALISE_MAIL_SMTP_URL or SMTP_URL
+session.cache = "10s"
+  `0` to keep nothing, or a duration such as `10s` or `1min`; variable BALISE_SESSION_CACHE
+session.idle = "7d"
+  a duration such as `7d`, `12h` or `30min`; variable BALISE_SESSION_IDLE
+session.lifetime = "30d"
+  a duration such as `30d`, `12h` or `30min`; variable BALISE_SESSION_LIFETIME
 
 ## Error codes
 

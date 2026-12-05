@@ -232,10 +232,11 @@ pub enum Kind {
 /// Every setting: the core's, then those of the optional modules built in, which declare
 /// theirs with [`__register_setting!`](crate::__register_setting).
 pub fn settings() -> Vec<&'static Setting> {
-    SETTINGS
-        .iter()
-        .chain(crate::registry::module_settings())
-        .collect()
+    // The linker orders the modules' settings as it likes, which changes with the build:
+    // by key, what `balise explain` and `llms.txt` list is the same in every build.
+    let mut modules: Vec<&'static Setting> = crate::registry::module_settings().iter().collect();
+    modules.sort_by_key(|setting| setting.key);
+    SETTINGS.iter().chain(modules).collect()
 }
 
 /// One setting: its key in `balise.toml`, and how to read it.

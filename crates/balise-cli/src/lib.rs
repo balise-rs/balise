@@ -34,6 +34,7 @@ mod value;
 
 // The settings of the optional modules, so that a `balise.toml` that uses them is understood.
 use balise_orm as _;
+use balise_settings as _;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 

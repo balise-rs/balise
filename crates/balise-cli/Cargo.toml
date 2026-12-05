@@ -14,8 +14,10 @@ path = "src/main.rs"
 [dependencies]
 # `dev`: the supervisor writes its events in the dev journal, with the app's.
 balise-core = { workspace = true, features = ["dev"] }
-# The settings the `orm` module adds to `balise.toml`.
+# The settings the `orm` module adds to `balise.toml`; `balise-settings` has the other modules'.
 balise-orm.workspace = true
+# The settings of `auth`, `mail` and `http`, without building those modules.
+balise-settings = { workspace = true, features = ["orm"] }
 # The generated client of the front end.
 balise-ts.workspace = true
 # `balise check` reads the project's queries in its source: the builder's chains with `syn`,

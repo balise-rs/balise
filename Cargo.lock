@@ -65,6 +65,7 @@ dependencies = [
  "balise-engine",
  "balise-orm",
  "balise-realtime",
+ "balise-settings",
  "getrandom 0.4.3",
  "sha2",
  "uuid",
@@ -76,6 +77,7 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "balise-core",
  "balise-orm",
+ "balise-settings",
  "balise-ts",
  "libc",
  "proc-macro2",
@@ -116,6 +118,7 @@ name = "balise-http"
 version = "0.1.0-alpha.6"
 dependencies = [
  "balise-core",
+ "balise-settings",
  "bytes",
  "http-body-util",
  "hyper",
@@ -143,6 +146,7 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "balise-core",
  "balise-orm",
+ "balise-settings",
  "lettre",
  "tokio",
  "uuid",
@@ -172,6 +176,14 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "balise-core",
  "tokio",
+]
+
+[[package]]
+name = "balise-settings"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "balise-core",
+ "lettre",
 ]
 
 [[package]]

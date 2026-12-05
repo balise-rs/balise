@@ -15,6 +15,7 @@ test = ["balise-core/fake"]
 
 [dependencies]
 balise-core = { workspace = true, features = ["runtime"] }
+balise-settings.workspace = true
 bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "balise-settings"
+description = "What balise.toml says of the optional modules, which the CLI reads without building them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = true
+
+[features]
+# The settings of `mail`'s outbox, which exists when the app has an `orm`.
+orm = []
+# The exact syntax of a sender, as `lettre` reads it: the mail module turns it on. Without it a
+# sender is checked by its shape, which is all the CLI needs to read `balise.toml`.
+mailbox = ["dep:lettre"]
+
+[dependencies]
+balise-core.workspace = true
+lettre = { workspace = true, features = ["builder"], optional = true }
