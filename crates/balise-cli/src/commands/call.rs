@@ -152,7 +152,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let mut jar = session
         .and_then(|name| Jar::read(&folder, name))
         .unwrap_or_default();
-    let session_user = jar.user.clone();
+    let session_user = signed_in(&jar);
     let (cookie, notes) = match user {
         Some(user) => {
             let (cookie, notes) = sign_in(&root, address, user, deadline, &timed_out)?;
@@ -255,6 +255,11 @@ impl Mails {
             (None, false) => "queued",
         }
     }
+}
+
+/// Who a kept session is signed in as: only while it holds the cookies that say so.
+fn signed_in(jar: &Jar) -> Option<String> {
+    jar.user.clone().filter(|_| !jar.cookies.is_empty())
 }
 
 fn invalid(value: &str, option: &str, expected: &str) -> Failure {
@@ -924,5 +929,17 @@ mod tests {
             shown.ends_with("To: ann@example.com\nqueued, not sent: the request failed"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_session_without_cookies_is_nobody() {
+        let mut jar = Jar {
+            user: Some("ann".into()),
+            cookies: vec![("balise_session".into(), "abc".into())],
+        };
+        assert_eq!(signed_in(&jar).as_deref(), Some("ann"));
+        // A file the app left with a user and no cookie: expired by a sign-out.
+        jar.cookies.clear();
+        assert_eq!(signed_in(&jar), None);
     }
 }

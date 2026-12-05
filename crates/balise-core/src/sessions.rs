@@ -137,11 +137,16 @@ impl Jar {
                     })
             });
         let before = self.cookies.clone();
+        let before_user = self.user.clone();
         self.cookies.retain(|(known, _)| known != name);
         if !expired {
             self.cookies.push((name.to_string(), value.to_string()));
         }
-        before != self.cookies
+        // Nobody is signed in once the app has taken the last cookie.
+        if self.cookies.is_empty() {
+            self.user = None;
+        }
+        before != self.cookies || (self.user.is_none() && before_user.is_some())
     }
 
     /// Removes every session kept in the folder `dir`: the database they point to is gone.
@@ -175,6 +180,19 @@ mod tests {
         assert!(jar.set("balise_session=; Path=/; Max-Age=0"));
         assert_eq!(jar.header().as_deref(), Some("other=1"));
         assert!(!jar.set("nothing"));
+    }
+
+    #[test]
+    fn nobody_is_signed_in_once_the_app_takes_the_last_cookie() {
+        let mut jar = Jar {
+            user: Some("ann".into()),
+            cookies: Vec::new(),
+        };
+        jar.set("balise_session=abc; Path=/");
+        assert_eq!(jar.user.as_deref(), Some("ann"));
+        assert!(jar.set("balise_session=; Path=/; Max-Age=0"));
+        assert_eq!(jar.user, None);
+        assert!(jar.cookies.is_empty());
     }
 
     #[test]

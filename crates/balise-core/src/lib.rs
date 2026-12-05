@@ -34,6 +34,7 @@ pub mod panic;
 pub mod registry;
 pub mod response;
 pub mod router;
+#[cfg(feature = "dev")]
 pub mod sessions;
 pub mod shape;
 pub mod state;
