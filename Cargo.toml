@@ -12,6 +12,15 @@ debug = "limited"
 [profile.dev.package."*"]
 debug = false
 
+# The tests that read the source (the API index, `balise check`) parse it with `syn`, which
+# takes 13 s unoptimized and 3.6 s optimized. Not `sqlparser`: optimized, it doubles the cold
+# build.
+[profile.dev.package.syn]
+opt-level = 2
+
+[profile.dev.package.proc-macro2]
+opt-level = 2
+
 [workspace.package]
 version = "0.1.0-alpha.6"
 edition = "2024"

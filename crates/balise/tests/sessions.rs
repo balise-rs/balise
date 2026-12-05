@@ -408,10 +408,10 @@ async fn an_expired_or_idle_session_is_refused_from_the_cache() {
     for (engine, url) in databases("cached-expired") {
         let db = test_database(engine, &url).await.unwrap();
         for setting in ["session.idle", "session.lifetime"] {
-            let app = server_with(&[("session.cache", "1h"), (setting, "1s")]);
+            let app = server_with(&[("session.cache", "1h"), (setting, "300ms")]);
             let a = cookie_of(&call(&app, "POST", "/sign-in/user_1", &[]).await);
             assert_eq!(user_of(&app, &a).await.as_deref(), Some("user_1"));
-            tokio::time::sleep(Duration::from_millis(2100)).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
             assert_eq!(user_of(&app, &a).await, None, "{engine:?} {setting}");
             let left: Vec<Seen> = db
                 .sql("SELECT last_seen_at FROM balise_sessions", ())

@@ -19,6 +19,9 @@ use crate::{frontend, pnpm};
 /// this machine; or nowhere, without one.
 pub enum Runner {
     Here,
+    /// On this machine, with the packages installed and the same system as the container's;
+    /// where it does not start, in a temporary container.
+    HereOrTemporary(Box<Compose>),
     Container(Box<Compose>),
     Temporary(Box<Compose>),
     Nowhere,
@@ -41,7 +44,16 @@ impl Runner {
                 return Runner::Container(Box::new(compose));
             }
             if compose.built(machine) {
-                return Runner::Temporary(Box::new(compose));
+                // A Linux host runs what the container's Linux installed, in a tenth of the
+                // time of a container (0.2 s, against 4 s). Elsewhere the packages are not
+                // those of this machine.
+                if machine.os().contains("Linux")
+                    && machine.installed("pnpm")
+                    && not_installed(&root.join("frontend")).is_none()
+                {
+                    return Runner::HereOrTemporary(Box::new(compose.assume_built()));
+                }
+                return Runner::Temporary(Box::new(compose.assume_built()));
             }
         }
         match machine.installed("pnpm") {
@@ -53,6 +65,13 @@ impl Runner {
     fn tsc(&self, dir: &Path) -> Option<std::io::Result<Output>> {
         const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
         match self {
+            Runner::HereOrTemporary(compose) => {
+                let here = Runner::Here.tsc(dir);
+                match here {
+                    Some(Ok(_)) => here,
+                    _ => Some(in_temporary(compose)),
+                }
+            }
             Runner::Here => Some(
                 Command::new("pnpm")
                     .args(ARGS)
@@ -69,20 +88,21 @@ impl Runner {
                         .map_err(|failure| std::io::Error::other(failure.message)),
                 )
             }
-            // The packages installed first, in the container as `balise dev` installs them;
-            // up to date, it takes a second.
-            Runner::Temporary(compose) => {
-                let script = r#"cd frontend && if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#;
-                Some(
-                    compose
-                        .run_in(false, script, &ARGS)
-                        .map(|(_, output)| output)
-                        .map_err(|failure| std::io::Error::other(failure.message)),
-                )
-            }
+            Runner::Temporary(compose) => Some(in_temporary(compose)),
             Runner::Nowhere => None,
         }
     }
+}
+
+/// `tsc` in a temporary container, the packages installed first, in the container as `balise
+/// dev` installs them; up to date, it takes a second.
+fn in_temporary(compose: &Compose) -> std::io::Result<Output> {
+    const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
+    let script = r#"cd frontend && if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#;
+    compose
+        .run_in(false, script, &ARGS)
+        .map(|(_, output)| output)
+        .map_err(|failure| std::io::Error::other(failure.message))
 }
 
 /// TypeScript's errors in the front end, with the packages `balise dev` installed; or,
@@ -663,5 +683,103 @@ mod tests {
             how(&call("CHANNEL", "/api/live", "live"), false),
             "`subscribe(orders.live, {}, { onEvent })`"
         );
+    }
+
+    /// A machine with Docker and its image built, no container running, and pnpm as it says.
+    struct Host {
+        os: &'static str,
+        pnpm: bool,
+        running: bool,
+    }
+
+    impl Machine for Host {
+        fn installed(&self, program: &str) -> bool {
+            program == "docker" || (program == "pnpm" && self.pnpm)
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            self.os.into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _: &str,
+            args: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            Ok(match args {
+                ["compose", "ps", ..] if self.running => "id\n".into(),
+                ["compose", "ps", ..] => String::new(),
+                ["compose", "config", ..] => "image\n".into(),
+                _ => "sha256:1\n".into(),
+            })
+        }
+    }
+
+    /// A project with a front end that depends on TypeScript, its packages installed or not.
+    fn typed(name: &str, installed: bool) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join("balise-front-runner").join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        let front = root.join("frontend");
+        std::fs::create_dir_all(front.join("node_modules")).unwrap();
+        std::fs::write(
+            front.join("package.json"),
+            r#"{"devDependencies":{"typescript":"7.0.2"}}"#,
+        )
+        .unwrap();
+        if installed {
+            std::fs::write(front.join("node_modules/.modules.yaml"), "").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_linux_host_with_the_packages_runs_typescript_itself() {
+        let host = Host {
+            os: "Ubuntu 24.04 Linux",
+            pnpm: true,
+            running: false,
+        };
+        let runner = Runner::of(&typed("linux", true), &host);
+        assert!(matches!(runner, Runner::HereOrTemporary(_)));
+    }
+
+    #[test]
+    fn the_container_runs_typescript_elsewhere_or_without_what_the_host_needs() {
+        let linux = |pnpm| Host {
+            os: "Linux",
+            pnpm,
+            running: false,
+        };
+        let mac = Host {
+            os: "macOS",
+            pnpm: true,
+            running: false,
+        };
+        let installed = typed("mac", true);
+        assert!(matches!(Runner::of(&installed, &mac), Runner::Temporary(_)));
+        assert!(matches!(
+            Runner::of(&installed, &linux(false)),
+            Runner::Temporary(_)
+        ));
+        // Packages not installed yet: the temporary container installs them.
+        assert!(matches!(
+            Runner::of(&typed("bare", false), &linux(true)),
+            Runner::Temporary(_)
+        ));
+        let running = Host {
+            os: "Linux",
+            pnpm: true,
+            running: true,
+        };
+        assert!(matches!(
+            Runner::of(&installed, &running),
+            Runner::Container(_)
+        ));
     }
 }

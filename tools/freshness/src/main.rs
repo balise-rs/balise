@@ -18,6 +18,15 @@ use balise_core::json::{self, Value};
 /// Where the date of the last pass is kept.
 const CHECKED: &str = "dependencies-checked.toml";
 
+/// Versions the lockfiles hold on purpose, older than the latest: `cargo update` raises them,
+/// and the pass pins them again. What each one costs, and why it is held, is in
+/// docs/alternatives.md.
+const HELD_BACK: &[(&str, &str, &str)] = &[(
+    "idna_adapter",
+    "1.1.0",
+    "1.2 and later use the ICU4X crates: 28 more to compile, about 3 s of a cold build, for the domain names of `lettre`",
+)];
+
 /// How long a pass holds.
 const MAX_AGE_DAYS: i64 = 30;
 
@@ -303,6 +312,10 @@ fn report(pinned: &[Pinned]) {
     println!(
         "  - the base images of crates/balise-cli/template/Dockerfile.tpl, which follow Rust and Node"
     );
+    println!("Held back on purpose, pinned again after `cargo update`:");
+    for (name, version, why) in HELD_BACK {
+        println!("  - {name} {version}: {why}: `cargo update -p {name} --precise {version}`");
+    }
     println!(
         "Raise to versions at least 7 days old (`cargo run -p release-age -- Cargo.lock`), regenerate what follows them (`TRYBUILD=overwrite cargo test -p balise --test ui` for Rust, the client and lockfile of the template), run every check, then `just freshness done`."
     );
@@ -603,6 +616,22 @@ mod tests {
             quoted_after("channel = \"1.100.1\"", "channel = ").as_deref(),
             Some("1.100.1")
         );
+    }
+
+    /// What is held back on purpose is held back in the repository's lockfile and in the
+    /// template's, which a new project starts from: a `cargo update` that raised it fails here.
+    #[test]
+    fn what_is_held_back_stays_held_back() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        for lock in ["Cargo.lock", "crates/balise-cli/template/Cargo.lock.tpl"] {
+            let text = std::fs::read_to_string(format!("{root}/{lock}")).unwrap();
+            for (name, version, _) in HELD_BACK {
+                assert!(
+                    text.contains(&format!("name = \"{name}\"\nversion = \"{version}\"\n")),
+                    "{lock} must hold {name} {version}: `cargo update -p {name} --precise {version}`, then BALISE_UPDATE_TEMPLATE_LOCK=1 cargo test -p balise-cli"
+                );
+            }
+        }
     }
 
     /// Every file the pass reads holds the version it looks for.

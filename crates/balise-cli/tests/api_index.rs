@@ -70,10 +70,7 @@ fn the_methods_derives_write_exist_in_the_macros() {
     for file in rust_files(&crates().join("balise-macros/src")) {
         source.push_str(&std::fs::read_to_string(file).unwrap());
     }
-    let methods: Vec<Entry> = entries()
-        .into_iter()
-        .filter(|e| e.kind == "method")
-        .collect();
+    let methods: Vec<&Entry> = entries().iter().filter(|e| e.kind == "method").collect();
     let mut checked = 0;
     for entry in methods.iter().filter(|e| {
         e.signature.starts_with("pub fn ")
@@ -98,7 +95,7 @@ fn the_methods_derives_write_exist_in_the_macros() {
 
 #[test]
 fn the_api_index_and_llms_txt_follow_the_source() {
-    let index = render(&entries());
+    let index = render(entries());
     let llms = balise_cli::llms_txt(&index);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (file, expected) in [(INDEX, &index), (LLMS, &llms)] {
@@ -118,7 +115,13 @@ fn crates() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn entries() -> Vec<Entry> {
+/// Read once: the tests of this file share it, and parsing every crate's source is what they cost.
+fn entries() -> &'static [Entry] {
+    static ENTRIES: std::sync::OnceLock<Vec<Entry>> = std::sync::OnceLock::new();
+    ENTRIES.get_or_init(read_entries)
+}
+
+fn read_entries() -> Vec<Entry> {
     let (text, facade) = parse(&crates().join("balise/src/lib.rs"));
     // The section of each line of the facade: the last `// Section: <name>.` above it.
     let mut sections = Vec::new();

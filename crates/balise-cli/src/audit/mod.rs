@@ -206,7 +206,7 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
             }
             let compose = Compose::new(root, context.machine, false)?;
             if postgres {
-                compose.database_up()?;
+                compose.database_up(context.machine)?;
             }
             let running = compose.running(context.machine)?;
             let script = format!(

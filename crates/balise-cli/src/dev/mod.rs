@@ -27,14 +27,14 @@ pub(crate) use front::wanted as has_front;
 pub use signal::install as catch_signals;
 
 /// How often the files are read.
-const POLL: Duration = Duration::from_millis(100);
+const POLL: Duration = Duration::from_millis(25);
 
 /// How often an app starting is asked whether it listens.
 const LISTEN_POLL: Duration = Duration::from_millis(10);
 
 /// A change is complete once the files stop changing for this long: an editor saving several
 /// files is one change.
-const SETTLE: Duration = Duration::from_millis(150);
+const SETTLE: Duration = Duration::from_millis(40);
 
 /// An app that stops sooner than this after starting would stop again: `balise dev` waits
 /// for a change instead of starting it again.
