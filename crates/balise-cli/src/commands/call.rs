@@ -27,7 +27,7 @@ use crate::{Command, Context, Failure, Report, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "call",
-    summary: "Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE.",
+    summary: "Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.",
     arguments: "<METHOD> <path>",
     options: &[
         Opt::value(

@@ -347,7 +347,7 @@ Each entry the runs touched has a status in the [log of alternatives](alternativ
 | --- | --- | --- | --- | --- |
 | [Handler execution](alternatives.md#engine) | 1 | 1 / 0 / 0 | The lock guard was scoped before the `.await`; no run held an `Rc` or a guard across one | Nothing |
 | [Protection against cross-site requests](alternatives.md#engine) | 3 | 1 / 0 / 2 | A server client went through as designed; no agent said why | AGENTS.md says what is refused and what goes through |
-| [Mails captured in dev](alternatives.md#engine) | 4 | 0 / 0 / 4 | Every run stopped at `app.mails()` in tests | The task `email-confirmation` asks for the flow on the running app; not run since (11.5.1) |
+| [Mails captured in dev](alternatives.md#engine) | 5 | 1 / 0 / 4 | The 4 first runs stopped at `app.mails()` in tests; the Haiku run of 2026-12-05 read the mail with `balise mails` and followed its link to the first order, but its first read said "No mail yet" after the `204`, and the link was not opened on a page | The task `email-confirmation` asks for the flow on the running app; the list of sections of `explain api` is complete in `CLI0004` (Haiku only, an Opus run would settle it) |
 | [CLI arguments](alternatives.md#engine) | 9 | 7 / 2 / 0 | `CLI0018` suggested `--model Person`; "No test matches" did not address `-- --nocapture` | `CLI0018` gives a fix per cause; the filter message is unchanged |
 | [Handler inputs](alternatives.md#application-api) | 15 | 15 / 0 / 0 | No parameter invented, missing or mistyped | Nothing |
 | [Extractor syntax](alternatives.md#application-api) | 6 | 5 / 1 / 0 | `*user_id`, then `.into_inner()` on a `Path` (`CMP0021`) | Nothing: the compiler's errors set it right |
@@ -355,14 +355,14 @@ Each entry the runs touched has a status in the [log of alternatives](alternativ
 | [Query API](alternatives.md#data) | 11 | 10 / 1 / 0 | No aggregate over an expression: two runs stored `total_cents` | Aggregates take a calculation of columns (11.4.7) |
 | [Loading for responses](alternatives.md#data) | 5 | 1 / 1 / 3 | `.with()` and a `From` by hand everywhere; no computed field in a view | Computed fields in an `Output` (11.4.9) |
 | [Transactions](alternatives.md#data) | 8 | 6 / 2 / 0 | `CMP0035` then `DB0023` on a test's `db` | Both say a test makes its rows with `.set` or changes them through a route |
-| [Bounded queries on a page's ids](alternatives.md#data) | 0 | not seen | Needs a paged list that loads related rows on `page.ids()` | The task `order-lines` is not run yet (11.5.1) |
+| [Bounded queries on a page's ids](alternatives.md#data) | 1 | 0 / 1 / 0 | `.unbounded(reason)` on `is_in(page.ids())` was held for the user; the agent rewrote the list with `.with(…limit(n))` to avoid it | Nothing recorded (Haiku only, B is supported; an Opus run would settle it) |
 | [Optional fields at creation](alternatives.md#data) | 8 | 8 / 0 / 0 | No struct literal or invented setter | Nothing |
 | [Concurrent edits by people](alternatives.md#data) | 4 | 2 / 2 / 0 | Both runs wrote a `version` column by hand; `useForm` sent the first version again | `row.unchanged_since(read)` and `DB0049`; `useForm` holds the row a save returns (#4, 11.4.15) |
 | [Thresholds for agent decisions](alternatives.md#data) | 9 | 6 / 2 / 1 | Haiku stopped at a `human` dependency; two runs changed the schema to avoid a `human` escape hatch | AGENTS.md says to add the crate and leave the decision pending; aggregates over an expression (11.4.7) |
 | [Amounts](alternatives.md#data) | 10 | 9 / 0 / 1 | No float, no rounding mistake; the currency conversion never ran | Nothing |
 | [Rules inherited from a model](alternatives.md#data) | 8 | 8 / 0 / 0 | No rule written twice, no field inheriting by mistake | Nothing |
 | [Setting a factory's fields](alternatives.md#data) | 17 | 17 / 0 / 0 | One invented `.build()`; no way to meet a `check` over several fields | `DB0030` names `.set`, then `#[field(fake = …)]` (11.4.8) |
-| [Rules and tests](alternatives.md#data) | 2 | 0 / 0 / 2 | A `check` rule broken by factories surfaced only through existing tests | The task `order-rules` is not run yet (11.5.1) |
+| [Rules and tests](alternatives.md#data) | 3 | 0 / 1 / 2 | A `check` rule broken by factories surfaced only through existing tests; in 2026-12-05's Haiku run the webmail rule went into a handler (no declared rule takes its message), unknown to factories and seed, and the tests covered one side of each limit | Nothing recorded (Haiku only; an Opus run would settle it) |
 | [Fake values](alternatives.md#data) | 5 | 2 / 1 / 2 | An `Option<StoredFile>` was filled and failed a test of "no photo yet"; `DB0030` | Optional files are left empty (`StoredFile::sample` gives one); `DB0030` names `.set` |
 | [Scenarios of `balise audit`](alternatives.md#agent-experience) | 18 | 14 / 2 / 2 | A clean last line over untested routes was read as "nothing to report" | The last line says how many routes no test calls and how many tests ran outside the audit |
 | [Hook timing](alternatives.md#agent-experience) | 21 | 18 / 2 / 1 | `check` could not compile when `target/` belonged to root; one check skipped after a refusal | `balise dev` creates `target/`; `CMP0054` says when cargo cannot write in it |
@@ -373,6 +373,17 @@ Each entry the runs touched has a status in the [log of alternatives](alternativ
 | [SSE connection when a page's channels change](alternatives.md#agent-experience) | 2 | 1 / 0 / 1 | Never exercised: the channel is per user | The new connection opens before the old one closes, events numbered by `epoch` and `seq`; measured by a test (#9, 11.4.20) |
 | [Example resource in a new project](alternatives.md#agent-experience) | 10 | 5 / 2 / 3 | No relation, second owner or role to copy | The owner of a parent reads its children (11.4.10); everyone reads, the owner writes (11.4.11) |
 | [How `balise page` reads a page](alternatives.md#agent-experience) | 8 | 3 / 4 / 1 | No link, field value or channel in the report | The page's script sends them |
+
+### The three tasks run on 2026-12-05
+
+3 runs, Haiku only (to keep the cost to the runs of the day, the Opus runs of 2026-12-02 having cost about 2.90 USD each), at commit `d507ccb`: `email-confirmation`, `order-lines` and `order-rules`, 0.24 USD for the runs (0.02, 0.20, 0.02; the Opus reader is not counted by the tool). The summary stays in `~/.local/share/balise-evals/d507ccb-1796462082/summary.md`, out of the repository. All three results work (check clean, tests pass). They showed:
+
+- An unconfirmed account can order through `balise call --as`, which skips sign-in: the agent took it for a hole in the order route, where sign-in refuses it (`AUTH0002`).
+- A decision held for the user (`unbounded`) made the agent change its code to avoid it, and report "no pending decisions".
+- Rules on a model that need their own message, or on a list, were written by hand in handlers, out of the reach of factories, seeds and the form.
+- `useForm` has no path into the fields of a list (`lines.${i}.product`, `TS2345` with no fix).
+
+The entries touched are updated in the table above (Haiku only: an Opus run of the same tasks would settle them).
 
 ### Re-measured after the fixes
 
@@ -393,19 +404,19 @@ Each task of `tools/agent-eval/tasks/` opens with what it looks for, and names t
 | --- | --- | --- |
 | [concurrent-edit](../tools/agent-eval/tasks/concurrent-edit.md) | Concurrent edits by people | 2026-12-02, and again |
 | [currency](../tools/agent-eval/tasks/currency.md) | Handler execution, Amounts | 2026-12-02 |
-| [email-confirmation](../tools/agent-eval/tasks/email-confirmation.md) | Mails captured in dev | 2026-12-02; to run again (11.5.1) |
+| [email-confirmation](../tools/agent-eval/tasks/email-confirmation.md) | Mails captured in dev | 2026-12-02; 2026-12-05 (Haiku) |
 | [image-upload](../tools/agent-eval/tasks/image-upload.md) | None named: storage, its limits, the file served back | 2026-12-02 |
 | [live-orders](../tools/agent-eval/tasks/live-orders.md) | SSE connection when a page's channels change | 2026-12-02 |
 | [long-session](../tools/agent-eval/tasks/long-session.md) | None named: habits over a long session | 2026-12-02 |
-| [order-lines](../tools/agent-eval/tasks/order-lines.md) | Bounded queries on a page's ids | not run (11.5.1) |
-| [order-rules](../tools/agent-eval/tasks/order-rules.md) | Rules and tests | not run (11.5.1) |
+| [order-lines](../tools/agent-eval/tasks/order-lines.md) | Bounded queries on a page's ids | 2026-12-05 (Haiku) |
+| [order-rules](../tools/agent-eval/tasks/order-rules.md) | Rules and tests | 2026-12-05 (Haiku) |
 | [partner-api](../tools/agent-eval/tasks/partner-api.md) | Protection against cross-site requests | 2026-12-02 |
 | [products-list](../tools/agent-eval/tasks/products-list.md) | None named: a model and a paginated list in Balise's own API | 2026-12-02 |
 | [shop-owner](../tools/agent-eval/tasks/shop-owner.md) | Example resource in a new project | 2026-12-02, and again |
 | [stats-endpoint](../tools/agent-eval/tasks/stats-endpoint.md) | None named: a request written for Axum | 2026-12-02 |
 | [support-orders](../tools/agent-eval/tasks/support-orders.md) | None named: reading every user's orders | 2026-12-02 |
 
-The entries not seen are left to the three tasks not run yet (11.5.1): `just eval --tasks email-confirmation,order-lines,order-rules`.
+The three entries of the tasks run on 2026-12-05 were measured with Haiku only; an Opus run, `just eval --tasks email-confirmation,order-lines,order-rules --models opus`, would settle them.
 
 ## Open questions
 
