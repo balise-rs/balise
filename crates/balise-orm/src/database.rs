@@ -669,11 +669,19 @@ fn connect_cause(error: &tokio_postgres::Error) -> String {
 }
 
 /// A PostgreSQL error as a cause: its code and message, never its detail, which can quote
-/// the values of a row (`Key (email)=(…) already exists`).
+/// the values of a row (`Key (email)=(…) already exists`). The message of a data exception
+/// (SQLSTATE class 22) quotes the value itself (`invalid input syntax for type integer:
+/// "abc"`), which is replaced.
 #[cfg(feature = "postgres")]
 pub(crate) fn postgres_cause(error: &tokio_postgres::Error) -> String {
     match error.as_db_error() {
-        Some(db) => format!("{} ({})", db.message(), db.code().code()),
+        Some(db) => {
+            let code = db.code().code();
+            match code.starts_with("22") {
+                true => format!("{} ({code})", unquote_values(db.message())),
+                false => format!("{} ({code})", db.message()),
+            }
+        }
         None => {
             // The source says what the network or the server answered.
             let source = std::error::Error::source(error).map(|s| s.to_string());
@@ -685,10 +693,44 @@ pub(crate) fn postgres_cause(error: &tokio_postgres::Error) -> String {
     }
 }
 
+/// A message with each quoted text (`"abc"`) replaced by `"***"`. An opening quote with no
+/// closing one, and a message with no quotes, stay as they are.
+#[cfg_attr(not(any(feature = "postgres", test)), allow(dead_code))]
+fn unquote_values(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(open) = rest.find('"') {
+        let Some(close) = rest[open + 1..].find('"') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str("\"***\"");
+        rest = &rest[open + close + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use balise_core::config::Environment;
+
+    #[test]
+    fn a_quoted_value_of_a_message_is_replaced() {
+        assert_eq!(
+            unquote_values("invalid input syntax for type integer: \"abc\""),
+            "invalid input syntax for type integer: \"***\""
+        );
+        assert_eq!(
+            unquote_values("value \"1e99\" is out of range for type \"int4\""),
+            "value \"***\" is out of range for type \"***\""
+        );
+        assert_eq!(unquote_values("no quotes here"), "no quotes here");
+        assert_eq!(unquote_values("one \"open"), "one \"open");
+        assert_eq!(unquote_values("\"a\" and \"b"), "\"***\" and \"b");
+        assert_eq!(unquote_values(""), "");
+    }
 
     #[test]
     fn the_address_comes_from_the_url_or_the_storage() {

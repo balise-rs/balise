@@ -155,8 +155,13 @@ async fn violations_name_the_field() {
             "{engine:?}"
         );
         assert_eq!(error.message(), "A `User` with this `email` already exists");
+        // The cause names the key, never the value of the row: it is logged, and shown in dev.
+        let cause = error.event().cause.unwrap();
+        assert!(cause.contains("email"), "{engine:?}: {cause}");
+        assert!(!cause.contains("alice@example.com"), "{engine:?}: {cause}");
         // The field, as a form shows it next to its input.
-        let body = String::from_utf8(error.into_response("r", false).body).unwrap();
+        let body = String::from_utf8(error.into_response("r", true).body).unwrap();
+        assert!(!body.contains("alice@example.com"), "{engine:?}: {body}");
         assert!(
             body.contains(r#""fields":{"email":{"code":"DB0027""#),
             "{body}"
@@ -384,4 +389,31 @@ fn the_schema_has_the_keys_and_the_types_of_the_rules() {
     assert_eq!(users.indexes[0].name, "users_email_key");
     let status = orders.columns.iter().find(|c| c.name == "status").unwrap();
     assert_eq!(status.default.as_deref(), Some("'pending'"));
+}
+
+/// A data exception quotes the value in its message (`invalid input syntax for type integer:
+/// "abc"`): the cause says it was refused, not which value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cause_does_not_quote_the_value_of_a_data_exception() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("data-exception") {
+        if engine != Engine::Postgres {
+            continue;
+        }
+        let db = test_database(engine, &url).await.unwrap();
+        let error = db
+            .execute("SELECT CAST('secret-value' AS integer)", ())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0018");
+        let cause = error.event().cause.unwrap();
+        assert!(cause.contains("(22P02)"), "{cause}");
+        assert!(cause.contains(r#""***""#), "{cause}");
+        assert!(!cause.contains("secret-value"), "{cause}");
+        assert!(
+            !error.message().contains("secret-value"),
+            "{}",
+            error.message()
+        );
+    }
 }
