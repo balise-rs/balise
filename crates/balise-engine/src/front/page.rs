@@ -70,9 +70,13 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
     let user = string(&asked, "as").map(str::to_string);
     // `balise call` asks for the session only: the cookie in JSON, or the error in JSON.
     let call = field(&asked, "call") == Some(&Value::Bool(true));
+    let mut notes = Vec::new();
     let session = match (balise_core::registry::dev_sign_in(), &user) {
         (Some(sign_in), _) => match (sign_in.run)(user.clone()).await {
-            Ok(cookie) => Some(cookie),
+            Ok(session) => {
+                notes = session.notes;
+                Some(session.cookie)
+            }
             Err(error) => return refused(&token, error.event(), call),
         },
         (None, Some(user)) => {
@@ -87,13 +91,25 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
     if call {
         let mut body = String::new();
         let cookie = session.map_or(Value::Null, Value::String);
-        json::write_value(&mut body, &Value::Object(vec![("cookie".into(), cookie)]));
+        let mut answer = vec![("cookie".into(), cookie)];
+        if !notes.is_empty() {
+            answer.push(("notes".into(), notes_value(notes)));
+        }
+        json::write_value(&mut body, &Value::Object(answer));
         let mut response = text(StatusCode::OK, &body);
         response.headers_mut().insert(
             CONTENT_TYPE,
             "application/json".parse().expect("a valid header"),
         );
         return response;
+    }
+    // What the CLI says of this session, beside the report it waits for.
+    if !notes.is_empty() {
+        journal::record(&Value::Object(vec![
+            ("kind".into(), Value::String("page_note".into())),
+            ("token".into(), Value::String(token.clone())),
+            ("notes".into(), notes_value(notes)),
+        ]));
     }
     let mut response = Response::new(Full::new(Bytes::new()));
     *response.status_mut() = StatusCode::SEE_OTHER;
@@ -108,6 +124,10 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
         }
     }
     response
+}
+
+fn notes_value(notes: Vec<String>) -> Value {
+    Value::Array(notes.into_iter().map(Value::String).collect())
 }
 
 /// A sign-in that cannot be done: to `balise call`, the event as JSON; to a page, the

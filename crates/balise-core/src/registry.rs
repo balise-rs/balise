@@ -351,7 +351,16 @@ pub struct DevSignIn {
 
 #[cfg(feature = "dev")]
 pub type DevSignInFuture =
-    Pin<Box<dyn Future<Output = Result<String, crate::error::Error>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<DevSession, crate::error::Error>> + Send>>;
+
+/// What `--as` opened: the `Set-Cookie` value that carries the session, and notes for the
+/// agent about what this session is not (for example, one that a real sign-in refuses).
+#[cfg(feature = "dev")]
+#[derive(Debug)]
+pub struct DevSession {
+    pub cookie: String,
+    pub notes: Vec<String>,
+}
 
 #[doc(hidden)]
 #[cfg(feature = "dev")]

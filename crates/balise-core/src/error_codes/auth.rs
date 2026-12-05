@@ -26,7 +26,10 @@ sends a mail with a link, and following it confirms the email and signs in. Unti
 `User::authenticate` refuses the account, even with the right password: the address could
 be someone else's.
 
-`app.sign_in_as` in a test does not give it: it skips sign-in.
+`app.sign_in_as` in a test does not give it: it skips sign-in. Neither does `--as` of
+`balise call` and `balise page`: they open a session for an account whose email is not
+confirmed, which no customer has, and say so in a `note:` under the first line of their
+answer. What such an answer shows is not what a real sign-in gives.
 
 This error is only given with the right password, so it tells nothing to someone who does
 not know it.
