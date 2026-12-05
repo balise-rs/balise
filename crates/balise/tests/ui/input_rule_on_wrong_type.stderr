@@ -1,4 +1,4 @@
-error[E0277]: CMP0009: `email`, `url` and `one_of` do not apply to `u32`
+error[E0277]: CMP0009: `email`, `url`, `one_of` and `refuse` do not apply to `u32`
  --> tests/ui/input_rule_on_wrong_type.rs:5:13
   |
 3 | #[derive(Input)]

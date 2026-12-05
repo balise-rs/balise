@@ -1046,6 +1046,8 @@ struct Rules {
     email: bool,
     url: bool,
     one_of: Option<Vec<String>>,
+    /// The `refuse` rules: how they compare, with which values, and their message.
+    refuse: Vec<(String, Vec<String>, String)>,
     of: Option<String>,
 }
 
@@ -1071,6 +1073,23 @@ impl Rules {
                             .map(str::to_string)
                             .collect(),
                     );
+                }
+                ("refuse", Value::Array(refused)) => {
+                    for refusal in refused {
+                        let by = get(refusal, "by").and_then(as_text);
+                        let message = get(refusal, "message").and_then(as_text);
+                        let Some(Value::Array(values)) = get(refusal, "values") else {
+                            continue;
+                        };
+                        if let (Some(by), Some(message)) = (by, message) {
+                            let values = values.iter().filter_map(as_text);
+                            self.refuse.push((
+                                camel(by),
+                                values.map(str::to_string).collect(),
+                                message.to_string(),
+                            ));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1102,14 +1121,36 @@ impl Rules {
             parts.push("url: true".into());
         }
         if let Some(values) = &self.one_of {
-            let values: Vec<String> = values.iter().map(|v| format!("\"{v}\"")).collect();
+            let values: Vec<String> = values.iter().map(|v| quoted(v)).collect();
             parts.push(format!("oneOf: [{}]", values.join(", ")));
+        }
+        if !self.refuse.is_empty() {
+            let refusals: Vec<String> = self
+                .refuse
+                .iter()
+                .map(|(by, values, message)| {
+                    let values: Vec<String> = values.iter().map(|v| quoted(v)).collect();
+                    format!(
+                        "{{ by: \"{by}\", values: [{}], message: {} }}",
+                        values.join(", "),
+                        quoted(message)
+                    )
+                })
+                .collect();
+            parts.push(format!("refuse: [{}]", refusals.join(", ")));
         }
         if let Some(of) = &self.of {
             parts.push(format!("of: \"{of}\""));
         }
         parts.join(", ")
     }
+}
+
+/// A TypeScript string literal: JSON's escapes are TypeScript's.
+fn quoted(text: &str) -> String {
+    let mut out = String::new();
+    balise_core::json::write_string(&mut out, text);
+    out
 }
 
 fn stricter<T: Copy>(current: Option<T>, new: Option<T>, pick: fn(T, T) -> T) -> Option<T> {

@@ -450,6 +450,9 @@ The rules of a field, in `#[input(…)]`:
 - `min = …`, `max = …`: the bounds of a number;
 - `length(min = …, max = …)`: the characters of a text, the items of a list;
 - `email`, `url`: the form of a text;
+- `refuse(ends_with("@gmail.com"), message = "must be a work address")`: texts refused
+  with their own message (`equals`, `starts_with`, `ends_with`, `contains`, ignoring ASCII
+  case);
 - `one_of("a", "b")`: the values a text may take;
 - `default = …`: the value when the field is absent;
 - `secret`: the value is never repeated in messages;
@@ -468,7 +471,7 @@ the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it i
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 without the rules.
 
-Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(secret)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
+Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(secret)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
 Methods it writes:
 
@@ -504,7 +507,7 @@ the upper bound of a number. Above it is `422`, `VAL0006` in `VAL0001`, `must be
 
 `#[input(length(min = …, max = …))]` · option of `#[derive(Input)]`
 
-the characters of a text, the items of a list (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`. The generated client checks it too.
+the characters of a text, the items of a list (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`, `must have from 1 to 50 items`. The generated client checks it too. "At least one line" is `#[input(length(min = 1))] lines: Vec<LineInput>`, with no handler code.
 
 ### #[input(email)]
 
@@ -517,6 +520,12 @@ the field is a text in the form of an email address. Anything else is `422`, `VA
 `#[input(url)]` · option of `#[derive(Input)]`
 
 the field is a text in the form of a URL. Anything else is `422`, `VAL0006`. The generated client checks it too.
+
+### #[input(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+
+`#[input(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work` · option of `#[derive(Input)]`
+
+ address"))]`: refuses the texts that match, with its own message, which continues the field's name (`contact must be a work address`). The matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher or message. A text field only. A match is `422`, `VAL0006` on the field, in `VAL0001`, with that message; the client checks it too (`rules.ts`), and `Input::fake()` draws a text it lets through. On a model field, `#[field(refuse(…))]` is the same rule, inherited by a linked input and written as a `CHECK` of the column. values, blacklist, domain, webmail, reserved, banned words.
 
 ### #[input(one_of("a", "b"))]
 
@@ -1180,7 +1189,7 @@ cascade | set_null)]` says what happens to this row when its parent is deleted:
 `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 `Output`, with `#[output(from = Order)]`.
 
-Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`.
+Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`.
 
 Methods it writes:
 
@@ -1232,6 +1241,12 @@ the field is a text in the form of an email address. Checked by the app only, ne
 
 the field is a text in the form of a URL. Checked by the app only, as `email` is: through a linked input, `422`, `VAL0006`.
 
+### #[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+
+`#[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work` · option of `#[derive(Model)]`
+
+ address"))]`: refuses the texts that match, with its own message, which continues the field's name (`contact must be a work address`). The matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher or message. A text field only. One rule in all its places: a linked input refuses the value, `422`, `VAL0006` on the field with the message; the client checks it (`rules.ts`); `Model::fake()` and the seed draw values it lets through; the column gets a `CHECK` on PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`. A `fake = …` that it refuses is a compile error (`CMP0046`), or `DB0050` when the factory makes its first row. values, blacklist, domain, webmail, reserved, banned words.
+
 ### #[field(unique)]
 
 `#[field(unique)]` · option of `#[derive(Model)]`
@@ -1260,7 +1275,7 @@ on a `BelongsTo`, what happens to this row when its parent is deleted; `restrict
 
 `#[field(check = "…")]` · option of `#[derive(Model)]`
 
-a SQL condition on the table's columns, a `CHECK` of the column, checked by the database only. A write that breaks it is `422`, `DB0030`, with the field and the rule. A word of the expression that is no column is a compile error listing them. It is not sent to the client, and it has no message of its own.
+a SQL condition on the table's columns, a `CHECK` of the column, checked by the database only. A write that breaks it is `422`, `DB0030`, with the field and the SQL, never a message a customer reads. A word of the expression that is no column is a compile error listing them. It is never evaluated in Rust: a linked input does not check it, `rules.ts` does not have it, and `Model::fake()` does not read it, so a value that meets it comes from `fake = …`. A rule with its own message, a refused text, is `refuse`; a bound is `min`, `max` or `length`, which the client knows.
 
 ### #[field(constraint = "…")]
 
@@ -2504,7 +2519,7 @@ None of these exists in Balise; write what follows instead.
 - `Extension` (Axum), `Data` (Actix Web), `lazy_static!`, `once_cell`: Shared state is a `#[balise::state]` function, read by a handler with `State<T>`; when it changes, return `Shared<T>` and read it with `State<Shared<T>>`.
 - `#[derive(Serialize)]`, `#[derive(Deserialize)]`, `serde` (serde), `serde_json`: Derive `Input` for what a request sends and `Output` for what a response returns: Balise reads and writes the JSON.
 - `#[serde]`: Fields are read and written under their Rust name; a default is `#[input(default = …)]` on a field of an `Input`.
-- `#[derive(Validate)]`, `#[validate]`, `validator` (validator): Declare rules on the fields of an `Input`: `#[input(min = 1, max = 100)]`, `#[input(length(max = 500))]`, `#[input(email)]`, `#[input(one_of("a", "b"))]`. Balise checks them before the handler runs, and answers `422` with every field in error.
+- `#[derive(Validate)]`, `#[validate]`, `validator` (validator): Declare rules on the fields of an `Input`: `#[input(min = 1, max = 100)]`, `#[input(length(max = 500))]`, `#[input(email)]`, `#[input(one_of("a", "b"))]`, and a refused text with its own message, `#[input(refuse(ends_with("@gmail.com"), message = "must be a work address"))]`. Balise checks them before the handler runs, and answers `422` with every field in error.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
@@ -2760,6 +2775,7 @@ session.lifetime = "30d"
 - `DB0047` The draft migration fails on existing rows
 - `DB0048` A test's code ran outside its database
 - `DB0049` The row changed since it was read
+- `DB0050` A fake value a rule refuses
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` A package that runs a script when installed

@@ -86,6 +86,9 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `min = …`, `max = …`: the bounds of a number;
 /// - `length(min = …, max = …)`: the characters of a text, the items of a list;
 /// - `email`, `url`: the form of a text;
+/// - `refuse(ends_with("@gmail.com"), message = "must be a work address")`: texts refused
+///   with their own message (`equals`, `starts_with`, `ends_with`, `contains`, ignoring ASCII
+///   case);
 /// - `one_of("a", "b")`: the values a text may take;
 /// - `default = …`: the value when the field is absent;
 /// - `secret`: the value is never repeated in messages;
@@ -114,8 +117,9 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   `VAL0001`, `must be at most 100`. The generated client checks it too (`rules.ts`).
 ///   Search words: maximum, upper bound, range.
 /// - `#[input(length(min = …, max = …))]`: the characters of a text, the items of a list
-///   (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`. The
-///   generated client checks it too.
+///   (`Vec<…>`); either bound alone. Out of bounds is `422`, `VAL0006` in `VAL0001`, `must
+///   have from 1 to 50 items`. The generated client checks it too. "At least one line" is
+///   `#[input(length(min = 1))] lines: Vec<LineInput>`, with no handler code.
 ///   Search words: min length, max length, min length of a list, vec of inputs, items of a list.
 /// - `#[input(email)]`: the field is a text in the form of an email address. Anything else is
 ///   `422`, `VAL0006`. The generated client checks it too.
@@ -123,6 +127,17 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `#[input(url)]`: the field is a text in the form of a URL. Anything else is `422`,
 ///   `VAL0006`. The generated client checks it too.
 ///   Search words: link, web address.
+/// - `#[input(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+///   address"))]`: refuses the texts that match, with its own message, which continues the
+///   field's name (`contact must be a work address`). The matchers are `equals`,
+///   `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring
+///   ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher
+///   or message. A text field only. A match is `422`, `VAL0006` on the field, in `VAL0001`,
+///   with that message; the client checks it too (`rules.ts`), and `Input::fake()` draws a
+///   text it lets through. On a model field, `#[field(refuse(…))]` is the same rule, inherited
+///   by a linked input and written as a `CHECK` of the column.
+///   Search words: message, own message, field error, custom message, refuse, forbidden
+///   values, blacklist, domain, webmail, reserved, banned words.
 /// - `#[input(one_of("a", "b"))]`: the values a text may take. Any other is `422`, `VAL0006`.
 ///   For a fixed set the app also uses in code, derive `Enum` instead.
 ///   Search words: allowed values, choices.
@@ -326,6 +341,19 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// - `#[field(url)]`: the field is a text in the form of a URL. Checked by the app only, as
 ///   `email` is: through a linked input, `422`, `VAL0006`.
 ///   Search words: link, web address.
+/// - `#[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work
+///   address"))]`: refuses the texts that match, with its own message, which continues the
+///   field's name (`contact must be a work address`). The matchers are `equals`,
+///   `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring
+///   ASCII case, so the texts are ASCII; `message` is required, and the rule can be declared again for another matcher
+///   or message. A text field only. One rule in all its places: a linked input refuses the
+///   value, `422`, `VAL0006` on the field with the message; the client checks it (`rules.ts`);
+///   `Model::fake()` and the seed draw values it lets through; the column gets a `CHECK` on
+///   PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`. A
+///   `fake = …` that it refuses is a compile error (`CMP0046`), or `DB0050` when the factory
+///   makes its first row.
+///   Search words: message, own message, field error, custom message, refuse, forbidden
+///   values, blacklist, domain, webmail, reserved, banned words.
 /// - `#[field(unique)]`: no two rows hold the same value; for several fields,
 ///   `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the
 ///   field.
@@ -347,9 +375,12 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   Search words: delete cascade, foreign key, parent deleted.
 /// - `#[field(check = "…")]`: a SQL condition on the table's columns, a `CHECK` of the column,
 ///   checked by the database only. A write that breaks it is `422`, `DB0030`, with the field
-///   and the rule. A word of the expression that is no column is a compile error listing
-///   them. It is not sent to the client, and it has no message of its own.
-///   Search words: regex, message, custom rule, sql condition, sql check.
+///   and the SQL, never a message a customer reads. A word of the expression that is no
+///   column is a compile error listing them. It is never evaluated in Rust: a linked input
+///   does not check it, `rules.ts` does not have it, and `Model::fake()` does not read it,
+///   so a value that meets it comes from `fake = …`. A rule with its own message, a refused
+///   text, is `refuse`; a bound is `min`, `max` or `length`, which the client knows.
+///   Search words: regex, message, custom rule, sql condition, sql check, rules.ts.
 /// - `#[field(constraint = "…")]`: the name of the `CHECK` of a column of an existing
 ///   database, declared with `check`, `min`, `max` or `length`.
 ///   Search words: constraint name, legacy database.

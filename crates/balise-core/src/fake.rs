@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use crate::document::Json;
+use crate::error_codes::DB0050;
 use crate::input::{Patch, Rule};
 use crate::map::Map;
 use crate::time::{Date, DateTime, Time};
@@ -73,6 +74,14 @@ impl Hint {
             }
         }
         (low, high)
+    }
+
+    /// Whether a `refuse` rule of the field matches `text`.
+    pub fn refuses(&self, text: &str) -> bool {
+        self.all().any(|rule| match rule {
+            Rule::Refuse { by, values, .. } => by.matches(text, values),
+            _ => false,
+        })
     }
 
     fn has(&self, wanted: &Rule) -> bool {
@@ -219,6 +228,31 @@ pub fn with<T>(make: impl FnOnce(&mut Faker) -> T) -> T {
     value
 }
 
+/// What a model gives with `#[field(fake = …)]` must meet the field's `refuse` rules: a value
+/// they match stops the factory (`DB0050`), naming the field, before the database refuses it.
+#[track_caller]
+pub fn unrefused<T: crate::input::InputField>(model: &str, field: &str, rules: &[Rule], value: &T)
+where
+    T::Inner: crate::input::InputValue,
+{
+    let Some(inner) = value.inner() else { return };
+    for rule in rules.iter().filter(|r| matches!(r, Rule::Refuse { .. })) {
+        if let Err(message) = rule.check(inner) {
+            let declared = rule.declared();
+            panic!(
+                "{}: {}",
+                DB0050.code(),
+                DB0050.format_message(&[
+                    ("model", model),
+                    ("field", field),
+                    ("rule", &declared),
+                    ("message", &message),
+                ])
+            );
+        }
+    }
+}
+
 /// Applies `set` to `value`: what `.set(|o| …)` does on a fake input.
 pub fn set<T>(mut value: T, set: impl FnOnce(&mut T)) -> T {
     set(&mut value);
@@ -310,11 +344,23 @@ impl Fake for String {
         if !hint.one_of.is_empty() {
             return faker.pick(hint.one_of).to_string();
         }
-        let suffix = hint.unique.then(|| faker.unique());
-        let text = text(faker, hint, suffix);
-        fit(faker, text, hint, suffix)
+        // A text a `refuse` rule matches is drawn again: the words are chosen at random, so a
+        // few draws find one it lets through.
+        let mut made = String::new();
+        for _ in 0..REFUSED_DRAWS {
+            let suffix = hint.unique.then(|| faker.unique());
+            let text = text(faker, hint, suffix);
+            made = fit(faker, text, hint, suffix);
+            if !hint.refuses(&made) {
+                break;
+            }
+        }
+        made
     }
 }
+
+/// How many texts a field draws before it keeps one a `refuse` rule matches.
+const REFUSED_DRAWS: usize = 50;
 
 /// A text for the field, its unique number in it when it has one.
 fn text(faker: &mut Faker, hint: &Hint, suffix: Option<u64>) -> String {

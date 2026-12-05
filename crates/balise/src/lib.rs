@@ -434,8 +434,8 @@ pub mod __private {
         ResponseFuture, UnknownAnswers, extract, guarded, respond,
     };
     pub use balise_core::input::{
-        FieldRules, Fields, FileField, Input, InputField, InputValue, ModelRules, Problem, Rule,
-        apply_patch, inherited, read_text, rules,
+        FieldRules, Fields, FileField, Input, InputField, InputValue, Match, ModelRules, Problem,
+        Rule, apply_patch, inherited, read_text, rules,
     };
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};

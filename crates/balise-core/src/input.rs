@@ -727,6 +727,59 @@ pub enum Rule {
     },
     Email,
     Url,
+    /// A text that matches one of `values` is refused with `message`, which continues the
+    /// field's name: `must be a work address`.
+    Refuse {
+        by: Match,
+        values: &'static [&'static str],
+        message: &'static str,
+    },
+}
+
+/// How a `refuse` rule compares a text with its values: ASCII case-insensitive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Match {
+    Equals,
+    StartsWith,
+    EndsWith,
+    Contains,
+}
+
+impl Match {
+    /// As the attribute writes it, and as `rules.ts` names it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Match::Equals => "equals",
+            Match::StartsWith => "starts_with",
+            Match::EndsWith => "ends_with",
+            Match::Contains => "contains",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Match> {
+        [
+            Match::Equals,
+            Match::StartsWith,
+            Match::EndsWith,
+            Match::Contains,
+        ]
+        .into_iter()
+        .find(|by| by.name() == name)
+    }
+
+    /// Whether `text` matches one of `values`, ignoring ASCII case.
+    pub fn matches(&self, text: &str, values: &[&str]) -> bool {
+        let text = text.to_ascii_lowercase();
+        values.iter().any(|value| {
+            let value = value.to_ascii_lowercase();
+            match self {
+                Match::Equals => text == value,
+                Match::StartsWith => text.starts_with(&value),
+                Match::EndsWith => text.ends_with(&value),
+                Match::Contains => text.contains(&value),
+            }
+        })
+    }
 }
 
 impl Rule {
@@ -747,6 +800,14 @@ impl Rule {
             },
             Rule::Email => value.text().map_or(Ok(()), rules::email_text),
             Rule::Url => value.text().map_or(Ok(()), rules::url_text),
+            Rule::Refuse {
+                by,
+                values,
+                message,
+            } => match value.text() {
+                Some(text) if by.matches(text, values) => Err((*message).to_string()),
+                _ => Ok(()),
+            },
         }
     }
 
@@ -764,6 +825,18 @@ impl Rule {
             }
             Rule::Email => "email".to_string(),
             Rule::Url => "url".to_string(),
+            Rule::Refuse {
+                by,
+                values,
+                message,
+            } => {
+                let values: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+                format!(
+                    "refuse({}({}), message = {message:?})",
+                    by.name(),
+                    values.join(", ")
+                )
+            }
         }
     }
 
@@ -859,9 +932,9 @@ pub mod rules {
         }
     }
 
-    /// A type `email`, `url` and `one_of` apply to.
+    /// A type `email`, `url`, `one_of` and `refuse` apply to.
     #[diagnostic::on_unimplemented(
-        message = "CMP0009: `email`, `url` and `one_of` do not apply to `{Self}`",
+        message = "CMP0009: `email`, `url`, `one_of` and `refuse` do not apply to `{Self}`",
         label = "not text",
         note = "fix: Use these rules on `String` fields; for a fixed set of values, an enum is clearer.",
         note = "more: balise explain CMP0009"
@@ -974,6 +1047,20 @@ pub mod rules {
         match model.iter().find(|field| field.field == name) {
             Some(field) => field.rules.iter().try_for_each(|rule| rule.check(value)),
             None => Ok(()),
+        }
+    }
+
+    /// `refuse(ends_with("@gmail.com"), message = "must be a work address")`: a text that
+    /// matches one of the values, whatever its case.
+    pub fn refuse<T: Text>(
+        value: &T,
+        by: Match,
+        values: &[&str],
+        message: &str,
+    ) -> Result<(), String> {
+        match by.matches(value.text(), values) {
+            true => Err(message.to_string()),
+            false => Ok(()),
         }
     }
 
