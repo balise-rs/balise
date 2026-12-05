@@ -38,6 +38,8 @@ pub struct Compose {
     api_base: String,
     /// The variables `compose.yaml` reads, derived from the configuration.
     variables: Vec<(String, String)>,
+    /// The image is known to be up to date: a temporary container does not build it first.
+    built: bool,
 }
 
 impl Compose {
@@ -74,7 +76,15 @@ impl Compose {
                 .into_iter()
                 .map(|(name, value)| (name.to_string(), value))
                 .collect(),
+            built: false,
         })
+    }
+
+    /// Says the image of the dev container exists: a temporary container then starts from it
+    /// without `compose build`, which takes a second even with nothing to build.
+    pub fn assume_built(mut self) -> Compose {
+        self.built = true;
+        self
     }
 
     /// Where the API answers on this machine.
@@ -284,7 +294,7 @@ impl Compose {
         };
         // A temporary container starts from an image up to date; building it and creating the
         // container quietly keeps their progress out of the answer, and their errors still show.
-        if !running {
+        if !running && !self.built {
             let built = Command::new("docker")
                 .args([
                     "compose",
