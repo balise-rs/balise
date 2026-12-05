@@ -830,8 +830,12 @@ impl Audit {
                     .as_deref()
                     .map(|reach| format!(", {reach}"))
                     .unwrap_or_default();
+                let bound = match escape.page_bounded {
+                    true => ", bounded by a page's ids",
+                    false => "",
+                };
                 lines.push(format!(
-                    "  {} at {}{reason}{reach}",
+                    "  {} at {}{reason}{reach}{bound}",
                     escape.kind, escape.location
                 ));
             }
@@ -1181,12 +1185,14 @@ mod tests {
                         location: "src/orders/export.rs:12".into(),
                         reason: Some("every order, once a night".into()),
                         reach: None,
+                        page_bounded: false,
                     },
                     Escape {
                         kind: "all_owners",
                         location: "src/support/mod.rs:4".into(),
                         reason: Some("support staff read every order".into()),
                         reach: Some("behind `admin::staff_only`".into()),
+                        page_bounded: false,
                     },
                 ],
                 ..inputs()

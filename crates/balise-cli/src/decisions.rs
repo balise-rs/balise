@@ -322,11 +322,15 @@ fn accept_ids(accepted: &[Accepted]) -> Vec<(String, &Accepted)> {
 }
 
 /// The escape hatches that are decisions, each with its id, `support::every_order.all_owners`:
-/// its function and its type; `#2` for a second one in the same function.
+/// its function and its type; `#2` for a second one in the same function. An `unbounded` on
+/// a query filtered on a page's ids is none: the page bounds it, and the audit still lists it.
 fn escape_ids(root: &Path) -> Vec<(String, String, crate::audit::escapes::Escape)> {
     let mut ids: Vec<(String, String, crate::audit::escapes::Escape)> = Vec::new();
     for escape in crate::audit::escapes::find(root) {
         if !matches!(escape.kind, "unbounded" | "all_owners" | "raw_unscoped") {
+            continue;
+        }
+        if escape.page_bounded {
             continue;
         }
         let function = function_of(root, &escape);
@@ -689,6 +693,32 @@ mod tests {
         // Another reason is another decision.
         std::fs::write(&file, code("every order, for the export")).unwrap();
         assert_eq!(pending(&root, None, &[]).len(), 2);
+    }
+
+    #[test]
+    fn an_unbounded_on_a_page_ids_is_no_decision_but_any_other_is() {
+        let root = std::env::temp_dir().join("balise-decisions-page-ids");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/orders")).unwrap();
+        std::fs::write(
+            root.join("src/orders/mod.rs"),
+            "async fn list(db: Db, orders: Page<Order>) {\n    OrderLine::query().filter(|l| l.order.is_in(orders.ids())).unbounded(\"at most 50 lines an order\").all(db).await;\n}\n\nasync fn export(db: Db) {\n    OrderLine::query().unbounded(\"the nightly export\").all(db).await;\n}\n",
+        )
+        .unwrap();
+        let found = pending(&root, None, &[]);
+        let ids: Vec<&str> = found.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["orders::export.unbounded"]);
+        // An approval recorded before for the page-ids one stays unused, without a message.
+        let approval = Approval {
+            id: "orders::list.unbounded".into(),
+            kind: "unbounded".into(),
+            value: fingerprint("at most 50 lines an order"),
+            reason: "r".into(),
+            author: "agent".into(),
+            date: "2026-12-05".into(),
+        };
+        record(&root, &approval).unwrap();
+        assert_eq!(pending(&root, None, &[]).len(), 1);
     }
 
     fn support_routes(guards: &str) -> Value {
