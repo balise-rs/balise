@@ -1688,7 +1688,9 @@ fn a_react_front_end_builds() {
     assert!(
         out.contains(
             "error TS2345  Argument of type 'string' is not assignable to parameter of type"
-        ) && out.contains("frontend/src/pages/shops/Restock.tsx:"),
+        ) && out.contains("frontend/src/pages/shops/Restock.tsx:")
+            && out.contains("fix: `field` and `setValue` take a path of the body")
+            && out.contains("`lines.${index}.product`"),
         "{out}"
     );
     std::fs::write(&restock, page).unwrap();
