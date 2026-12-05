@@ -11,7 +11,7 @@ async fn a_user_signs_in_once_their_email_is_confirmed(db: Db) -> Result<()> {
         db,
         NewUser {
             email: "ann@example.com".into(),
-            password_hash: balise::auth::hash_password("correct horse").await?,
+            password_hash: auth::hash_password("correct horse").await?,
             confirmed_at: Some(DateTime::now()),
         },
     )
