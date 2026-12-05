@@ -286,6 +286,7 @@ The report, in the terminal, as JSON (`--json`) and through the `audit` MCP tool
 - each route the tests call: its requests, its most queries, its largest response, its median time, as information. Latency is never a failure;
 - the runtime errors and `PERF` warnings seen in dev since the last audit, grouped by code and location with a count, so that the end-of-task hook shows them without the agent looking for them;
 - the escape hatches of the code, read in `src/` outside tests and datasets: `.unbounded(reason)`, `all_owners(reason)`, `raw_unscoped(reason)`, `.independent()` and raw SQL, each with its line and reason, and each `all_owners` with the guards of its route;
+- the routes no test calls, and among them each whose input has other rules than at the last audit (`! rules of `UpdateOrder` changed (`quantity`, `note`); no test calls `orders::update``), said once: the rules of each input are kept in `.balise/dev/audit/rules.json` by the audit that read them, never by the end-of-task hook, and a first audit, a fresh clone or a new input says nothing;
 - what changed since the last audit, kept in `.balise/dev/audit/last.json`: the findings fixed, the new ones, and each route whose queries changed, or whose time changed twice over (`orders::list: 21 → 2 queries, 38 ms → 6 ms`), so that the agent sees whether its fix helped.
 
 The audit fails, exit code `1`, on a test that fails or a budget gone past; warnings do not fail it, the hook blocks on them.

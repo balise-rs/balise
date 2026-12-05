@@ -176,6 +176,8 @@ pub(crate) fn audited(
         false => None,
     };
     let handlers = routes.as_ref().map(audit::handlers);
+    let rules = routes.as_ref().and_then(audit::RouteRules::of);
+    let previous_rules = audit::read_rules(root);
     let last = std::fs::read(root.join(audit::LAST))
         .ok()
         .and_then(|bytes| json::parse(&bytes).ok());
@@ -194,6 +196,8 @@ pub(crate) fn audited(
         Inputs {
             scaled: scaled.as_ref().map(|(rows, run)| (*rows, run)),
             handlers: handlers.as_deref(),
+            rules: rules.as_ref(),
+            previous_rules: previous_rules.as_ref(),
             seen: report::seen(&records, since),
             escapes: escapes::find_reached(root, routes.as_ref()),
             last: last.as_ref(),
@@ -215,6 +219,11 @@ pub(crate) fn audited(
     let mut text = String::new();
     json::write_value(&mut text, &report::last(&audit, now));
     let _ = std::fs::write(root.join(audit::LAST), text);
+    // Said once: the next audit compares with these rules. Not kept when the app did not
+    // say them, so that the hook and a failed description leave the last ones to compare.
+    if let Some(rules) = &rules {
+        audit::write_rules(root, &rules.inputs);
+    }
     Ok(audit)
 }
 
