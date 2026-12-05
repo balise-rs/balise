@@ -30,6 +30,7 @@ balise-orm = { path = "crates/balise-orm", version = "=0.1.0-alpha.6" }
 balise-auth = { path = "crates/balise-auth", version = "=0.1.0-alpha.6" }
 balise-mail = { path = "crates/balise-mail", version = "=0.1.0-alpha.6" }
 balise-http = { path = "crates/balise-http", version = "=0.1.0-alpha.6" }
+balise-settings = { path = "crates/balise-settings", version = "=0.1.0-alpha.6" }
 
 # Delegated: never exposed by the facade.
 bytes = "1.12"
@@ -58,7 +59,7 @@ argon2 = "0.6.0"
 getrandom = "0.4"
 sha2 = "0.11"
 # Mail over SMTP, with TLS by rustls and the roots of Mozilla: only with the `mail` module.
-lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "pool", "hostname", "builder", "tokio1-rustls", "ring", "webpki-roots"] }
+lettre = { version = "0.11.23", default-features = false }
 # The ids of models: UUIDv7, from the system's random source.
 uuid = { version = "1.28.0", default-features = false, features = ["std", "v7"] }
 # Only to read balise.toml, with positions for error messages.
