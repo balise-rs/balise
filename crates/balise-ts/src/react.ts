@@ -315,16 +315,26 @@ function withCursor(args: unknown, cursor: string | null): unknown {
   return { ...given, query: { ...given.query, cursor } };
 }
 
-/** The paths of a form's fields: `quantity`, `address.zipCode`. */
-export type FieldPath<T> = T extends object
-  ? {
-      [K in keyof T & string]: NonNullable<T[K]> extends File | readonly unknown[]
-        ? K
-        : NonNullable<T[K]> extends object
-          ? K | `${K}.${FieldPath<NonNullable<T[K]>>}`
-          : K;
-    }[keyof T & string]
-  : never;
+/**
+ * The paths of a form's fields: `quantity`, `address.zipCode`, and through a list of objects
+ * `lines.${number}.product`, as `form.field(\`lines.${index}.product\`)` writes it. A path goes
+ * five levels in, which a type that holds itself (`children: Node[]`) never ends.
+ */
+export type FieldPath<T, Depth extends unknown[] = []> = Depth["length"] extends 5
+  ? never
+  : T extends object
+    ? {
+        [K in keyof T & string]: NonNullable<T[K]> extends File | readonly File[]
+          ? K
+          : NonNullable<T[K]> extends readonly (infer Item)[]
+            ? Item extends object
+              ? K | `${K}.${number}` | `${K}.${number}.${FieldPath<Item, [...Depth, unknown]>}`
+              : K
+            : NonNullable<T[K]> extends object
+              ? K | `${K}.${FieldPath<NonNullable<T[K]>, [...Depth, unknown]>}`
+              : K;
+      }[keyof T & string]
+    : never;
 
 /** What to spread on an `<input>`, a `<select>` or a `<textarea>`. */
 export interface FieldProps {
@@ -457,10 +467,9 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     latest.current = next;
     setValues(next);
     if (submitted) setChecked(check(next));
-    if (path in refused) {
-      const { [path]: _, ...rest } = refused;
-      setRefused(rest);
-    }
+    // What the API refused in the value, and in what it holds: a list, its items.
+    const stale = Object.keys(refused).filter((name) => name === path || name.startsWith(`${path}.`));
+    if (stale.length > 0) setRefused(Object.fromEntries(Object.entries(refused).filter(([name]) => !stale.includes(name))));
   };
 
   const field = (path: string): FieldProps => {
@@ -494,7 +503,7 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
       case "files":
         return { name: path, onChange };
       case "number":
-        return { name: path, value: typed[path] ?? (value === undefined || value === null ? "" : String(value)), onChange };
+        return { name: path, value: typedAs(typed[path], value) ?? (value === undefined || value === null ? "" : String(value)), onChange };
       default:
         return { name: path, value: value === undefined || value === null ? "" : String(value), onChange };
     }
@@ -562,19 +571,39 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
   };
 }
 
+/**
+ * What was typed in a number field while it still is the value: after an item of a list is
+ * removed, the next one takes its path, and its text is no longer what the field holds.
+ */
+function typedAs(text: string | undefined, value: unknown): string | undefined {
+  if (text === undefined) return undefined;
+  const number = Number(text);
+  return text.trim() === "" ? (value === undefined ? text : undefined) : Number.isNaN(number) ? (value === text ? text : undefined) : value === number ? text : undefined;
+}
+
 /** What the field at `path` of the input `shape` holds, through the inputs it holds. */
 function kindOf(shape: string | null, path: string): FieldKind {
   let current: string | undefined = shape ?? undefined;
   let kind: FieldKind = "text";
+  let inList = false;
   for (const segment of path.split(".")) {
+    // The index of an item of a list: the item is of the input the list holds.
+    if (inList && INDEX.test(segment)) {
+      inList = false;
+      continue;
+    }
     const all = rules as Record<string, Record<string, FieldRules>>;
     const field: FieldRules | undefined = current === undefined ? undefined : all[current]?.[segment];
     if (field === undefined) return "text";
     kind = field.kind;
     current = field.of;
+    inList = field.kind === "list";
   }
   return kind;
 }
+
+/** A segment of a path that is an index in a list. */
+const INDEX = /^\d+$/;
 
 function getAt(values: Record<string, unknown>, path: string): unknown {
   let current: unknown = values;
@@ -585,15 +614,32 @@ function getAt(values: Record<string, unknown>, path: string): unknown {
   return current;
 }
 
-/** `values` with `value` at `path`, the objects on the way copied. */
+/**
+ * `values` with `value` at `path`, the objects and lists on the way copied: a list stays a
+ * list, and `undefined` at an index removes the item.
+ */
 function setAt(values: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
-  const [head, ...rest] = path.split(".");
-  const key = head ?? "";
-  if (rest.length === 0) {
-    const { [key]: _, ...others } = values;
-    return value === undefined ? others : { ...values, [key]: value };
+  return setIn(values, path.split("."), value) as Record<string, unknown>;
+}
+
+function setIn(node: unknown, [head = "", ...rest]: string[], value: unknown): unknown {
+  if (Array.isArray(node) && INDEX.test(head)) {
+    const items = [...node];
+    const i = Number(head);
+    if (rest.length === 0) {
+      if (value === undefined) items.splice(i, 1);
+      else items[i] = value;
+    } else {
+      items[i] = setIn(items[i], rest, value);
+    }
+    return items;
   }
-  const inner = values[key];
-  const nested = inner !== null && typeof inner === "object" ? (inner as Record<string, unknown>) : {};
-  return { ...values, [key]: setAt(nested, rest.join("."), value) };
+  const object = node !== null && typeof node === "object" && !Array.isArray(node) ? (node as Record<string, unknown>) : {};
+  if (rest.length === 0) {
+    const { [head]: _, ...others } = object;
+    return value === undefined ? others : { ...object, [head]: value };
+  }
+  // A list is made where an index comes next, an object otherwise.
+  const inner = object[head] ?? (INDEX.test(rest[0] ?? "") ? [] : undefined);
+  return { ...object, [head]: setIn(inner, rest, value) };
 }

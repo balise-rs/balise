@@ -1671,6 +1671,27 @@ fn a_react_front_end_builds() {
         "{out}"
     );
     std::fs::write(&list, page).unwrap();
+    // The path of a field in a list is written as a template literal: one put together with
+    // `+` is a `string`, which no field is.
+    let restock = root.join("frontend/src/pages/shops/Restock.tsx");
+    let page = std::fs::read_to_string(&restock).unwrap();
+    std::fs::write(
+        &restock,
+        page.replace(
+            "form.field(`lines.${index}.product`)",
+            "form.field(\"lines.\" + index + \".product\")",
+        ),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "error TS2345  Argument of type 'string' is not assignable to parameter of type"
+        ) && out.contains("frontend/src/pages/shops/Restock.tsx:"),
+        "{out}"
+    );
+    std::fs::write(&restock, page).unwrap();
 
     // A protection lowered is said until its line says why.
     let workspace = frontend.join("pnpm-workspace.yaml");
@@ -1842,6 +1863,10 @@ fn complex_api(root: &Path) {
     write(
         "frontend/src/pages/shops/ShopOrders.tsx",
         include_str!("fixtures/complex/ShopOrders.tsx"),
+    );
+    write(
+        "frontend/src/pages/shops/Restock.tsx",
+        include_str!("fixtures/complex/Restock.tsx"),
     );
     let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
     let app = app
