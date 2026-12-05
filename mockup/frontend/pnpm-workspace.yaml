@@ -1,7 +1,0 @@
-# Dependency safety. Loosening any of these is a sensitive decision (see .balise/policy.toml).
-
-# A version is installable only 7 days after its release (in minutes).
-minimumReleaseAge: 10080
-
-# Install scripts of dependencies never run, except for the packages listed here.
-onlyBuiltDependencies: []

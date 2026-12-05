@@ -1,7 +1,0 @@
-1 error in src/orders/mod.rs · finish your change, then fix
-
-error CMP0033  The rows of `Order` belong to their owners: say whose before reading them
-      at src/orders/mod.rs:15 in orders::list
-      fix: Start with `Order::owned_by(owner)` to read one owner's rows, or with
-           `Order::all_owners("reason")` for an admin screen or a job.
-      more: balise explain CMP0033
