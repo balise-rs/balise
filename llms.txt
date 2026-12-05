@@ -2818,6 +2818,9 @@ session.lifetime = "30d"
 - `DEV0028` `--body` is not valid JSON
 - `DEV0029` `--body` on a method without a body
 - `DEV0030` The route did not answer in time
+- `DEV0031` No field or control matches an action
+- `DEV0032` Several fields or controls match an action
+- `DEV0033` An action cannot be done on what it found
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -2920,7 +2923,7 @@ session.lifetime = "30d"
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
-- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database.
+- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.
 - `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.

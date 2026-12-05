@@ -18,6 +18,9 @@ pub struct Opt {
     pub help: &'static str,
     /// Only for a person or a hook at the command line: not a parameter of the MCP tool.
     pub cli_only: bool,
+    /// Only a parameter of the MCP tool, an array of strings, each one the command line's own
+    /// words (`fill Quantity=2`) for the repeated options it stands for: not an option.
+    pub tool_list: bool,
 }
 
 impl Opt {
@@ -28,6 +31,7 @@ impl Opt {
             values: &[],
             help,
             cli_only: false,
+            tool_list: false,
         }
     }
 
@@ -43,6 +47,20 @@ impl Opt {
             values,
             help,
             cli_only: false,
+            tool_list: false,
+        }
+    }
+
+    /// A parameter of the MCP tool that is a list of actions, each `<option> <value>` in the
+    /// command line's words, in order; the command line has no option of its name.
+    pub const fn tool_list(name: &'static str, help: &'static str) -> Opt {
+        Opt {
+            name,
+            value: Some("action"),
+            values: &[],
+            help,
+            cli_only: false,
+            tool_list: true,
         }
     }
 
@@ -154,7 +172,7 @@ pub fn parse(
     exclusive: &[&[&str]],
 ) -> Result<Parsed, Failure> {
     let mut parsed = Parsed::default();
-    let all = || options.iter().chain(GLOBAL);
+    let all = || options.iter().filter(|opt| !opt.tool_list).chain(GLOBAL);
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];

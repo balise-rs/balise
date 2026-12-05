@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "pnpm@12.23.0",
   "scripts": {
-    "test": "node --test hooks.test.ts"
+    "test": "node --test hooks.test.ts actions.test.ts"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "21.0.4",

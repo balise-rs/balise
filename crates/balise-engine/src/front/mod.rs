@@ -10,6 +10,16 @@ mod source_map;
 pub use browser::page;
 pub use page::ENTER;
 
+/// The session a call says it belongs to, `balise page --session`, when it names one.
+pub fn session(headers: &[(String, String)]) -> Option<String> {
+    browser::session(headers)
+}
+
+/// Keeps the cookies a response of the session sets, for the next commands.
+pub fn keep_session(name: &str, cookies: impl Iterator<Item = String>) {
+    page::keep_session(name, cookies);
+}
+
 /// Starts what `balise page` or `balise call` asked: answered by the app itself, with or
 /// without a front end.
 pub async fn enter(query: &str) -> Response<crate::Body> {
@@ -48,6 +58,9 @@ pub async fn forward(port: u16, base: &str, request: Request<Incoming>) -> Respo
         (&Method::GET, browser::SCRIPT) => return browser::script(base).map(BodyExt::boxed),
         (&Method::POST, browser::REPORTS) => {
             return browser::report(port, request).await.map(BodyExt::boxed);
+        }
+        (&Method::GET, page::ACTIONS) => {
+            return page::actions(request.uri().query().unwrap_or_default()).map(BodyExt::boxed);
         }
         (&Method::POST, page::REPORT) => {
             return page::report(port, request).await.map(BodyExt::boxed);

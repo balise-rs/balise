@@ -75,7 +75,7 @@ fn the_hooks_run() {
         );
     };
     run("pnpm", &["install", "--frozen-lockfile"]);
-    run("node", &["--test", "hooks.test.ts"]);
+    run("node", &["--test", "hooks.test.ts", "actions.test.ts"]);
 }
 
 /// Two types of one name, and two routes of a resource of one name, are one in the client.

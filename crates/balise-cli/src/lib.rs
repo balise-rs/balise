@@ -303,7 +303,12 @@ fn help(command: Option<&str>) -> Report {
                 command.name, command.arguments, command.summary
             ));
             out.push_str("\nOptions:\n");
-            for opt in command.options.iter().chain(GLOBAL) {
+            for opt in command
+                .options
+                .iter()
+                .filter(|opt| !opt.tool_list)
+                .chain(GLOBAL)
+            {
                 let mut line = format!("  {:<26} {}", args::usage(opt), opt.help);
                 if !opt.values.is_empty() {
                     line.push_str(&format!(" ({})", opt.values.join(", ")));

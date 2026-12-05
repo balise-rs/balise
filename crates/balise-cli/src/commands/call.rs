@@ -20,11 +20,12 @@ use balise_core::json::{self, Number, Value};
 use balise_core::text::format_duration;
 
 use super::mails::{self, Awaiting, Queued};
-use super::page::{from_event, listens, token, unexpected};
+use super::page::{from_event, listens, session_line, session_name, token, unexpected};
 use crate::args::{Arg, Opt, Parsed};
 use crate::dev::docker::Compose;
 use crate::value::{get, text};
 use crate::{Command, Context, Failure, Report, missing, project};
+use balise_core::sessions::Jar;
 
 pub const COMMAND: Command = Command {
     name: "call",
@@ -42,6 +43,12 @@ pub const COMMAND: Command = Command {
             "json",
             &[],
             "the JSON body to send, with POST, PUT, PATCH or DELETE",
+        ),
+        Opt::value(
+            "--session",
+            "name",
+            &[],
+            "send the cookies of the session `.balise/dev/sessions/<name>.json`, which `balise page --session <name>` or an earlier call kept, and keep those the app sets; with `--as`, the sign-in replaces it. Without it nothing is kept. A name is lower-case letters, digits, `-` and `_`, up to 32",
         ),
     ],
     for_agents: true,
@@ -101,6 +108,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         }
     }
     let user = parsed.value("--as");
+    let session = session_name(parsed)?;
 
     let root = project::require(&context.cwd, "call")?;
     let variables: Vec<(String, String)> = std::env::vars().collect();
@@ -139,12 +147,25 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         )
     };
 
+    let folder = root.join(balise_core::journal::DIR);
+    // The session kept, which `--as` replaces.
+    let mut jar = session
+        .and_then(|name| Jar::read(&folder, name))
+        .unwrap_or_default();
+    let session_user = signed_in(&jar);
     let (cookie, notes) = match user {
         Some(user) => {
             let (cookie, notes) = sign_in(&root, address, user, deadline, &timed_out)?;
+            if session.is_some() {
+                jar = Jar {
+                    user: Some(user.to_string()),
+                    cookies: Vec::new(),
+                };
+                jar.set(&cookie);
+            }
             (Some(cookie), notes)
         }
-        None => (None, Vec::new()),
+        None => (jar.header(), Vec::new()),
     };
     let mut headers = vec![("Accept", "application/json, text/plain, */*".to_string())];
     if let Some(cookie) = &cookie {
@@ -165,6 +186,18 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         Fault::TimedOut => timed_out("the app did not answer in time"),
         Fault::Closed(cause) => timed_out(&cause),
     })?;
+    // What the app set, kept for the next command.
+    // Who the session is, when `--as` did not say.
+    let user = user.or(session_user.as_deref());
+    let session_said = session.map(|name| {
+        for (header, value) in &reply.headers {
+            if header.eq_ignore_ascii_case("set-cookie") {
+                jar.set(value);
+            }
+        }
+        let _ = jar.write(&folder, name);
+        session_line(name, Some(&jar))
+    });
     // The mails this request queued: waited for while it succeeded, since a failed one never
     // sends them.
     let queued = match reply.header("x-request-id") {
@@ -184,8 +217,24 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         settle: config.call_settle,
     };
     Ok(Report::new(
-        show(&reply, &method, path, user, &notes, &mails),
-        data(&reply, &method, path, user, &notes, &mails),
+        show(
+            &reply,
+            &method,
+            path,
+            user,
+            &notes,
+            session_said.as_deref(),
+            &mails,
+        ),
+        data(
+            &reply,
+            &method,
+            path,
+            user,
+            &notes,
+            session_said.as_deref(),
+            &mails,
+        ),
     ))
 }
 
@@ -206,6 +255,11 @@ impl Mails {
             (None, false) => "queued",
         }
     }
+}
+
+/// Who a kept session is signed in as: only while it holds the cookies that say so.
+fn signed_in(jar: &Jar) -> Option<String> {
+    jar.user.clone().filter(|_| !jar.cookies.is_empty())
 }
 
 fn invalid(value: &str, option: &str, expected: &str) -> Failure {
@@ -431,6 +485,7 @@ fn show(
     path: &str,
     user: Option<&str>,
     notes: &[String],
+    session: Option<&str>,
     mails: &Mails,
 ) -> String {
     let who = match user {
@@ -441,6 +496,9 @@ fn show(
     // Right under the status: a long body must not bury it.
     for note in notes {
         let _ = write!(out, "\nnote: {note}");
+    }
+    if let Some(session) = session {
+        let _ = write!(out, "\nsession: {session}");
     }
     if let Some(id) = reply.header("x-request-id") {
         let _ = write!(out, "\nrequest_id: {id}, `balise trace {id}`");
@@ -510,6 +568,7 @@ fn data(
     path: &str,
     user: Option<&str>,
     notes: &[String],
+    session: Option<&str>,
     mails: &Mails,
 ) -> Value {
     let (body, cut) = match shown(reply) {
@@ -524,6 +583,7 @@ fn data(
         ("method".into(), Value::String(method.to_string())),
         ("path".into(), Value::String(path.to_string())),
         ("as".into(), string(user)),
+        ("session".into(), string(session)),
         (
             "notes".into(),
             Value::Array(notes.iter().cloned().map(Value::String).collect()),
@@ -563,10 +623,15 @@ fn data(
                                     .cloned(),
                             );
                             let links = mails::links(queued.mail.as_ref().unwrap_or(&Value::Null));
+                            let pages = links
+                                .iter()
+                                .map(|link| mails::page_of(link).map_or(Value::Null, Value::String))
+                                .collect();
                             fields.push((
                                 "links".into(),
                                 Value::Array(links.into_iter().map(Value::String).collect()),
                             ));
+                            fields.push(("page".into(), Value::Array(pages)));
                         }
                         Value::Object(fields)
                     })
@@ -666,6 +731,7 @@ mod tests {
                 "/api/orders",
                 Some("ann@example.com"),
                 &[],
+                None,
                 &none()
             ),
             "POST /api/orders → 201 Created, signed in as ann@example.com\nrequest_id: req_1, `balise trace req_1`\n\n{\"id\":\"order_1\"}"
@@ -678,6 +744,7 @@ mod tests {
                 "/api/orders",
                 Some("bob@example.com"),
                 std::slice::from_ref(&note),
+                None,
                 &none()
             ),
             format!(
@@ -690,6 +757,7 @@ mod tests {
             "/api/orders",
             Some("bob@example.com"),
             std::slice::from_ref(&note),
+            None,
             &none(),
         );
         assert_eq!(
@@ -697,10 +765,10 @@ mod tests {
             Some(&Value::Array(vec![Value::String(note)]))
         );
         assert_eq!(
-            get(&data(&reply, "GET", "/", None, &[], &none()), "notes"),
+            get(&data(&reply, "GET", "/", None, &[], None, &none()), "notes"),
             Some(&Value::Array(Vec::new()))
         );
-        let data = data(&reply, "POST", "/api/orders", None, &[], &none());
+        let data = data(&reply, "POST", "/api/orders", None, &[], None, &none());
         assert_eq!(
             get(&data, "body"),
             Some(&json::parse(b"{\"id\":\"order_1\"}").unwrap())
@@ -716,7 +784,7 @@ mod tests {
         let reply = send(address, "GET", "/api/nope", &[], None, later())
             .ok()
             .unwrap();
-        let shown = show(&reply, "GET", "/api/nope", None, &[], &none());
+        let shown = show(&reply, "GET", "/api/nope", None, &[], None, &none());
         assert!(
             shown.starts_with("GET /api/nope → 404 Not Found, as a visitor\nrequest_id: req_2"),
             "{shown}"
@@ -732,17 +800,18 @@ mod tests {
             .unwrap();
         assert!(reply.streaming);
         assert!(
-            show(&reply, "GET", "/api/live", None, &[], &none()).contains("a stream of events")
+            show(&reply, "GET", "/api/live", None, &[], None, &none())
+                .contains("a stream of events")
         );
         let (address, _) =
             serve(b"HTTP/1.0 200 OK\r\ncontent-type: image/png\r\n\r\n\x89PNG\xff\xfe");
         let reply = send(address, "GET", "/api/logo", &[], None, later())
             .ok()
             .unwrap();
-        let shown = show(&reply, "GET", "/api/logo", None, &[], &none());
+        let shown = show(&reply, "GET", "/api/logo", None, &[], None, &none());
         assert!(shown.ends_with("(binary, 6 bytes, image/png)"), "{shown}");
         assert_eq!(
-            get(&data(&reply, "GET", "/", None, &[], &none()), "body"),
+            get(&data(&reply, "GET", "/", None, &[], None, &none()), "body"),
             Some(&Value::Null)
         );
     }
@@ -752,7 +821,9 @@ mod tests {
         let long = format!("HTTP/1.0 200 OK\r\n\r\n{}", "a".repeat(MAX_SHOWN + 3));
         let (address, _) = serve(Box::leak(long.into_bytes().into_boxed_slice()));
         let reply = send(address, "GET", "/", &[], None, later()).ok().unwrap();
-        assert!(show(&reply, "GET", "/", None, &[], &none()).ends_with("\n… 3 more characters"));
+        assert!(
+            show(&reply, "GET", "/", None, &[], None, &none()).ends_with("\n… 3 more characters")
+        );
     }
 
     #[test]
@@ -807,7 +878,7 @@ mod tests {
             settle: Duration::from_secs(2),
         };
         let reply = answer("204 No Content");
-        let shown = show(&reply, "POST", "/api/auth/sign-up", None, &[], &mails);
+        let shown = show(&reply, "POST", "/api/auth/sign-up", None, &[], None, &mails);
         assert!(
             shown.contains("\n\n(no body)\n\nMails of this call:\n\nTo: ann@example.com"),
             "{shown}"
@@ -820,7 +891,7 @@ mod tests {
             shown.contains("To: bob@example.com\nqueued, not captured yet"),
             "{shown}"
         );
-        let data = data(&reply, "POST", "/x", None, &[], &mails);
+        let data = data(&reply, "POST", "/x", None, &[], None, &mails);
         let Some(Value::Array(list)) = get(&data, "mails") else {
             panic!("{data:?}")
         };
@@ -836,11 +907,11 @@ mod tests {
         // No mail queued: nothing is said, and the data holds an empty list.
         let empty = data_of_none();
         assert_eq!(get(&empty, "mails"), Some(&Value::Array(Vec::new())));
-        assert!(!show(&reply, "GET", "/", None, &[], &none()).contains("Mails of"));
+        assert!(!show(&reply, "GET", "/", None, &[], None, &none()).contains("Mails of"));
     }
 
     fn data_of_none() -> Value {
-        data(&answer("200 OK"), "GET", "/", None, &[], &none())
+        data(&answer("200 OK"), "GET", "/", None, &[], None, &none())
     }
 
     #[test]
@@ -853,10 +924,22 @@ mod tests {
             failed: true,
             settle: Duration::from_secs(2),
         };
-        let shown = show(&answer("500 Error"), "POST", "/", None, &[], &mails);
+        let shown = show(&answer("500 Error"), "POST", "/", None, &[], None, &mails);
         assert!(
             shown.ends_with("To: ann@example.com\nqueued, not sent: the request failed"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_session_without_cookies_is_nobody() {
+        let mut jar = Jar {
+            user: Some("ann".into()),
+            cookies: vec![("balise_session".into(), "abc".into())],
+        };
+        assert_eq!(signed_in(&jar).as_deref(), Some("ann"));
+        // A file the app left with a user and no cookie: expired by a sign-out.
+        jar.cookies.clear();
+        assert_eq!(signed_in(&jar), None);
     }
 }

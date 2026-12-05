@@ -389,4 +389,47 @@ to it. A route that streams is read in a browser or by its client, not by `balis
 route that is slow on this machine, and not wrong, gets a longer `call.timeout`.
 "#,
     }
+    DEV0031 {
+        title: "No field or control matches an action",
+        message: "`balise page {page}`: `--{action} {text}` matches nothing on the page. {have}",
+        fix: "{fix}",
+        explanation: r#"
+`--fill "label=value"` and `--click "text"` find what they act on by what the page shows,
+compared without case and without extra spaces, and the whole of it: a field by its label, else
+its `name`, else its placeholder; a button, a link or another control by its visible text or
+its `aria-label`; the text of a checkbox or a radio is its label's.
+
+Nothing matched. The page may not show it yet (an earlier action leads to it: put that one
+first), a text may be written differently (`Add line` is not `Add`), or the page is another
+than the one meant: the action stopped the run, with the page as it was and what it has.
+`balise page` reports what a page has in `Fields` and `Links`.
+"#,
+    }
+    DEV0032 {
+        title: "Several fields or controls match an action",
+        message: "`balise page {page}`: `--{action} {text}` matches {count} on the page: {have}",
+        fix: "{fix}",
+        explanation: r#"
+An action must find one field or one control. Several match: two lines of a list share a
+label (`Product`), or a button and a link share a text.
+
+A field is told apart by its `name`, which a form's hooks give each field, a list's by its
+index: `--fill "lines.1.product=pear"`. A control has no name: give the text the page shows
+for one, or change the page so that two controls do not say the same thing. The action
+stopped the run, with the page as it was.
+"#,
+    }
+    DEV0033 {
+        title: "An action cannot be done on what it found",
+        message: "`balise page {page}`: `--{action} {text}`: {cause}",
+        fix: "{fix}",
+        explanation: r#"
+The action found its field or control, and cannot do it: the field is disabled or read-only,
+is a file field (`--fill` does not fill files), is a checkbox or a radio (its value is
+`checked` or `not checked`), a select without that option, or the control is disabled, as a
+Create button is while a form is being sent.
+
+The action stopped the run, with the page as it was.
+"#,
+    }
 }
