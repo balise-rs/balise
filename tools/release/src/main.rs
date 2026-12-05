@@ -2,9 +2,10 @@
 //!
 //! Checks first, so that nothing is half done: a valid semantic version, above every
 //! existing tag and not tagged yet; nothing uncommitted, nothing stashed; the manifests at
-//! that version; a `CHANGELOG.md` section for it; a successful `cargo publish --dry-run`. After a confirmation, tags the
-//! current commit, pushes the branch and the tag to the remote, then publishes the crates,
-//! and offers to run the agent evaluation of the version published.
+//! that version; a `CHANGELOG.md` section for it; a successful `cargo publish --dry-run`.
+//! After a confirmation, tags the current commit, pushes the branch and the tag to the
+//! remote, then publishes the crates, and offers to run the agent evaluation of the version
+//! published.
 
 use std::cmp::Ordering;
 use std::io::Write;
