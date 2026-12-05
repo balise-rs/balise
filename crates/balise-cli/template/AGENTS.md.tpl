@@ -440,7 +440,8 @@ Investigate through Balise, never inside its dependencies:
   fields, console errors, calls to the API, each failed one with its `request_id`, and
   channels;
 - `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
-  `balise dev` runs, called as a user of the dev database (`--as` left out: a visitor; it skips sign-in, and a `note:` says when a real sign-in would refuse the account): the
+  `balise dev` runs, called as a user of the dev database without signing in (`--as` left
+  out: a visitor; a `note:` says when a real sign-in would refuse that account): the
   status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
   (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
   with a cookie file and a sign-in first, to check a route after a change;
