@@ -23,6 +23,7 @@ Without `--version`, cargo skips pre-releases and finds nothing to install.
 ## Documentation
 
 - Using Balise: [docs/application.md](docs/application.md) (the API), [docs/web.md](docs/web.md) (the front end and its client)
+- What changed between versions: [CHANGELOG.md](CHANGELOG.md)
 - Design: [docs/architecture.md](docs/architecture.md)
 - [llms.txt](llms.txt): the API, settings, error codes and commands in one file, for a model that reads about Balise outside a project
 - Contributing: [AGENTS.md](AGENTS.md)
