@@ -226,6 +226,17 @@ says where.
   `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
   `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
   rules, never loosen them. A violation is an error naming the field (`409`, `422`).
+- Which rule reaches the client: `min`, `max`, `length`, `email`, `url`, `one_of` and `refuse`
+  are checked on an input, answered `422` `VAL0006` on the field, and written to `rules.ts`,
+  so a form shows them next to the field; `check = "…"` is SQL, for the database only, never
+  evaluated by an input, the client or the factory (`422` `DB0030`, with the SQL). A rule with
+  a message a customer reads, such as refusing free webmail addresses, is declared on the
+  field, never in the handler: `#[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message
+  = "must be a work address"))]` (`equals`, `starts_with`, `ends_with`, `contains`, ignoring
+  ASCII case; the message continues the field's name). The factory and the seed then draw
+  values it lets through. `length` counts the items of a `Vec` too: "at least one line, at
+  most 50" is `#[input(length(min = 1, max = 50))] lines: Vec<…>`, `422` `VAL0006`
+  on `lines`.
 - Insert: `Shop::create(db, NewShop { … }).await?`, `NewShop` written by the derive with
   every field but `id`, the timestamps and those with a default, set with
   `NewShop { … }.with_<field>(value)`. Insert or update on a unique key:

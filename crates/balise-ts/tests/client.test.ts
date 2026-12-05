@@ -179,6 +179,14 @@ test("the rules are the API's, with its codes and messages", () => {
       "lines.0.quantity": { code: "VAL0006", message: "must be at least 1" },
     },
   );
+  // A refused text carries its own message, whatever its ASCII case; an accent is not folded.
+  assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "Ana@GMAIL.com" }), {
+    contact: { code: "VAL0006", message: 'must be a "work" address' },
+  });
+  assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "ana@yahoo.FR" }), {
+    contact: { code: "VAL0006", message: 'must be a "work" address' },
+  });
+  assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "ana@acme.fr" }), {});
   assert.deepEqual(validate("UpdateOrder", {}), { updatedAt: { code: "VAL0004", message: "is required" } });
   assert.deepEqual(validate("UpdateOrder", { updatedAt: "2026-10-24T10:00:00Z" }), {});
 });

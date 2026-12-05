@@ -1,0 +1,7 @@
+error: CMP0046: `contact` can hold no value: its `fake` is refused by a `refuse` rule
+         fix: Change the rule, the default or the `fake`, so that a value meets all of them.
+         more: balise explain CMP0046
+ --> tests/ui-orm/model_fake_refused.rs:7:89
+  |
+7 |     #[field(refuse(ends_with("@gmail.com"), message = "must be a work address"), fake = "ana@GMAIL.com")]
+  |                                                                                         ^^^^^^^^^^^^^^^

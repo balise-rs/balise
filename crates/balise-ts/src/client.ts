@@ -78,6 +78,12 @@ export interface FieldRules {
   email?: boolean;
   url?: boolean;
   oneOf?: readonly string[];
+  /** Texts refused with their own message, compared ignoring ASCII case. */
+  refuse?: readonly {
+    by: "equals" | "startsWith" | "endsWith" | "contains";
+    values: readonly string[];
+    message: string;
+  }[];
   /** The rules of the input this field holds. */
   of?: string;
 }
@@ -519,11 +525,32 @@ function brokenRule(rule: FieldRules, value: unknown): string | null {
   if (typeof value === "string") {
     if (rule.email && !isEmail(value)) return "must be an email address";
     if (rule.url && !isUrl(value)) return "must be an http or https URL";
+    for (const { by, values, message } of rule.refuse ?? []) {
+      if (refuses(value, by, values)) return message;
+    }
     if (rule.oneOf !== undefined && !rule.oneOf.includes(value)) {
       return `must be one of ${rule.oneOf.map((v) => `\`${v}\``).join(", ")}`;
     }
   }
   return null;
+}
+
+// ASCII case folding only, as Rust's `to_ascii_lowercase`: `toLowerCase` would fold more.
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+function refuses(text: string, by: string, values: readonly string[]): boolean {
+  const lower = asciiLower(text);
+  return values.some((v) => {
+    const value = asciiLower(v);
+    switch (by) {
+      case "equals": return lower === value;
+      case "startsWith": return lower.startsWith(value);
+      case "endsWith": return lower.endsWith(value);
+      default: return lower.includes(value);
+    }
+  });
 }
 
 function isEmail(text: string): boolean {

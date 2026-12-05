@@ -480,8 +480,25 @@ What happens to the rows that refer to a deleted one is declared on their field:
         fix: "Give `{field}` a value that meets the rule: from a factory, declare what it gives, `#[field(fake = …)]` on `{field}` of `{model}`, or set it in one test, `{model}::fake().set(|r| …)`; from a client, an input linked to `{model}` with `#[input(model = …)]` checks it before the database.",
         explanation: r#"
 The rules declared on a model's field are constraints of its column too: `min`, `max`,
-`length` and `check = "…"` become a `CHECK` of the database, which refused this write,
-answered `422` with the field named.
+`length`, `refuse` and `check = "…"` become a `CHECK` of the database, which refused this
+write, answered `422` with the field named.
+
+What reaches a client, and what does not:
+
+- `min`, `max`, `length`, `email`, `url` and `refuse` are evaluated on an input linked to the
+  model (`#[input(model = …)]`) and by the generated client (`rules.ts`), as `VAL0006` on the
+  field, with a message. `length` counts the characters of a text and the items of a `Vec`;
+  on an input, `#[input(length(min = 1, max = 50))] lines: Vec<Line>` is "from 1 to 50
+  lines", and a `Vec` column of PostgreSQL takes the same rule.
+- `check = "…"` is SQL for the column and nothing else: no input and no client evaluates it,
+  the factory does not read it, and a write that breaks it is this error, with the SQL in its
+  message. For a rule a customer reads, give the field `refuse(…, message = "…")`, which is
+  evaluated before the database and by the client:
+
+      #[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work address"))]
+      contact: String,
+
+A write that breaks a `refuse` directly, without an input, is this error too.
 
 A factory makes values that meet the rules of each field, not a `check` that ties several
 fields together. Declare on the model what the factory gives a field of such a check, once
@@ -768,6 +785,23 @@ it is now in `form.conflict`: the page shows both, and the person decides with `
 
 Only rows that several people edit from a form need it: a row of one owner, or one written by
 code under its lock, which reads it as it is, does not.
+"#,
+    }
+    DB0050 {
+        title: "A fake value a rule refuses",
+        message: "`{field}` of `{model}` has a `fake` that its own rule refuses: {rule} (`{field}` {message})",
+        fix: "Change `fake = …` on `{field}` of `{model}` to a value the `refuse` rule lets through, or drop the `fake`: the factory then draws a value that meets the rule.",
+        explanation: r#"
+A model gives a factory the value of a field with `#[field(fake = …)]`. A `refuse` rule on
+the same field says which texts the field never holds, so a `fake` that matches it would make
+every row of the factory and of the seed break the rule:
+
+    #[field(refuse(ends_with("@gmail.com"), message = "must be a work address"), fake = "ana@gmail.com")]
+    contact: String,
+
+A `fake` written as a text is checked when the model compiles; another expression is checked
+the first time the factory makes a row, which stops with this error. Without `fake`, the
+factory draws a value that meets the rule.
 "#,
     }
 }

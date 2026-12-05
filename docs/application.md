@@ -134,10 +134,13 @@ Validation attributes:
 | `min = n`, `max = n` | numbers |
 | `length(min = n, max = n)` | strings (characters), lists (items); either bound alone |
 | `email`, `url` | strings |
+| `refuse(ends_with("@gmail.com"), message = "must be a work address")` | strings; texts refused with their own message |
 | `one_of("a", "b")` | strings |
 | `default = value` | any field |
 | `secret` | any field: its value is never repeated in messages or logs |
  
+`refuse` is the rule that carries its own message. Its matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case (`Gmail.COM` matches `gmail.com`; an accented letter is compared as it is). `message` is required and continues the field's name, as the messages of the other rules do: `contact must be a work address`. A field takes several `refuse` rules. A match is `422`, `VAL0006` on the field with that message, in the generated `rules.ts` too, so a form shows it next to the field. On a model's field, `#[field(refuse(…))]` is the same rule: inherited by a linked input, honoured by `Order::fake()` and the seed (a text it refuses is drawn again), and written as a `CHECK` of the column on PostgreSQL and SQLite, so a write that skips the input is `422`, `DB0030`. A `fake = …` the rule refuses is `CMP0046` when it is a text, `DB0050` when the factory makes its first row. A SQL `check = "…"` is the database's only: no input, no client and no factory reads it, so a rule a customer reads is a `refuse` or one of the bounds above. `length` counts the items of a `Vec`: `#[input(length(min = 1, max = 50))] lines: Vec<OrderLine>` is "from 1 to 50 lines".
+
 If validation fails, Balise answers `422` (`VAL0001`) with a code and a message per field: missing (`VAL0004`), wrong type (`VAL0005`), rule not met (`VAL0006`) or unknown (`VAL0007`). The handler is not called.
 
 A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`.

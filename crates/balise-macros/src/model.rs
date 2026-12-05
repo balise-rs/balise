@@ -4,7 +4,7 @@
 //! What can be checked from the declaration alone is checked here, with the span of the
 //! mistake: the id, the timestamps, integers too large for a database, and who owns the rows.
 
-use balise_core::error_codes::CMP0029;
+use balise_core::error_codes::{CMP0029, CMP0046};
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
@@ -281,6 +281,28 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 ));
             }
         }
+        // A `fake` written as a text is compared with the field's `refuse` rules here; another
+        // expression is checked when the factory makes a row.
+        if let Some(Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(text),
+            ..
+        })) = &declared.fake
+            && declared
+                .rules
+                .refuse
+                .iter()
+                .any(|r| r.matches(&text.value()))
+        {
+            return Err(error(
+                text.span(),
+                CMP0046,
+                &[
+                    ("field", field_name.as_str()),
+                    ("reason", "its `fake` is refused by a `refuse` rule"),
+                ],
+                &[],
+            ));
+        }
         if let Some(on_delete) = &declared.on_delete {
             let reference = generic_of(generic_of(ty, "Option").unwrap_or(ty), "BelongsTo");
             if reference.is_none() {
@@ -387,8 +409,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             // The model says what the factory gives, for a rule the fields cannot meet alone.
             _ if declared.fake.is_some() => {
                 let expr = declared.fake.as_ref().expect("checked");
+                let refused = (!declared.rules.refuse.is_empty()).then(|| {
+                    quote! {
+                        #private::fake::unrefused(#model_name, #field_name, #rules_data, &__balise_value);
+                    }
+                });
                 quote_spanned! {expr.span()=> {
                     let __balise_value: #ty = #expr;
+                    #refused
                     __balise_value
                 }}
             }
@@ -999,7 +1027,7 @@ struct FieldDeclaration {
     sql_type: Option<LitStr>,
 }
 
-const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `unique`, `default = …`, `fake = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
+const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `unique`, `default = …`, `fake = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
 
 impl FieldDeclaration {
     fn parse(field: &syn::Field) -> syn::Result<FieldDeclaration> {

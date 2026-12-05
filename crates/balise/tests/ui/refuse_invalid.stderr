@@ -1,0 +1,54 @@
+error: CMP0008: Invalid `Input` declaration: `refuse` needs its `message = "…"`, which continues the field's name: `must be a work address`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/refuse_invalid.rs:5:13
+  |
+5 |     #[input(refuse(ends_with("@gmail.com")))]
+  |             ^^^^^^
+
+error: CMP0008: Invalid `Input` declaration: `contains` needs at least one text, none empty: `contains("@gmail.com")`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/refuse_invalid.rs:11:20
+   |
+11 |     #[input(refuse(contains(), message = "is refused"))]
+   |                    ^^^^^^^^
+
+error: CMP0008: Invalid `Input` declaration: `refuse` takes one of `equals(…)`, `starts_with(…)`, `ends_with(…)` or `contains(…)`, and `message = "…"`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/refuse_invalid.rs:17:20
+   |
+17 |     #[input(refuse(matches("a"), message = "is refused"))]
+   |                    ^^^^^^^
+
+error: CMP0046: `login` can hold no value: its default is refused by a `refuse` rule
+         fix: Change the rule, the default or the `fake`, so that a value meets all of them.
+         more: balise explain CMP0046
+  --> tests/ui/refuse_invalid.rs:29:72
+   |
+29 |     #[input(refuse(equals("root"), message = "is reserved"), default = "Root")]
+   |                                                                        ^^^^^^
+
+error[E0277]: CMP0009: `email`, `url`, `one_of` and `refuse` do not apply to `u32`
+  --> tests/ui/refuse_invalid.rs:23:13
+   |
+21 | #[derive(Input)]
+   |          ----- required by a bound introduced by this call
+22 | struct NotText {
+23 |     #[input(refuse(equals("1"), message = "is refused"))]
+   |             ^^^^^^ not text
+   |
+   = help: the trait `balise::__private::rules::Text` is not implemented for `u32`
+   = note: fix: Use these rules on `String` fields; for a fixed set of values, an enum is clearer.
+   = note: more: balise explain CMP0009
+help: the trait `balise::__private::rules::Text` is implemented for `String`
+  --> $WORKSPACE/crates/balise-core/src/input.rs
+   |
+   |     impl Text for String {
+   |     ^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `balise::__private::rules::refuse`
+  --> $WORKSPACE/crates/balise-core/src/input.rs
+   |
+   |     pub fn refuse<T: Text>(
+   |                      ^^^^ required by this bound in `refuse`

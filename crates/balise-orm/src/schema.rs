@@ -8,7 +8,7 @@
 use balise_core::config::Config;
 use balise_core::error_codes::{DB0001, RUN0009, RUN0010};
 use balise_core::event::{Event, Level};
-use balise_core::input::Rule;
+use balise_core::input::{Match, Rule};
 use balise_core::json::Value;
 use balise_core::shape::{Shape, Stored};
 
@@ -249,6 +249,9 @@ pub fn column(field: &FieldInfo, engine: Engine) -> Result<Column, String> {
                 }
             }
             Rule::Email | Rule::Url => {}
+            Rule::Refuse { by, values, .. } => {
+                checks.extend(values.iter().map(|value| refusal(&name, *by, value)))
+            }
         }
     }
     checks.extend(field.check.map(|check| format!("({check})")));
@@ -323,6 +326,25 @@ fn scalar(
 }
 
 /// A value as SQL writes it in a `DEFAULT`.
+/// The `CHECK` of a value a `refuse` rule matches, the same on both engines: `lower()` folds
+/// ASCII letters, `!` escapes the wildcards of `LIKE`. A null column passes, as in the input.
+fn refusal(column: &str, by: Match, value: &str) -> String {
+    let lower = value.to_ascii_lowercase().replace('\'', "''");
+    if by == Match::Equals {
+        return format!("lower({column}) <> '{lower}'");
+    }
+    let escaped = lower
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_");
+    let pattern = match by {
+        Match::StartsWith => format!("{escaped}%"),
+        Match::EndsWith => format!("%{escaped}"),
+        _ => format!("%{escaped}%"),
+    };
+    format!("lower({column}) NOT LIKE '{pattern}' ESCAPE '!'")
+}
+
 fn literal(value: &Stored, engine: Engine) -> String {
     let postgres = engine == Engine::Postgres;
     let text = |text: &str| format!("'{}'", text.replace('\'', "''"));
@@ -612,6 +634,32 @@ mod tests {
         assert_eq!(postgres.default.as_deref(), Some("'it''s'"));
         let sqlite = column(&note, Engine::Sqlite).unwrap();
         assert_eq!(sqlite.check.as_deref(), Some("length(note) <= 500"));
+    }
+
+    #[test]
+    fn a_refused_text_is_a_check_the_same_on_both_engines() {
+        let contact = FieldInfo {
+            rules: &[
+                Rule::Refuse {
+                    by: Match::EndsWith,
+                    values: &["@Gmail.com", "@a_b%.fr"],
+                    message: "must be a work address",
+                },
+                Rule::Refuse {
+                    by: Match::Equals,
+                    values: &["it's"],
+                    message: "is reserved",
+                },
+            ],
+            ..field("contact", Shape::Text)
+        };
+        for engine in [Engine::Postgres, Engine::Sqlite] {
+            let check = column(&contact, engine).unwrap().check.unwrap();
+            assert_eq!(
+                check,
+                "lower(contact) NOT LIKE '%@gmail.com' ESCAPE '!' AND lower(contact) NOT LIKE '%@a!_b!%.fr' ESCAPE '!' AND lower(contact) <> 'it''s'"
+            );
+        }
     }
 
     #[test]

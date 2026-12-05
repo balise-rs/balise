@@ -384,7 +384,7 @@ fn input_field(field: &InputField) -> Value {
     Value::Object(fields)
 }
 
-/// Rules as JSON: `{"min": 1, "length": {"max": 500}, "email": true}`.
+/// Rules as JSON: `{"min": 1, "length": {"max": 500}, "email": true, "refuse": [{"by": "ends_with", "values": ["@gmail.com"], "message": "must be a work address"}]}`.
 pub fn rules(rules: &[Rule]) -> Value {
     Value::Object(rules_value(rules))
 }
@@ -399,16 +399,42 @@ fn rules_value(rules: &[Rule]) -> Vec<(String, Value)> {
         let bounds = bounds.filter_map(|(key, b)| Some((key.to_string(), count(b? as u64))));
         Value::Object(bounds.collect())
     };
-    rules
+    let mut out: Vec<(String, Value)> = rules
         .iter()
-        .map(|rule| match rule {
-            Rule::Min { value, .. } => ("min".to_string(), number(*value)),
-            Rule::Max { value, .. } => ("max".into(), number(*value)),
-            Rule::Length { min, max } => ("length".into(), bounds(*min, *max)),
-            Rule::Email => ("email".into(), Value::Bool(true)),
-            Rule::Url => ("url".into(), Value::Bool(true)),
+        .filter_map(|rule| {
+            Some(match rule {
+                Rule::Min { value, .. } => ("min".to_string(), number(*value)),
+                Rule::Max { value, .. } => ("max".into(), number(*value)),
+                Rule::Length { min, max } => ("length".into(), bounds(*min, *max)),
+                Rule::Email => ("email".into(), Value::Bool(true)),
+                Rule::Url => ("url".into(), Value::Bool(true)),
+                Rule::Refuse { .. } => return None,
+            })
         })
-        .collect()
+        .collect();
+    // Any number of `refuse` rules, in one list.
+    let refused: Vec<Value> = rules
+        .iter()
+        .filter_map(|rule| match rule {
+            Rule::Refuse {
+                by,
+                values,
+                message,
+            } => Some(Value::Object(vec![
+                ("by".to_string(), text(by.name())),
+                (
+                    "values".into(),
+                    Value::Array(values.iter().map(|v| text(v)).collect()),
+                ),
+                ("message".into(), text(message)),
+            ])),
+            _ => None,
+        })
+        .collect();
+    if !refused.is_empty() {
+        out.push(("refuse".into(), Value::Array(refused)));
+    }
+    out
 }
 
 /// A type an `Input` field can hold: implemented by `#[derive(Input)]` and `#[derive(Enum)]`,
