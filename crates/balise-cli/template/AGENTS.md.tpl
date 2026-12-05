@@ -383,7 +383,7 @@ says where.
   that ties several fields is met once, on the model: `#[field(check = "…", fake = 0)]` says
   what the factory gives that field; one test that needs another value uses `.set`. A test needs no lock: it makes its rows as
   they must be, or changes them through their route.
-- Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`,
+- Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`,
   so a fake value never lands on a real domain. A rule that accepts only other domains, such
   as a company address, is set with `#[field(fake = …)]`.
 - An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.

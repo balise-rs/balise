@@ -114,8 +114,8 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
 ///   and test builds only.
 ///   Emails and URLs use the reserved domains `example.com`, `example.org` or
-///   `example.net`, so a fake value never lands on a real domain. A rule that accepts only
-///   other domains, such as a company address, is set with `#[field(fake = …)]`.
+///   `example.net`, so a fake value never lands on a real domain. A test that needs another
+///   domain, such as a company address, sets it with `.set(|i| …)`.
 /// - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
 ///   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
 /// - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
