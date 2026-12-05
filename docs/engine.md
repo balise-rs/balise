@@ -37,9 +37,10 @@ balise-auth       authentication            feature `auth`
 balise-mail       sending mail              feature `mail`
 balise-http       calling other services    feature `http`
 balise-settings   settings of the modules    read by the CLI, which links it
-balise-dev        instrumentation           feature `dev`
 balise-cli        the `balise` binary       separate, installed on the host
 ```
+
+There is no crate for dev tooling: each crate that has instrumentation holds it behind its own `dev` feature, which the facade's `dev` enables, and the MCP server is in `balise-cli`.
  
 Profiles:
  

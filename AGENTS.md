@@ -3,7 +3,7 @@
 Balise is a Rust web framework designed to be used by coding agents. This file is for agents working on the framework itself. 
 Big picture: [docs/architecture.md](docs/architecture.md).
 
-## Repository layout (planned)
+## Repository layout
 
 ```
 crates/
@@ -18,12 +18,13 @@ crates/
   balise-mail/      mail (feature `mail`)
   balise-http/      calls to other services (feature `http`)
   balise-settings/  the settings of auth, mail and http, declared apart so that the CLI reads them without building the modules
-  balise-dev/       instrumentation (feature `dev`, never in prod)
   balise-cli/       the versioned CLI: commands, MCP server (its tools are the commands), project templates
 bench/              benchmarks: compile time and commands (compile-bench), response times (runtime-bench)
-tools/              repository tooling (release-age, release: `just publish <version>`, popular: `cargo run -p popular`)
+tools/              repository tooling (release-age, release: `just publish <version>`, popular: `cargo run -p popular`, freshness: `just freshness`, agent-eval: `just eval`)
 docs/               architecture.md and one document per component
 ```
+
+There is no crate for dev tooling: it sits behind a `dev` feature in the crates that have instrumentation (`balise-engine`, `balise-orm`, `balise-auth`, `balise-mail`, `balise-http`), which the facade's `dev` enables, and the MCP server is in `balise-cli`.
 
 ## Rules
 

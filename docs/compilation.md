@@ -30,7 +30,7 @@ Out of our control: the amount of code the agent writes and the dependencies it 
  
 What counts is what a user waits for: a command that runs long, a reload, a build, a start. The time to build Balise's own workspace counts for nothing; the time to compile its dependencies counts, since users pay it at their first `balise dev` and in every cold `balise build`. The response time of the app's pages and endpoints is measured by the runtime benchmark ([runtime.md](runtime.md)).
 
-- **Reference project**: the project `balise new` creates with every module, its `orders` resource copied 8 times, plus `users` and `auth`: 48 routes and 9 models, a realistic ratio. Generated from the template of `balise new`, which tests keep compiling, so it evolves with the API and with what users start from. Realtime joins it when the template has a channel.
+- **Reference project**: the project `balise new` creates with every module, its `orders` resource copied 8 times, plus `users` and `auth`: 48 routes and 9 models, a realistic ratio. Generated from the template of `balise new`, which tests keep compiling, so it evolves with the API and with what users start from. It has no channel, because the template has none ([alternatives.md](alternatives.md#environments-and-build)).
 - **Tracking**: in CI, on every commit to `main`, the compilations of the commands are measured, kept in the CI cache and compared with the previous commit. A slowdown of more than 10% and more than 0.1 s is flagged as a warning, never as a failure: timings vary between runs, more on shared runners.
 - Contributors report the difference for any change touching macros or public generics ([AGENTS.md](../AGENTS.md)).
 

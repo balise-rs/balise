@@ -70,14 +70,14 @@ Error details in responses are not a setting: they follow the environment (on in
 
 ## On the host
 
-The only thing to install is the `balise` launcher, once per machine; it fetches the CLI of each project's Balise version by itself ([agent-experience.md](agent-experience.md#a-launcher-and-a-cli-per-version)). It is installed with `cargo install balise`, which needs Rust. Prebuilt binaries, with an install script, Homebrew or `cargo binstall`, wait for a real need of a host without Rust.
+The only thing to install is the `balise` launcher, once per machine; it fetches the CLI of each project's Balise version by itself ([agent-experience.md](agent-experience.md#a-launcher-and-a-cli-per-version)). It is installed with `cargo install balise --version '>=0.1.0-alpha'` while every release is a pre-release (plain `cargo install balise` skips them), which needs Rust. Prebuilt binaries, with an install script, Homebrew or `cargo binstall`, wait for a real need of a host without Rust.
 
 ## Dev with Docker
 
 `balise new` generates `compose.yaml`, a `Dockerfile` whose `dev` stage is the dev image, and `rust-toolchain.toml`. `balise dev` starts:
 
 - the application, in the `dev` stage (Rust at the version of `rust-toolchain.toml`, the CLI of the project's version), with reload;
-- later, the database (PostgreSQL, or a volume for SQLite), with the module that needs it;
+- the database, with the module that needs it: a `db` service for PostgreSQL;
 - with a front end, its dev server, in the same container: the dev stage then also has Node and pnpm, at versions pinned by Balise ([web.md](web.md#dev-server)).
 
 Practical points:
