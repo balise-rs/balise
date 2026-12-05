@@ -22,7 +22,7 @@ use balise_core::text::format_duration;
 use super::page::{from_event, listens, token, unexpected};
 use crate::args::{Arg, Opt, Parsed};
 use crate::dev::docker::Compose;
-use crate::value::text;
+use crate::value::{get, text};
 use crate::{Command, Context, Failure, Report, missing, project};
 
 pub const COMMAND: Command = Command {
@@ -34,7 +34,7 @@ pub const COMMAND: Command = Command {
             "--as",
             "identifier",
             &[],
-            "the email or username of the user to sign in as, without a password; without it, a visitor",
+            "the email or username of the user to sign in as, without a password, and without the checks of sign-in: an account whose email is not confirmed, which a real sign-in refuses (AUTH0002), is signed in anyway, with a note; without it, a visitor",
         ),
         Opt::value(
             "--body",
@@ -138,9 +138,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         )
     };
 
-    let cookie = match user {
-        Some(user) => Some(sign_in(&root, address, user, deadline, &timed_out)?),
-        None => None,
+    let (cookie, notes) = match user {
+        Some(user) => {
+            let (cookie, notes) = sign_in(&root, address, user, deadline, &timed_out)?;
+            (Some(cookie), notes)
+        }
+        None => (None, Vec::new()),
     };
     let mut headers = vec![("Accept", "application/json, text/plain, */*".to_string())];
     if let Some(cookie) = &cookie {
@@ -162,8 +165,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         Fault::Closed(cause) => timed_out(&cause),
     })?;
     Ok(Report::new(
-        show(&reply, &method, path, user),
-        data(&reply, &method, path, user),
+        show(&reply, &method, path, user, &notes),
+        data(&reply, &method, path, user, &notes),
     ))
 }
 
@@ -182,7 +185,7 @@ fn sign_in(
     user: &str,
     deadline: Instant,
     timed_out: &dyn Fn(&str) -> Failure,
-) -> Result<String, Failure> {
+) -> Result<(String, Vec<String>), Failure> {
     let token = token();
     let pages = root
         .join(balise_core::journal::DIR)
@@ -218,7 +221,22 @@ fn sign_in(
     match (reply.status, &answer) {
         (200, Some(answer)) => match text(answer, "cookie") {
             // `balise_session=…; Path=/; HttpOnly`: the pair is what a client sends back.
-            Some(cookie) => Ok(cookie.split(';').next().unwrap_or(cookie).to_string()),
+            Some(cookie) => {
+                let notes = match get(answer, "notes") {
+                    Some(Value::Array(notes)) => notes
+                        .iter()
+                        .filter_map(|note| match note {
+                            Value::String(note) => Some(note.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                Ok((
+                    cookie.split(';').next().unwrap_or(cookie).to_string(),
+                    notes,
+                ))
+            }
             None => Err(unexpected("the app's sign-in gave no session")),
         },
         (400, Some(event)) if text(event, "code").is_some() => Err(from_event(event)),
@@ -369,12 +387,16 @@ fn shown(reply: &Reply) -> Option<(String, usize)> {
 }
 
 /// The answer as an agent reads it: the call, the `request_id`, the body.
-fn show(reply: &Reply, method: &str, path: &str, user: Option<&str>) -> String {
+fn show(reply: &Reply, method: &str, path: &str, user: Option<&str>, notes: &[String]) -> String {
     let who = match user {
         Some(user) => format!("signed in as {user}"),
         None => "as a visitor".to_string(),
     };
     let mut out = format!("{method} {path} → {} {}, {who}", reply.status, reply.reason);
+    // Right under the status: a long body must not bury it.
+    for note in notes {
+        let _ = write!(out, "\nnote: {note}");
+    }
     if let Some(id) = reply.header("x-request-id") {
         let _ = write!(out, "\nrequest_id: {id}, `balise trace {id}`");
     }
@@ -413,7 +435,7 @@ fn show(reply: &Reply, method: &str, path: &str, user: Option<&str>) -> String {
     out
 }
 
-fn data(reply: &Reply, method: &str, path: &str, user: Option<&str>) -> Value {
+fn data(reply: &Reply, method: &str, path: &str, user: Option<&str>, notes: &[String]) -> Value {
     let (body, cut) = match shown(reply) {
         None => (Value::Null, 0),
         Some((body, cut)) => match (cut, json::parse(body.as_bytes())) {
@@ -426,6 +448,10 @@ fn data(reply: &Reply, method: &str, path: &str, user: Option<&str>) -> Value {
         ("method".into(), Value::String(method.to_string())),
         ("path".into(), Value::String(path.to_string())),
         ("as".into(), string(user)),
+        (
+            "notes".into(),
+            Value::Array(notes.iter().cloned().map(Value::String).collect()),
+        ),
         (
             "status".into(),
             Value::Number(Number::Unsigned(reply.status.into())),
@@ -522,10 +548,38 @@ mod tests {
         assert!(!request.to_lowercase().contains("sec-fetch"), "{request}");
         assert_eq!((reply.status, reply.reason.as_str()), (201, "Created"));
         assert_eq!(
-            show(&reply, "POST", "/api/orders", Some("ann@example.com")),
+            show(&reply, "POST", "/api/orders", Some("ann@example.com"), &[]),
             "POST /api/orders → 201 Created, signed in as ann@example.com\nrequest_id: req_1, `balise trace req_1`\n\n{\"id\":\"order_1\"}"
         );
-        let data = data(&reply, "POST", "/api/orders", None);
+        let note = "this account has not confirmed its email (AUTH0002)".to_string();
+        assert_eq!(
+            show(
+                &reply,
+                "POST",
+                "/api/orders",
+                Some("bob@example.com"),
+                std::slice::from_ref(&note)
+            ),
+            format!(
+                "POST /api/orders → 201 Created, signed in as bob@example.com\nnote: {note}\nrequest_id: req_1, `balise trace req_1`\n\n{{\"id\":\"order_1\"}}"
+            )
+        );
+        let noted = data(
+            &reply,
+            "POST",
+            "/api/orders",
+            Some("bob@example.com"),
+            std::slice::from_ref(&note),
+        );
+        assert_eq!(
+            get(&noted, "notes"),
+            Some(&Value::Array(vec![Value::String(note)]))
+        );
+        assert_eq!(
+            get(&data(&reply, "GET", "/", None, &[]), "notes"),
+            Some(&Value::Array(Vec::new()))
+        );
+        let data = data(&reply, "POST", "/api/orders", None, &[]);
         assert_eq!(
             get(&data, "body"),
             Some(&json::parse(b"{\"id\":\"order_1\"}").unwrap())
@@ -541,7 +595,7 @@ mod tests {
         let reply = send(address, "GET", "/api/nope", &[], None, later())
             .ok()
             .unwrap();
-        let shown = show(&reply, "GET", "/api/nope", None);
+        let shown = show(&reply, "GET", "/api/nope", None, &[]);
         assert!(
             shown.starts_with("GET /api/nope → 404 Not Found, as a visitor\nrequest_id: req_2"),
             "{shown}"
@@ -556,16 +610,16 @@ mod tests {
             .ok()
             .unwrap();
         assert!(reply.streaming);
-        assert!(show(&reply, "GET", "/api/live", None).contains("a stream of events"));
+        assert!(show(&reply, "GET", "/api/live", None, &[]).contains("a stream of events"));
         let (address, _) =
             serve(b"HTTP/1.0 200 OK\r\ncontent-type: image/png\r\n\r\n\x89PNG\xff\xfe");
         let reply = send(address, "GET", "/api/logo", &[], None, later())
             .ok()
             .unwrap();
-        let shown = show(&reply, "GET", "/api/logo", None);
+        let shown = show(&reply, "GET", "/api/logo", None, &[]);
         assert!(shown.ends_with("(binary, 6 bytes, image/png)"), "{shown}");
         assert_eq!(
-            get(&data(&reply, "GET", "/", None), "body"),
+            get(&data(&reply, "GET", "/", None, &[]), "body"),
             Some(&Value::Null)
         );
     }
@@ -575,7 +629,7 @@ mod tests {
         let long = format!("HTTP/1.0 200 OK\r\n\r\n{}", "a".repeat(MAX_SHOWN + 3));
         let (address, _) = serve(Box::leak(long.into_bytes().into_boxed_slice()));
         let reply = send(address, "GET", "/", &[], None, later()).ok().unwrap();
-        assert!(show(&reply, "GET", "/", None).ends_with("\n… 3 more characters"));
+        assert!(show(&reply, "GET", "/", None, &[]).ends_with("\n… 3 more characters"));
     }
 
     #[test]

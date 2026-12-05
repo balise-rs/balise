@@ -283,7 +283,9 @@ async fn balise_page_signs_in_as_a_user_without_a_password() {
         let ann = new_user(db, "ann@example.com", "correct horse", true).await;
 
         let sign_in = balise::__private::auth::dev_sign_in::<User>;
-        let cookie = sign_in(Some(" Ann@Example.com ".into())).await.unwrap();
+        let opened = sign_in(Some(" Ann@Example.com ".into())).await.unwrap();
+        assert!(opened.notes.is_empty(), "{:?}", opened.notes);
+        let cookie = opened.cookie;
         assert!(
             cookie.starts_with("balise_session="),
             "{engine:?}: {cookie}"
@@ -301,8 +303,20 @@ async fn balise_page_signs_in_as_a_user_without_a_password() {
             "`--as eve@example.com`: no user has this email"
         );
 
+        // An account that has not confirmed its email: the session opens, with a note, since a
+        // real sign-in refuses it.
+        new_user(db, "bob@example.com", "battery staple", false).await;
+        let bob = sign_in(Some("bob@example.com".into())).await.unwrap();
+        assert!(bob.cookie.starts_with("balise_session="), "{}", bob.cookie);
+        assert_eq!(bob.notes.len(), 1);
+        for part in ["AUTH0002", "skips sign-in", "balise mails"] {
+            assert!(bob.notes[0].contains(part), "{}", bob.notes[0]);
+        }
+
         // A visitor: the session the browser had ends.
         let visitor = sign_in(None).await.unwrap();
+        assert!(visitor.notes.is_empty());
+        let visitor = visitor.cookie;
         assert!(visitor.starts_with("balise_session=; "), "{visitor}");
         assert!(visitor.contains("Max-Age=0"), "{visitor}");
     }

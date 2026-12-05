@@ -29,7 +29,7 @@ pub const COMMAND: Command = Command {
         "--as",
         "identifier",
         &[],
-        "the email or username of the user to sign in as, without a password; without it, a visitor",
+        "the email or username of the user to sign in as, without a password, and without the checks of sign-in: an account whose email is not confirmed, which a real sign-in refuses (AUTH0002), is signed in anyway, with a note; without it, a visitor",
     )],
     for_agents: true,
     tool: Some(&[Arg::required(
@@ -128,7 +128,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let _ = http(&browser, "GET", &format!("/json/close/{tab}"));
     // Never read: the page did not even start.
     let unread = std::fs::remove_file(&asked).is_ok();
-    let Some(found) = found else {
+    let Some(mut found) = found else {
         let cause = match unread {
             true => "the app never received the browser",
             false => "the page never reported: it did not load, or its scripts failed first",
@@ -146,6 +146,10 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             )],
         ));
     };
+    // What the app said of the session `--as` opened, said with the page.
+    if let (Value::Object(fields), Some(notes)) = (&mut found, session_notes(&root, &token)) {
+        fields.push(("notes".into(), notes));
+    }
     if let Some(failed) = get(&found, "failed") {
         return Err(from_event(failed));
     }
@@ -212,6 +216,11 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
         Some(user) => format!("{path}, signed in as {user}"),
         None => format!("{path}, as a visitor"),
     };
+    for note in list(found, "notes") {
+        if let Value::String(note) = note {
+            let _ = write!(out, "\nnote: {note}");
+        }
+    }
     let (shown, cut) = page_text(found);
     out.push_str("\n\nText:\n");
     match shown.trim() {
@@ -374,6 +383,7 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
             "as".into(),
             user.map_or(Value::Null, |user| Value::String(user.to_string())),
         ),
+        ("notes".into(), kept("notes")),
         ("text".into(), Value::String(shown)),
         (
             "text_cut".into(),
@@ -439,6 +449,15 @@ fn wait_for_report(root: &Path, token: &str, timeout: Duration) -> Option<Value>
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The notes the app recorded for the session of the rendering `token`, when it has any.
+fn session_notes(root: &Path, token: &str) -> Option<Value> {
+    journal::read(root)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|record| record.kind() == "page_note" && text(&record.value, "token") == Some(token))
+        .and_then(|record| get(&record.value, "notes").cloned())
 }
 
 /// Waits until the browser's port answers, once its container runs.
@@ -528,6 +547,22 @@ mod tests {
         assert_eq!(one.len(), 32);
         assert!(one.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_ne!(one, two);
+    }
+
+    #[test]
+    fn a_page_says_the_notes_of_its_session_under_who_saw_it() {
+        let page = found(
+            r#"{"settled":true,"text":"Orders\n","notes":["this account has not confirmed its email (AUTH0002)"]}"#,
+        );
+        assert!(
+            show(&page, "/orders", Some("bob@example.com")).starts_with(
+                "/orders, signed in as bob@example.com\nnote: this account has not confirmed its email (AUTH0002)\n\nText:"
+            )
+        );
+        assert_eq!(
+            get(&data(&page, "/orders", Some("bob@example.com")), "notes"),
+            get(&page, "notes")
+        );
     }
 
     #[test]

@@ -99,12 +99,19 @@ pub async fn test_session(db: Db, user: &impl FromParam) -> Result<(String, Stri
 
 /// What `balise page --as` runs in a dev build: a session of the user of `U` whose
 /// identifier this is, as the `Set-Cookie` value that carries it; without one, the value
-/// that ends the browser's session. `DEV0025` when no user has it.
+/// that ends the browser's session. `DEV0025` when no user has it. An account whose email
+/// is not confirmed gets its session, with a note: a real sign-in refuses it (`AUTH0002`).
 #[cfg(feature = "dev")]
 #[doc(hidden)]
-pub async fn dev_sign_in<U: crate::AuthUser>(identifier: Option<String>) -> Result<String, Error> {
+pub async fn dev_sign_in<U: crate::AuthUser>(
+    identifier: Option<String>,
+) -> Result<balise_core::registry::DevSession, Error> {
+    use balise_core::registry::DevSession;
     let Some(identifier) = identifier else {
-        return Ok(session_cookie(None));
+        return Ok(DevSession {
+            cookie: session_cookie(None),
+            notes: Vec::new(),
+        });
     };
     let db = <Db as FromTask>::from_task().await?;
     let Some(user) = U::find(db, crate::normalize(&identifier)).await? else {
@@ -115,7 +122,16 @@ pub async fn dev_sign_in<U: crate::AuthUser>(identifier: Option<String>) -> Resu
         ));
     };
     let token = insert_session(db, balise_orm::Model::row_id(&user).to_param()).await?;
-    Ok(session_cookie(Some(&token)))
+    let mut notes = Vec::new();
+    if !user.confirmed() {
+        notes.push(format!(
+            "`--as {identifier}`: this account has not confirmed its email, so a real sign-in would refuse it (AUTH0002), and no customer has this session: `--as` skips sign-in. Read this answer with that in mind. To confirm the account, follow the link of its mail (`balise mails`)."
+        ));
+    }
+    Ok(DevSession {
+        cookie: session_cookie(Some(&token)),
+        notes,
+    })
 }
 
 /// The cookie of a session, or the one that removes it.
