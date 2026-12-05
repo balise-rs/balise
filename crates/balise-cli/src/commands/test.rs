@@ -42,7 +42,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             }
             let compose = Compose::new(&root, context.machine, false)?;
             if postgres {
-                compose.database_up()?;
+                compose.database_up(context.machine)?;
             }
             let running = compose.running(context.machine)?;
             compose.command(running, r#"exec cargo test "$@""#, &args)?

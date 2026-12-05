@@ -338,8 +338,16 @@ impl Compose {
             .ok_or_else(|| failed("port", "the browser publishes no port"))
     }
 
-    /// Starts the dev database, and waits until it accepts connections.
-    pub fn database_up(&self) -> Result<(), Failure> {
+    /// Starts the dev database, and waits until it accepts connections. Already running and
+    /// healthy, it is left as it is: `up --wait` takes 0.7 s even then, `ps` 0.1 s.
+    pub fn database_up(&self, machine: &dyn Machine) -> Result<(), Failure> {
+        let args = ["compose", "ps", "--format", "json", DATABASE];
+        let healthy = machine
+            .output("docker", &args, &self.root, &self.variables)
+            .is_ok_and(|text| text.lines().any(is_healthy));
+        if healthy {
+            return Ok(());
+        }
         self.run(&["up", "--detach", "--wait", DATABASE], true)
     }
 
@@ -541,9 +549,78 @@ fn user() -> String {
     "root".to_string()
 }
 
+/// Whether a line of `docker compose ps --format json` is a container running and healthy.
+fn is_healthy(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains(r#""State":"running""#) && compact.contains(r#""Health":"healthy""#)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_running_healthy_database_is_left_alone() {
+        let healthy = r#"{"Service":"db","State":"running","Health":"healthy"}"#;
+        assert!(is_healthy(healthy));
+        assert!(!is_healthy(
+            r#"{"Service":"db","State":"running","Health":"starting"}"#
+        ));
+        assert!(!is_healthy(
+            r#"{"Service":"db","State":"exited","Health":""}"#
+        ));
+        assert!(!is_healthy(""));
+    }
+
+    /// A machine that says what `compose ps` answers, and counts the asks.
+    struct Asked {
+        said: &'static str,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Machine for Asked {
+        fn installed(&self, _: &str) -> bool {
+            true
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            "Linux".into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _: &str,
+            args: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            self.asked.lock().unwrap().push(args.join(" "));
+            Ok(self.said.to_string())
+        }
+    }
+
+    #[test]
+    fn a_healthy_database_is_not_started_again() {
+        let root = std::env::temp_dir().join("balise-database-up");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let machine = Asked {
+            said: r#"{"Service":"db","State":"running","Health":"healthy"}"#,
+            asked: Default::default(),
+        };
+        let compose = Compose::new(&root, &machine, false).unwrap();
+        // Were it started, the real `docker compose up` would run here and fail: there is no
+        // compose file in the folder.
+        compose.database_up(&machine).unwrap();
+        assert_eq!(
+            *machine.asked.lock().unwrap(),
+            ["compose ps --format json db"]
+        );
+    }
 
     #[test]
     fn the_published_port_is_read_from_compose() {
