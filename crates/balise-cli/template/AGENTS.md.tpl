@@ -204,6 +204,11 @@ says where.
   `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, or, loaded or not,
   into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
   field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`, not a conversion written by hand.
+  A count or a sum over a `HasMany` is such a field,
+  `#[output(from = |order| order.lines.loaded().len() as u64)] line_count: u64`, a display
+  value: a relation loaded with `.limit(n)` stops at `n`. An exact one comes from the grouped
+  query below: the field takes a placeholder, `#[output(from = |_| 0)] line_count: u64`, and
+  `.map(…)` sets it from `lines.take(order.id).len()`. Never fill a plain `Output` field by field.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
   `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and

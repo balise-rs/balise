@@ -185,6 +185,56 @@ struct OrderView {
 
 A field the model does not have is computed from the row, with a closure on the field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`. The closure reads the row before the other fields are copied; it reads a relation only when it is loaded. A new field of the view is then declared once, in the view. A field with `from = …` needs `#[output(from = Model)]` on the struct.
 
+A count or a sum over a `HasMany` is a computed field too. The closure reads the lines the query loaded, so it is a display value: a relation loaded with `.limit(n)` stops at `n` lines, and one not loaded panics (`DB0032`). An exact count comes from the grouped query for the page's ids, which a closure cannot see: the field takes a placeholder, `#[output(from = |_| 0)]`, and the handler sets it from `lines.take(order.id)`. That `.unbounded` is no decision for the user, the page bounds it; do not swap it for a `.with(…limit(n))` that truncates what you count.
+
+```rust
+// A display value: it counts the lines the query loaded, here the first 2 of each order.
+#[derive(Output)]
+#[output(from = Order)]
+struct OrderSummary {
+    id: OrderId,
+    note: Option<String>,
+    #[output(from = |order| order.lines.loaded().len() as u64)]
+    line_count: u64,
+    #[output(from = |order| order.lines.loaded().iter().map(|l| u64::from(l.quantity)).sum())]
+    total_quantity: u64,
+}
+
+async fn display_counts(db: Db, page: PageParams) -> Result<Page<OrderSummary>> {
+    let orders = Order::query().with(|o| o.lines.limit(2));
+    Ok(orders.page(db, page).await?.map(OrderSummary::from))
+}
+
+// Exact: the closures read nothing, the handler sets the fields from the grouped query.
+#[derive(Output)]
+#[output(from = Order)]
+struct OrderRow {
+    id: OrderId,
+    note: Option<String>,
+    #[output(from = |_| 0)]
+    line_count: u64,
+    #[output(from = |_| 0)]
+    total_quantity: u64,
+}
+
+async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
+    let page = Order::query().page(db, page).await?;
+    let mut lines = OrderLine::query()
+        .filter(|l| l.order.is_in(page.ids()))
+        .unbounded("the lines of one page of orders")
+        .all(db)
+        .await?
+        .group_by(|l| l.order.id());
+    Ok(page.map(|order| {
+        let lines = lines.take(order.id);
+        let mut row = OrderRow::from(order);
+        row.line_count = lines.len() as u64;
+        row.total_quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
+        row
+    }))
+}
+```
+
 A field of the model that is a relation becomes the view of what it loaded: `ShopView` for a `BelongsTo<Shop>`, `Vec<LineView>` for a `HasMany<Line>`, `Option<ShopView>` for an `Option<BelongsTo<Shop>>`. Load it with the row (`Order::owned_by(&user).get(db, id).with(|o| o.shop)`): a relation not loaded panics with `DB0032` ([data.md](data.md#loaded-data)).
  
 | Return type | Status |
