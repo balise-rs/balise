@@ -26,6 +26,10 @@ version = "0.1.0-alpha.6"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/balise-rs/balise"
+homepage = "https://github.com/balise-rs/balise"
+readme = "README.md"
+keywords = ["web", "framework", "http", "ai", "agents"]
+categories = ["web-programming::http-server", "development-tools"]
 # Crates published to crates.io set `publish = true`; everything else stays private.
 publish = false
 
