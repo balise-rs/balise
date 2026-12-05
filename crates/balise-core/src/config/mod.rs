@@ -619,6 +619,26 @@ mod tests {
     }
 
     #[test]
+    fn call_settle_takes_a_duration_and_zero_does_not_wait() {
+        let setting = SETTINGS.iter().find(|s| s.key == "call.settle").unwrap();
+        let mut config = Config::default();
+        assert_eq!(config.call_settle, Duration::from_secs(2));
+        assert!((setting.apply)(
+            &mut config,
+            &load::Raw::Text("500ms".into())
+        ));
+        assert_eq!(config.call_settle, Duration::from_millis(500));
+        assert!((setting.apply)(&mut config, &load::Raw::Text("0s".into())));
+        assert_eq!(config.call_settle, Duration::ZERO);
+        assert_eq!((setting.value)(&config).as_deref(), Some("0s"));
+        assert!(!(setting.apply)(
+            &mut config,
+            &load::Raw::Text("abc".into())
+        ));
+        assert_eq!(config.call_settle, Duration::ZERO);
+    }
+
+    #[test]
     fn the_api_base_includes_the_version_when_there_is_one() {
         let mut config = Config::default();
         assert_eq!(config.api_base(), "/api");
