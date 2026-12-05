@@ -437,7 +437,7 @@ Investigate through Balise, never inside its dependencies:
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their
-  links to follow;
+  links to follow (it waits for one just queued, up to `call.settle`);
 - `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
   browser, signed in as a user of the dev database or as a visitor: its text, links,
   fields, console errors, calls to the API, each failed one with its `request_id`, and
@@ -447,5 +447,6 @@ Investigate through Balise, never inside its dependencies:
   out: a visitor; a `note:` says when a real sign-in would refuse that account): the
   status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
   (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
-  with a cookie file and a sign-in first, to check a route after a change;
+  with a cookie file and a sign-in first, to check a route after a change. The mails the
+  request sent are shown under the body, with their links: no `balise mails` after it;
 - `balise config check --env prod`: the configuration, without starting the app.

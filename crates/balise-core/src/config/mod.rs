@@ -50,6 +50,9 @@ pub struct Config {
     /// How long `balise call` waits for the answer of a route. Read by the CLI; the app
     /// never uses it.
     pub call_timeout: Duration,
+    /// How long `balise call` and `balise mails` wait for a mail the app queued to be
+    /// captured; zero does not wait. Read by the CLI; the app never uses it.
+    pub call_settle: Duration,
     /// The settings of optional modules, by key, as their setting wrote them: `database`.
     pub modules: Vec<(&'static str, String)>,
 }
@@ -181,6 +184,7 @@ impl Config {
             build_output: BuildOutput::Image,
             page_timeout: Duration::from_secs(15),
             call_timeout: Duration::from_secs(15),
+            call_settle: Duration::from_secs(2),
             modules: Vec::new(),
         }
     }
@@ -580,6 +584,20 @@ pub const SETTINGS: &[Setting] = &[
         },
         value: |config| Some(toml_duration(config.call_timeout)),
     },
+    Setting {
+        key: "call.settle",
+        kind: Kind::Safe,
+        expected: "a duration such as `2s` or `500ms`, or `0s` to not wait",
+        also: &[],
+        apply: |config, raw| match raw.text().and_then(crate::text::parse_duration) {
+            Some(settle) => {
+                config.call_settle = settle;
+                true
+            }
+            None => false,
+        },
+        value: |config| Some(toml_duration(config.call_settle)),
+    },
 ];
 
 #[cfg(test)]
@@ -598,6 +616,26 @@ mod tests {
         assert_eq!(origins(""), Some(Vec::new()));
         assert_eq!(origins("app.example.com"), None);
         assert_eq!(origins("https://example.com/app"), None);
+    }
+
+    #[test]
+    fn call_settle_takes_a_duration_and_zero_does_not_wait() {
+        let setting = SETTINGS.iter().find(|s| s.key == "call.settle").unwrap();
+        let mut config = Config::default();
+        assert_eq!(config.call_settle, Duration::from_secs(2));
+        assert!((setting.apply)(
+            &mut config,
+            &load::Raw::Text("500ms".into())
+        ));
+        assert_eq!(config.call_settle, Duration::from_millis(500));
+        assert!((setting.apply)(&mut config, &load::Raw::Text("0s".into())));
+        assert_eq!(config.call_settle, Duration::ZERO);
+        assert_eq!((setting.value)(&config).as_deref(), Some("0s"));
+        assert!(!(setting.apply)(
+            &mut config,
+            &load::Raw::Text("abc".into())
+        ));
+        assert_eq!(config.call_settle, Duration::ZERO);
     }
 
     #[test]

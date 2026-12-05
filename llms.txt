@@ -2560,6 +2560,8 @@ page.timeout = "15s"
   a duration such as `15s` or `500ms`; variable BALISE_PAGE_TIMEOUT
 call.timeout = "15s"
   a duration such as `15s` or `500ms`; variable BALISE_CALL_TIMEOUT
+call.settle = "2s"
+  a duration such as `2s` or `500ms`, or `0s` to not wait; variable BALISE_CALL_SETTLE
 app.url = "http://localhost:3000" in dev, test; (not set) in prod
   the address users open the app at: `https://shop.example.com`; variable BALISE_APP_URL
 auth.confirm_ttl = "1d"
