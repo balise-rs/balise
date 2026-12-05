@@ -317,15 +317,17 @@ fn api(section: Option<&str>, grep: Option<&str>) -> Result<Report, Failure> {
                 .iter()
                 .find(|(s, _)| s.eq_ignore_ascii_case(name))
             else {
+                let names: Vec<String> = crate::api::SECTIONS
+                    .iter()
+                    .map(|(s, _)| format!("`{s}`"))
+                    .collect();
+                let expected = format!("a section, {}, or `all`", names.join(", "));
                 return Err(Failure::usage(
                     CLI0004,
                     &[
                         ("value", name),
                         ("option", "explain api"),
-                        (
-                            "expected",
-                            "a section, `http`, `app`, `data`, `query` or `test`, or `all`",
-                        ),
+                        ("expected", &expected),
                     ],
                     &[],
                 ));

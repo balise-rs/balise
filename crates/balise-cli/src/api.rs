@@ -22,7 +22,7 @@ pub struct Item {
     pub members: Vec<String>,
     /// Words people use for it: `upload` for `File`.
     pub aliases: Vec<String>,
-    /// Its section of `balise explain api`: `http`, `app`, `data`, `query`, `test`.
+    /// Its section of `balise explain api`: `http`, `app`, `data`, `query`, `write`, `test`.
     pub section: String,
 }
 
