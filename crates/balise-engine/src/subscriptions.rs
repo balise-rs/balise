@@ -1,6 +1,7 @@
 //! Subscriptions, whatever their transport: which channels a connection asks for, each one
 //! allowed by its handler, run as a `GET` of its path with the connection's headers, then
-//! run again every `realtime.recheck`. SSE ([`crate::sse`]) is the transport for now.
+//! run again every `realtime.recheck`. SSE ([`crate::sse`]) is the only transport; WebSocket
+//! will be a second one.
 
 use std::sync::Arc;
 

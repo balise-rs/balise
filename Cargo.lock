@@ -97,10 +97,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "balise-dev"
-version = "0.1.0-alpha.6"
-
-[[package]]
 name = "balise-engine"
 version = "0.1.0-alpha.6"
 dependencies = [

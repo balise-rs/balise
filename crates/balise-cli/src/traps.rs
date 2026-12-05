@@ -121,7 +121,7 @@ const MIGRATIONS: &str = "Migrations are written by Balise from the models, neve
 const IDS: &str = "A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.";
 const DATES: &str = "Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.";
 const DURATIONS: &str = "A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.";
-const FILES_SERVED: &str = "No handler returns a file yet: `File::store` keeps an upload under `storage.dir`, and no route serves it. Tell the user it is not supported, rather than reading `storage.dir` or storing the bytes in a column.";
+const FILES_SERVED: &str = "A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.";
 const ENUMS: &str = "An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.";
 
 /// Names agents bring from other frameworks. Built from what agents write; each `instead`
