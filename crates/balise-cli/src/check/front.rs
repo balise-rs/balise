@@ -160,6 +160,7 @@ pub fn typescript(
     for diagnostic in &mut found {
         explain_field(diagnostic, declarations);
         explain_route(root, diagnostic, calls);
+        explain_path(root, diagnostic);
     }
     if found.is_empty() && !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -367,6 +368,48 @@ fn explain_field(diagnostic: &mut Diagnostic, declarations: &[Declaration]) {
                 .join(", "),
         },
         declared.location,
+    ));
+}
+
+/// A path `form.field` or `form.setValue` refuses (`TS2345`): what a path is, in a list too,
+/// and the paths of the level, when TypeScript says them.
+fn explain_path(root: &Path, diagnostic: &mut Diagnostic) {
+    if diagnostic.fix.is_some() || diagnostic.code != "TS2345" {
+        return;
+    }
+    let Some(file) = &diagnostic.file else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+        return;
+    };
+    let Some(line) = text.lines().nth(diagnostic.line.saturating_sub(1)) else {
+        return;
+    };
+    let before: String = line
+        .chars()
+        .take(diagnostic.column.saturating_sub(1))
+        .collect();
+    let before = before.trim_end();
+    if !(before.ends_with(".field(") || before.ends_with(".setValue(")) {
+        return;
+    }
+    // `to parameter of type '"contact" | "lines" | "note"'`, unless TypeScript cut it short.
+    let accepted = diagnostic
+        .message
+        .split_once("to parameter of type '")
+        .and_then(|(_, rest)| rest.strip_suffix("'.").or_else(|| rest.strip_suffix('\'')))
+        .filter(|names| !names.contains("..."))
+        .map(|names| {
+            let names: Vec<String> = names
+                .split(" | ")
+                .map(|name| format!("`{}`", name.trim_matches('"')))
+                .collect();
+            format!(" The paths at the first level are {}.", names.join(", "))
+        })
+        .unwrap_or_default();
+    diagnostic.fix = Some(format!(
+        "`field` and `setValue` take a path of the body: a field (`contact`), a field of an object (`address.zipCode`), or a field of an item of a list (`lines.${{index}}.product`). Write the path as a template literal: one put together with `+`, or typed `string`, is no path. A whole list is set with `setValue(\"lines\", [...])`.{accepted}"
     ));
 }
 
@@ -636,6 +679,41 @@ mod tests {
         assert!(
             fix("src/a.ts(1,1): error TS2339: Property 'shopOrders' does not exist on type 'X'.\n")
                 .is_none()
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_path_the_form_refuses_says_what_a_path_is() {
+        let root = std::env::temp_dir().join(format!("balise-path-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("frontend/src")).unwrap();
+        std::fs::write(
+            root.join("frontend/src/a.tsx"),
+            "<input {...form.field(\"lines.\" + i)} />\nfoo(\"x\");\n",
+        )
+        .unwrap();
+        let fix = |out: &str| {
+            let mut d = parse(&root, out).remove(0);
+            explain_path(&root, &mut d);
+            d.fix
+        };
+        let said = fix("src/a.tsx(1,23): error TS2345: Argument of type 'string' is not assignable to parameter of type '\"contact\" | \"lines\" | \"note\"'.\n").unwrap();
+        assert!(
+            said.contains("`lines.${index}.product`")
+                && said.contains("template literal")
+                && said.contains("`contact`, `lines`, `note`"),
+            "{said}"
+        );
+        // A union TypeScript cut short is not repeated.
+        let cut = fix("src/a.tsx(1,23): error TS2345: Argument of type 'string' is not assignable to parameter of type '\"a\" | \"b\" | ... 4 more ... | \"f\"'.\n").unwrap();
+        assert!(!cut.contains("first level"), "{cut}");
+        // Another call, or another code: nothing to say.
+        assert!(fix("src/a.tsx(2,5): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\n").is_none());
+        assert!(
+            fix(
+                "src/a.tsx(1,23): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+            )
+            .is_none()
         );
         std::fs::remove_dir_all(&root).ok();
     }
