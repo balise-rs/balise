@@ -397,7 +397,7 @@ async fn a_link_works_once_and_only_the_last_one() {
         let db = test_database(engine, &url).await.unwrap();
         let mut config = Config::defaults(Environment::Test);
         config.port = 4321;
-        config.set_module("auth.confirm_ttl", "1s".into());
+        config.set_module("auth.confirm_ttl", "300ms".into());
         let _app = server(config);
         let ann = new_user(db, "ann@example.com", "correct horse", true).await;
         let refused = |result: Result<UserId>| result.err().map(|e| e.code());
@@ -425,7 +425,7 @@ async fn a_link_works_once_and_only_the_last_one() {
 
         // Past `auth.confirm_ttl`, a link no longer works.
         let link = ann.link(db, confirm).await.unwrap().unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
         assert_eq!(refused(redeem(db, confirm, &link).await), Some("AUTH0005"));
     }
 }
