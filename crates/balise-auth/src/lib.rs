@@ -5,6 +5,8 @@
 //! the table `balise_sessions`, which Balise manages as the app's own tables: the migrations
 //! create it. A session ends after `session.idle` without a request, or `session.lifetime`
 //! after it started, and at once when it is signed out or revoked, with its subscriptions.
+//! Each lookup is kept in memory for `session.cache`: another instance sees a revocation
+//! within that time.
 //!
 //! The user model is the app's, in `src/users/model.rs`: `#[auth::user]` checks the fields
 //! sign-in needs and gives it `User::authenticate`. Passwords are hashed with Argon2id;
@@ -15,6 +17,7 @@
 mod current;
 mod password;
 mod session;
+mod session_cache;
 mod settings;
 mod table;
 mod tokens;

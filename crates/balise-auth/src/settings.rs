@@ -11,6 +11,9 @@ use balise_core::config::{Config, Environment, Kind, Setting};
 const LIFETIME: &str = "session.lifetime";
 /// How long a session lasts without a request.
 const IDLE: &str = "session.idle";
+/// How long a session read is kept in memory: the time another instance takes to see a
+/// revocation. `0` keeps nothing.
+const CACHE: &str = "session.cache";
 /// How many failed sign-ins an identifier is allowed before it waits.
 const MAX_FAILURES: &str = "auth.max_failures";
 /// How long it waits the first time.
@@ -27,6 +30,7 @@ const APP_URL: &str = "app.url";
 
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(30 * 24 * 3600);
 const DEFAULT_IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
+const DEFAULT_CACHE: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_FAILURES: u32 = 10;
 const DEFAULT_LOCKOUT: Duration = Duration::from_secs(15 * 60);
 const DEFAULT_CONFIRM_TTL: Duration = Duration::from_secs(24 * 3600);
@@ -35,6 +39,8 @@ const DEFAULT_RESET_TTL: Duration = Duration::from_secs(3600);
 pub(crate) struct Settings {
     pub lifetime: Duration,
     pub idle: Duration,
+    /// How long a session read is kept in memory; zero keeps nothing.
+    pub cache: Duration,
     /// In production: cookies are sent over HTTPS only, and named `__Host-…`, which the
     /// browser keeps to this host. Browsers do not all keep a secure cookie of
     /// `http://localhost`.
@@ -54,6 +60,7 @@ pub(crate) struct Settings {
 static SETTINGS: RwLock<Settings> = RwLock::new(Settings {
     lifetime: DEFAULT_LIFETIME,
     idle: DEFAULT_IDLE,
+    cache: DEFAULT_CACHE,
     secure: true,
     max_failures: DEFAULT_MAX_FAILURES,
     lockout: DEFAULT_LOCKOUT,
@@ -73,6 +80,21 @@ fn duration(config: &Config, key: &str, default: Duration) -> Duration {
         .module(key)
         .and_then(balise_core::text::parse_duration)
         .unwrap_or(default)
+}
+
+/// `session.cache`: a duration, or a bare `0`.
+fn parse_cache(text: &str) -> Option<Duration> {
+    match text.trim() {
+        "0" => Some(Duration::ZERO),
+        text => balise_core::text::parse_duration(text),
+    }
+}
+
+fn cache_time(config: &Config) -> Duration {
+    config
+        .module(CACHE)
+        .and_then(parse_cache)
+        .unwrap_or(DEFAULT_CACHE)
 }
 
 fn max_failures(config: &Config) -> u32 {
@@ -108,6 +130,7 @@ balise_core::__register_configure!(CONFIGURE, |config| {
     *SETTINGS.write().unwrap_or_else(|e| e.into_inner()) = Settings {
         lifetime: duration(config, LIFETIME, DEFAULT_LIFETIME),
         idle: duration(config, IDLE, DEFAULT_IDLE),
+        cache: cache_time(config),
         secure: config.environment == Environment::Prod,
         max_failures: max_failures(config),
         lockout: duration(config, LOCKOUT, DEFAULT_LOCKOUT),
@@ -163,6 +186,26 @@ balise_core::__register_setting!(
         also: &[],
         apply: |config, raw| set_duration(config, IDLE, raw.text()),
         value: |config| Some(toml_duration(duration(config, IDLE, DEFAULT_IDLE))),
+    }
+);
+
+balise_core::__register_setting!(
+    CACHE_SETTING,
+    Setting {
+        key: CACHE,
+        // How long a revocation takes on the other instances: a wrong value never falls back
+        // to a default.
+        kind: Kind::Critical,
+        expected: "`0` to keep nothing, or a duration such as `10s` or `1min`",
+        also: &[],
+        apply: |config, raw| match raw.text().filter(|text| parse_cache(text).is_some()) {
+            Some(text) => {
+                config.set_module(CACHE, text.trim().to_string());
+                true
+            }
+            None => false,
+        },
+        value: |config| Some(toml_duration(cache_time(config))),
     }
 );
 
@@ -296,6 +339,19 @@ mod tests {
         assert_eq!(toml_duration(DEFAULT_LIFETIME), "30d");
         assert_eq!(toml_duration(Duration::from_secs(5400)), "90min");
         assert_eq!(toml_duration(Duration::from_secs(7200)), "2h");
+    }
+
+    #[test]
+    fn the_session_cache_is_a_duration_or_zero() {
+        assert_eq!(parse_cache("0"), Some(Duration::ZERO));
+        assert_eq!(parse_cache("0s"), Some(Duration::ZERO));
+        assert_eq!(parse_cache("10s"), Some(DEFAULT_CACHE));
+        assert_eq!(parse_cache("1min"), Some(Duration::from_secs(60)));
+        assert_eq!(parse_cache("soon"), None);
+        let mut config = Config::defaults(Environment::Test);
+        assert_eq!(cache_time(&config), DEFAULT_CACHE);
+        config.set_module(CACHE, "0".into());
+        assert_eq!(cache_time(&config), Duration::ZERO);
     }
 
     #[test]

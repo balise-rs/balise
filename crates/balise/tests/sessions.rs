@@ -97,6 +97,15 @@ fn server(config: Config) -> Arc<Server> {
     Arc::new(Server::new(router, &config))
 }
 
+/// An app whose `session.cache` and other settings of the module are `settings`.
+fn server_with(settings: &[(&'static str, &str)]) -> Arc<Server> {
+    let mut config = Config::defaults(Environment::Test);
+    for (key, value) in settings {
+        config.set_module(key, value.to_string());
+    }
+    server(config)
+}
+
 async fn call(
     server: &Arc<Server>,
     method: &str,
@@ -207,7 +216,8 @@ async fn a_session_ends_after_its_idle_time_and_its_lifetime() {
     let _one = ONE.lock().await;
     for (engine, url) in databases("time") {
         let db = test_database(engine, &url).await.unwrap();
-        let app = server(Config::defaults(Environment::Test));
+        // Times are rewritten in the database: nothing may be kept in memory.
+        let app = server_with(&[("session.cache", "0")]);
         let set_back = |column: &'static str, by: Duration| async move {
             let sql = match column {
                 "last_seen_at" => "UPDATE balise_sessions SET last_seen_at = $1",
@@ -337,4 +347,77 @@ struct Count {
 #[derive(Row)]
 struct Seen {
     last_seen_at: DateTime,
+}
+
+/// The row of every session, removed behind the app's back: what a request that still sees
+/// its user was answered from memory.
+async fn delete_rows(db: Db) {
+    db.execute("DELETE FROM balise_sessions", ()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_read_lately_is_answered_without_a_query() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("cached") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server_with(&[("session.cache", "1h")]);
+        let a = cookie_of(&call(&app, "POST", "/sign-in/user_1", &[]).await);
+        assert_eq!(user_of(&app, &a).await.as_deref(), Some("user_1"));
+        delete_rows(db).await;
+        assert_eq!(
+            user_of(&app, &a).await.as_deref(),
+            Some("user_1"),
+            "{engine:?}"
+        );
+
+        // Off, every request reads the database.
+        let app = server_with(&[("session.cache", "0")]);
+        let b = cookie_of(&call(&app, "POST", "/sign-in/user_2", &[]).await);
+        assert_eq!(user_of(&app, &b).await.as_deref(), Some("user_2"));
+        delete_rows(db).await;
+        assert_eq!(user_of(&app, &b).await, None, "{engine:?}");
+        // A session unknown to the database is not kept either.
+        assert_eq!(user_of(&app, &a).await, None, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_or_revocation_counts_at_once_with_the_cache_on() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("cached-revoked") {
+        test_database(engine, &url).await.unwrap();
+        let app = server_with(&[("session.cache", "1h")]);
+        let a = cookie_of(&call(&app, "POST", "/sign-in/user_1", &[]).await);
+        let b = cookie_of(&call(&app, "POST", "/sign-in/user_1", &[]).await);
+        let other = cookie_of(&call(&app, "POST", "/sign-in/user_2", &[]).await);
+        for cookie in [&a, &b, &other] {
+            assert!(user_of(&app, cookie).await.is_some());
+        }
+        call(&app, "POST", "/sign-out", &[("cookie", &a)]).await;
+        assert_eq!(user_of(&app, &a).await, None, "{engine:?}");
+        assert!(user_of(&app, &b).await.is_some());
+        call(&app, "POST", "/revoke/user_1", &[]).await;
+        assert_eq!(user_of(&app, &b).await, None, "{engine:?}");
+        assert_eq!(user_of(&app, &other).await.as_deref(), Some("user_2"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_or_idle_session_is_refused_from_the_cache() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("cached-expired") {
+        let db = test_database(engine, &url).await.unwrap();
+        for setting in ["session.idle", "session.lifetime"] {
+            let app = server_with(&[("session.cache", "1h"), (setting, "1s")]);
+            let a = cookie_of(&call(&app, "POST", "/sign-in/user_1", &[]).await);
+            assert_eq!(user_of(&app, &a).await.as_deref(), Some("user_1"));
+            tokio::time::sleep(Duration::from_millis(2100)).await;
+            assert_eq!(user_of(&app, &a).await, None, "{engine:?} {setting}");
+            let left: Vec<Seen> = db
+                .sql("SELECT last_seen_at FROM balise_sessions", ())
+                .await
+                .unwrap();
+            assert!(left.is_empty(), "an ended session goes");
+        }
+    }
 }
