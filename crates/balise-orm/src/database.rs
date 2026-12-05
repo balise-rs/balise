@@ -693,8 +693,9 @@ pub(crate) fn postgres_cause(error: &tokio_postgres::Error) -> String {
     }
 }
 
-/// A message with each quoted text (`"abc"`) replaced by `"***"`. An opening quote with no
-/// closing one, and a message with no quotes, stay as they are.
+/// A message with each quoted text (`"abc"`) replaced by `"***"`, except a type's name
+/// (`type "int4"`). An opening quote with no closing one, and a message with no quotes, stay
+/// as they are.
 #[cfg_attr(not(any(feature = "postgres", test)), allow(dead_code))]
 fn unquote_values(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
@@ -704,7 +705,11 @@ fn unquote_values(message: &str) -> String {
             break;
         };
         out.push_str(&rest[..open]);
-        out.push_str("\"***\"");
+        // A type's name (`for type "int4"`) is not a value.
+        match rest[..open].ends_with("type ") {
+            true => out.push_str(&rest[open..open + close + 2]),
+            false => out.push_str("\"***\""),
+        }
         rest = &rest[open + close + 2..];
     }
     out.push_str(rest);
@@ -724,7 +729,7 @@ mod tests {
         );
         assert_eq!(
             unquote_values("value \"1e99\" is out of range for type \"int4\""),
-            "value \"***\" is out of range for type \"***\""
+            "value \"***\" is out of range for type \"int4\""
         );
         assert_eq!(unquote_values("no quotes here"), "no quotes here");
         assert_eq!(unquote_values("one \"open"), "one \"open");

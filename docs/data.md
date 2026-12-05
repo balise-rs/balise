@@ -784,7 +784,7 @@ A non-optimal query is not always a slow one: the real risk is a query that take
    - the number of queries of each request as data grows: if it grows, it is a hidden N+1 (`PERF0011`);
    - the findings the instrumentation makes only on full tables: a loop over twenty rows where a test made one, a budget gone past;
    - the time of each route, where a plan that changes with volume, a distant numbered page or a costly `COUNT(*)` shows; the plans themselves are still read with `enable_seqscan` off, as in dev.
-4. **Production, later**: lightweight tracking of query shapes per handler (frequency, duration), to spot what drifts under real traffic.
+4. **Production**: the findings summary counts the shapes of the queries that raise a finding, and `./app report` lists the most expensive ones ([errors-and-logs.md](errors-and-logs.md#production-findings)). Tracking every query shape per handler (frequency, duration) is the metrics entry of the [log of alternatives](alternatives.md).
 
 ### Helping to fix
 
@@ -870,9 +870,3 @@ A `#[field(personal)]` attribute would mark personal data, and serve three purpo
 ## Production feedback
 
 Production reports ([errors-and-logs.md](errors-and-logs.md#production-findings)) bring real table sizes, index usage and costly queries back into the dev loop. When a measured size is far from `expected_rows`, Balise suggests updating the declaration.
-
-## Open questions
-
-From the review of the mock-up by agents (2026-10-11):
-
-- **`get` has five meanings**: the route attribute, the handler name, `Order::get`, a relation's `.get()`, and the test client's `app.get`. And one row can be read four ways: `get` / `.one()` (error when missing), `find` / `.first()` (`Option`), plus `Model::list` next to `query().page()`. `find` returning an `Option` is the opposite of Rails, which agents know.
