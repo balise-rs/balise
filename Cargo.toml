@@ -2,6 +2,16 @@
 members = ["crates/*", "bench/compile-bench", "bench/runtime-bench", "tools/release-age", "tools/release", "tools/popular", "tools/agent-eval", "tools/freshness"]
 resolver = "3"
 
+# The workspace's own builds (tests, CI): a test reads the names of the frames of a panic's
+# backtrace, so the debug info stays limited, not line tables only; the dependencies carry
+# none. The `target/` the CI keeps is much smaller. A user's project has the profiles of the
+# template.
+[profile.dev]
+debug = "limited"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.package]
 version = "0.1.0-alpha.6"
 edition = "2024"
