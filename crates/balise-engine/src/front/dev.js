@@ -2,21 +2,36 @@
 // the page throws goes to the dev server's logs, and each call to the API says the page
 // that made it. Rendered by `balise page`, the page also sends, once it has settled, its
 // text, its links, the values of its fields, its console errors, its calls to the API and
-// the channels it listens to.
+// the channels it listens to. With actions to run (`--fill`, `--click`), it runs them in
+// order once it has settled, each followed by a new wait, and reports the calls they made;
+// what remains to run, and what was seen, survives the page's navigations in `sessionStorage`.
 (() => {
   const base = __BALISE_API_BASE__;
   const send = window.fetch.bind(window);
   const sent = new Set();
 
-  // `balise page`'s rendering, which its cookie marks: `<token>.<milliseconds to settle>`.
+  // `balise page`'s rendering, which its cookie marks: `<token>.<milliseconds to settle>`, and
+  // `.<session>` when the session is kept.
   const mark = document.cookie
     .split("; ")
     .find((cookie) => cookie.startsWith("balise_page="))
     ?.slice("balise_page=".length)
     .split(".");
-  const render = mark && mark.length === 2 ? { token: mark[0], budget: Number(mark[1]) } : null;
-  const errors = [];
-  const calls = [];
+  const render =
+    mark && (mark.length === 2 || mark.length === 3)
+      ? { token: mark[0], budget: Number(mark[1]), session: mark[2] ?? null }
+      : null;
+  // What an earlier document of the same rendering saw, when an action navigated.
+  const STORE = "balise_run";
+  let stored = null;
+  if (render) {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(STORE) ?? "null");
+      if (kept?.token === render.token) stored = kept;
+    } catch {}
+  }
+  const errors = stored?.errors ?? [];
+  const calls = stored?.calls ?? [];
   // The channels the page asked for, each with what the API answered: `open`, or refused.
   const channels = new Map();
   let pending = 0;
@@ -67,6 +82,7 @@
     if (!api) return watched(send(input, init));
     const headers = new Headers(init?.headers ?? request?.headers);
     headers.set("x-balise-page", location.pathname);
+    if (render?.session) headers.set("x-balise-session", render.session);
     const answer = send(input, { ...init, headers });
     if (!render) return answer;
     const call = {
@@ -186,22 +202,170 @@
     }
   }
 
+  // ---- Actions: what `--fill` and `--click` do ----
+
+  const norm = (text) => String(text ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  const shown = (el) => el.getClientRects().length > 0;
+
+  // The fields a person can type in or choose, as the report lists them.
+  function fieldElements() {
+    return [...document.querySelectorAll("input, select, textarea")].filter((field) => {
+      const type = (field.getAttribute("type") || field.tagName).toLowerCase();
+      return type !== "hidden" && type !== "submit" && type !== "button" && shown(field);
+    });
+  }
+
+  // The names a field answers to, by rule: its label, then its `name`, then its placeholder.
+  const fieldRules = [
+    (field) => [...(field.labels ?? [])].map((label) => label.innerText).concat(field.getAttribute("aria-label") ?? ""),
+    (field) => [field.name],
+    (field) => [field.getAttribute("placeholder")],
+  ];
+
+  function fieldsNamed(text) {
+    const want = norm(text);
+    for (const rule of fieldRules) {
+      const found = fieldElements().filter((field) => rule(field).some((name) => norm(name) === want));
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  function describeField(field) {
+    const label = norm(field.labels?.[0]?.innerText || field.getAttribute("aria-label") || "");
+    const name = field.name || "";
+    return label && name && label !== name.toLowerCase() ? `${label} (${name})` : label || name || field.getAttribute("placeholder") || field.tagName.toLowerCase();
+  }
+
+  const clickable = "button, a[href], [role=button], input[type=submit], input[type=button], summary";
+  const textOf = (el) => norm(el.innerText || el.value || el.getAttribute("aria-label") || "");
+
+  function controlsNamed(text) {
+    const want = norm(text);
+    const found = new Set();
+    for (const el of document.querySelectorAll(clickable)) {
+      if (!shown(el)) continue;
+      if (textOf(el) === want || norm(el.getAttribute("aria-label")) === want) found.add(el);
+    }
+    // The text of a checkbox or a radio is its label's.
+    if (!found.size) {
+      for (const label of document.querySelectorAll("label")) {
+        const control = label.control;
+        if (control && shown(label) && ["checkbox", "radio"].includes(control.type) && norm(label.innerText) === want) {
+          found.add(control);
+        }
+      }
+    }
+    return [...found];
+  }
+
+  // Sets what the page's own framework reads: the native setter, then the events a person's
+  // typing makes, since React ignores a value it did not see change.
+  function write(field, value) {
+    const proto =
+      field.tagName === "TEXTAREA"
+        ? HTMLTextAreaElement.prototype
+        : field.tagName === "SELECT"
+          ? HTMLSelectElement.prototype
+          : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  const refuse = (cause, detail, candidates) => ({ ok: false, cause, detail, candidates: (candidates ?? []).slice(0, 30) });
+
+  function fill(spec) {
+    const at = spec.indexOf("=");
+    if (at < 1) return refuse("unusable", "a fill is `label=value`", []);
+    const [label, value] = [spec.slice(0, at), spec.slice(at + 1)];
+    const found = fieldsNamed(label);
+    if (found.length !== 1) {
+      const list = (found.length ? found : fieldElements()).map(describeField);
+      return refuse(found.length ? "several" : "none", label, list);
+    }
+    const field = found[0];
+    const type = (field.getAttribute("type") || field.tagName).toLowerCase();
+    if (field.disabled || field.readOnly) return refuse("unusable", `\`${label}\` is disabled`, []);
+    if (type === "file") return refuse("unusable", `\`${label}\` is a file field, which --fill does not fill`, []);
+    if (type === "checkbox" || type === "radio") {
+      const want = { checked: true, "not checked": false }[norm(value)];
+      if (want === undefined) return refuse("unusable", `\`${label}\` is a ${type}: its value is \`checked\` or \`not checked\``, []);
+      if (field.checked !== want) field.click();
+      return { ok: true, detail: describeField(field) };
+    }
+    if (field.tagName === "SELECT") {
+      const option = [...field.options].find((o) => norm(o.text) === norm(value) || o.value === value);
+      if (!option) {
+        return refuse("unusable", `\`${label}\` has no option \`${value}\``, [...field.options].map((o) => o.text.trim()));
+      }
+      write(field, option.value);
+      return { ok: true, detail: describeField(field) };
+    }
+    field.focus();
+    write(field, value);
+    return { ok: true, detail: describeField(field) };
+  }
+
+  function click(text) {
+    const found = controlsNamed(text);
+    if (found.length !== 1) {
+      const all = found.length
+        ? found.map((el) => `${textOf(el) || el.tagName.toLowerCase()} (${el.tagName.toLowerCase()})`)
+        : [...document.querySelectorAll(clickable)].filter(shown).map(textOf).filter(Boolean);
+      return refuse(found.length ? "several" : "none", text, all);
+    }
+    const el = found[0];
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") return refuse("unusable", `\`${text}\` is disabled`, []);
+    el.click();
+    return { ok: true, detail: textOf(el) };
+  }
+
   if (!render) return;
   window.addEventListener("load", () => {
     changed = Date.now();
   });
-  const started = Date.now();
+  // One budget for the whole rendering, its actions and its navigations included.
+  const started = stored?.started ?? Date.now();
   // Sent before the CLI stops waiting: what a page that never settles showed meanwhile.
   const deadline = started + Math.max(render.budget - 1000, 500);
+  let actions = stored?.actions ?? null;
+  let index = stored?.index ?? 0;
+  const done = stored?.done ?? [];
+  const visited = stored?.visited ?? [];
+  let failed = null;
+  let finished = false;
+
+  const here = () => location.pathname + location.search;
+  const save = () => {
+    if (finished) return;
+    try {
+      sessionStorage.setItem(
+        STORE,
+        JSON.stringify({ token: render.token, started, actions, index, done, visited, errors, calls }),
+      );
+    } catch {}
+  };
+  // A page that goes away answers no more: its calls in flight are the page's, cancelled.
+  window.addEventListener("pagehide", () => {
+    for (const call of calls) if (call.status === null && !call.cancelled) call.cancelled = true;
+    save();
+  });
+  if (!visited.length) visited.push(here());
+
   const finish = (settled) => {
+    finished = true;
     clearInterval(timer);
+    try {
+      sessionStorage.removeItem(STORE);
+    } catch {}
     document.cookie = "balise_page=; Path=/; Max-Age=0";
     send("/__balise/page", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         token: render.token,
-        page: location.pathname + location.search,
+        page: here(),
         settled,
         text: document.body?.innerText ?? "",
         links: links(),
@@ -209,13 +373,55 @@
         errors,
         calls,
         channels: [...channels].map(([channel, state]) => ({ channel, state })),
+        actions: done,
+        visited,
+        failed_action: failed,
       }),
       keepalive: true,
     }).catch(() => {});
   };
+
+  // Runs the next action, once the page has settled; a refused one stops the run.
+  const act = () => {
+    const [kind, ...rest] = String(actions[index]).split(" ");
+    const text = rest.join(" ");
+    const result = kind === "fill" ? fill(text) : kind === "click" ? click(text) : refuse("unusable", `no action \`${kind}\``, []);
+    if (!result.ok) {
+      failed = { kind, text, cause: result.cause, detail: result.detail, candidates: result.candidates };
+      finish(true);
+      return;
+    }
+    index += 1;
+    done.push({ kind, text, detail: result.detail });
+    // A fill is followed by a short wait: only the page's own reaction to it.
+    changed = kind === "fill" ? Date.now() - 400 : Date.now();
+    setTimeout(() => {
+      if (visited[visited.length - 1] !== here()) visited.push(here());
+      save();
+    }, 0);
+    save();
+  };
+
   const timer = setInterval(() => {
     const now = Date.now();
-    if (document.readyState === "complete" && pending === 0 && now - changed >= 500) finish(true);
-    else if (now >= deadline) finish(false);
+    if (actions === null) {
+      if (now >= deadline) finish(false);
+      return;
+    }
+    if (document.readyState === "complete" && pending === 0 && now - changed >= 500) {
+      if (visited[visited.length - 1] !== here()) visited.push(here());
+      if (index < actions.length) act();
+      else finish(true);
+    } else if (now >= deadline) finish(false);
   }, 100);
+
+  if (actions === null) {
+    send(`/__balise/page/actions?token=${render.token}`)
+      .then((answer) => (answer.ok ? answer.json() : []))
+      .catch(() => [])
+      .then((asked) => {
+        actions = Array.isArray(asked) ? asked : [];
+        save();
+      });
+  }
 })();

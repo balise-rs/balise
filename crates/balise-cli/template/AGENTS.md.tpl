@@ -37,7 +37,8 @@ under the same names: use the tools when you have them.
    a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
    answers, or with why it does not (it does not build, it stopped); then call the routes you
    changed. After a change, `balise dev status` waits for the rebuild the same way.
-   `balise dev stop` stops it.
+   `balise dev stop` stops it. What a person does on a page (type, press a button, follow
+   a mail's link) is tested with `balise page --fill … --click …`, not only through the API.
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
 5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
@@ -343,6 +344,11 @@ says where.
   its text, its links with where they lead, the values of its fields, its console errors
   at their line, its calls with their status, and the channels it listens to. Run it after
   a change of a page, before saying it works; a detail page is opened by a link of the list.
+  To type and press as a person does, add `--fill "Quantity=2"` and `--click "Create"`,
+  as many as needed, run in order once the page has settled: the report is of the page
+  they lead to, with the calls they made and the errors the page shows under its fields
+  (a label or a text must match whole, a list's lines by `name`: `lines.1.product`). One
+  budget, `page.timeout`, covers the whole run.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
   (`DEP0001` to `DEP0003`), follow the fix; never lower these settings yourself: it is the
@@ -453,16 +459,23 @@ Investigate through Balise, never inside its dependencies:
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their
-  links to follow (it waits for one just queued, up to `call.settle`);
-- `balise page <path> [--as <user>]`: a page of the front end rendered in a headless
-  browser, signed in as a user of the dev database or as a visitor: its text, links,
-  fields, console errors, calls to the API, each failed one with its `request_id`, and
-  channels;
+  links to follow (it waits for one just queued, up to `call.settle`); a link of the app
+  comes with `balise page '<path>'` to open it and press its button;
+- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:
+  a page of the front end rendered in a headless browser, signed in as a user of the dev
+  database or as a visitor: its text, links, fields, console errors, calls to the API, each
+  failed one with its `request_id`, and channels. `--fill` and `--click` act on it in order
+  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`), and a mail's
+  link, `balise page '<path>'` as `balise mails` says, is opened and pressed the same way.
+  A session lasts across commands only when asked: `--session <name>` on `balise page` and
+  `balise call` keeps the sign-in of `--as` and the cookies the app sets (a confirmation
+  page opens one), and says so in a `session:` line;
 - `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
   `balise dev` runs, called as a user of the dev database without signing in (`--as` left
   out: a visitor; a `note:` says when a real sign-in would refuse that account): the
   status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
   (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
   with a cookie file and a sign-in first, to check a route after a change. The mails the
-  request sent are shown under the body, with their links: no `balise mails` after it;
+  request sent are shown under the body, with their links: no `balise mails` after it.
+  `--session <name>` sends the session kept under that name and keeps what the app sets;
 - `balise config check --env prod`: the configuration, without starting the app.

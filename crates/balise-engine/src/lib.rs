@@ -507,6 +507,9 @@ pub async fn answer_measured(
     let page = front::page(&call.headers);
     #[cfg(not(feature = "dev"))]
     let page = None;
+    // In dev, the session `balise page --session` keeps what the app sets.
+    #[cfg(feature = "dev")]
+    let session = front::session(&call.headers);
     let details = server.error_details;
     let notes = Arc::new(std::sync::Mutex::new(Notes::default()));
     let handled = NOTES.scope(
@@ -598,6 +601,17 @@ pub async fn answer_measured(
         && balise_core::journal::auditing()
     {
         audited(&line, &request_id, route, measured);
+    }
+    #[cfg(feature = "dev")]
+    if let Some(name) = session {
+        front::keep_session(
+            &name,
+            response
+                .headers
+                .iter()
+                .filter(|(header, _)| header.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, value)| value.clone()),
+        );
     }
     log_request(line, &request_id, route, &mut response, health_check, page);
     (response, measured)

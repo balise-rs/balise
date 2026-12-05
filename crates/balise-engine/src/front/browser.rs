@@ -22,6 +22,9 @@ pub const REPORTS: &str = "/__balise/browser";
 /// The header the script puts on the page's calls to the API: the page's path.
 pub const PAGE_HEADER: &str = "x-balise-page";
 
+/// The header the script puts on the page's calls when the session is kept: its name.
+pub const SESSION_HEADER: &str = "x-balise-session";
+
 /// A report is a message and a stack: more is not one.
 const MAX_REPORT: usize = 64 * 1024;
 
@@ -65,6 +68,15 @@ pub fn page(headers: &[(String, String)]) -> Option<String> {
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(PAGE_HEADER))
         .map(|(_, page)| page.clone())
+}
+
+/// The session that a call to the API belongs to, as the script says it.
+pub fn session(headers: &[(String, String)]) -> Option<String> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(SESSION_HEADER))
+        .map(|(_, name)| name.clone())
+        .filter(|name| balise_core::sessions::valid_name(name))
 }
 
 /// Logs what the page threw, at the place in the source its stack points to: the module

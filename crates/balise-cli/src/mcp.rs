@@ -12,7 +12,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-use balise_core::error_codes::CLI0002;
+use balise_core::error_codes::{CLI0002, CLI0004};
 use balise_core::json::{self, Value};
 use balise_core::text::closest;
 
@@ -173,6 +173,16 @@ fn describe((command, args): (&Command, &[Arg])) -> Value {
         }
     }
     for opt in tool_options(command) {
+        if opt.tool_list {
+            let items = schema("string", "an action in the command line's words", &[]);
+            let list = vec![
+                ("type", string("array")),
+                ("description", string(opt.help)),
+                ("items", items),
+            ];
+            properties.push((parameter(opt), object(list)));
+            continue;
+        }
         let kind = match opt.value {
             Some(_) => "string",
             None => "boolean",
@@ -300,6 +310,29 @@ fn command_line(
                 &[("command", command.name)],
             ));
         };
+        if opt.tool_list {
+            // `["fill Quantity=2", "click Add"]` is `--fill=Quantity=2 --click=Add`, in order.
+            let Value::Array(items) = value else {
+                return Err(Failure::usage(
+                    CLI0004,
+                    &[
+                        ("value", &as_argument(value)),
+                        ("option", key),
+                        (
+                            "expected",
+                            "an array of actions, `[\"fill Quantity=2\", \"click Add\"]`",
+                        ),
+                    ],
+                    &[],
+                ));
+            };
+            for item in items {
+                let item = as_argument(item);
+                let (name, rest) = item.split_once(' ').unwrap_or((&item, ""));
+                argv.push(format!("--{name}={rest}"));
+            }
+            continue;
+        }
         match (opt.value, value) {
             (None, Value::Bool(true)) => argv.push(opt.name.to_string()),
             (None, _) => {}
@@ -597,5 +630,48 @@ mod tests {
         // Outside a project.
         let result = call("routes", "{}");
         assert!(content(&result).starts_with("CLI0010: "));
+    }
+
+    #[test]
+    fn the_actions_of_a_page_are_one_ordered_array_of_the_command_lines_words() {
+        let (command, args) = tools().find(|(command, _)| command.name == "page").unwrap();
+        let given = vec![
+            ("path".to_string(), Value::String("/orders/new".into())),
+            ("session".to_string(), Value::String("ann".into())),
+            (
+                "actions".to_string(),
+                Value::Array(vec![
+                    Value::String("fill Quantity=2".into()),
+                    Value::String("click Add".into()),
+                    Value::String("click Create".into()),
+                ]),
+            ),
+        ];
+        assert_eq!(
+            command_line(command, args, &given).unwrap(),
+            [
+                "page",
+                "/orders/new",
+                "--session=ann",
+                "--fill=Quantity=2",
+                "--click=Add",
+                "--click=Create"
+            ]
+        );
+        // An action that is neither is the command line's own refusal.
+        let wait = vec![(
+            "actions".to_string(),
+            Value::Array(vec![Value::String("wait 3".into())]),
+        )];
+        let argv = command_line(command, args, &wait).unwrap();
+        assert_eq!(argv, ["page", "--wait=3"]);
+        let tool = describe((command, args));
+        let actions = get(
+            get(get(&tool, "inputSchema").unwrap(), "properties").unwrap(),
+            "actions",
+        );
+        assert_eq!(text(actions.unwrap(), "type"), Some("array"));
+        let not_a_list = vec![("actions".to_string(), Value::String("fill a=b".into()))];
+        assert!(command_line(command, args, &not_a_list).is_err());
     }
 }

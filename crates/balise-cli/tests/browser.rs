@@ -54,13 +54,70 @@ fn a_page_is_rendered_signed_in_or_not() {
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     std::fs::write(root.join("balise.toml"), format!("port = 3458\n\n{config}")).unwrap();
 
-    let (out, code) = balise(&root, &["dev", "start"]);
+    let (mut out, mut code) = balise(&root, &["dev", "start"]);
+    // A first build, on a slow machine, takes longer than the 90 s `dev start` waits: it
+    // says so, and `dev status` waits for it again.
+    for _ in 0..10 {
+        if code == 0 || !out.contains("still building") {
+            break;
+        }
+        (out, code) = balise(&root, &["dev", "status"]);
+    }
     let rendered = (code == 0).then(|| {
         [
             balise(&root, &["page", "/orders", "--as", "ann"]),
             balise(&root, &["page", "/"]),
             balise(&root, &["page", "/", "--as", "eve"]),
             balise(&root, &["page", "/orders/new", "--as", "ann"]),
+            // Typed and pressed as a person does: a value the API's rules refuse is shown
+            // under its field, nothing is sent.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders/new",
+                    "--as",
+                    "ann",
+                    "--fill",
+                    "Quantity=0",
+                    "--click",
+                    "Create",
+                ],
+            ),
+            // Then a valid one is sent, and the page it leads to is the one reported.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders/new",
+                    "--as",
+                    "ann",
+                    "--session",
+                    "ann",
+                    "--fill",
+                    "Quantity=3",
+                    "--fill",
+                    "unit price, in cents=450",
+                    "--fill",
+                    "contact email=ann@example.com",
+                    "--fill",
+                    "note=typed by the test",
+                    "--click",
+                    "create",
+                ],
+            ),
+            // The session the page opened goes on in a call.
+            balise(&root, &["call", "GET", "/api/orders", "--session", "ann"]),
+            // A button that leaves the page for another document: the run goes on there.
+            balise(
+                &root,
+                &["page", "/orders", "--as", "ann", "--click", "Sign out"],
+            ),
+            // A label the page does not have stops the run, with what it has.
+            balise(
+                &root,
+                &["page", "/orders/new", "--as", "ann", "--fill", "Colour=red"],
+            ),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
@@ -73,6 +130,11 @@ fn a_page_is_rendered_signed_in_or_not() {
         (visitor, visitor_code),
         (nobody, nobody_code),
         (form, form_code),
+        (invalid, invalid_code),
+        (created, created_code),
+        (listed, listed_code),
+        (left, left_code),
+        (missing, missing_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
@@ -112,4 +174,35 @@ fn a_page_is_rendered_signed_in_or_not() {
         nobody.contains("DEV0025: `--as eve`: no user has this username"),
         "{nobody}"
     );
+
+    assert_eq!(invalid_code, 0, "{invalid}");
+    assert!(
+        invalid.contains("\nActions:\n  fill Quantity=0\n  click Create\n"),
+        "{invalid}"
+    );
+    assert!(invalid.contains("\n  Quantity: \"0\"\n"), "{invalid}");
+    assert!(invalid.contains("must be at least 1"), "{invalid}");
+    assert!(!invalid.contains("POST /api/orders"), "{invalid}");
+
+    assert_eq!(created_code, 0, "{created}");
+    assert!(created.contains("\nsession: `ann` kept"), "{created}");
+    assert!(created.contains("POST /api/orders → 201"), "{created}");
+    assert!(
+        created.contains("\nPages: /orders/new → /orders/order_"),
+        "{created}"
+    );
+
+    assert!(
+        listed.starts_with("GET /api/orders → 200 OK, signed in as ann\nsession: `ann`"),
+        "{listed}"
+    );
+    assert_eq!(listed_code, 0, "{listed}");
+
+    assert_eq!(left_code, 0, "{left}");
+    assert!(left.contains("\nPages: /orders → /\n"), "{left}");
+    assert!(left.contains("  Sign in"), "{left}");
+
+    assert_eq!(missing_code, 1, "{missing}");
+    assert!(missing.contains("DEV0031"), "{missing}");
+    assert!(missing.contains("quantity"), "{missing}");
 }

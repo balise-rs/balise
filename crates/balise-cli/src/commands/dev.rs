@@ -113,8 +113,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         Some("stop") => {
             let volumes = parsed.has("--volumes");
             compose.down(volumes, !context.interactive)?;
+            // The sessions kept by `--session` point to a database that may be gone.
+            if volumes {
+                balise_core::sessions::Jar::forget_all(&root.join(balise_core::journal::DIR));
+            }
             Ok(crate::text(match volumes {
-                true => "The app is stopped, and its volumes removed: the next `balise dev` compiles everything.".into(),
+                true => "The app is stopped, and its volumes and the sessions kept by `--session` removed: the next `balise dev` compiles everything.".into(),
                 false => "The app is stopped.".into(),
             }))
         }

@@ -151,8 +151,16 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 _ => Vec::new(),
             };
             fields.retain(|(key, _)| key != "kind");
-            let links = links(mail).into_iter().map(Value::String).collect();
-            fields.push(("links".into(), Value::Array(links)));
+            let links = links(mail);
+            let pages = links
+                .iter()
+                .map(|link| page_of(link).map_or(Value::Null, Value::String))
+                .collect();
+            fields.push((
+                "links".into(),
+                Value::Array(links.into_iter().map(Value::String).collect()),
+            ));
+            fields.push(("page".into(), Value::Array(pages)));
             Value::Object(fields)
         })
         .collect();
@@ -185,9 +193,39 @@ pub(super) fn show(mail: &Value) -> String {
         for link in links {
             out.push_str("\n  ");
             out.push_str(&link);
+            // A page of the app: opened and acted on by `balise page`, a mail's confirmation
+            // pressed, its session kept with `--session`.
+            if let Some(path) = page_of(&link) {
+                out.push_str(&format!(
+                    "\n    to open it: balise page '{}'",
+                    path.replace('\'', "'\\''")
+                ));
+            }
         }
     }
     out
+}
+
+/// The path of a link that is a page of the app in dev, which listens on this machine: the
+/// address `balise page` takes. A link to anywhere else has none.
+pub(super) fn page_of(link: &str) -> Option<String> {
+    let rest = link
+        .strip_prefix("http://")
+        .or_else(|| link.strip_prefix("https://"))?;
+    let (host, path) = match rest.find(['/', '?', '#']) {
+        Some(at) => rest.split_at(at),
+        None => (rest, "/"),
+    };
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    if !matches!(name, "localhost" | "127.0.0.1" | "[::1]") {
+        return None;
+    }
+    let path = match path.starts_with('/') {
+        true => path.to_string(),
+        false => format!("/{path}"),
+    };
+    // The fragment stays in the browser.
+    Some(path.split('#').next().unwrap_or("/").to_string())
 }
 
 /// The links of a mail, in its text then its HTML, each once.
@@ -340,5 +378,24 @@ mod tests {
         let started = Instant::now();
         awaited(&root, Awaiting::Recent, Duration::from_millis(200));
         assert!(started.elapsed() >= Duration::from_millis(150));
+    }
+
+    #[test]
+    fn a_link_of_the_app_in_dev_says_how_to_open_it() {
+        assert_eq!(
+            page_of("http://localhost:3000/confirm-email?token=a%20b#x").as_deref(),
+            Some("/confirm-email?token=a%20b")
+        );
+        assert_eq!(page_of("http://127.0.0.1:3000").as_deref(), Some("/"));
+        assert_eq!(page_of("https://app.test/reset?t=1"), None);
+        let mail = json::parse(
+            br#"{"kind":"mail","to":"a@example.com","from":"x","subject":"Confirm","text":"http://localhost:3000/confirm-email?token=t1 and https://elsewhere.test/x"}"#,
+        )
+        .unwrap();
+        let shown = show(&mail);
+        assert!(
+            shown.ends_with("Links:\n  http://localhost:3000/confirm-email?token=t1\n    to open it: balise page '/confirm-email?token=t1'\n  https://elsewhere.test/x"),
+            "{shown}"
+        );
     }
 }
