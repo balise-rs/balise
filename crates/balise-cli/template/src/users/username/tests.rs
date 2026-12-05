@@ -11,7 +11,7 @@ async fn a_user_signs_in_with_their_username(db: Db) -> Result<()> {
         db,
         NewUser {
             username: "ann".into(),
-            password_hash: balise::auth::hash_password("correct horse").await?,
+            password_hash: auth::hash_password("correct horse").await?,
         },
     )
     .await?;
