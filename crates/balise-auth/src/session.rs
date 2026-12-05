@@ -12,6 +12,7 @@ use balise_core::time::DateTime;
 use balise_orm::{Db, Row, row_column};
 use sha2::{Digest, Sha256};
 
+use crate::session_cache as cache;
 use crate::settings::settings;
 use crate::table::RowId;
 
@@ -194,8 +195,12 @@ impl Sessions {
             )
             .await?;
         self.db
-            .execute("DELETE FROM balise_sessions WHERE user_id = $1", (user,))
+            .execute(
+                "DELETE FROM balise_sessions WHERE user_id = $1",
+                (user.clone(),),
+            )
             .await?;
+        forget_user(&user);
         for Hash { token_hash } in ended {
             balise_realtime::close_tagged(&token_hash);
         }
@@ -210,10 +215,26 @@ impl Sessions {
                     (current.clone(),),
                 )
                 .await?;
+            forget(current);
             balise_realtime::close_tagged(current);
         }
         Ok(())
     }
+}
+
+/// Drops a session from the cache now, and again once the request's transaction commits: a
+/// request that reads it meanwhile finds the row still there, and would keep it.
+fn forget(hash: &str) {
+    cache::remove(hash);
+    let hash = hash.to_string();
+    balise_core::after::on_success(move || cache::remove(&hash));
+}
+
+/// The same for every session of a user.
+fn forget_user(user: &str) {
+    cache::remove_user(user);
+    let user = user.to_string();
+    balise_core::after::on_success(move || cache::remove_user(&user));
 }
 
 impl FromRequest for Sessions {
@@ -262,47 +283,66 @@ impl FromRequest for SessionUser {
     }
 }
 
-/// The user of the request's session, from the database.
+/// Whether a session still lasts, from its times.
+fn lasts(found: &Found, now: DateTime, lifetime: Duration, idle: Duration) -> bool {
+    found.created_at >= now - lifetime && found.last_seen_at >= now - idle
+}
+
+/// The user of the request's session: from memory when it was read lately, else from the
+/// database.
 async fn read_session(request: &mut Request) -> Result<SessionUser, Error> {
     let Some(hash) = token(&request.headers).map(hash) else {
         return Ok(SessionUser(None));
     };
-    let db = Db::from_request(request).await?;
-    let found: Vec<Found> = db
-        .sql(
-            "SELECT user_id, created_at, last_seen_at FROM balise_sessions WHERE token_hash = $1",
-            (hash.clone(),),
-        )
-        .await?;
-    let Some(found) = found.into_iter().next() else {
-        return Ok(SessionUser(None));
+    let found = match cache::get(&hash) {
+        Some(found) => found,
+        None => {
+            let read_at = cache::generation();
+            let db = Db::from_request(request).await?;
+            let found: Vec<Found> = db
+                .sql(
+                    "SELECT user_id, created_at, last_seen_at FROM balise_sessions WHERE token_hash = $1",
+                    (hash.clone(),),
+                )
+                .await?;
+            let Some(found) = found.into_iter().next() else {
+                return Ok(SessionUser(None));
+            };
+            cache::put(&hash, &found, read_at);
+            found
+        }
     };
     let (lifetime, idle) = settings(|s| (s.lifetime, s.idle));
     let now = DateTime::now();
-    if found.created_at < now - lifetime || found.last_seen_at < now - idle {
+    if !lasts(&found, now, lifetime, idle) {
+        let db = Db::from_request(request).await?;
         db.execute(
             "DELETE FROM balise_sessions WHERE token_hash = $1",
             (hash.clone(),),
         )
         .await?;
+        forget(&hash);
         balise_realtime::close_tagged(&hash);
         return Ok(SessionUser(None));
     }
     if found.last_seen_at < now - TOUCH {
+        let db = Db::from_request(request).await?;
         db.execute(
             "UPDATE balise_sessions SET last_seen_at = $1 WHERE token_hash = $2",
-            (now, hash),
+            (now, hash.clone()),
         )
         .await?;
+        cache::seen(&hash, now);
     }
     Ok(SessionUser(Some(found.user_id)))
 }
 
 /// A session as `SessionUser` reads it.
-struct Found {
-    user_id: String,
-    created_at: DateTime,
-    last_seen_at: DateTime,
+#[derive(Clone)]
+pub(crate) struct Found {
+    pub user_id: String,
+    pub created_at: DateTime,
+    pub last_seen_at: DateTime,
 }
 
 impl Row for Found {
@@ -337,6 +377,20 @@ impl Row for Hash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_lasts_by_its_times_whether_read_or_remembered() {
+        let now = DateTime::now();
+        let (lifetime, idle) = (Duration::from_secs(1000), Duration::from_secs(100));
+        let found = |created: u64, seen: u64| Found {
+            user_id: "u".into(),
+            created_at: now - Duration::from_secs(created),
+            last_seen_at: now - Duration::from_secs(seen),
+        };
+        assert!(lasts(&found(500, 50), now, lifetime, idle));
+        assert!(!lasts(&found(500, 150), now, lifetime, idle), "idle");
+        assert!(!lasts(&found(1500, 50), now, lifetime, idle), "lifetime");
+    }
 
     #[test]
     fn a_token_is_kept_as_its_hash_only() {
