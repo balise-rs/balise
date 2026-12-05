@@ -342,7 +342,7 @@ What it showed beyond the entries:
 - Opus invented more names (`Fake::build`, `Error::msg`, `Duration::hours`, options of MCP tools); Haiku deleted failing tests where Opus isolated the cause.
 - Both tripped on the same traps of Balise: the channel test (`DB0021`), `CMP0035` then `DB0023`, braces in an `AppError` fix, a factory filling an `Option<StoredFile>`.
 
-Each entry the runs touched has a status in the [log of alternatives](alternatives.md). Its rows have no anchors, so each link below goes to the section of the table that holds the entry. Counts are runs that held, had a problem, or were unclear (H / P / U). Issues (#) and items (11.4.x) are those of the [implementation plan](implementation-plan.md#114-features-the-agent-evaluations-ask-for).
+Each entry the runs touched has a status in the [log of alternatives](alternatives.md). Its rows have no anchors, so each link below goes to the section of the table that holds the entry. Counts are runs that held, had a problem, or were unclear (H / P / U). Issues (#) are those of the repository.
 
 | Entry | Runs | H / P / U | What was seen | What it changed |
 | --- | --- | --- | --- | --- |
@@ -352,17 +352,17 @@ Each entry the runs touched has a status in the [log of alternatives](alternativ
 | [CLI arguments](alternatives.md#engine) | 9 | 7 / 2 / 0 | `CLI0018` suggested `--model Person`; "No test matches" did not address `-- --nocapture` | `CLI0018` gives a fix per cause; the filter message is unchanged |
 | [Handler inputs](alternatives.md#application-api) | 15 | 15 / 0 / 0 | No parameter invented, missing or mistyped | Nothing |
 | [Extractor syntax](alternatives.md#application-api) | 6 | 5 / 1 / 0 | `*user_id`, then `.into_inner()` on a `Path` (`CMP0021`) | Nothing: the compiler's errors set it right |
-| [Handler names](alternatives.md#application-api) | 12 | 8 / 0 / 4 | Some names were not verbs (`shop_orders`, `latest_rates`), with no trouble finding the routes again | Nothing recorded for the names; `introspect` and `TS2339` give each route's client name (#7, 11.4.18) |
-| [Query API](alternatives.md#data) | 11 | 10 / 1 / 0 | No aggregate over an expression: two runs stored `total_cents` | Aggregates take a calculation of columns (11.4.7) |
-| [Loading for responses](alternatives.md#data) | 5 | 1 / 1 / 3 | `.with()` and a `From` by hand everywhere; no computed field in a view | Computed fields in an `Output` (11.4.9) |
+| [Handler names](alternatives.md#application-api) | 12 | 8 / 0 / 4 | Some names were not verbs (`shop_orders`, `latest_rates`), with no trouble finding the routes again | Nothing recorded for the names; `introspect` and `TS2339` give each route's client name (#7) |
+| [Query API](alternatives.md#data) | 11 | 10 / 1 / 0 | No aggregate over an expression: two runs stored `total_cents` | Aggregates take a calculation of columns |
+| [Loading for responses](alternatives.md#data) | 5 | 1 / 1 / 3 | `.with()` and a `From` by hand everywhere; no computed field in a view | Computed fields in an `Output` |
 | [Transactions](alternatives.md#data) | 8 | 6 / 2 / 0 | `CMP0035` then `DB0023` on a test's `db` | Both say a test makes its rows with `.set` or changes them through a route |
 | [Bounded queries on a page's ids](alternatives.md#data) | 1 | 0 / 1 / 0 | `.unbounded(reason)` on `is_in(page.ids())` was held for the user; the agent rewrote the list with `.with(…limit(n))` to avoid it | Nothing recorded (Haiku only, B is supported; an Opus run would settle it) |
 | [Optional fields at creation](alternatives.md#data) | 8 | 8 / 0 / 0 | No struct literal or invented setter | Nothing |
-| [Concurrent edits by people](alternatives.md#data) | 4 | 2 / 2 / 0 | Both runs wrote a `version` column by hand; `useForm` sent the first version again | `row.unchanged_since(read)` and `DB0049`; `useForm` holds the row a save returns (#4, 11.4.15) |
-| [Thresholds for agent decisions](alternatives.md#data) | 9 | 6 / 2 / 1 | Haiku stopped at a `human` dependency; two runs changed the schema to avoid a `human` escape hatch | AGENTS.md says to add the crate and leave the decision pending; aggregates over an expression (11.4.7) |
+| [Concurrent edits by people](alternatives.md#data) | 4 | 2 / 2 / 0 | Both runs wrote a `version` column by hand; `useForm` sent the first version again | `row.unchanged_since(read)` and `DB0049`; `useForm` holds the row a save returns (#4) |
+| [Thresholds for agent decisions](alternatives.md#data) | 9 | 6 / 2 / 1 | Haiku stopped at a `human` dependency; two runs changed the schema to avoid a `human` escape hatch | AGENTS.md says to add the crate and leave the decision pending; aggregates over an expression |
 | [Amounts](alternatives.md#data) | 10 | 9 / 0 / 1 | No float, no rounding mistake; the currency conversion never ran | Nothing |
 | [Rules inherited from a model](alternatives.md#data) | 8 | 8 / 0 / 0 | No rule written twice, no field inheriting by mistake | Nothing |
-| [Setting a factory's fields](alternatives.md#data) | 17 | 17 / 0 / 0 | One invented `.build()`; no way to meet a `check` over several fields | `DB0030` names `.set`, then `#[field(fake = …)]` (11.4.8) |
+| [Setting a factory's fields](alternatives.md#data) | 17 | 17 / 0 / 0 | One invented `.build()`; no way to meet a `check` over several fields | `DB0030` names `.set`, then `#[field(fake = …)]` |
 | [Rules and tests](alternatives.md#data) | 3 | 0 / 1 / 2 | A `check` rule broken by factories surfaced only through existing tests; in 2026-12-05's Haiku run the webmail rule went into a handler (no declared rule takes its message), unknown to factories and seed, and the tests covered one side of each limit | Nothing recorded (Haiku only; an Opus run would settle it) |
 | [Fake values](alternatives.md#data) | 5 | 2 / 1 / 2 | An `Option<StoredFile>` was filled and failed a test of "no photo yet"; `DB0030` | Optional files are left empty (`StoredFile::sample` gives one); `DB0030` names `.set` |
 | [Scenarios of `balise audit`](alternatives.md#agent-experience) | 18 | 14 / 2 / 2 | A clean last line over untested routes was read as "nothing to report" | The last line says how many routes no test calls and how many tests ran outside the audit |
@@ -371,8 +371,8 @@ Each entry the runs touched has a status in the [log of alternatives](alternativ
 | [Errors of `Db` in a route's description](alternatives.md#agent-experience) | 6 | 1 / 0 / 5 | `DB0019` to `DB0042` on read-only routes; nobody stumbled on them; `DB0049` was missing | `DB0049` is in the list |
 | [Calls to the API by hand in the front end](alternatives.md#agent-experience) | 2 | 2 / 0 / 0 | `WEB0001` never fired: no page wanted a call the client lacks | Nothing |
 | [Where a generator writes outside a resource](alternatives.md#agent-experience) | 4 | 3 / 0 / 1 | Code moved around the markers; no later generation tested them | Nothing |
-| [SSE connection when a page's channels change](alternatives.md#agent-experience) | 2 | 1 / 0 / 1 | Never exercised: the channel is per user | The new connection opens before the old one closes, events numbered by `epoch` and `seq`; measured by a test (#9, 11.4.20) |
-| [Example resource in a new project](alternatives.md#agent-experience) | 10 | 5 / 2 / 3 | No relation, second owner or role to copy | The owner of a parent reads its children (11.4.10); everyone reads, the owner writes (11.4.11) |
+| [SSE connection when a page's channels change](alternatives.md#agent-experience) | 2 | 1 / 0 / 1 | Never exercised: the channel is per user | The new connection opens before the old one closes, events numbered by `epoch` and `seq`; measured by a test (#9) |
+| [Example resource in a new project](alternatives.md#agent-experience) | 10 | 5 / 2 / 3 | No relation, second owner or role to copy | The owner of a parent reads its children; everyone reads, the owner writes |
 | [How `balise page` reads a page](alternatives.md#agent-experience) | 8 | 3 / 4 / 1 | No link, field value or channel in the report | The page's script sends them |
 
 ### The three tasks run on 2026-12-05
@@ -391,11 +391,11 @@ The entries touched are updated in the table above (Haiku only: an Opus run of t
 Two tasks were run again on 2026-12-02, after the first fixes, with Haiku and Opus.
 
 - **`concurrent-edit`** (`63a3831`, 2 runs). Both agents used `.for_update()` and `unchanged_since`: Concurrent edits held in both. The runs also showed that `DB0049` was missing from the errors of a route's description, that no document says `apply_to` skips an input's `updated_at` (the concurrency token), and that `balise page` gave no link, so the detail page and its conflict screen were never rendered. The first is fixed; nothing is recorded for the second; for the third, see the last row of the table.
-- **`shop-owner`** (`b0aefd7`, 4 runs in two rounds). Example resource held in none of the 4 runs (3 problems, 1 unclear): with no example of a parent and its owner, agents wrote a `public` model with checks by hand, or `all_owners` with a decision waiting for the user, and Haiku's `CMP0039` fix, written for a `HasMany`, left a bare `ShopId` where the shop's name belonged. This led to #1 (11.4.12), 11.4.10 and 11.4.11.
+- **`shop-owner`** (`b0aefd7`, 4 runs in two rounds). Example resource held in none of the 4 runs (3 problems, 1 unclear): with no example of a parent and its owner, agents wrote a `public` model with checks by hand, or `all_owners` with a decision waiting for the user, and Haiku's `CMP0039` fix, written for a `HasMany`, left a bare `ShopId` where the shop's name belonged. This led to #1, to the owner of a parent reading its children, and to everyone reading while only the owner writes.
 
 ### Fixes with no entry
 
-Findings of the same evaluation that no entry covers, each fixed in its own issue: `balise call` to call a route on the running app (#2, 11.4.13), an HTTP client and what to answer when a service fails (#3, 11.4.14), the methods derives write and the words agents searched for in vain (#5, 11.4.16), what deleting a parent with children answers (#6, 11.4.17), `balise explain api <section> --grep <word>` (#8, 11.4.19).
+Findings of the same evaluation that no entry covers, each fixed in its own issue: `balise call` to call a route on the running app (#2), an HTTP client and what to answer when a service fails (#3), the methods derives write and the words agents searched for in vain (#5), what deleting a parent with children answers (#6), `balise explain api <section> --grep <word>` (#8).
 
 ### Tasks and entries
 
