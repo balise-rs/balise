@@ -205,8 +205,10 @@ says where.
   into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
   field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`, not a conversion written by hand.
 - What goes with a page and is not a relation: read it in one query with
-  `.filter(|o| o.user.is_in(users.ids()))`, then `.group_by(|o| o.user.id())` (or
-  `.index_by(…)` for one each), and `take(user.id)` in `.map(…)`.
+  `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
+  `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and
+  `take(user.id)` in `.map(…)`. That `.unbounded` is no decision for the user: the page
+  bounds it. Do not swap it for a `.with(…limit(n))` that truncates what you count.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`;
   `balise check` reads it against the models. On a table whose rows have an owner, it says
   why it reads them without that scope: `db.raw_unscoped("reason").sql::<T>(…)`.
@@ -416,7 +418,8 @@ says where.
   `balise approve <id> --reason "…"`, why it is right, or change the code instead; when it
   gives it to the user, tell them what you changed and why, and ask them to run
   `balise approve`. A decision of the user is no reason to stop or to work around it: make
-  the change it needs, finish the task, and leave the decision pending. `balise approvals`
+  the change it needs, finish the task, and leave the decision pending. An `.unbounded`
+  on a filter of `is_in(page.ids())` is none: `balise check` does not list it. `balise approvals`
   lists the decisions taken.
 - Add a dependency only with `balise add crate <name>`{{#if front}} or `balise add npm <package>`{{/if}}, never with
   `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is

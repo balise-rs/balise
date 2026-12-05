@@ -365,7 +365,7 @@ fn waiting_note(ids: &[String]) -> String {
         n => format!("{n} sensitive decisions wait"),
     };
     format!(
-        "{decisions} for the user ({}): tell them what you changed and why, and ask them to run `balise approve`.",
+        "{decisions} for the user ({}): tell them what you changed and why, and ask them to run `balise approve`. Leave each pending and finish the task: do not change the code to avoid a decision.",
         ids.iter()
             .map(|id| format!("`{id}`"))
             .collect::<Vec<_>>()
@@ -738,5 +738,16 @@ mod tests {
         );
         assert_ne!(owner(&target), "another user");
         assert!(failure.fix.contains("chown"), "{}", failure.fix);
+    }
+
+    #[test]
+    fn the_note_of_a_decision_for_the_user_says_to_leave_it_pending() {
+        let note = waiting_note(&["orders::list.unbounded".to_string()]);
+        assert!(note.contains("`orders::list.unbounded`"), "{note}");
+        assert!(note.contains("ask them to run `balise approve`"), "{note}");
+        assert!(
+            note.contains("Leave each pending and finish the task: do not change the code to avoid a decision."),
+            "{note}"
+        );
     }
 }
