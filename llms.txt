@@ -3155,6 +3155,7 @@ session.lifetime = "30d"
 - `DEV0037` PostGIS needs a PostgreSQL project
 - `DEV0038` The db image is not the one of the template
 - `DEV0039` The database could not be switched to PostGIS
+- `DEV0040` A container is still being stopped
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type

@@ -79,12 +79,16 @@ For good, in `balise.toml`, under `[env.dev]` so that production keeps its own:
     DEV0007 {
         title: "Docker failed",
         message: "`docker compose {command}` failed: {cause}",
-        fix: "Read Docker's output above. `compose.yaml` and `Dockerfile` come from `balise new`: compare them with a new project's if they were changed.",
+        fix: "The cause is the end of Docker's own message: fix what it says. If it names the image build or the network, check that `compose.yaml` and `Dockerfile` are those of `balise new`, and compare them with a new project's if they were changed.",
         explanation: r#"
 `balise dev` runs `docker compose` with the project's `compose.yaml`, which builds the
 `Dockerfile`'s image (Rust, and the Balise CLI of the project's version) and starts the
 container. Building the image the first time downloads Rust and compiles the CLI: it needs
 the network.
+
+Docker's own output is shown as it comes, and its last lines (20 lines or 4 KB at most) end
+the message, on one line separated by ` | `: where nobody reads the terminal, an agent
+through the MCP server for instance, the message is all there is.
 "#,
     }
     DEV0008 {
@@ -512,6 +516,23 @@ IF NOT EXISTS postgis` works for the dev user, in a transaction that is rolled b
 previous `compose.yaml` back and recreates `db` on the previous image, so the project is as it
 was, and says so. If that restore fails too, the message says which file or container is not
 as before. The data of the `db` volume is never removed.
+"#,
+    }
+    DEV0040 {
+        title: "A container is still being stopped",
+        message: "The `{service}` container is still being removed, after 30 s",
+        fix: "A `balise dev stop` or a `docker compose down` of this folder has not returned: wait for it, or run `balise dev stop` again, then run the command again.",
+        explanation: r#"
+`balise test`, `balise audit` and the commands that ask the app start the dev database, and
+`balise page` the headless browser, with `docker compose up`. When a stop of the same
+folder is still removing the container, `up` fails with an error of Docker's that says
+nothing about waiting. Balise looks at the container for 30 s instead, and starts it once
+it is gone.
+
+This error means that the removal lasts longer than that: the stop is stuck, or Docker is
+busy. `docker compose ps --all` shows the container in the state `removing`; `docker compose
+down` in the folder ends it, and `docker rm --force` on the container when Docker does not
+answer.
 "#,
     }
 }
