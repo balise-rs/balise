@@ -147,7 +147,8 @@ says where.
   `State<Shared<T>>` and `.read().await` or `.write().await`.
 - Logs: `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`,
   `error!`: fields first, then the message.
-- Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`.
+- Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`;
+  to wait (pacing calls, a retry), in a task: `balise::sleep(duration).await`.
 - Realtime, when the user asks for it: a channel is an `async fn shop_orders` with
   `#[channel("/shops/{shop_id}/orders")]` returning `Result<Channel<E>>`, `E` the `Output` of
   its events, its error refusing the subscription; publish with `channels: Channels` and

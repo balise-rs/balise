@@ -497,6 +497,7 @@ async fn visit(visits: State<Shared<Visits>>) -> Result<NoContent> {
 ## Heavy work and background tasks
  
 - CPU-heavy or blocking work (image processing, large computations, a synchronous library) goes in `balise::blocking(|| ...).await`, which keeps the server responsive and returns the closure's value. In dev, a handler or task that holds the event loop for more than 10 ms is reported (`PERF0002`).
+- To wait (pace calls to an outside site, back off before a retry), `balise::sleep(duration).await` with a `std::time::Duration`, in a `balise::spawn` task: it holds no thread, unlike `balise::blocking(|| std::thread::sleep(…))`, which ties up one of the blocking pool for the whole wait. In a handler the wait keeps the request and its transaction open and counts against the timeout below, so keep it in a task.
 - A request has a timeout, 30 s by default (`limits.timeout`): past it, the handler is cancelled and the client gets a `503` (`HTTP0013`). Work that may take longer goes in a task. A route that must take longer raises its `timeout` in `budgets.toml`.
 - Work that continues after the response goes in `balise::spawn`. A task is an `async move` closure whose parameters are services, like a handler's, and which returns `Result<()>`:
 
@@ -584,6 +585,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - Mails are captured, never sent: `app.mails().await` gives those the test's requests sent, in order, each with `to`, `subject`, `text`, `html` and `links()`, as `balise mails` does in dev.
 - A service the app calls is faked: `app.fake_http(url).json(json!({ … }))` before the request, `app.http_calls()` after ([Calling another service](#calling-another-service)).
 - What a request starts with `balise::spawn` is done when `send()` returns, the tasks those tasks spawn included, as a mail is sent at once: the test reads what the task did right after, a `Photo` row, a stored file, with no wait to write. A task that fails is logged as ever, and what it did not do is missing. The wait is bounded, 30 s as a request is: a task still running then fails the test, with the file and line of its `spawn`. `res.raw_body()` gives a response's body as it is, for a stored file the route sent.
+- A test has nothing to wait for: `send()` returns when the tasks are done. `balise::sleep` is a real wait in tests too, so a task that sleeps makes `send()` last as long (bounded at 30 s): give the pause as a setting of the app, and a short one in the test's config.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
  
 ### Datasets
