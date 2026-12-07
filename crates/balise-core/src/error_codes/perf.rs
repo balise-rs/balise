@@ -27,7 +27,9 @@ a query that ran at least three times from the same line with different values.
 Requests share a few threads that must never wait: while a handler computes or calls a
 blocking function (a synchronous file read, `std::thread::sleep`, a heavy loop), the
 requests on the same thread wait too. In dev, Balise times each step of a handler or a task
-and warns past 10 ms.
+and warns past 10 ms. The time counted is the step's own: when the system takes the thread
+off its core to run something else, as on a busy machine, only the time the step ran
+counts, so other processes never make correct code slow.
 
 `balise::blocking(|| …).await` runs the work on a pool made for it. Blocking calls also have
 async versions: use them when Balise or its modules provide one.

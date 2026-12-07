@@ -87,5 +87,7 @@ syn = { version = "3.0.6", features = ["full"] }
 
 # Tests
 trybuild = "1.0.121"
+# The thread's own time, in the dev watch on the event loop and in the CLI's signals.
+libc = "0.2.190"
 tokio = { version = "1.53", features = ["rt-multi-thread", "net", "time", "sync", "signal"] }
 
