@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
-use balise_core::error_codes::{DEP0004, WEB0001, WEB0003};
+use balise_core::error_codes::{DEP0004, DEV0034, DEV0035, DEV0036, ErrorCode, WEB0001, WEB0003};
 use balise_ts::{Call, Declaration};
 
 use super::diagnostic::{Diagnostic, Line, Severity};
@@ -106,37 +106,39 @@ fn in_temporary(compose: &Compose) -> std::io::Result<Output> {
 }
 
 /// TypeScript's errors in the front end, with the packages `balise dev` installed; or,
-/// when it could not run, why. `balise check` never installs them.
+/// when it could not run, why, as a warning with its own code (`DEV0034` to `DEV0036`).
+/// `balise check` never installs them on this machine.
 pub fn typescript(
     root: &Path,
     declarations: &[Declaration],
     calls: &[Call],
     runner: &Runner,
-) -> (Vec<Diagnostic>, Option<String>) {
+) -> Vec<Diagnostic> {
     let dir = root.join("frontend");
     if !depends_on_typescript(&dir) {
-        return (Vec::new(), None);
+        return Vec::new();
     }
-    let not_run = |cause: &str| Some(format!("TypeScript was not run on the front end: {cause}"));
+    let skipped = |code: &ErrorCode, cause: &str| {
+        let mut diagnostic = Diagnostic::coded(Severity::Warning, code, &[("cause", cause)], &[]);
+        diagnostic.file = Some("frontend/package.json".into());
+        diagnostic.line = 1;
+        diagnostic.column = 1;
+        vec![diagnostic]
+    };
     if !matches!(runner, Runner::Temporary(_))
         && let Some(cause) = not_installed(&dir)
     {
-        return (Vec::new(), not_run(cause));
+        return skipped(DEV0034, &cause.to_string());
     }
     let output = match runner.tsc(&dir) {
         Some(Ok(output)) => output,
         Some(Err(error)) => {
-            return (
-                Vec::new(),
-                not_run(&format!("pnpm did not start ({error})")),
-            );
+            return skipped(DEV0035, &format!("pnpm did not start ({error})"));
         }
         None => {
-            return (
-                Vec::new(),
-                not_run(
-                    "pnpm is not installed on this machine, and the dev container does not run: `balise dev` runs it",
-                ),
+            return skipped(
+                DEV0035,
+                "pnpm is not installed on this machine, and the image of the dev container is not built",
             );
         }
     };
@@ -148,12 +150,25 @@ pub fn typescript(
             .filter(|line| !line.is_empty())
             .take(3)
             .collect();
-        return (
-            Vec::new(),
-            not_run(&format!(
-                "its packages did not install: {}; `pnpm install` in `frontend/` says why",
-                said.join(" ")
-            )),
+        let said = said.join(" ");
+        // A refusal of the project's policies has its own code.
+        if let Some(refusal) = pnpm::refusal(&out) {
+            let mut diagnostic = Diagnostic::coded(
+                Severity::Warning,
+                refusal.code,
+                &[("packages", &refusal.packages)],
+                &[],
+            );
+            diagnostic.file = Some("frontend/package.json".into());
+            diagnostic.line = 1;
+            diagnostic.column = 1;
+            return vec![diagnostic];
+        }
+        return skipped(
+            DEV0036,
+            &format!(
+                "its packages did not install: {said}; `pnpm install` in `frontend/` says why"
+            ),
         );
     }
     let mut found = parse(root, &out);
@@ -172,12 +187,12 @@ pub fn typescript(
             .take(3)
             .collect();
         let status = crate::dev::app::describe(output.status);
-        return (
-            Vec::new(),
-            not_run(&format!("`tsc` failed, {status}: {}", said.join(" "))),
+        return skipped(
+            DEV0036,
+            &format!("`tsc` failed, {status}: {}", said.join(" ")),
         );
     }
-    (found, None)
+    found
 }
 
 /// `DEP0004`: each setting of `frontend/pnpm-workspace.yaml` that lowers a protection of the
@@ -228,22 +243,54 @@ fn depends_on_typescript(dir: &Path) -> bool {
     })
 }
 
-/// Whether the packages were installed since `package.json` and the lockfile last changed.
-/// Why the packages of `dir` are not installed as its files say, or `None` when they are.
-fn not_installed(dir: &Path) -> Option<&'static str> {
+/// Why the packages of a front end are not installed as its files say.
+struct NotInstalled {
+    why: &'static str,
+    /// The packages `package.json` names that `node_modules` lacks, if any.
+    missing: Vec<String>,
+}
+
+impl std::fmt::Display for NotInstalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.why)?;
+        if !self.missing.is_empty() {
+            let shown: Vec<String> = self
+                .missing
+                .iter()
+                .take(SHOWN)
+                .map(|p| format!("`{p}`"))
+                .collect();
+            write!(f, " (not linked in `node_modules`: {}", shown.join(", "))?;
+            if self.missing.len() > SHOWN {
+                write!(f, " and {} more", self.missing.len() - SHOWN)?;
+            }
+            f.write_str(")")?;
+        }
+        Ok(())
+    }
+}
+
+/// The packages named at most in a message: the rest are counted.
+const SHOWN: usize = 5;
+
+/// Why the packages of `dir` are not installed as its files say, or `None` when they are:
+/// installed since `package.json` and the lockfile last changed, and each package they name
+/// linked in `node_modules`.
+fn not_installed(dir: &Path) -> Option<NotInstalled> {
     let modified = |name: &str| -> Option<SystemTime> {
         std::fs::metadata(dir.join(name)).ok()?.modified().ok()
     };
     let packages = modified("package.json").max(modified("pnpm-lock.yaml"));
-    match modified("node_modules/.modules.yaml") {
-        None => Some(
-            "its packages are not installed yet: `balise dev` installs them, and `balise check` does once the image of the dev container is built",
-        ),
-        Some(installed) if Some(installed) < packages => Some(
-            "its packages are not installed since `package.json` or the lockfile changed; `balise dev` installs them",
-        ),
-        Some(_) => None,
-    }
+    let missing = frontend::missing_packages(dir);
+    let why = match modified("node_modules/.modules.yaml") {
+        None => "its packages are not installed yet",
+        Some(installed) if Some(installed) < packages => {
+            "its packages are not installed since `package.json` or the lockfile changed"
+        }
+        Some(_) if !missing.is_empty() => "its packages are installed but not all linked",
+        Some(_) => return None,
+    };
+    Some(NotInstalled { why, missing })
 }
 
 /// The errors `tsc --pretty false` writes: `src/a.ts(3,21): error TS2339: …`, the lines
@@ -578,6 +625,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_package_not_linked_is_named() {
+        let dir = std::env::temp_dir().join(format!("balise-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("node_modules/react")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/@types/node")).unwrap();
+        std::fs::write(dir.join("node_modules/react/package.json"), "{}").unwrap();
+        std::fs::write(dir.join("node_modules/@types/node/package.json"), "{}").unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"dependencies":{"react":"1","zod":"1"},"devDependencies":{"typescript":"5","@types/node":"1"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            frontend::missing_packages(&dir),
+            ["typescript".to_string(), "zod".to_string()]
+        );
+        // Installed after the files changed, yet a package is not linked: still named.
+        std::fs::write(dir.join("node_modules/.modules.yaml"), "").unwrap();
+        let cause = not_installed(&dir).unwrap().to_string();
+        assert!(
+            cause.contains("not all linked") && cause.contains("`typescript`, `zod`"),
+            "{cause}"
+        );
+        for name in ["typescript", "zod"] {
+            std::fs::create_dir_all(dir.join("node_modules").join(name)).unwrap();
+            std::fs::write(
+                dir.join("node_modules").join(name).join("package.json"),
+                "{}",
+            )
+            .unwrap();
+        }
+        assert!(not_installed(&dir).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_front_end_without_typescript_says_nothing() {
+        let dir = std::env::temp_dir().join(format!("balise-nots-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("frontend")).unwrap();
+        std::fs::write(
+            dir.join("frontend/package.json"),
+            r#"{"dependencies":{"a":"1"}}"#,
+        )
+        .unwrap();
+        assert!(typescript(&dir, &[], &[], &Runner::Nowhere).is_empty());
+        std::fs::write(
+            dir.join("frontend/package.json"),
+            r#"{"devDependencies":{"typescript":"5"}}"#,
+        )
+        .unwrap();
+        let found = typescript(&dir, &[], &[], &Runner::Here);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, "DEV0034");
+        assert!(
+            found[0].message.contains("`typescript`"),
+            "{}",
+            found[0].message
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn typescript_errors_are_read() {
         let out = "src/a.ts(3,21): error TS2339: Property 'unitPrice' does not exist on type 'OrderView'.\n\
                    src/b.tsx(4,7): error TS2322: Type '{ a: number; }' is not assignable to type 'B'.\n  \
@@ -812,6 +921,8 @@ mod tests {
         .unwrap();
         if installed {
             std::fs::write(front.join("node_modules/.modules.yaml"), "").unwrap();
+            std::fs::create_dir_all(front.join("node_modules/typescript")).unwrap();
+            std::fs::write(front.join("node_modules/typescript/package.json"), "{}").unwrap();
         }
         root
     }

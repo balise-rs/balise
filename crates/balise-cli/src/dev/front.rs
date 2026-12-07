@@ -71,15 +71,24 @@ impl Front {
     pub fn start(&mut self) -> Vec<Event> {
         let packages = changed_packages(&self.dir);
         let modules = modified(&self.dir.join("node_modules/.modules.yaml"));
+        let missing = crate::frontend::missing_packages(&self.dir);
         let mut events = Vec::new();
-        if (modules.is_none() || modules < packages) && self.installed != packages {
+        // A package `package.json` names and `node_modules` lacks is linked again, even when
+        // the install is newer than the files (a pull, a stash, a `node_modules` that moved).
+        if (modules.is_none() || modules < packages || !missing.is_empty())
+            && self.installed != packages
+        {
             // They failed to install as they are: once they change.
             if self.failed == packages {
                 return events;
             }
+            let linking = match missing.is_empty() {
+                true => String::new(),
+                false => format!(" (not linked: {})", missing.join(", ")),
+            };
             events.push(Event::new(
                 Level::Info,
-                format!("{LINE}installing its packages"),
+                format!("{LINE}installing its packages{linking}"),
             ));
             if let Some(event) = self.install() {
                 self.failed = packages;
