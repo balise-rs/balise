@@ -57,16 +57,14 @@ async fn create(input: Body<Note>) -> Text {
 struct Refuses;
 
 impl balise::__private::FromRequest for Refuses {
-    fn from_request(
+    async fn from_request(
         _request: &mut balise::__private::Request,
-    ) -> impl std::future::Future<Output = Result<Self, balise_core::error::Error>> + Send {
-        async {
-            Err(balise_core::error::Error::coded(
-                401,
-                balise_core::error_codes::AUTH0004,
-                &[],
-            ))
-        }
+    ) -> Result<Self, balise_core::error::Error> {
+        Err(balise_core::error::Error::coded(
+            401,
+            balise_core::error_codes::AUTH0004,
+            &[],
+        ))
     }
 }
 
