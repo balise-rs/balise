@@ -232,7 +232,7 @@ fn pinned() -> Vec<Pinned> {
         "cargo-hack",
     );
 
-    // Images: the database of a new project and of the tests, the headless browser.
+    // Images: the database of a new project, with or without PostGIS, the headless browser.
     let compose = read("crates/balise-cli/template/compose.yaml.tpl");
     add(
         "PostgreSQL of a new project",
@@ -242,20 +242,21 @@ fn pinned() -> Vec<Pinned> {
         Source::Image("library/postgres"),
         "postgres",
     );
-    // The tests' image is PostGIS's, tagged `<postgres>-<postgis>`: `19-3.7`.
-    let tests = between(&read("justfile"), " postgis/postgis:", " ").unwrap_or_default();
+    // The PostGIS image of `--db postgis`, which `just test-postgres` reads too, is tagged
+    // `<postgres>-<postgis>`: `19-3.7`.
+    let tests = between(&compose, "image: postgis/postgis:", "\n").unwrap_or_default();
     let (postgres, postgis) = tests.split_once('-').unwrap_or(("", ""));
     add(
-        "PostgreSQL of the tests",
-        "justfile",
+        "PostgreSQL of PostGIS",
+        "crates/balise-cli/template/compose.yaml.tpl",
         Some(postgres.to_string()).filter(|v| !v.is_empty()),
         Pin::Major,
         Source::Image("library/postgres"),
         "postgres",
     );
     add(
-        "PostGIS of the tests",
-        "justfile",
+        "PostGIS of a new project",
+        "crates/balise-cli/template/compose.yaml.tpl",
         Some(postgis.to_string()).filter(|v| !v.is_empty()),
         Pin::Exact,
         Source::PostgisImage,

@@ -39,10 +39,27 @@ services:
       - git:/usr/local/cargo/git
 {{#if local}}      # The local checkout of Balise (`--balise-path`), which the CLI is built from.
       - {{balise_path}}:{{balise_path}}:ro
-{{/if}}{{#if postgres}}
+{{/if}}{{#if plain_postgres}}
   # The dev database: its data stays in the `db` volume between runs.
+  # The same major version either way, so the `db` volume stays when one replaces the other.
   db:
     image: postgres:19
+    environment:
+      - POSTGRES_USER=balise
+      - POSTGRES_PASSWORD=balise
+      - POSTGRES_DB=app
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "balise", "-d", "app"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - db:/var/lib/postgresql
+{{/if}}{{#if postgis}}
+  # The dev database: its data stays in the `db` volume between runs.
+  # The same major version either way, so the `db` volume stays when one replaces the other.
+  db:
+    image: postgis/postgis:19-3.7
     environment:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise

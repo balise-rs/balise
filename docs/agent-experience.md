@@ -77,7 +77,7 @@ A summary is confirmed, then `balise new` prints the equivalent command with fla
 | `--front <framework>` or `--no-front` | required, exactly one of the two; `react` today, Vue and Svelte later |
 | `--no-orm`, `--no-auth`, `--no-mail` | every module by default; `--minimal` refuses them all; `auth` needs `orm`, which `--no-orm` leaves out with it |
 | `--auth email\|username` | `email` with the `mail` module, `username` without; `email` is an error with `--no-mail` |
-| `--db postgres\|sqlite` | `postgres` by default; an error with `--no-orm` |
+| `--db postgres\|sqlite\|postgis` | `postgres` by default; `postgis` is PostgreSQL with the PostGIS image, required for `Point` and `Polygon`; an error with `--no-orm` |
 | `--no-example` | the example resource by default |
 
 **The policy is never chosen by a flag.** It says what the agent may decide alone, so an agent must not choose it at creation. In a terminal, the question is asked; otherwise the policy is `strict`, and `balise new` ends by asking the agent to have the user choose, in their terminal: `balise policy preset autonomous`.
@@ -89,7 +89,7 @@ Created shop/ (Balise 0.4.2)
 
 Defaults applied:
   modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail
-  database  postgres        change it: --db sqlite, or --no-orm
+  database  postgres        change it: --db sqlite or --db postgis (geographic data), or --no-orm
   sign-in   email           change it: --auth username
   example   orders          remove it later: balise remove resource orders
 

@@ -807,16 +807,18 @@ factory draws a value that meets the rule.
     DB0051 {
         title: "PostGIS is not available",
         message: "The database cannot create the `postgis` extension that `Point` and `Polygon` fields need: {cause}",
-        fix: "Use a PostgreSQL server with PostGIS: in dev, `image: postgis/postgis:19-3.7` in place of `postgres:19` in `compose.yaml` (the same major version keeps the `db` volume); on a managed server, enable PostGIS in its console or have an administrator run `CREATE EXTENSION postgis;` in the database.",
+        fix: "Use a PostgreSQL server with PostGIS: in dev, `image: postgis/postgis:19-3.7` in place of `postgres:19` in `compose.yaml` (the same major version keeps the `db` volume; a new project gets it with `balise new --db postgis`); on a managed server, enable PostGIS in its console or have an administrator run `CREATE EXTENSION postgis;` in the database.",
         explanation: r#"
 A model with a `Point` or a `Polygon` field is stored in a PostGIS `geography` column, so its
 first migration creates the extension: `CREATE EXTENSION IF NOT EXISTS postgis;`. The server
 refused, for one of two reasons:
 
 - it does not have PostGIS installed (`extension "postgis" is not available`): the plain
-  `postgres` image does not, and new projects use it: a project that adds its first geographic
-  field changes the `db` service of `compose.yaml` to the PostGIS image, which has the same
-  major version and keeps the data of the `db` volume:
+  `postgres` image does not, and `balise new` uses it unless it is given `--db postgis`: a
+  project that adds its first geographic field changes the `db` service of `compose.yaml` to
+  the PostGIS image, which has the same major version and keeps the data of the `db` volume
+  (a project that knows from the start that it stores places is created with `--db postgis`,
+  which writes this image):
 
       db:
         image: postgis/postgis:19-3.7

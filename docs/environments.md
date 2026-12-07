@@ -77,7 +77,7 @@ The only thing to install is the `balise` launcher, once per machine; it fetches
 `balise new` generates `compose.yaml`, a `Dockerfile` whose `dev` stage is the dev image, and `rust-toolchain.toml`. `balise dev` starts:
 
 - the application, in the `dev` stage (Rust at the version of `rust-toolchain.toml`, the CLI of the project's version), with reload;
-- the database, with the module that needs it: a `db` service for PostgreSQL (`postgres:19`; a project with places or areas, `Point` and `Polygon`, changes it to `postgis/postgis:19-3.7`, which `DB0051` says when PostGIS is missing);
+- the database, with the module that needs it: a `db` service for PostgreSQL (`postgres:19`; `--db postgis` writes `postgis/postgis:19-3.7` instead, required to store geographic data (`Point` and `Polygon`); a project created without it changes the image by hand, which `DB0051` says when PostGIS is missing);
 - with a front end, its dev server, in the same container: the dev stage then also has Node and pnpm, at versions pinned by Balise ([web.md](web.md#dev-server)).
 
 Practical points:

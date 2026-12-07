@@ -24,7 +24,10 @@ publish version remote="public":
 test-postgres *args:
     #!/usr/bin/env bash
     set -u
-    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 postgis/postgis:19-3.7 \
+    # The PostGIS image of `balise new --db postgis`: one pin, in the template
+    image=$(sed -n 's/^ *image: \(postgis\/postgis:[^ ]*\)$/\1/p' crates/balise-cli/template/compose.yaml.tpl)
+    test -n "$image" || { echo "no PostGIS image in compose.yaml.tpl" >&2; exit 1; }
+    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 "$image" \
         -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
         -c shared_preload_libraries=pg_stat_statements > /dev/null
     until docker exec balise-test-postgres pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; do sleep 0.5; done
