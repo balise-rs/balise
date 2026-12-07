@@ -262,6 +262,7 @@ says where.
   condition, never a read then a write: `.filter(|p| p.id.eq(id)).filter(|p|
   p.stock.gte(quantity)).update(db, |p| p.stock.decrement(quantity))`, which gives how many
   rows changed; `0` is not enough, an error of `api.rs` that rolls back the request's writes.
+  Emptying an optional column on many rows is `.update(db, |m| m.read_at.clear())`.
 - A request's writes are one transaction, committed when the handler returns `Ok` and rolled
   back on an error. A task (`balise::spawn(async move |db: Db| …)`) has its own; never
   capture the request's `db` in it. A task starts once its request has committed, and not at

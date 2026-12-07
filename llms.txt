@@ -1756,7 +1756,7 @@ by email, the user a link was sent to, locked for an update, once: its token is 
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1852,6 +1852,12 @@ Starting with `text`, with its case.
 `pub fn set(&self, value: impl crate::query::Comparable<V>) -> Set<M>` · method of `query::Column`
 
 Sets the column to `value` in every row a bulk update writes.
+
+### query::Column::clear
+
+`pub fn clear(&self) -> Set<M>` · method of `query::Column`
+
+Empties an `Option` field in a bulk update: `m.read_at.clear()`.
 
 ### query::Column::increment
 
@@ -3096,6 +3102,7 @@ session.lifetime = "30d"
 - `DB0051` PostGIS is not available
 - `DB0052` A cursor cannot follow a distance
 - `DB0053` A reference point the factory cannot draw around
+- `DB0054` Clearing a field that is not optional
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` Install script refused by pnpm

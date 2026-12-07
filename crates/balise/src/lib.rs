@@ -115,9 +115,10 @@ pub mod query {
     pub use balise_orm::{
         Bounded, Calc, Calculable, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
         GetPage, HasOwners, IsBounded, Load, Mix, Mixed, One, Operand, Ordered, PageIds, Params,
-        Public, Query, RawUnscoped, Read, Row, Rows, Sort, Summable, Through, ToMany, ToOne,
-        Unbounded, Whole,
+        Public, Query, RawUnscoped, Read, Row, Rows, Sort, Summable, Unbounded, Whole,
     };
+    // Section: data. The relations a query loads, in the same module: `balise::query::ToMany`.
+    pub use balise_orm::{Through, ToMany, ToOne};
     // Section: geo. The filters and sorts of `Point` and `Polygon` columns, in the same module.
     pub use balise_orm::{Areal, Distance, Measured, Measuring, Placed};
     // Section: write. The writes of rows, in the same module: `balise::query::Locked`.

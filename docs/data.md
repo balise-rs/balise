@@ -789,7 +789,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 
 ### Concurrent writes
 
-- Atomic operations for read-modify-write go through a query, whose closure works on columns, not values: `Product::query().filter(|p| p.id.eq(id)).update(db, |p| p.stock.decrement(1))` generates `SET stock = stock - 1`, together with a constraint such as `check = "stock >= 0"`. A column is changed with `.set(value)`, `.increment(n)` or `.decrement(n)`, several with a tuple: `|p| (p.stock.decrement(1), p.note.set("on sale"))`.
+- Atomic operations for read-modify-write go through a query, whose closure works on columns, not values: `Product::query().filter(|p| p.id.eq(id)).update(db, |p| p.stock.decrement(1))` generates `SET stock = stock - 1`, together with a constraint such as `check = "stock >= 0"`. A column is changed with `.set(value)`, `.increment(n)` or `.decrement(n)`, and emptied with `.clear()` (an `Option` field only, `DB0054` otherwise, before anything is written): `.filter(|m| m.read_at.is_not_null()).update(db, |m| m.read_at.clear())` empties a column on many rows in one statement. Several changes go in a tuple: `|p| (p.stock.decrement(1), p.note.set("on sale"))`.
 - Dev instrumentation detects the "read, then write back a computed value" pattern on numeric columns and suggests the atomic form.
 - Read, check, write on one row: [Locking rows](#locking-rows). Atomic counters and row locks do not overlap: a counter computed by SQL needs no lock, a decision taken in Rust needs one.
 
