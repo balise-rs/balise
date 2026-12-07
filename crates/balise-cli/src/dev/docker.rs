@@ -27,6 +27,9 @@ const STOP_MARGIN: Duration = Duration::from_secs(5);
 const SERVICE: &str = "app";
 /// The service of the dev database, on PostgreSQL.
 const DATABASE: &str = "db";
+/// The user and the database `compose.yaml` creates in it.
+const DATABASE_USER: &str = "balise";
+const DATABASE_NAME: &str = "app";
 /// The headless browser of `balise page`, and the port of its DevTools.
 const BROWSER: &str = "browser";
 const BROWSER_PORT: &str = "9222";
@@ -359,6 +362,69 @@ impl Compose {
             return Ok(());
         }
         self.run(&["up", "--detach", "--wait", DATABASE], true)
+    }
+
+    /// Recreates the dev database from the image `compose.yaml` names now, on the same volume,
+    /// and waits until it is healthy: what `balise add postgis` does after the image changed.
+    /// `Err` holds what Docker said.
+    pub fn recreate_database(&self, machine: &dyn Machine) -> Result<(), String> {
+        let args = [
+            "compose",
+            "--progress",
+            "quiet",
+            "up",
+            "--detach",
+            "--wait",
+            "--force-recreate",
+            DATABASE,
+        ];
+        machine
+            .output("docker", &args, &self.root, &self.variables)
+            .map(|_| ())
+    }
+
+    /// Whether the dev database accepts connections, by its own `pg_isready`.
+    pub fn database_ready(&self, machine: &dyn Machine) -> Result<(), String> {
+        let args = [
+            "compose",
+            "exec",
+            "-T",
+            DATABASE,
+            "pg_isready",
+            "-U",
+            DATABASE_USER,
+            "-d",
+            DATABASE_NAME,
+        ];
+        machine
+            .output("docker", &args, &self.root, &self.variables)
+            .map(|_| ())
+    }
+
+    /// Runs `sql` in the dev database, and gives its rows without headers or alignment. It
+    /// stops at the first statement that fails: `Err` holds what PostgreSQL said.
+    pub fn database_sql(&self, machine: &dyn Machine, sql: &str) -> Result<String, String> {
+        let args = [
+            "compose",
+            "exec",
+            "-T",
+            DATABASE,
+            "psql",
+            "-U",
+            DATABASE_USER,
+            "-d",
+            DATABASE_NAME,
+            "--no-psqlrc",
+            "--tuples-only",
+            "--no-align",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            sql,
+        ];
+        machine
+            .output("docker", &args, &self.root, &self.variables)
+            .map(|text| text.trim().to_string())
     }
 
     /// Stops and removes the container. The volumes stay: the next start does not compile

@@ -27,7 +27,8 @@ fn invalid(reason: impl AsRef<str>) -> Error {
 }
 
 /// A place on Earth in WGS84: latitude and longitude in degrees. Stored as a PostGIS
-/// `geography(Point,4326)` with a spatial index; read and written as GeoJSON.
+/// `geography(Point,4326)` with a spatial index; read and written as GeoJSON. The dev database
+/// needs the PostGIS image: `balise add postgis` switches it.
 ///
 /// ```ignore
 /// let here = Point::lat_lon(48.8566, 2.3522)?;

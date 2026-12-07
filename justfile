@@ -45,6 +45,12 @@ test-frontend *args:
 test-build *args:
     TEST_BALISE_DOCKER=1 cargo test -p balise-cli --test build -- {{args}}
 
+# `balise add postgis` on a real dev database: the data stays, a failed check is undone, and
+# the PostgreSQL and PostGIS images of the template are on the same Debian release. Needs
+# Docker and the network
+test-postgis *args:
+    TEST_BALISE_DOCKER=1 cargo test -p balise-cli --test postgis_docker -- {{args}}
+
 # `balise page` on a new project in `balise dev`, its pages rendered in the headless browser.
 # Needs Docker and the network
 test-browser *args:

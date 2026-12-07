@@ -23,6 +23,7 @@ mod journal;
 pub mod mcp;
 mod migrations;
 mod pnpm;
+mod postgis;
 mod prod;
 mod project;
 mod registry;

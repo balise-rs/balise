@@ -19,8 +19,8 @@ use crate::{Command, Context, Failure, Report, pnpm, project};
 
 pub const COMMAND: Command = Command {
     name: "add",
-    summary: "Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one.",
-    arguments: "npm|crate <package>[@version]",
+    summary: "Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.",
+    arguments: "npm|crate <package>[@version] | postgis",
     options: &[
         Opt::flag(
             "--dev",
@@ -39,11 +39,14 @@ pub const COMMAND: Command = Command {
     tool: Some(&[
         Arg::one_of(
             "kind",
-            &["npm", "crate"],
+            &["npm", "crate", "postgis"],
             true,
-            "an npm package or a Rust crate",
+            "an npm package, a Rust crate, or `postgis`: the dev database of a PostgreSQL project switched to PostGIS",
         ),
-        Arg::required("package", "its name, and a version if needed: `chart.js@4`"),
+        Arg::optional(
+            "package",
+            "its name, and a version if needed: `chart.js@4`; not for `postgis`",
+        ),
     ]),
     exclusive: &[],
     writes: true,
@@ -53,13 +56,28 @@ pub const COMMAND: Command = Command {
 const EXAMPLE: &str = "balise add npm zod";
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
+    if parsed.positionals.first().map(String::as_str) == Some("postgis") {
+        if let Some(extra) = parsed.positionals.get(1) {
+            return Err(Failure::usage(
+                CLI0004,
+                &[
+                    ("value", extra),
+                    ("option", "balise add postgis"),
+                    ("expected", "no package: `balise add postgis` takes none"),
+                ],
+                &[],
+            ));
+        }
+        let root = project::require(&context.cwd, "add")?;
+        return crate::postgis::run(context, &root);
+    }
     let (ecosystem, package) = match parsed.positionals.as_slice() {
         [ecosystem, package] => (ecosystem_of(ecosystem)?, package.as_str()),
         [ecosystem] => {
             ecosystem_of(ecosystem)?;
             return Err(missing("the package"));
         }
-        [] => return Err(missing("`npm` or `crate`, then the package")),
+        [] => return Err(missing("`npm`, `crate` or `postgis`, then the package")),
         [_, _, extra, ..] => {
             return Err(Failure::usage(
                 CLI0004,
@@ -226,7 +244,7 @@ fn ecosystem_of(text: &str) -> Result<Ecosystem, Failure> {
                 ("option", "balise add"),
                 (
                     "expected",
-                    "`npm` for the front end, or `crate` for the Rust code, then the package",
+                    "`npm` for the front end, or `crate` for the Rust code, then the package; or `postgis`",
                 ),
             ],
             &[],

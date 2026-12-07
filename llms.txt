@@ -1214,7 +1214,8 @@ async fn resume(db: Db) -> Result<()> {
 `pub struct Point` · in the prelude
 
 A place on Earth in WGS84: latitude and longitude in degrees. Stored as a PostGIS
-`geography(Point,4326)` with a spatial index; read and written as GeoJSON.
+`geography(Point,4326)` with a spatial index; read and written as GeoJSON. The dev database
+needs the PostGIS image: `balise add postgis` switches it.
 
 ```
 let here = Point::lat_lon(48.8566, 2.3522)?;
@@ -2851,7 +2852,7 @@ None of these exists in Balise; write what follows instead.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
 - `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
 - `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.
-- `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate.
+- `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate. The dev database needs the PostGIS image (`DB0051`): `balise add postgis` switches it, checks it and puts everything back if a step fails.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
@@ -3151,6 +3152,9 @@ session.lifetime = "30d"
 - `DEV0034` TypeScript was not run: the front end's packages are not installed or not linked
 - `DEV0035` TypeScript was not run: nothing to run it with
 - `DEV0036` TypeScript was not run: its packages did not install or `tsc` failed
+- `DEV0037` PostGIS needs a PostgreSQL project
+- `DEV0038` The db image is not the one of the template
+- `DEV0039` The database could not be switched to PostGIS
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -3250,7 +3254,7 @@ session.lifetime = "30d"
 - `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
 - `balise generate resource <name>`: Generate a resource to fill in, `balise generate resource shops`: its routes, inputs and outputs, model and tests, its rows in the dev dataset, and its pages in the front end.
-- `balise add npm|crate <package>[@version]`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one.
+- `balise add npm|crate <package>[@version] | postgis`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.
 - `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.

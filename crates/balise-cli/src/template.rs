@@ -381,7 +381,10 @@ mod tests {
         assert!(compose.contains("  db:\n    image: postgres:"), "{compose}");
         assert!(compose.contains("DATABASE_URL=postgres://"), "{compose}");
 
-        assert!(compose.contains("    image: postgres:19\n"), "{compose}");
+        assert!(
+            compose.contains("    image: postgres:19@sha256:"),
+            "{compose}"
+        );
         assert!(!compose.contains("postgis"), "{compose}");
 
         // `--db postgis`: the same project, but for the image of the database.
@@ -402,7 +405,10 @@ mod tests {
         };
         let geo = file(&postgis, "compose.yaml").unwrap();
         assert!(geo.contains("  db:\n    image: postgis/postgis:"), "{geo}");
-        assert!(geo.contains("    image: postgis/postgis:19-3.7\n"), "{geo}");
+        assert!(
+            geo.contains("    image: postgis/postgis:19-3.7@sha256:"),
+            "{geo}"
+        );
         let image = |text: &str| {
             text.lines()
                 .filter(|line| {

@@ -807,7 +807,7 @@ factory draws a value that meets the rule.
     DB0051 {
         title: "PostGIS is not available",
         message: "The database cannot create the `postgis` extension that `Point` and `Polygon` fields need: {cause}",
-        fix: "Use a PostgreSQL server with PostGIS: in dev, `image: postgis/postgis:19-3.7` in place of `postgres:19` in `compose.yaml` (the same major version keeps the `db` volume; a new project gets it with `balise new --db postgis`); on a managed server, enable PostGIS in its console or have an administrator run `CREATE EXTENSION postgis;` in the database.",
+        fix: "In dev, run `balise add postgis`: it switches the `db` service of `compose.yaml` to `image: postgis/postgis:19-3.7` (the same major version, so the `db` volume stays), checks it, and puts everything back if a step fails; a new project gets that image with `balise new --db postgis`. On a managed server, enable PostGIS in its console, or have an administrator run `CREATE EXTENSION postgis;` in the database.",
         explanation: r#"
 A model with a `Point` or a `Polygon` field is stored in a PostGIS `geography` column, so its
 first migration creates the extension: `CREATE EXTENSION IF NOT EXISTS postgis;`. The server
@@ -815,10 +815,13 @@ refused, for one of two reasons:
 
 - it does not have PostGIS installed (`extension "postgis" is not available`): the plain
   `postgres` image does not, and `balise new` uses it unless it is given `--db postgis`: a
-  project that adds its first geographic field changes the `db` service of `compose.yaml` to
-  the PostGIS image, which has the same major version and keeps the data of the `db` volume
-  (a project that knows from the start that it stores places is created with `--db postgis`,
-  which writes this image):
+  project that adds its first geographic field runs `balise add postgis`, which changes the
+  `db` service of `compose.yaml` to the PostGIS image, checks that it works (`pg_isready`,
+  the extension listed and allowed, the data still read), and puts the previous file and image
+  back if a step fails (`DEV0039`). The image has the same major version and keeps the data
+  of the `db` volume; the command refuses a `db` image that is not the template's (`DEV0038`,
+  with the edit to make by hand), and SQLite (`DEV0037`). A project that knows from the start
+  that it stores places is created with `--db postgis`, which writes this image:
 
       db:
         image: postgis/postgis:19-3.7
