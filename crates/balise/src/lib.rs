@@ -14,7 +14,7 @@ pub mod prelude {
     pub use balise_auth::Sessions;
     pub use balise_core::document::Json;
     pub use balise_core::error::{Error, Result};
-    pub use balise_core::extract::{Body, Path, Query, RequestId};
+    pub use balise_core::extract::{Body, Headers, Path, Query, RequestId};
     pub use balise_core::file::{File, StoredFile};
     pub use balise_core::geo::{Point, Polygon};
     pub use balise_core::index::IndexBy as _;
@@ -51,7 +51,7 @@ pub mod prelude {
 // Section: http. Routes, what they read and answer, their errors, pages and files.
 pub use balise_core::document::Json;
 pub use balise_core::error::{Error, Result};
-pub use balise_core::extract::{Body, Path, Query, RequestId};
+pub use balise_core::extract::{Body, Headers, Path, Query, RequestId};
 pub use balise_core::file::{File, StoredFile};
 pub use balise_core::input::Patch;
 pub use balise_core::map::Map;

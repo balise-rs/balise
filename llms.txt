@@ -70,6 +70,45 @@ What a handler returns when it can fail: `Result<OrderView>`.
 The body, read into an `Input`: JSON, or `multipart/form-data` when it has `File` fields.
 It is read after every other parameter, so a request they reject is never read.
 
+### Headers
+
+`pub struct Headers` · in the prelude
+
+The headers of the request, read by a guard or a handler: `headers.get("x-job")`, and
+`headers.bearer()` for the token of `Authorization`. The values are never logged: `Debug`
+shows the names only.
+
+```
+#[balise::guard]
+async fn cron_only(headers: Headers, secret: State<CronSecret>) -> Result<()> {
+    match headers.bearer_is(&secret.0) {
+        true => Ok(()),
+        false => Err(CronError::Unauthorized.into()),
+    }
+}
+```
+
+### Headers::get
+
+`pub fn get(&self, name: &str) -> Option<&str>` · method of `Headers`
+
+The first value of a header, whatever the case of `name`: `headers.get("X-Job")`.
+
+### Headers::bearer
+
+`pub fn bearer(&self) -> Option<&str>` · method of `Headers`
+
+The token of `Authorization: Bearer <token>`: `None` when the header is absent, uses
+another scheme, or has an empty token.
+
+### Headers::bearer_is
+
+`pub fn bearer_is(&self, secret: &str) -> bool` · method of `Headers`
+
+Whether the bearer token is `secret`, compared in constant time, so that the time
+taken does not tell how much of a guess is right. A missing token is `false`, and so is
+an empty `secret`.
+
 ### Path
 
 `pub struct Path<T>` · in the prelude
@@ -2511,6 +2550,14 @@ Adds to the query string: `.query("status=paid&per_page=5")`.
 
 `pub fn header(mut self, name: &str, value: &str) -> Self` · method of `test::TestRequest`
 
+Sends a header: `.header("x-api-key", "k")`.
+
+### test::TestRequest::bearer
+
+`pub fn bearer(self, token: &str) -> Self` · method of `test::TestRequest`
+
+Sends `Authorization: Bearer <token>`, as a server cron does.
+
 ### test::TestRequest::body
 
 `pub fn body(mut self, body: impl SendJson) -> Self` · method of `test::TestRequest`
@@ -2729,7 +2776,7 @@ None of these exists in Balise; write what follows instead.
 - `web` (Actix Web): `web::Json`, `web::Path`, `web::Data`: take `Body<T>`, `Path<T>` or `State<T>`, from `balise::prelude::*`.
 - `Json` (Axum and Actix Web): Take a request's body as `Body<T>`, where `T` derives `Input`; return a struct that derives `Output`. Balise reads and writes the JSON. `Json<T>` is a field of a model stored as a JSON document.
 - `Form`, `Multipart` (Axum and Actix Web): A form or an upload is a `Body<T>` whose `T` derives `Input`; a file is a `File` field, read from `multipart/form-data`.
-- `HttpRequest` (Actix Web), `Request`, `HeaderMap` (Axum and the `http` crate), `TypedHeader` (Axum): A handler reads a request through its typed parameters: `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `page: PageParams`.
+- `HttpRequest` (Actix Web), `Request`, `HeaderMap` (Axum and the `http` crate), `TypedHeader` (Axum): A handler reads a request through its typed parameters: `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `headers: Headers`, `page: PageParams`.
 - `into_inner()`, `.0` (Axum and Actix Web): Balise gives `Path<T>`, `Query<T>` and `Body<T>` unwrapped: write `id: Path<u32>` and use `id` itself, without `.0`, `.into_inner()` or a `Path(id)` pattern.
 - `IntoResponse` (Axum), `Response`, `StatusCode` (Axum and the `http` crate), `HttpResponse`, `Responder` (Actix Web), `http` (the `http` crate), `json!` (serde_json): Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these: the status comes from the type, an error's from its `#[derive(AppError)]` declaration.
 - `Extension` (Axum), `Data` (Actix Web), `lazy_static!`, `once_cell`: Shared state is a `#[balise::state]` function, read by a handler with `State<T>`; when it changes, return `Shared<T>` and read it with `State<Shared<T>>`.

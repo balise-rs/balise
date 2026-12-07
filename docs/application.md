@@ -89,11 +89,12 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Http` | Calls another service: `http.get(url).query("base", "EUR").bearer(&key).json::<Rates>().await?`, see [Calling another service](#calling-another-service); faked in tests, never reaching the network (requires the `http` feature, which `balise new` adds) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
+| `Headers` | The request's headers: `headers.bearer()` is the token of `Authorization: Bearer …`, `headers.get("x-api-key")` a header by its name, whatever its case, and `headers.bearer_is(&secret)` compares the token with a secret in constant time (`false` when the header is missing); see [Guards](#guards) |
 | `RequestId` | The request identifier, as it appears in logs and in the `X-Request-Id` header of every response |
  
 At most one `Body` per handler. The order of parameters does not matter: the body is always read last, so a request that another parameter rejects (a wrong path, a missing user) is answered without reading it.
 
-`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer`, `Http` and `RequestId` are services, used as they are.
+`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer`, `Http`, `Headers` and `RequestId` are services, used as they are.
 
 A type Balise cannot provide as a parameter is a compile error (`CMP0006`), and so is a return type that is not a response (`CMP0007`).
  
@@ -434,10 +435,24 @@ async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
 }
 ```
 
-- A guard is an `async fn` returning `Result<()>`, and takes services only: `CurrentUser`, `Db`, `Sessions`, `RequestId`. The path, the query, the body, the page and `State<T>` are each route's: a guard that takes one does not compile (`CMP0050`).
+- A guard is an `async fn` returning `Result<()>`, and takes services only: `CurrentUser`, `Db`, `Sessions`, `Headers`, `RequestId`. The path, the query, the body, the page and `State<T>` are each route's: a guard that takes one does not compile (`CMP0050`).
 - The guards of a route run before its parameters are read, the outermost module's first. No route of the module can forget it, and none of another module has it.
 - Its parameters and errors are in the description of each route it guards, as if its handler had them: `balise routes` shows `after admin::admins_only`, `balise introspect` and the client's codes list its errors.
 - A handler that needs the user too takes `user: CurrentUser` again: the session is read once a request.
+- A route that only a server may call, a cron holding a token, checks the token in a guard, once for the module, from `Headers`. The token goes in `Authorization: Bearer …`, never in the URL, which is logged, nor in the body; its value is a setting or a `#[balise::state]`, never written in the code. The values of headers are never logged, and the generated client does not send them: the caller is not the client.
+
+```rust
+// src/cron/mod.rs
+#[balise::guard]
+async fn cron_only(headers: Headers, secret: State<CronSecret>) -> Result<()> {
+    match headers.bearer_is(&secret.0) {
+        true => Ok(()),
+        false => Err(CronError::Unauthorized.into()),
+    }
+}
+```
+
+- A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
 
 ## Shared state
  

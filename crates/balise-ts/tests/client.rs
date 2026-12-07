@@ -176,3 +176,40 @@ fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
         ["AddressInput", "CreateShop", "LineInput"]
     );
 }
+
+/// A service the route takes, `Headers` for one, is the server's: the client neither sends
+/// it nor changes for it.
+#[test]
+fn a_headers_service_is_not_in_the_client() {
+    let mut described = description();
+    let mut changed = 0;
+    if let Value::Object(fields) = &mut described {
+        for (_, value) in fields.iter_mut() {
+            if let Value::Array(routes) = value {
+                for route in routes.iter_mut() {
+                    let Value::Object(route) = route else {
+                        continue;
+                    };
+                    for (key, params) in route.iter_mut() {
+                        if let (true, Value::Array(params)) = (key == "params", params) {
+                            params.push(Value::Object(vec![
+                                ("in".into(), Value::String("service".into())),
+                                ("name".into(), Value::String("Headers".into())),
+                            ]));
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(changed > 0, "the description has routes");
+    let files = |description: &Value| -> Vec<(String, String)> {
+        generate(description, Some(Framework::React))
+            .unwrap()
+            .into_iter()
+            .map(|file| (file.name.to_string(), file.text))
+            .collect()
+    };
+    assert_eq!(files(&description()), files(&described));
+}

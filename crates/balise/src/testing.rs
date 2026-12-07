@@ -416,10 +416,16 @@ impl TestRequest<'_> {
         self
     }
 
+    /// Sends a header: `.header("x-api-key", "k")`.
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers
             .push((name.to_ascii_lowercase(), value.to_string()));
         self
+    }
+
+    /// Sends `Authorization: Bearer <token>`, as a server cron does.
+    pub fn bearer(self, token: &str) -> Self {
+        self.header("authorization", &format!("Bearer {token}"))
     }
 
     /// The JSON body: an `Input`, `CreateOrder::fake()`, or `json!({ … })` for one the app

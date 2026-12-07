@@ -56,7 +56,7 @@ A route attribute takes the path as a string literal, and goes on a function:
     CMP0006 {
         title: "Not a handler parameter",
         message: "`{type}` cannot be a handler parameter",
-        fix: "Use `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, or a service such as `Db` or `CurrentUser`.",
+        fix: "Use `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `Headers`, or a service such as `Db` or `CurrentUser`.",
         explanation: r#"
 Every handler parameter is provided by Balise, which must know how to build it from the
 request. The parameters it knows are listed in the parameters table of the documentation:
@@ -818,7 +818,7 @@ password)`, and `CurrentUser`, the parameter of a handler for the signed-in user
 A guard is an `async fn` with `#[balise::guard]`, in a module of routes: it runs before
 every route and channel of this module and of the modules under it, as if each handler
 took its parameters, and its error refuses the request before the handler runs. It returns
-`Result<()>`, and takes services only, such as `CurrentUser` and `Db`: the path, the query
+`Result<()>`, and takes services only, such as `CurrentUser`, `Db` and `Headers`: the path, the query
 and the body belong to each route.
 
     // src/admin/mod.rs
