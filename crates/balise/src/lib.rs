@@ -1,7 +1,7 @@
 //! Balise, a Rust web framework designed for AI coding agents.
 //!
 //! Each public name is under a `// Section: <name>.` line, its section of
-//! `balise explain api`: `http`, `files`, `app`, `data`, `query` or `test`. The index of the API
+//! `balise explain api`: `http`, `files`, `app`, `tasks`, `data`, `query` or `test`. The index of the API
 //! refuses a name without one.
 
 // Section: http.
@@ -63,18 +63,21 @@ pub use balise_realtime::{Channel, Channels, Topic};
 // Section: files. Files received by a route, kept in storage and sent back.
 pub use balise_core::file::{File, StoredFile};
 
-// Section: app. What runs around the routes: state, tasks, time, sessions, mails, calls to
-// other services.
+// Section: app. What runs around the routes: state, time, sessions, mails, calls to other
+// services.
 #[cfg(feature = "auth")]
 pub use balise_auth::Sessions;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
-pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
 #[cfg(feature = "http")]
 pub use balise_http::{Http, HttpRequest, HttpResponse};
 pub use balise_macros::{seed, state};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
+
+// Section: tasks. Background tasks, startup functions, blocking work.
+pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
+pub use balise_macros::startup;
 
 // Section: data. Models, the database, relations and owners.
 pub use balise_core::geo::{Point, Polygon};
@@ -451,15 +454,15 @@ pub mod __private {
     #[cfg(not(feature = "orm"))]
     pub use balise_core::output::{RelationField, RelationId};
     pub use balise_core::page::PageDeclared;
-    pub use balise_core::registry::Seed;
     pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
+    pub use balise_core::registry::{Seed, Startup};
     pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
     pub use balise_core::task::task_future;
     pub use balise_core::time::DateTime;
     pub use balise_core::{
         __register_app_code, __register_config_check, __register_guard, __register_linked_input,
-        __register_route, __register_seed, __register_startup_task,
+        __register_route, __register_seed, __register_startup, __register_startup_task,
     };
     #[cfg(feature = "dev")]
     pub use balise_core::{

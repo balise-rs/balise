@@ -62,7 +62,8 @@ Rules:
 4. Build the routing table from the routes collected at compile time.
 5. Create shared state: database pool, the values of `#[balise::state]` functions, pub/sub hub. Check that every `State<T>` a route reads exists.
 6. Apply pending migrations under a lock, or refuse to start, depending on configuration ([data.md](data.md)).
-7. Start listening, then report ready on `/ready`.
+7. Run the functions of `#[balise::startup]`, one after the other, each in a transaction; one that fails stops the startup (`RUN0013`). The dev dataset is loaded before them.
+8. Start listening, then report ready on `/ready`.
 
 `/health` (the process runs) and `/ready` (it accepts traffic) are served at the root, outside the API base, for orchestrators. A route that would take one of them, possible only when `api.prefix` is `/`, stops the startup (`HTTP0014`): `/ready` must keep failing during a shutdown, which an application's handler would not do. Their requests are logged at `debug` only: a probe every few seconds would drown the other lines.
 The application is built once. Nothing above runs again per request.

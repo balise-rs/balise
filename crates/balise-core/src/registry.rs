@@ -481,6 +481,37 @@ macro_rules! __register_seed {
     };
 }
 
+/// A function the app runs when it starts: `#[balise::startup] async fn resume(db: Db) ->
+/// Result<()>`. Its parameters are those of a task.
+pub struct Startup {
+    pub name: &'static str,
+    pub run: fn() -> TaskFuture,
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static STARTUPS: [Startup];
+
+/// The startup functions of the app, in the order they run: by file, then line, so that the
+/// order is the same in every build.
+pub fn startups() -> Vec<&'static Startup> {
+    let mut all: Vec<&'static Startup> = STARTUPS.iter().collect();
+    all.sort_by_key(|startup| (startup.file, startup.line));
+    all
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_startup {
+    ($name:ident, $startup:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUPS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Startup = $startup;
+    };
+}
+
 /// What empties the app's data before a dataset is loaded: the ORM deletes every row.
 pub type DataReset = fn() -> TaskFuture;
 

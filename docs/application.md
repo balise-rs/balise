@@ -517,6 +517,29 @@ balise::spawn(async move |cache: State<PriceCache>| {
 - To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise; `useForm(…, { read: orders.get })` keeps what was typed and gives `form.conflict` on it ([data.md](data.md#two-people-editing-one-row)).
 - Do not call `tokio::spawn` or `std::thread::spawn` directly.
 
+### Work at startup
+
+Work to do when the app starts, such as resuming what a restart interrupted (a job left `pending` or `running`), goes in a startup function: an `async fn` with `#[balise::startup]`, whose parameters are services, like a task's, and which returns `Result<()>`. Declare it next to the resource it resumes.
+
+```rust
+#[balise::startup]
+async fn resume(db: Db) -> Result<()> {
+    let running = Job::query().filter(|j| j.status.eq(Status::Running)).limit(500).all(db).await?;
+    for job in running {
+        let id = job.id;
+        balise::spawn(async move |db: Db| run_job(db, id).await);
+    }
+    Ok(())
+}
+```
+
+- It runs after the migrations, the states (`State<T>` works) and, in dev, the `dev` dataset, and before the server accepts its first request: no route sees the app before its startup functions have returned.
+- It has a transaction, as a task does: its writes commit when it returns `Ok`. A task it spawns starts once it has returned `Ok`, like one spawned by a request, so it reads what the function wrote. It then runs after the server has started, and a shutdown waits for it ([Heavy work and background tasks](#heavy-work-and-background-tasks)). Spawn the slow part: the app does not serve until the function has returned.
+- It runs on every start, so after each deploy and each `balise dev` rebuild, and in every instance: write it to be safe to repeat, and claim a row (its status, changed in the same transaction) before working on it, so that two instances do not take the same one. Work cut off by a shutdown past its timeout is found again by the next start.
+- An error or a panic stops the app, with `RUN0013` and the function's line; what it wrote is rolled back and the tasks it spawned do not start. Work whose failure should not stop the app goes in the spawned task, whose errors are only logged.
+- Several functions run one after the other, ordered by file and line: do not rely on the order, and make each one independent of the others.
+- `TestApp` and `#[balise::test]` do not run them: a test calls the function with the services it has, `resume(db).await?`. `balise seed`, `migrate`, `config check` and `report` do not run them either: they do not serve.
+
 ## Logging
 
 ```rust

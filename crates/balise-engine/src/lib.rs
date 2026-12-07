@@ -16,6 +16,7 @@ mod seeds;
 mod shutdown;
 mod sse;
 mod start;
+mod startup;
 mod subscriptions;
 mod tasks;
 #[cfg(feature = "test")]
@@ -23,6 +24,7 @@ mod testing;
 
 pub use shutdown::signal;
 pub use start::start;
+pub use startup::{run as run_startups, run_all as run_all_startups};
 pub use tasks::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
 #[cfg(feature = "test")]
 pub use testing::{run_test, settled, subscribe_test, test_server};
@@ -128,6 +130,10 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
         }
         #[cfg(feature = "dev")]
         seeds::new_database().await;
+        // After the migrations, the states and the dev data, before the first request.
+        if let Err(event) = startup::run_all().await {
+            fail(event);
+        }
         let store = count_findings(&config);
         match bind(&config.address()).await {
             Ok(listener) => serve(listener, server, shutdown::signal()).await,

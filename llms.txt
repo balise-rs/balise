@@ -850,98 +850,6 @@ microsecond, as databases store it.
 
 The time `hour:minute:second`, or `None` out of range.
 
-### Shared
-
-`pub struct Shared<T>` · in the prelude
-
-Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
-`State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
-it is held does not break the requests that follow.
-
-### Shared::new
-
-`pub fn new(value: T) -> Shared<T>` · method of `Shared`
-
-### Shared::read
-
-`pub async fn read(&self) -> SharedRead<'_, T>` · method of `Shared`
-
-Reads the value; several readers at once, never while it is written.
-
-### Shared::write
-
-`pub async fn write(&self) -> SharedWrite<'_, T>` · method of `Shared`
-
-Changes the value; one writer at a time. Keep the guard for the change only.
-
-### SharedRead
-
-`pub struct SharedRead<'a, T>` · `use balise::SharedRead;`
-
-A read of a `Shared` value, used like a `&T`.
-
-### SharedWrite
-
-`pub struct SharedWrite<'a, T>` · `use balise::SharedWrite;`
-
-A write to a `Shared` value, used like a `&mut T`.
-
-### blocking
-
-`pub async fn blocking<F, T>(work: F) -> T where F: FnOnce() -> T + Send + 'static, T: Send + 'static` · `use balise::blocking;`
-
-Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
-Logs from inside keep the request they belong to.
-
-### sleep
-
-`pub async fn sleep(duration: Duration)` · `use balise::sleep;`
-
-Pauses a task.
-
-Waits for `duration` without holding a thread, then continues.
-
-```
-balise::spawn(async move |http: Http| {
-    for url in urls {
-        http.get(url).text().await?;
-        balise::sleep(Duration::from_secs(3)).await;
-    }
-    Ok(())
-});
-```
-
-Pace calls to an outside site, or wait before a retry, in a `balise::spawn` task. In a
-handler, the wait keeps the request and its transaction open and counts against
-`limits.timeout`. It is a real wait, in tests too: `send()` already waits for the tasks a
-request spawned, so a test has nothing else to wait for. Never wait with
-`balise::blocking(|| std::thread::sleep(…))`, which holds a thread of the pool.
-
-### spawn
-
-`pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
-
-Starts a background task: an `async move` closure whose parameters are services, and whose
-body returns a `Result`, so that `?` works in it.
-
-```
-let product_id = product.id;
-balise::spawn(async move |prices: State<PriceCache>| {
-    prices.refresh(product_id).await?;
-    balise::log::info!(product_id = product_id, "Prices refreshed");
-    Ok(())
-});
-```
-
-Values from the handler are captured with `move`; services come as parameters, and a task
-that needs none has none: `balise::spawn(async move || { … Ok(()) })`. Called by a request,
-it starts once the request has committed and answered without an error, so it reads what
-the request wrote; called by a task, once that task returns `Ok`. A request or a task that
-fails starts nothing, and a route never waits for its tasks: they start after it answers.
-It then runs to the end even after the request that started it has answered, and a
-shutdown waits for it. Its logs carry that request's ID. An error or a panic is logged
-with the line of this call.
-
 ### Http
 
 `pub struct Http` · in the prelude
@@ -1186,6 +1094,118 @@ that fails sends nothing.
 
 Sends `mail` once the request or task succeeds. Refused only for an address that is
 not one, `MAIL0001`; what the mail server answers comes later, in the logs.
+
+### Shared
+
+`pub struct Shared<T>` · in the prelude
+
+Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
+`State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
+it is held does not break the requests that follow.
+
+### Shared::new
+
+`pub fn new(value: T) -> Shared<T>` · method of `Shared`
+
+### Shared::read
+
+`pub async fn read(&self) -> SharedRead<'_, T>` · method of `Shared`
+
+Reads the value; several readers at once, never while it is written.
+
+### Shared::write
+
+`pub async fn write(&self) -> SharedWrite<'_, T>` · method of `Shared`
+
+Changes the value; one writer at a time. Keep the guard for the change only.
+
+### SharedRead
+
+`pub struct SharedRead<'a, T>` · `use balise::SharedRead;`
+
+A read of a `Shared` value, used like a `&T`.
+
+### SharedWrite
+
+`pub struct SharedWrite<'a, T>` · `use balise::SharedWrite;`
+
+A write to a `Shared` value, used like a `&mut T`.
+
+### blocking
+
+`pub async fn blocking<F, T>(work: F) -> T where F: FnOnce() -> T + Send + 'static, T: Send + 'static` · `use balise::blocking;`
+
+Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
+Logs from inside keep the request they belong to.
+
+### sleep
+
+`pub async fn sleep(duration: Duration)` · `use balise::sleep;`
+
+Pauses a task.
+
+Waits for `duration` without holding a thread, then continues.
+
+```
+balise::spawn(async move |http: Http| {
+    for url in urls {
+        http.get(url).text().await?;
+        balise::sleep(Duration::from_secs(3)).await;
+    }
+    Ok(())
+});
+```
+
+Pace calls to an outside site, or wait before a retry, in a `balise::spawn` task. In a
+handler, the wait keeps the request and its transaction open and counts against
+`limits.timeout`. It is a real wait, in tests too: `send()` already waits for the tasks a
+request spawned, so a test has nothing else to wait for. Never wait with
+`balise::blocking(|| std::thread::sleep(…))`, which holds a thread of the pool.
+
+### spawn
+
+`pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
+
+Starts a background task: an `async move` closure whose parameters are services, and whose
+body returns a `Result`, so that `?` works in it.
+
+```
+let product_id = product.id;
+balise::spawn(async move |prices: State<PriceCache>| {
+    prices.refresh(product_id).await?;
+    balise::log::info!(product_id = product_id, "Prices refreshed");
+    Ok(())
+});
+```
+
+Values from the handler are captured with `move`; services come as parameters, and a task
+that needs none has none: `balise::spawn(async move || { … Ok(()) })`. Called by a request,
+it starts once the request has committed and answered without an error, so it reads what
+the request wrote; called by a task, once that task returns `Ok`. A request or a task that
+fails starts nothing, and a route never waits for its tasks: they start after it answers.
+It then runs to the end even after the request that started it has answered, and a
+shutdown waits for it. Its logs carry that request's ID. An error or a panic is logged
+with the line of this call.
+
+### #[startup]
+
+attribute, `use balise::startup;`
+
+`#[balise::startup]`: an `async fn` the app runs when it starts, after the migrations and
+the states, before its first request. Its parameters are services, as a task's; it
+returns `Result<()>`, and an error stops the app (`RUN0013`). It runs on every start, in
+every instance:
+
+```
+#[balise::startup]
+async fn resume(db: Db) -> Result<()> {
+    for job in Job::all_owners("system").filter(|j| j.status.is_in([Running, Pending])).list(db).await? {
+        let id = job.id;
+        balise::spawn(async move |db: Db| run(db, id).await);
+    }
+    Ok(())
+}
+```
 
 ### Point
 
@@ -1556,7 +1576,7 @@ async fn get(id: Path<ShopId>, db: Db) -> Result<ShopView> {
 `pub fn transaction<T, F, Fut>(self, work: F) -> impl Future<Output = Result<T, Error>> + Send where F: FnOnce(Db) -> Fut + Send, Fut: Future<Output = Result<T, Error>> + Send, T: Send` · method of `Db`
 
 Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
-otherwise. For a test or a startup function; handlers and tasks have one already, and
+otherwise. For a test; handlers, tasks and `#[balise::startup]` functions have one already, and
 inside them it is a savepoint: an error rolls back what `work` wrote, and only that.
 
 ```
@@ -3024,6 +3044,7 @@ session.lifetime = "30d"
 - `CMP0056` An integer and an `f64` in one calculation
 - `CMP0057` A field that is not a place
 - `CMP0058` A field that is not an area
+- `CMP0059` A startup function Balise cannot run
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -3183,6 +3204,7 @@ session.lifetime = "30d"
 - `RUN0010` A model field cannot be stored
 - `RUN0011` An input loosens a rule of its model
 - `RUN0012` A number too large for JavaScript
+- `RUN0013` A startup function failed
 - `SEC0001` A cross-site request refused
 - `UPS0001` Service unreachable
 - `UPS0002` Service answered an error
@@ -3231,7 +3253,7 @@ session.lifetime = "30d"
 - `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
-- `balise explain <CODE> | api [section] [--grep <word>]`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.
+- `balise explain <CODE> | api [section] [--grep <word>]`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain api frameworks` the names of other frameworks Balise does not have and what to write instead, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.
 - `balise approve [<id>]`: Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted, an escape hatch, a new dependency): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.
 - `balise approvals`: List the sensitive decisions taken, with who took them, when and why: `--by agent` to review the agent's.
 - `balise policy preset <preset> | set <type> human|agent`: Choose who takes sensitive decisions: `balise policy preset autonomous|strict|full-auto`, or one type at a time with `balise policy set <type> human|agent`. Needs a terminal.
