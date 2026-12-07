@@ -132,7 +132,7 @@ Validation attributes:
  
 | Attribute | Applies to |
 | --- | --- |
-| `min = n`, `max = n` | numbers |
+| `min = n`, `max = n` | numbers: any integer or float literal that fits the field (`max = 100_000_000_000` on an `i64`, `min = -5` as well). The server compares exactly; the generated client compares JS numbers, exact up to 2^53 |
 | `length(min = n, max = n)` | strings (characters), lists (items); either bound alone |
 | `email`, `url` | strings |
 | `refuse(ends_with("@gmail.com"), message = "must be a work address")` | strings; texts refused with their own message |

@@ -399,7 +399,7 @@ pub fn rules(rules: &[Rule]) -> Value {
 }
 
 fn rules_value(rules: &[Rule]) -> Vec<(String, Value)> {
-    let number = |value: f64| match value.fract() == 0.0 && value.abs() < 1e15 {
+    let number = |value: f64| match value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
         true => Value::Number(Number::Integer(value as i64)),
         false => Value::Number(Number::Float(value)),
     };
@@ -1330,6 +1330,23 @@ mod tests {
             }],
         },
     ];
+
+    #[test]
+    fn whole_bounds_stay_integers_up_to_two_to_the_53() {
+        const BOUNDS: &[Rule] = &[
+            Rule::Min {
+                value: -5_000_000_000.0,
+                shown: "-5000000000",
+            },
+            Rule::Max {
+                value: 9_007_199_254_740_992.0,
+                shown: "9007199254740992",
+            },
+        ];
+        let mut out = String::new();
+        crate::json::write_value(&mut out, &rules(BOUNDS));
+        assert_eq!(out, r#"{"min":-5000000000,"max":9007199254740992}"#);
+    }
 
     #[test]
     fn a_route_is_described_by_its_types() {
