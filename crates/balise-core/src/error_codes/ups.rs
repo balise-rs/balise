@@ -94,8 +94,9 @@ It is a mistake in the code, or in the setting the URL is read from, so the rout
 In a test, `http` never opens a connection. `app.fake_http(url)` declares what a service
 answers, with `.json(…)`, `.text(…)`, `.status(…)`, `.timeout()` or `.unreachable()`; a call
 with no fake fails with this error instead of calling the real service, also when the
-test is built without the `test` feature of `balise`, where `fake_http` does not exist. A fake matches the
-method (any, unless `.method(…)`) and the URL without its query. `app.http_calls()` gives
+test is built without the `test` feature of `balise`, where `fake_http` does not exist. The newest fake that matches
+the method (any, unless `.method(…)`) and the URL without its query answers; the case of
+the host and a default port do not matter. `app.http_calls()` gives
 the calls the app made.
 "#,
     }
