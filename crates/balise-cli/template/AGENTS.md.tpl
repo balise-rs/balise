@@ -10,7 +10,7 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section, and the
-  names of other frameworks; `balise explain api http` (`app`, `data`, `rules`, `query`,
+  names of other frameworks; `balise explain api http` (`files`, `app`, `data`, `rules`, `query`,
   `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>`
   only the entries that mention the word. Read the list once before writing code that uses
   Balise, and a section before using its names.
@@ -112,7 +112,7 @@ says where.
   `#[patch(…)]` or `#[delete(…)]`, found on its own once its module is declared in `main.rs`.
   Paths never include the API prefix: `#[get("/orders")]` is served at `/api/orders`.
 - Parameters: `Path<T>`, `Query<T>` and `Body<T>` where `T` derives `Input`; `page: PageParams`;
-  `State<T>` for shared state; `RequestId`.
+  `State<T>` for shared state; `RequestId`; `Headers` (`headers.bearer()`, `headers.get("x-api-key")`, `headers.bearer_is(&secret)`).
 - Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`,
   `Redirect` or a `StoredFile`, or `Result<…>` of one of these: the status comes from the type. Errors are an
   enum that derives `AppError`, each variant with

@@ -610,7 +610,9 @@ mod tests {
         assert!(text.contains("HttpRequest::bearer"), "{text}");
         assert!(text.contains(" auth · "), "{text}");
         let (_, text) = search("Bearer");
-        assert!(text.starts_with("HttpRequest::bearer · method"), "{text}");
+        // Sending a token and reading one: both methods are `bearer`.
+        assert!(text.contains("HttpRequest::bearer · method"), "{text}");
+        assert!(text.contains("Headers::bearer · method"), "{text}");
         for query in ["api key", "http client"] {
             let (_, text) = search(query);
             assert!(text.contains("\n1. Http · "), "{query}: {text}");

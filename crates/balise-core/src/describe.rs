@@ -18,7 +18,7 @@ use crate::error_codes::{
     VAL0002, VAL0003,
 };
 use crate::event::Event;
-use crate::extract::{Body, FromParam, Path, Query, RequestId};
+use crate::extract::{Body, FromParam, Headers, Path, Query, RequestId};
 use crate::file::{File, FileSpec};
 use crate::geo::{Point, Polygon};
 use crate::input::{Input, Patch, Rule};
@@ -689,7 +689,7 @@ pub enum Place {
     Body,
     /// `PageParams`: the page keys of the query string.
     Page,
-    /// What Balise provides, not the client: `Db`, `State<T>`, `RequestId`.
+    /// What Balise provides, not the client: `Db`, `State<T>`, `RequestId`, `Headers`.
     Service,
 }
 
@@ -866,6 +866,12 @@ impl<T: Send + Sync + 'static> DescribeParam for State<T> {
     fn describe(route: &mut RouteBuilder) {
         let name = format!("State<{}>", short_name(std::any::type_name::<T>()));
         route.param(Place::Service, name, None);
+    }
+}
+
+impl DescribeParam for Headers {
+    fn describe(route: &mut RouteBuilder) {
+        route.param(Place::Service, "Headers", None);
     }
 }
 

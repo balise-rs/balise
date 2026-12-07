@@ -1102,6 +1102,28 @@ fn a_test_fakes_the_service_a_route_calls() {
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
+/// A guard that checks the bearer token of a request, and a test that sends it.
+#[test]
+fn a_guard_checks_the_token_of_a_cron() {
+    let root = new_project("cron", &["--no-example", "--minimal", "--no-orm"]);
+    std::fs::create_dir_all(root.join("src/cron")).unwrap();
+    std::fs::write(
+        root.join("src/cron/mod.rs"),
+        include_str!("fixtures/cron_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/cron/tests.rs"),
+        include_str!("fixtures/cron_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod cron;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+}
+
 /// A photo downloaded with `Http` and kept as a `StoredFile`, in a request and in a task: a
 /// test serves the bytes, and what a request spawned is done when it returns.
 #[test]
