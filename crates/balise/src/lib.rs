@@ -22,6 +22,7 @@ pub mod prelude {
     pub use balise_core::map::Map;
     pub use balise_core::page::{NumberedPage, Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
+    pub use balise_core::settings::Secret;
     pub use balise_core::state::State;
     pub use balise_core::time::{Date, DateTime, Time};
     pub use balise_engine::Shared;
@@ -29,7 +30,7 @@ pub mod prelude {
     #[cfg(feature = "http")]
     pub use balise_http::{Http, HttpRequest, HttpResponse};
     pub use balise_macros::{
-        AppError, Enum, Input, Output, channel, delete, get, patch, post, put,
+        AppError, Enum, Input, Output, Settings, channel, delete, get, patch, post, put,
     };
     #[cfg(feature = "orm")]
     pub use balise_macros::{Model, Row};
@@ -74,6 +75,10 @@ pub use balise_http::{Http, HttpRequest, HttpResponse};
 pub use balise_macros::{seed, state};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
+
+// Section: settings. The app's own settings and secrets, read from `balise.toml` and variables.
+pub use balise_core::settings::Secret;
+pub use balise_macros::Settings;
 
 // Section: tasks. Background tasks, startup functions, blocking work.
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
@@ -432,6 +437,7 @@ pub mod __private {
     pub use balise_core::body::RequestBody;
     pub use balise_core::config::Files;
     pub use balise_core::config::{Asset, Migration};
+    pub use balise_core::config::{Config, Kind, Setting};
     #[cfg(feature = "dev")]
     pub use balise_core::describe;
     pub use balise_core::enums::{self, Enum};
@@ -459,13 +465,16 @@ pub mod __private {
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
     pub use balise_core::registry::{Seed, Startup};
+    pub use balise_core::settings;
     pub use balise_core::shape::{Shape, Shaped, Stored};
-    pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
+    pub use balise_core::state::{StateFuture, StateInit, StateKey, StateValue, erase};
+    pub use balise_core::task::FromTask;
     pub use balise_core::task::task_future;
     pub use balise_core::time::DateTime;
     pub use balise_core::{
-        __register_app_code, __register_config_check, __register_guard, __register_linked_input,
-        __register_route, __register_seed, __register_startup, __register_startup_task,
+        __register_app_code, __register_app_settings, __register_config_check, __register_guard,
+        __register_linked_input, __register_route, __register_seed, __register_setting,
+        __register_startup, __register_startup_task,
     };
     #[cfg(feature = "dev")]
     pub use balise_core::{

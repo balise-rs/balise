@@ -439,20 +439,57 @@ async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
 - The guards of a route run before its parameters are read, the outermost module's first. No route of the module can forget it, and none of another module has it.
 - Its parameters and errors are in the description of each route it guards, as if its handler had them: `balise routes` shows `after admin::admins_only`, `balise introspect` and the client's codes list its errors.
 - A handler that needs the user too takes `user: CurrentUser` again: the session is read once a request.
-- A route that only a server may call, a cron holding a token, checks the token in a guard, once for the module, from `Headers`. The token goes in `Authorization: Bearer …`, never in the URL, which is logged, nor in the body; its value is a setting or a `#[balise::state]`, never written in the code. The values of headers are never logged, and the generated client does not send them: the caller is not the client.
+- A route that only a server may call, a cron holding a token, checks the token in a guard, once for the module, from `Headers`. The token goes in `Authorization: Bearer …`, never in the URL, which is logged, nor in the body; its value is a setting (`#[derive(Settings)]` with a `Secret`, see [Settings](#settings)), never written in the code. The values of headers are never logged, and the generated client does not send them: the caller is not the client.
 
 ```rust
 // src/cron/mod.rs
 #[balise::guard]
-async fn cron_only(headers: Headers, secret: State<CronSecret>) -> Result<()> {
-    match headers.bearer_is(&secret.0) {
+async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
+    match headers.bearer_is(cron.token.expose()) {
         true => Ok(()),
         false => Err(CronError::Unauthorized.into()),
     }
 }
 ```
 
+- `Cron` is a struct of settings, a service like `CurrentUser`: see [Settings](#settings). A test gives it the token with `app.setting("cron.token", "token")`.
 - A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
+
+## Settings
+
+A value that changes between deployments or environments (the address of a service, a token, a switch such as "sign-up is open") is a setting of the app, never a constant in the code and never `std::env::var`. A struct that derives `Settings` declares a section of `balise.toml`:
+
+```rust
+// src/cron/mod.rs
+#[derive(Settings)]
+#[settings(section = "cron")]
+pub struct Cron {
+    /// The bearer token the scheduler sends.
+    pub token: Secret,
+    /// Where the rendering service is.
+    pub render_url: String,
+    #[setting(default = "30s")]
+    pub render_timeout: Duration,
+    pub notify: Option<String>,
+}
+```
+
+```toml
+# balise.toml
+[cron]
+render_url = "http://renderer:8080"
+
+[env.test.cron]
+render_url = "http://renderer.test"
+```
+
+- A field is a `String`, a `Secret`, a `bool`, a whole number, an `f64` or a `Duration` (`"30s"`, `"500ms"`), or an `Option` of one of them. A default is a literal of the field's type: `#[setting(default = true)]`, `#[setting(default = 20)]`, `#[setting(default = "30s")]`.
+- The key of a field is `<section>.<field>`: the value is in `balise.toml` (`[cron] render_url = "…"`, or `[env.prod.cron]` for one environment, `[env.test.cron]` for tests), or in the variable `BALISE_CRON_RENDER_URL`, which wins. Balise reports a typo (`CFG0001`) and a value of the wrong form (`CFG0002`) like its own settings.
+- A field with no default that is not an `Option` is required: the app does not start without a value, in any environment (`CFG0014`), and a test environment value goes in `[env.test]`.
+- A `Secret` is never written in `balise.toml` (`CFG0005`): it comes from `BALISE_CRON_TOKEN`, or from the file `BALISE_CRON_TOKEN_FILE` names. It is required in production only (`CFG0015`); in dev and test the app starts, and a route that reads the struct answers `CFG0016` until it is set (`.env` in dev, `app.setting` in a test). Its `Debug` is `***`, it is not an `Output`, and `secret.expose()` is its text.
+- The struct is a parameter, like `CurrentUser`: of a handler (`cron: Cron`), a guard, a task or a startup function. It is not read by a `#[balise::state]` function, which takes no parameter: read it where the value is used. The derive writes `Clone` and `Debug`: do not derive them.
+- `balise config check --env prod` lists every setting, Balise's and the app's, with its value (`***` for a secret), where it comes from and where the struct is declared; a missing secret is listed as not set here, not an error.
+- A test changes a setting for itself, never with `std::env::set_var`: `app.setting("cron.token", "s3cret")`, `app.setting("signup.open", false)`. The value is checked as a file would be (`CFG0002`), a key that is not the app's fails (`CFG0017`), and another test does not see it. A settings struct read where there is no app, outside `TestApp`, answers `CFG0018`.
 
 ## Shared state
  

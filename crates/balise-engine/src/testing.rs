@@ -59,12 +59,20 @@ pub fn test_server(config: &Config, files: &Files) -> Result<Arc<Server>, Event>
         .get_or_init(|| {
             balise_core::error_codes::check_app_codes()?;
             registry::check_linked_inputs()?;
+            balise_core::settings::check()?;
             for check in registry::startup_checks() {
                 check()?;
             }
             Ok(())
         })
         .clone()?;
+    // What the app needs of its settings, as its startup does.
+    if let Some(need) = balise_core::settings::requirements(config)
+        .into_iter()
+        .next()
+    {
+        return Err(need.event);
+    }
     let router = Router::build(registry::routes(), &config.api_base())?;
     let limits =
         RouteLimits::resolve(registry::routes(), config, files.budgets).map_err(|errors| {

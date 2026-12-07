@@ -72,6 +72,9 @@ pub enum Mode {
     Start,
     /// `config check`: the strictest rules, whatever the environment.
     Check,
+    /// The CLI reading a project's files for its own values: a key it does not know is the app's
+    /// own setting (`#[derive(Settings)]`), which only the app can check.
+    Tool,
 }
 
 /// A configuration that can be used, with the warnings to log once logging is set up.
@@ -197,7 +200,10 @@ pub fn load_with(
     mode: Mode,
 ) -> Result<Loaded, Vec<Event>> {
     let lenient = mode == Mode::Start && environment == Environment::Prod;
-    let mut problems = Problems::default();
+    let mut problems = Problems {
+        skip_unknown: mode == Mode::Tool,
+        ..Problems::default()
+    };
     if mode == Mode::Start && build == Environment::Dev && environment == Environment::Prod {
         problems.error(Event::coded(Level::Error, CFG0004, &[]));
     }
@@ -287,6 +293,8 @@ pub fn load_with(
 struct Problems {
     errors: Vec<Event>,
     warnings: Vec<Event>,
+    /// Unknown keys and variables are not reported: they are the app's own settings.
+    skip_unknown: bool,
 }
 
 impl Problems {
@@ -315,6 +323,7 @@ fn check_entry(
 ) -> bool {
     let source = entry.source.to_string();
     match settings.iter().find(|s| s.key == entry.key) {
+        None if problems.skip_unknown => false,
         None => {
             let names: Vec<&str> = settings.iter().map(|s| s.key).collect();
             let event = coded_with_suggestion(
@@ -403,7 +412,11 @@ fn read_variables(
         }
     }
     for (name, _) in variables {
-        if name.starts_with("BALISE_") && !known.contains(name) && !is_tooling(name) {
+        if name.starts_with("BALISE_")
+            && !known.contains(name)
+            && !is_tooling(name)
+            && !problems.skip_unknown
+        {
             let names: Vec<&str> = known.iter().map(String::as_str).collect();
             let source = Source::Variable(name.clone()).to_string();
             let event =

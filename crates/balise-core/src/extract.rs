@@ -340,8 +340,8 @@ impl FromRequest for RequestId {
 ///
 /// ```ignore
 /// #[balise::guard]
-/// async fn cron_only(headers: Headers, secret: State<CronSecret>) -> Result<()> {
-///     match headers.bearer_is(&secret.0) {
+/// async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
+///     match headers.bearer_is(cron.token.expose()) {
 ///         true => Ok(()),
 ///         false => Err(CronError::Unauthorized.into()),
 ///     }

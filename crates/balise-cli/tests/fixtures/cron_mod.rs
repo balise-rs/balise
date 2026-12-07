@@ -16,9 +16,17 @@ pub enum CronError {
     Unauthorized,
 }
 
+/// What the scheduler is given, from `balise.toml` and the variables of the deploy.
+#[derive(Settings)]
+#[settings(section = "cron")]
+pub struct Cron {
+    /// The token the scheduler sends in `Authorization: Bearer …`.
+    pub token: Secret,
+}
+
 #[balise::guard]
-async fn cron_only(headers: Headers) -> Result<()> {
-    match headers.bearer_is("s3cret") {
+async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
+    match headers.bearer_is(cron.token.expose()) {
         true => Ok(()),
         false => Err(CronError::Unauthorized.into()),
     }

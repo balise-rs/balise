@@ -17,6 +17,7 @@ mod output;
 mod route;
 mod row;
 mod run;
+mod settings;
 mod startup;
 mod state;
 mod test;
@@ -233,6 +234,45 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
     derive(item, output::expand)
+}
+
+/// `#[derive(Settings)]`: a struct whose fields are settings of the app, in a section of
+/// `balise.toml`. The struct is read as a parameter of a handler, a guard, a task or a startup
+/// function: `cron: Cron`.
+///
+/// ```ignore
+/// #[derive(Settings)]
+/// #[settings(section = "cron")]
+/// pub struct Cron {
+///     /// The bearer token the scheduler sends.
+///     pub token: Secret,
+///     /// Where the rendering service is.
+///     pub render_url: String,
+///     #[setting(default = "30s")]
+///     pub render_timeout: Duration,
+///     pub notify: Option<String>,
+/// }
+/// ```
+///
+/// A field is a `String`, a `Secret`, a `bool`, a whole number, an `f64` or a `Duration`. A field
+/// with no default that is not an `Option` is required: the app does not start without a value
+/// (`CFG0014`), and a `Secret` is only required in production (`CFG0015`). The value is in
+/// `balise.toml` (`[cron] render_url = "…"`, or `[env.prod.cron]`), or in the variable
+/// `BALISE_CRON_RENDER_URL`; a `Secret` only in its variable, or the file of `BALISE_CRON_TOKEN_FILE`.
+/// The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists every
+/// setting. A test changes one for itself: `app.setting("cron.token", "s3cret")`.
+#[doc(alias(
+    "config",
+    "configuration",
+    "env",
+    "environment_variable",
+    "secret",
+    "setting",
+    "var"
+))]
+#[proc_macro_derive(Settings, attributes(settings, setting))]
+pub fn derive_settings(item: TokenStream) -> TokenStream {
+    derive(item, settings::expand)
 }
 
 /// `#[derive(Enum)]`: an enum without data, read and written as text: each variant is its

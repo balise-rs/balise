@@ -147,4 +147,91 @@ cannot be served. A route that needs other limits declares them on its attribute
 `#[get("/exports", page(default = 500, max = 5000))]`.
 "#,
     }
+    CFG0013 {
+        title: "Settings of the app declared wrongly",
+        message: "The settings `{name}` cannot be declared: {reason}",
+        fix: "Change its `#[settings(section = \"…\")]` or its fields, so that every key `<section>.<field>` is the app's own and written in lowercase.",
+        explanation: r#"
+A struct with `#[derive(Settings)]` declares the keys `<section>.<field>` of `balise.toml`.
+Each key must exist once: a key of Balise (`log.level`), of a module (`database.url`, `mail.from`),
+or of another struct of the app cannot be declared again. The section is written in lowercase
+letters, digits and `_`.
+
+    #[derive(Settings)]
+    #[settings(section = "cron")]
+    pub struct Cron {
+        pub token: Secret,
+    }
+
+`balise explain config` lists Balise's settings, and `balise config check` the app's.
+"#,
+    }
+    CFG0014 {
+        title: "Required setting missing",
+        message: "The setting `{key}` has no value",
+        fix: "Write it in `balise.toml` (in its section, or in `[env.<name>]` for one environment), or set `{variable}`; or give the field a default with `#[setting(default = …)]`, or make it an `Option`.",
+        explanation: r#"
+A field of a struct with `#[derive(Settings)]` has no default and is not an `Option`, so the
+app does not run without a value. It stops at startup, in every environment, and in tests: a
+test environment value goes in `[env.test]` of `balise.toml`.
+
+    [cron]
+    render_url = "http://renderer:8080"
+
+    [env.test.cron]
+    render_url = "http://renderer.test"
+
+`balise config check` reports it without starting the app.
+"#,
+    }
+    CFG0015 {
+        title: "Required secret missing",
+        message: "The secret `{key}` is not set",
+        fix: "Set the variable `{variable}`, or `{variable}_FILE` with the path of a file that holds it, when the app runs.",
+        explanation: r#"
+A `Secret` field of a struct with `#[derive(Settings)]` has no default, so the app does not
+run in production without it. A secret is never written in `balise.toml`: the deploy gives it
+as a variable, or as a file (`_FILE`) such as a Docker or Kubernetes secret.
+
+In dev and test, the app starts without it; a route that reads the struct answers `CFG0016`.
+`balise config check` lists the secrets it does not see, and does not fail for them.
+"#,
+    }
+    CFG0016 {
+        title: "Secret not set",
+        message: "The secret `{key}` is not set, and the code reads it",
+        fix: "In dev, set `{variable}` in `.env`. In a test, give it with `app.setting(\"{key}\", \"…\")`.",
+        explanation: r#"
+A struct of settings with a `Secret` that has no value was read, in dev or in a test. In
+production the app does not start without its secrets (`CFG0015`), so this never happens there.
+
+    #[balise::test]
+    async fn cron_runs(app: TestApp) -> Result<()> {
+        app.setting("cron.token", "s3cret");
+        app.post("/cron/run").bearer("s3cret").send().await.assert_status(200);
+        Ok(())
+    }
+"#,
+    }
+    CFG0017 {
+        title: "Not a setting of the app",
+        message: "`{key}` is not a setting declared with `#[derive(Settings)]`{suggestion}",
+        fix: "Write the key of a field of a settings struct, `<section>.<field>`. Balise's own settings are not changed by a test: give them in `[env.test]` of `balise.toml`.",
+        explanation: r#"
+`app.setting("cron.token", "…")` changes a setting of a struct with `#[derive(Settings)]`,
+for the test only. The key is `<section>.<field>`. The settings of Balise and its modules are
+read once when the app is built, so a test cannot change them: write them in `[env.test]` of
+`balise.toml`.
+"#,
+    }
+    CFG0018 {
+        title: "Settings read outside the app",
+        message: "A struct of settings is read where the app has not loaded its configuration",
+        fix: "In a test, take `app: TestApp`: `#[balise::test] async fn it_works(app: TestApp) -> Result<()>`, and call the route or the code through it.",
+        explanation: r#"
+A struct with `#[derive(Settings)]` is a parameter of a handler, a guard, a task or a startup
+function. Its values come from the configuration the app loaded; in a test, `TestApp` loads
+the test's. Code run without the app has none.
+"#,
+    }
 }

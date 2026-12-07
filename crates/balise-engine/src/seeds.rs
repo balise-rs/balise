@@ -46,7 +46,8 @@ pub fn command(
         for task in registry::startup_tasks() {
             task(&config, &files).await?;
         }
-        balise_core::state::create(&balise_core::state::STATES, registry::routes()).await?;
+        balise_core::state::create(&balise_core::state::STATES, registry::routes(), &config)
+            .await?;
         load(seed, true).await
     });
     match loaded {

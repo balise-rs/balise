@@ -168,7 +168,9 @@ pub struct TestApp {
     server: Arc<Server>,
     /// The API's prefix, which paths go under: `/api`.
     base: String,
-    states: balise_core::state::Store,
+    states: Mutex<balise_core::state::Store>,
+    /// The configuration of the test, with the settings it changed.
+    config: Mutex<Config>,
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     db: Option<balise_orm::Db>,
     /// The cookies its responses set, sent with the next requests, as a browser does: a
@@ -192,12 +194,13 @@ impl TestApp {
             |event: balise_core::event::Event| -> ! { panic!("{}", event.render_text(false)) };
         let server = balise_engine::test_server(config, files).unwrap_or_else(|e| fail(e));
         let routes = balise_core::registry::routes();
-        let states = balise_core::state::build(&balise_core::state::STATES, routes);
+        let states = balise_core::state::build(&balise_core::state::STATES, routes, config);
         let states = states.await.unwrap_or_else(|e| fail(e));
         TestApp {
             server,
             base: config.api_base().trim_end_matches('/').to_string(),
-            states,
+            states: Mutex::new(states),
+            config: Mutex::new(config.clone()),
             #[cfg(any(feature = "postgres", feature = "sqlite"))]
             db,
             cookies: Mutex::new(Vec::new()),
@@ -206,6 +209,31 @@ impl TestApp {
             #[cfg(feature = "http")]
             http: Default::default(),
         }
+    }
+
+    /// The states of the test, with the settings it has now.
+    fn states(&self) -> balise_core::state::Store {
+        self.states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Changes a setting of the app, declared with `#[derive(Settings)]`, for this test only:
+    /// `<section>.<field>`, its value written as in `balise.toml`. It is checked as a file would
+    /// be, and a wrong key or value fails the test.
+    ///
+    /// ```ignore
+    /// app.setting("cron.token", "s3cret");
+    /// app.setting("signup.open", false);
+    /// ```
+    pub fn setting(&self, key: &str, value: impl std::fmt::Display) {
+        let mut config = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(event) = balise_core::settings::set(&mut config, key, &value.to_string()) {
+            panic!("{}", event.render_text(false));
+        }
+        let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        *states = balise_core::settings::installed(&states, &config);
     }
 
     /// A `GET` of `path`, written as in the route's attribute: `/orders/{id}` filled in,
@@ -237,7 +265,7 @@ impl TestApp {
         let headers: Vec<(String, String)> = self.cookie_header().into_iter().collect();
         let subscribed = balise_engine::subscribe_test(self.server.clone(), path, &headers);
         let subscribed = balise_engine::settled(subscribed);
-        let subscribed = balise_core::state::with_store(self.states.clone(), subscribed);
+        let subscribed = balise_core::state::with_store(self.states(), subscribed);
         #[cfg(feature = "mail")]
         let subscribed = balise_mail::testing::capturing(self.mails.clone(), subscribed);
         #[cfg(feature = "http")]
@@ -483,7 +511,7 @@ impl TestRequest<'_> {
         let answer = balise_engine::answer_measured(app.server.clone(), call, false);
         // What the request spawned is done when it returns.
         let answer = balise_engine::settled(answer);
-        let answer = balise_core::state::with_store(app.states.clone(), answer);
+        let answer = balise_core::state::with_store(app.states(), answer);
         #[cfg(feature = "mail")]
         let answer = balise_mail::testing::capturing(app.mails.clone(), answer);
         #[cfg(feature = "http")]

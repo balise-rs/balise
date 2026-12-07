@@ -80,8 +80,8 @@ shows the names only.
 
 ```
 #[balise::guard]
-async fn cron_only(headers: Headers, secret: State<CronSecret>) -> Result<()> {
-    match headers.bearer_is(&secret.0) {
+async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
+    match headers.bearer_is(cron.token.expose()) {
         true => Ok(()),
         false => Err(CronError::Unauthorized.into()),
     }
@@ -1096,6 +1096,58 @@ that fails sends nothing.
 
 Sends `mail` once the request or task succeeds. Refused only for an address that is
 not one, `MAIL0001`; what the mail server answers comes later, in the logs.
+
+### Secret
+
+`pub struct Secret` · in the prelude
+
+A setting that must stay secret: a token, a password. It is given by a variable or a file,
+never written in `balise.toml`, and neither `Debug` nor logs show it.
+
+```
+#[derive(Settings)]
+#[settings(section = "cron")]
+pub struct Cron {
+    pub token: Secret,
+}
+// headers.bearer_is(cron.token.expose())
+```
+
+### Secret::expose
+
+`pub fn expose(&self) -> &str` · method of `Secret`
+
+The value, for the one place that needs it: a comparison, a header sent.
+
+### #[derive(Settings)]
+
+derive, in the prelude
+
+`#[derive(Settings)]`: a struct whose fields are settings of the app, in a section of
+`balise.toml`. The struct is read as a parameter of a handler, a guard, a task or a startup
+function: `cron: Cron`.
+
+```
+#[derive(Settings)]
+#[settings(section = "cron")]
+pub struct Cron {
+    /// The bearer token the scheduler sends.
+    pub token: Secret,
+    /// Where the rendering service is.
+    pub render_url: String,
+    #[setting(default = "30s")]
+    pub render_timeout: Duration,
+    pub notify: Option<String>,
+}
+```
+
+A field is a `String`, a `Secret`, a `bool`, a whole number, an `f64` or a `Duration`. A field
+with no default that is not an `Option` is required: the app does not start without a value
+(`CFG0014`), and a `Secret` is only required in production (`CFG0015`). The value is in
+`balise.toml` (`[cron] render_url = "…"`, or `[env.prod.cron]`), or in the variable
+`BALISE_CRON_RENDER_URL`; a `Secret` only in its variable, or the file of `BALISE_CRON_TOKEN_FILE`.
+The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists every
+setting. A test changes one for itself: `app.setting("cron.token", "s3cret")`.
 
 ### Shared
 
@@ -2453,6 +2505,19 @@ Writes `count` rows, each with its own fake values, in one insert.
 Its links, `https://…` and `http://…`, in its text then its HTML, each once: what the
 user would follow.
 
+### test::TestApp::setting
+
+`pub fn setting(&self, key: &str, value: impl std::fmt::Display)` · method of `test::TestApp`
+
+Changes a setting of the app, declared with `#[derive(Settings)]`, for this test only:
+`<section>.<field>`, its value written as in `balise.toml`. It is checked as a file would
+be, and a wrong key or value fails the test.
+
+```
+app.setting("cron.token", "s3cret");
+app.setting("signup.open", false);
+```
+
 ### test::TestApp::get
 
 `pub fn get(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
@@ -2857,7 +2922,7 @@ None of these exists in Balise; write what follows instead.
 
 ## Configuration
 
-Settings of `balise.toml`, at the top for every environment or in `[env.dev]`, `[env.test]`, `[env.prod]`. Each one can also come from its variable, which wins.
+Settings of `balise.toml`, at the top for every environment or in `[env.dev]`, `[env.test]`, `[env.prod]`. Each one can also come from its variable, which wins. The app's own settings (`#[derive(Settings)]`) are listed, with where each is declared, by `balise config check`.
 
 host = "0.0.0.0"
   an IP address or a host name, such as `0.0.0.0`; variable BALISE_HOST
@@ -2968,6 +3033,12 @@ session.lifetime = "30d"
 - `CFG0010` Invalid budget
 - `CFG0011` Body budget below the declared files
 - `CFG0012` Default page size above the maximum
+- `CFG0013` Settings of the app declared wrongly
+- `CFG0014` Required setting missing
+- `CFG0015` Required secret missing
+- `CFG0016` Secret not set
+- `CFG0017` Not a setting of the app
+- `CFG0018` Settings read outside the app
 - `CLI0001` Unknown command
 - `CLI0002` Unknown option
 - `CLI0003` Missing argument

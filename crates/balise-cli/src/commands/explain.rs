@@ -448,7 +448,7 @@ pub(crate) fn config() -> Report {
 
     let environments = [Environment::Dev, Environment::Test, Environment::Prod];
     let mut lines = vec![
-        "Settings of `balise.toml`, at the top for every environment or in `[env.dev]`, `[env.test]`, `[env.prod]`. Each one can also come from its variable, which wins.".to_string(),
+        "Settings of `balise.toml`, at the top for every environment or in `[env.dev]`, `[env.test]`, `[env.prod]`. Each one can also come from its variable, which wins. The app's own settings (`#[derive(Settings)]`) are listed, with where each is declared, by `balise config check`.".to_string(),
         String::new(),
     ];
     let mut data = Vec::new();

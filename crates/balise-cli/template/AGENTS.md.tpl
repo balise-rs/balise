@@ -34,7 +34,7 @@ under the same names: use the tools when you have them.
    and blocks on what is left.
 2. An unclear error code, Balise's (`HTTP0003`), Rust's (`E0308`){{#if front}} or TypeScript's (`TS2339`){{/if}}:
    `balise explain <CODE>`.
-   Every setting of `balise.toml`: `balise explain config`.
+   Every setting of `balise.toml`: `balise explain config` for Balise's, `balise config check` for the app's own.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
    a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
    answers, or with why it does not (it does not build, it stopped); then call the routes you
@@ -85,7 +85,7 @@ build.rs          builds the app again when a migration changes
   src/balise/     the client of the API, generated: never edited by hand
   src/pages/      the pages, one folder per resource
   src/App.tsx     the routes of the pages
-{{/if}}balise.toml       configuration; secrets come from environment variables, never from here
+{{/if}}balise.toml       configuration, the app's own settings too; secrets come from environment variables, never from here
 budgets.toml      per-handler budgets (`queries`, `response_size`, `body_size`, `timeout`)
 clippy.toml       what application code does not use: `balise check` reports it
 .balise/          the user's decisions (`policy.toml`) and approvals: never edited by hand
@@ -114,7 +114,10 @@ says where.
   `#[patch(…)]` or `#[delete(…)]`, found on its own once its module is declared in `main.rs`.
   Paths never include the API prefix: `#[get("/orders")]` is served at `/api/orders`.
 - Parameters: `Path<T>`, `Query<T>` and `Body<T>` where `T` derives `Input`; `page: PageParams`;
-  `State<T>` for shared state; `RequestId`; `Headers` (`headers.bearer()`, `headers.get("x-api-key")`, `headers.bearer_is(&secret)`).
+  `State<T>` for shared state; `RequestId`; `Headers` (`headers.bearer()`, `headers.get("x-api-key")`, `headers.bearer_is(cron.token.expose())`); a struct of settings (below).
+- A value that changes between deployments or environments (a service's address, a token, a switch such as "sign-up open") is a setting, never a constant, and never `std::env::var`:
+  `#[derive(Settings)] #[settings(section = "cron")] pub struct Cron { pub token: Secret, pub render_url: String, #[setting(default = "30s")] pub render_timeout: Duration, pub notify: Option<String> }`.
+  It is a parameter of a handler, a guard, a task or a startup function: `cron: Cron`; `cron.token.expose()` is the secret's text (its `Debug` is `***`). A field without a default that is not an `Option` is required (`CFG0014`); a `Secret` is required in production only, and is never written in `balise.toml`. Values: `[cron] render_url = "…"` in `balise.toml`, `[env.prod.cron]` for one environment (`[env.test.cron]` for tests), or the variable `BALISE_CRON_RENDER_URL` (`BALISE_CRON_TOKEN`, or `BALISE_CRON_TOKEN_FILE`, for a secret). The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists them with where each is declared. A test sets one for itself, never with `std::env::set_var`: `app.setting("cron.token", "s3cret")`.
 - Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`,
   `Redirect` or a `StoredFile`, or `Result<…>` of one of these: the status comes from the type. Errors are an
   enum that derives `AppError`, each variant with
@@ -167,7 +170,7 @@ says where.
 - Another service (the `"http"` feature, already in this project): `http: Http`, then
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
-  object of any keys, `{"USD": 1.08}`. Read keys from settings, never write them in the code.
+  object of any keys, `{"USD": 1.08}`. Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
   `.send().await?` and `response.status()`. In tests nothing reaches the network:
