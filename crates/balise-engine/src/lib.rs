@@ -25,7 +25,7 @@ pub use shutdown::signal;
 pub use start::start;
 pub use tasks::{Shared, SharedRead, SharedWrite, blocking, spawn};
 #[cfg(feature = "test")]
-pub use testing::{run_test, subscribe_test, test_server};
+pub use testing::{run_test, settled, subscribe_test, test_server};
 
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};

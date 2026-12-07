@@ -69,9 +69,10 @@ that would make a client sign in again. The key is never in the message nor in t
     UPS0006 {
         title: "Answer too large",
         message: "`{host}` answered more than {limit}",
-        fix: "If the answer is meant to be that large, raise `http.max_response` in `balise.toml`; otherwise ask the service for less: a filter, a page, fewer fields.",
+        fix: "If the answer is meant to be that large, give the call `.max_size(bytes)`, or raise `http.max_response` in `balise.toml` for every call; otherwise ask the service for less: a filter, a page, fewer fields.",
         explanation: r#"
-An answer is read into memory, so it is bounded by `http.max_response` (5 MB by default). A
+An answer is read into memory, so it is bounded by `http.max_response` (5 MB by default), or
+by the `.max_size(bytes)` of the call, which replaces it for that call, larger or smaller. A
 service that sends more is cut off, and the route answers `502`.
 "#,
     }

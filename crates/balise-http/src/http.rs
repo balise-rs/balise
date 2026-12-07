@@ -10,7 +10,7 @@ use balise_core::output::OutputValue;
 use balise_core::task::FromTask;
 
 use crate::client::{self, Call, Failure, Reply};
-use crate::settings::{self, settings, show_duration, show_size};
+use crate::settings::{settings, show_duration, show_size};
 use crate::url;
 
 /// Calls another service: a handler or task parameter, `http: Http`.
@@ -121,6 +121,7 @@ pub struct HttpRequest {
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
     timeout: Option<Duration>,
+    max_size: Option<usize>,
 }
 
 impl HttpRequest {
@@ -132,6 +133,7 @@ impl HttpRequest {
             headers: Vec::new(),
             body: None,
             timeout: None,
+            max_size: None,
         }
     }
 
@@ -168,6 +170,14 @@ impl HttpRequest {
         self
     }
 
+    /// Gives this call `bytes` as the largest answer instead of `http.max_response`, larger
+    /// or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`.
+    #[doc(alias("limit", "max_response", "size", "cap"))]
+    pub fn max_size(mut self, bytes: usize) -> HttpRequest {
+        self.max_size = Some(bytes);
+        self
+    }
+
     /// Makes the call and gives the answer whatever its status: the route reads
     /// `response.status()` itself. A service that cannot be reached, is too slow or answers
     /// too much is an error.
@@ -179,12 +189,13 @@ impl HttpRequest {
             headers: self.headers,
             body: self.body,
             timeout: self.timeout.unwrap_or(settings.timeout),
+            max_response: self.max_size.unwrap_or(settings.max_response),
         };
         if settings.environment == balise_core::config::Environment::Test {
             #[cfg(feature = "test")]
             {
                 let (host, result) = crate::testing::answer(call, settings).await?;
-                return outcome(host, result, settings);
+                return outcome(host, result);
             }
             // A test never reaches the network, even built without the fakes.
             #[cfg(not(feature = "test"))]
@@ -197,15 +208,11 @@ impl HttpRequest {
                         ("target", &target.without_query()),
                     ],
                 )),
-                Err(reason) => outcome(
-                    String::new(),
-                    Err(Failure::Invalid(reason.into())),
-                    settings,
-                ),
+                Err(reason) => outcome(String::new(), Err(Failure::Invalid(reason.into()))),
             };
         }
         let (host, result) = client::make(call, settings).await;
-        outcome(host, result, settings)
+        outcome(host, result)
     }
 
     /// Makes the call and reads the answer as `T`, an `Input`: `let rates: Rates = …`. Its
@@ -226,6 +233,13 @@ impl HttpRequest {
     /// error, see [`HttpResponse::text`].
     pub async fn text(self) -> Result<String, Error> {
         self.send().await?.text()
+    }
+
+    /// Makes the call and gives the answer as it is, for an image or a PDF: keep it with
+    /// `StoredFile::from_bytes`. A status that is not a success is an error, as for `text`.
+    #[doc(alias("download", "binary", "image", "photo", "file", "blob"))]
+    pub async fn bytes(self) -> Result<Vec<u8>, Error> {
+        self.send().await?.bytes()
     }
 }
 
@@ -279,6 +293,28 @@ impl HttpResponse {
         })
     }
 
+    /// The answer as it is, bytes. A status that is not a success is an error as for
+    /// [`json`](Self::json).
+    #[doc(alias("download", "binary", "image", "photo", "file", "blob"))]
+    pub fn bytes(&self) -> Result<Vec<u8>, Error> {
+        self.succeeded()?;
+        Ok(self.body.clone())
+    }
+
+    /// The type the service says the answer has, without its parameters and in lower case:
+    /// `image/jpeg`. It is a claim: `StoredFile::from_bytes` checks the content itself.
+    pub fn content_type(&self) -> Option<String> {
+        let value = self.header("content-type")?;
+        Some(
+            value
+                .split(';')
+                .next()
+                .unwrap_or(value)
+                .trim()
+                .to_ascii_lowercase(),
+        )
+    }
+
     fn succeeded(&self) -> Result<(), Error> {
         let status = self.status.to_string();
         match self.status {
@@ -298,11 +334,7 @@ impl HttpResponse {
 }
 
 /// The answer, or the error that says why there is none.
-pub(crate) fn outcome(
-    host: String,
-    result: Result<Reply, Failure>,
-    settings: settings::Settings,
-) -> Result<HttpResponse, Error> {
+pub(crate) fn outcome(host: String, result: Result<Reply, Failure>) -> Result<HttpResponse, Error> {
     match result {
         Ok(reply) => Ok(HttpResponse {
             host,
@@ -321,13 +353,10 @@ pub(crate) fn outcome(
             UPS0003,
             &[("host", &host), ("limit", &show_duration(limit))],
         )),
-        Err(Failure::TooLarge) => Err(Error::coded(
+        Err(Failure::TooLarge(limit)) => Err(Error::coded(
             502,
             UPS0006,
-            &[
-                ("host", &host),
-                ("limit", &show_size(settings.max_response)),
-            ],
+            &[("host", &host), ("limit", &show_size(limit))],
         )),
     }
 }
@@ -340,13 +369,14 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::settings;
 
     const HTTP: Http = Http { _private: () };
 
     /// A service on this machine that answers each connection with `answers[i]` as written,
     /// and keeps what it received.
     async fn service(
-        answers: Vec<&'static str>,
+        answers: Vec<impl AsRef<[u8]> + Send + 'static>,
     ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -367,11 +397,11 @@ mod tests {
                 kept.lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&request).into_owned());
-                if answer == "hang" {
+                if answer.as_ref() == b"hang" {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     continue;
                 }
-                stream.write_all(answer.as_bytes()).await.unwrap();
+                stream.write_all(answer.as_ref()).await.unwrap();
                 let _ = stream.shutdown().await;
             }
         });
@@ -465,6 +495,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bytes_are_given_as_they_are_and_a_call_has_its_own_limit() {
+        let mut answer =
+            b"HTTP/1.1 200 OK\r\nContent-Type: Image/JPEG; q=1\r\nContent-Length: 6\r\n\r\n"
+                .to_vec();
+        answer.extend_from_slice(&[0xff, 0xd8, 0xff, 0x00, 0xfe, 0x80]);
+        let (base, _) = service(vec![answer.clone(), answer.clone(), answer]).await;
+        let url = format!("{base}/x");
+        let response = HTTP.get(&url).send().await.unwrap();
+        assert_eq!(response.content_type().as_deref(), Some("image/jpeg"));
+        assert_eq!(
+            response.bytes().unwrap(),
+            vec![0xff, 0xd8, 0xff, 0x00, 0xfe, 0x80]
+        );
+        assert_eq!(HTTP.get(&url).max_size(6).bytes().await.unwrap().len(), 6);
+        let error = HTTP.get(&url).max_size(5).bytes().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0006"));
+        assert!(error.message().contains("5B"), "{}", error.message());
+    }
+
+    #[tokio::test]
     async fn a_url_that_cannot_be_called_is_a_500_that_does_not_repeat_it() {
         let error = HTTP
             .get("ftp://secret-host/x?key=abc")
@@ -494,6 +544,7 @@ mod tests {
             ],
             body: None,
             timeout: Duration::from_secs(5),
+            max_response: settings::settings().max_response,
         };
         let none = settings::settings();
         let (_, answer) = client::make(call(), none).await;

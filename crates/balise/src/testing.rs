@@ -236,6 +236,7 @@ impl TestApp {
     pub async fn subscribe(&self, path: &str) -> TestSubscription {
         let headers: Vec<(String, String)> = self.cookie_header().into_iter().collect();
         let subscribed = balise_engine::subscribe_test(self.server.clone(), path, &headers);
+        let subscribed = balise_engine::settled(subscribed);
         let subscribed = balise_core::state::with_store(self.states.clone(), subscribed);
         #[cfg(feature = "mail")]
         let subscribed = balise_mail::testing::capturing(self.mails.clone(), subscribed);
@@ -474,6 +475,8 @@ impl TestRequest<'_> {
             body: CallBody::Bytes(self.body),
         };
         let answer = balise_engine::answer_measured(app.server.clone(), call, false);
+        // What the request spawned is done when it returns.
+        let answer = balise_engine::settled(answer);
         let answer = balise_core::state::with_store(app.states.clone(), answer);
         #[cfg(feature = "mail")]
         let answer = balise_mail::testing::capturing(app.mails.clone(), answer);
@@ -754,6 +757,12 @@ impl TestResponse {
     /// The body as text.
     pub fn text(&self) -> &str {
         std::str::from_utf8(&self.body).unwrap_or("<not text>")
+    }
+
+    /// The body as it is, not read as text: a stored file the route sent, `res.raw_body()`.
+    #[doc(alias("body", "file", "download", "binary"))]
+    pub fn raw_body(&self) -> &[u8] {
+        &self.body
     }
 
     /// Fails the test unless the status is `status`, with the body.
