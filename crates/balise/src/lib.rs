@@ -113,6 +113,8 @@ pub mod query {
         Public, Query, RawUnscoped, Read, Row, Rows, Sort, Summable, Through, ToMany, ToOne,
         Unbounded, Whole,
     };
+    // Section: geo. The filters and sorts of `Point` and `Polygon` columns, in the same module.
+    pub use balise_orm::{Areal, Distance, Measured, Measuring, Placed};
     // Section: write. The writes of rows, in the same module: `balise::query::Locked`.
     pub use balise_orm::{
         Assignments, Independent, Key, Locked, NewRow, Number, Set, Stamped, Writable, Write,

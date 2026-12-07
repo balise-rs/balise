@@ -928,4 +928,38 @@ without saying so, and the two engines do not round alike.
         .await?;
 "#,
     }
+    CMP0057 {
+        title: "A field that is not a place",
+        message: "A field of type `{type}` is not a place",
+        fix: "Give `.with_distance(|s| s.location, here)` a field of type `Point` or `Option<Point>`.",
+        explanation: r#"
+`.with_distance(column, point)` reads the distance in metres from each row's place to a
+point: its column is a field of type `Point`, or `Option<Point>`, where a row without a place
+is left out:
+
+    let near = Sale::query()
+        .filter(|s| s.location.within(here, 1_000.0))
+        .with_distance(|s| s.location, here)
+        .limit(50)
+        .all(db)
+        .await?;
+
+A field of another type has no place to measure from: keep the latitude and longitude of an
+older app as a `Point` (`Point::lat_lon(lat, lon)?`), which needs PostgreSQL with PostGIS.
+"#,
+    }
+    CMP0058 {
+        title: "A field that is not an area",
+        message: "A field of type `{type}` is not an area",
+        fix: "Give `.with_area(|p| p.outline)` a field of type `Polygon` or `Option<Polygon>`.",
+        explanation: r#"
+`.with_area(column)` reads the surface in m² of each row's polygon: its column is a field of
+type `Polygon`, or `Option<Polygon>`, where a row without an area is left out:
+
+    let parcels = Parcel::query().with_area(|p| p.outline).limit(50).all(db).await?;
+    // parcels[0].value is in m²
+
+A field of another type has no area to measure.
+"#,
+    }
 }

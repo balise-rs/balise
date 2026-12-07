@@ -1666,7 +1666,7 @@ by email, the user a link was sent to, locked for an update, once: its token is 
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -2008,6 +2008,35 @@ Deletes every row the query matches. How many rows were deleted. A row still
 referenced by others is refused, `409` (`DB0029`), unless their `#[field(on_delete = …)]`
 is `cascade` or `set_null`.
 
+### query::Query::with_distance
+
+`pub fn with_distance<V: Placed>(mut self, column: impl FnOnce(&M::Columns) -> Column<M, V>, point: Point) -> Measuring<M, B>` · method of `query::Query`
+
+The rows with the distance in metres from a place to `point`, in `.value`: the distances
+of each house to the sales around it. Rows without a place, in an `Option<Point>`, are
+left out. Read with `.all(db)` after `.limit(n)`, `.first(db)` or
+`.page_numbered(db, page)`; order by it with `.order_by(|s| s.location.distance_to(here).asc())`.
+
+```
+let near = Sale::query()
+    .filter(|s| s.location.within(here, 1_000.0))
+    .order_by(|s| s.location.distance_to(here).asc())
+    .with_distance(|s| s.location, here)
+    .page_numbered(db, page)
+    .await?;                          // near.items[0].value is in metres
+```
+
+### query::Query::with_area
+
+`pub fn with_area<V: Areal>(mut self, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> Measuring<M, B>` · method of `query::Query`
+
+The rows with the area of a polygon in m², in `.value`: the surface of a parcel. Rows
+without an area, in an `Option<Polygon>`, are left out. Read as `.with_distance(…)`.
+
+```
+let parcels = Parcel::query().with_area(|p| p.outline).limit(50).all(db).await?;
+```
+
 ### query::RawUnscoped::sql
 
 `pub fn sql<T: Row>(self, sql: &'static str, params: impl Params) -> impl Future<Output = Result<Vec<T>, Error>> + Send` · method of `query::RawUnscoped`
@@ -2164,6 +2193,51 @@ The row only if it is `owner`'s: one of another owner answers `404`, as
 
 The row whoever owns it, deliberately: the reason says why, and the audit lists it.
 The guards of the route that runs it decide who reads it, not the database.
+
+### query::Distance::asc
+
+`pub fn asc(&self) -> Sort` · method of `query::Distance`
+
+Nearest first: `.order_by(|s| s.location.distance_to(here).asc())`. A row without a
+place comes last.
+
+### query::Distance::desc
+
+`pub fn desc(&self) -> Sort` · method of `query::Distance`
+
+Farthest first. A row without a place comes last.
+
+### query::Measuring::limit
+
+`pub fn limit(self, n: u64) -> Measuring<M, Bounded>` · method of `query::Measuring`
+
+At most `n` rows, for `.all(db)`.
+
+### query::Measuring::unbounded
+
+`pub fn unbounded(self, reason: &'static str) -> Measuring<M, Bounded>` · method of `query::Measuring`
+
+Every row, deliberately, for `.all(db)`: the reason says why, and the audit lists it.
+
+### query::Measuring::all
+
+`pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<Measured<M>>, Error>> + Send where B: IsBounded` · method of `query::Measuring`
+
+The rows with their measure, in the query's order: after `.limit(n)` or
+`.unbounded(reason)`.
+
+### query::Measuring::first
+
+`pub fn first(self, db: Db) -> impl Future<Output = Result<Option<Measured<M>>, Error>> + Send` · method of `query::Measuring`
+
+The first row in the query's order with its measure, or `None`.
+
+### query::Measuring::page_numbered
+
+`pub fn page_numbered(self, db: Db, page: PageParams) -> impl Future<Output = Result<NumberedPage<Measured<M>>, Error>> + Send` · method of `query::Measuring`
+
+A page of the rows with their measure, by number: `?page=2`. A cursor cannot follow a
+distance.
 
 ### query::Independent::create
 
@@ -2673,7 +2747,7 @@ None of these exists in Balise; write what follows instead.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
 - `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
 - `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.
-- `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON. No geometry crate.
+- `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
@@ -2872,6 +2946,8 @@ session.lifetime = "30d"
 - `CMP0054` Cargo cannot write in `target/`
 - `CMP0055` A model without `updated_at`
 - `CMP0056` An integer and an `f64` in one calculation
+- `CMP0057` A field that is not a place
+- `CMP0058` A field that is not an area
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

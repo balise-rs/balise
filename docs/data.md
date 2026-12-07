@@ -232,6 +232,7 @@ let orders = Order::owned_by(&user)
 - Comparisons are methods (`eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `is_in`, `is_null`, `is_not_null`, `contains`, `starts_with`), combined with `.and()` and `.or()`. Rust's `==` must return a boolean, so it cannot build an SQL condition. A column of `BelongsTo<Shop>` compares with a `ShopId`, a column of `Option<T>` with a `T`, a text column with a `String` or a `&str`; `contains` and `starts_with` keep the case on both engines. Values are always parameters, never written in the SQL.
 - `.order_by()` sorts empty values last; the id is always the last sort key, so that a page follows the same order at each read.
 - Engine-specific operators (`ilike`, JSON paths, arrays) exist only when the project's engine supports them.
+- Places and areas ([below](#places-and-areas)) have their own: `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)` on a `Point`; `p.outline.intersects(&zone)`, `p.outline.contains(point)` on a `Polygon`.
 
 Terminal methods:
 
@@ -346,6 +347,21 @@ let search = Polygon::circle(here, 800.0)?;       // a point and a radius, as a 
 - **An index.** Each `Point` and `Polygon` column gets a `GIST` index (`houses_location_idx`), the one a spatial filter uses; there is no way to opt out, as a foreign key always has its index.
 - **The extension.** The first migration with such a column starts with `CREATE EXTENSION IF NOT EXISTS postgis;`. The plain `postgres` image of a new project does not have it: `DB0051` says to use `image: postgis/postgis:19-3.7` in `compose.yaml` (same major version, the `db` volume stays), or, on a managed server, to enable PostGIS there. `just test-postgres` in the repository uses that image.
 - **In tests.** Test databases are copies of a template built from the migrations, so they have PostGIS once the server does; PostGIS's own table `spatial_ref_sys` is neither emptied nor counted as rows of the template.
+- **Queries.** Distances are in metres, areas in m², measured on the spheroid. A spatial index serves each filter.
+
+  ```rust
+  let near = Sale::query()
+      .filter(|s| s.location.within(here, 1_000.0))                  // ST_DWithin
+      .order_by(|s| s.location.distance_to(here).asc())              // nearest first
+      .with_distance(|s| s.location, here)                           // reads the distance with each row
+      .page_numbered(db, page).await?;                               // near.items[0].row, near.items[0].value (m)
+  let sales_in = Sale::query().filter(|s| s.location.inside(&zone)).limit(500).all(db).await?;
+  let parcels = Parcel::query().filter(|p| p.outline.intersects(&search)).limit(100).all(db).await?;
+  let parcel = Parcel::query().filter(|p| p.outline.contains(house.location)).first(db).await?;
+  let surfaces = Parcel::query().with_area(|p| p.outline).limit(50).all(db).await?;   // value in m²
+  ```
+
+  `.with_distance(column, point)` and `.with_area(column)` give each row as a `Measured<T>`, `row` and `value`, read with `.all(db)` after `.limit(n)`, `.first(db)` or `.page_numbered(db, page)`; a row without a place (an `Option<Point>` that is `None`) has no distance and is left out. A list ordered by distance is read by page number: a cursor cannot follow a distance (`DB0052`). A radius below zero matches nothing. A place exactly on the border of an area may be either side of it, as floating point rounds. Both `Point` and `Option<Point>` columns have these methods.
 - **Bulk.** `Sale::create_many(db, rows)` writes a place as one parameter: tens of thousands of rows from a CSV go in a few statements.
 
 ### Guardrails
