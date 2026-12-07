@@ -9,7 +9,7 @@ use crate::{Command, Context, Failure, Report, missing};
 
 pub const COMMAND: Command = Command {
     name: "explain",
-    summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.",
+    summary: "Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain api frameworks` the names of other frameworks Balise does not have and what to write instead, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.",
     arguments: "<CODE> | api [section] [--grep <word>]",
     options: &[Opt::value(
         "--grep",
@@ -260,6 +260,11 @@ fn api(section: Option<&str>, grep: Option<&str>) -> Result<Report, Failure> {
                 "{intro}\n\nEach section, read whole with `balise explain api <section>`, every one with `all`:\n"
             );
             for (name, what) in crate::api::SECTIONS {
+                // No names of Balise: the mappings are read apart.
+                if *name == crate::api::FRAMEWORKS {
+                    text.push_str(&format!("\n## {name}: {what}\n"));
+                    continue;
+                }
                 text.push_str(&format!("\n## {name}: {what}\n\n"));
                 let section: Vec<&crate::api::Item> =
                     items.iter().filter(|item| item.section == *name).collect();
@@ -294,9 +299,7 @@ fn api(section: Option<&str>, grep: Option<&str>) -> Result<Report, Failure> {
                     text.push('\n');
                 }
             }
-            // The names from other frameworks, before any code is written.
-            let reference = crate::api::reference(&[], 2);
-            format!("{text}\n{reference}")
+            text
         }
         Some(name) if name.eq_ignore_ascii_case("all") => match word {
             None => format!("{intro}\n\n{}", crate::api::reference(&items, 2)),
@@ -312,6 +315,9 @@ fn api(section: Option<&str>, grep: Option<&str>) -> Result<Report, Failure> {
                 )
             }
         },
+        Some(name) if name.eq_ignore_ascii_case(crate::api::FRAMEWORKS) && word.is_none() => {
+            format!("{intro}\n\n{}", crate::api::frameworks(2))
+        }
         Some(name) => {
             let Some((name, _)) = crate::api::SECTIONS
                 .iter()
@@ -347,7 +353,7 @@ fn api(section: Option<&str>, grep: Option<&str>) -> Result<Report, Failure> {
                 }
                 None => kept,
             };
-            // The names from other frameworks are in the list of sections.
+            // The names from other frameworks are in the section `frameworks`.
             let reference = without_other_frameworks(&crate::api::reference(&kept, 2));
             matched = kept;
             format!("{intro}\n\n{reference}")

@@ -2174,12 +2174,27 @@ fn the_whole_api_is_explained_with_signatures() {
     assert!(out.starts_with("# Balise "), "{out}");
     assert!(out.contains("\n## query: "), "{out}");
     assert!(out.contains("\n- query::Column: eq, ne, "), "{out}");
-    assert!(out.contains("\n## Names from other frameworks\n"), "{out}");
+    // The names from other frameworks are read apart, `explain api frameworks`: the list
+    // only says so.
+    assert!(out.contains("\n## frameworks: "), "{out}");
+    assert!(!out.contains("Names from other frameworks"), "{out}");
     assert!(
         out.len() < MOST,
         "the list of `explain api` is {} bytes",
         out.len()
     );
+    let (mappings, code) = balise(Path::new("."), &["explain", "api", "frameworks"], false);
+    assert_eq!(code, 0, "{mappings}");
+    assert!(mappings.starts_with("# Balise "), "{mappings}");
+    assert!(
+        mappings.contains("\n## Names from other frameworks\n"),
+        "{mappings}"
+    );
+    assert!(
+        mappings.contains("\n- `Json` (Axum and Actix Web): "),
+        "{mappings}"
+    );
+    assert!(!mappings.contains("\n## query: "), "{mappings}");
     for (section, _) in balise_cli::API_SECTIONS {
         let (out, code) = balise(Path::new("."), &["explain", "api", section], false);
         assert_eq!(code, 0, "{out}");
