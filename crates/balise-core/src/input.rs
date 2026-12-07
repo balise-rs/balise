@@ -888,6 +888,9 @@ pub fn inherited(model: &'static [FieldRules], name: &str) -> &'static [Rule] {
 )]
 pub trait ModelRules {
     const RULES: &'static [FieldRules];
+    /// The fields of a unique key, `#[field(unique)]` or `#[unique(…)]`: an input linked to
+    /// the model numbers their fake values.
+    const UNIQUE: &'static [&'static str];
 }
 
 /// The validation rules, called by the code the derive generates. Each returns what the

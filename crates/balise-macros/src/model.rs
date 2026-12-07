@@ -123,6 +123,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let private = quote!(::balise::__private);
     let mut infos = Vec::new();
     let mut model_rules = Vec::new();
+    // The fields of a unique key, which inputs linked to the model number in their fakes.
+    let mut unique_names: Vec<String> = Vec::new();
     let mut rule_checks = Vec::new();
     let mut defaults = Vec::new();
     let mut checks: Vec<(LitStr, String)> = Vec::new();
@@ -329,6 +331,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         if let Some(check) = &declared.check {
             checks.push((check.clone(), name.to_string()));
+        }
+        if declared.unique.is_some() || unique_fields.contains(&field_name) {
+            unique_names.push(field_name.clone());
         }
         if declared.unique.is_some() {
             indexes.push(quote!(#private::orm::IndexInfo { columns: &[#column], unique: true }));
@@ -873,6 +878,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let rules_impl = quote! {
         impl #private::ModelRules for #name {
             const RULES: &'static [#private::FieldRules] = &[#(#model_rules),*];
+            const UNIQUE: &'static [&'static str] = &[#(#unique_names),*];
         }
     };
     let rule_checks = (!rule_checks.is_empty()).then(|| {

@@ -101,6 +101,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 },
                 None => quote!(&[]),
             };
+            let unique = match model.as_ref().filter(|_| !is_file) {
+                Some(path) => quote!(<#path as #private::ModelRules>::UNIQUE.contains(&#json_name)),
+                None => quote!(false),
+            };
             let one_of = rules
                 .one_of
                 .as_ref()
@@ -113,7 +117,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     rules: #data,
                     inherited: #inherited,
                     one_of: &[#(#one_of),*],
-                    unique: false,
+                    unique: #unique,
                     sql_type: ::core::option::Option::None,
                 })
             });
@@ -257,7 +261,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // A valid value of fake data: what an API test sends. An input with files has none.
     let fake = files.is_empty().then(|| {
         let doc = format!(
-            "A valid `{name}` of fake values, realistic for each field's name, for tests and seeds: `{name}::fake().set(|i| …)`. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A test that needs another domain, such as a company address, sets it with `.set(|i| …)`."
+            "A valid `{name}` of fake values, realistic for each field's name, for tests and seeds: `{name}::fake().set(|i| …)`. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A test that needs another domain, such as a company address, sets it with `.set(|i| …)`. A field that belongs to a unique key of the model the input is linked to (`#[input(model = …)]`) is numbered, so that two fakes never collide; an input without a model cannot know its unique fields, and a test that creates two of them sets those values with `.set(|i| …)`."
         );
         quote! {
             #private::fakes! {
