@@ -579,14 +579,26 @@ impl FieldRules {
             Lit::Float(float) => float.base10_parse::<f64>().ok(),
             _ => None,
         };
-        let min = self.min.as_ref().and_then(|(i, l)| Some((i, number(l)?)));
-        let max = self.max.as_ref().and_then(|(i, l)| Some((i, number(l)?)));
-        if let (Some((_, min)), Some((ident, max))) = (min, max)
-            && min > max
+        // Whole numbers are compared as integers: `f64` is not exact above 2^53.
+        let whole = |lit: &Lit| match lit {
+            Lit::Int(int) => int.base10_parse::<i128>().ok(),
+            _ => None,
+        };
+        let above = |a: &Lit, b: &Lit| match (whole(a), whole(b)) {
+            (Some(a), Some(b)) => a > b,
+            _ => number(a).zip(number(b)).is_some_and(|(a, b)| a > b),
+        };
+        let digits = |lit: &Lit| match lit {
+            Lit::Int(int) => int.base10_digits().to_string(),
+            Lit::Float(float) => float.base10_digits().to_string(),
+            _ => String::new(),
+        };
+        if let (Some((_, lo)), Some((ident, hi))) = (&self.min, &self.max)
+            && above(lo, hi)
         {
             return refuse(
                 ident.span(),
-                format!("`min = {min}` is above `max = {max}`"),
+                format!("`min = {}` is above `max = {}`", digits(lo), digits(hi)),
             );
         }
         let bound = |b: &Option<LitInt>| b.as_ref().and_then(|b| b.base10_parse::<usize>().ok());
@@ -617,19 +629,28 @@ impl FieldRules {
         };
         match &default.lit {
             lit @ (Lit::Int(_) | Lit::Float(_)) => {
-                let Some(value) = number(lit) else {
-                    return Ok(());
-                };
-                if let Some((_, min)) = min.filter(|(_, min)| value < *min) {
+                if let Some((_, min)) = &self.min
+                    && above(min, lit)
+                {
                     return refuse(
                         default.span(),
-                        format!("its default, {value}, is below `min = {min}`"),
+                        format!(
+                            "its default, {}, is below `min = {}`",
+                            digits(lit),
+                            digits(min)
+                        ),
                     );
                 }
-                if let Some((_, max)) = max.filter(|(_, max)| value > *max) {
+                if let Some((_, max)) = &self.max
+                    && above(lit, max)
+                {
                     return refuse(
                         default.span(),
-                        format!("its default, {value}, is above `max = {max}`"),
+                        format!(
+                            "its default, {}, is above `max = {}`",
+                            digits(lit),
+                            digits(max)
+                        ),
                     );
                 }
             }
@@ -911,8 +932,15 @@ impl FieldRules {
         let rule = quote!(#private::Rule);
         let mut data = Vec::new();
         let bound = |lit: &Lit| {
+            // As written, `_` included: the text goes into the `CHECK` of the column, which a
+            // frozen migration holds, and PostgreSQL 16 and later read the separators.
             let shown = quote!(#lit).to_string();
-            quote!({ value: #lit as f64, shown: #shown })
+            // An integer goes through `i128`: a bare literal in `as f64` would be an `i32`.
+            let value = match lit {
+                Lit::Int(int) if int.suffix().is_empty() => quote!((#lit as i128) as f64),
+                _ => quote!(#lit as f64),
+            };
+            quote!({ value: #value, shown: #shown })
         };
         if let Some((_, lit)) = &self.min {
             let bound = bound(lit);
