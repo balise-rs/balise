@@ -1181,6 +1181,29 @@ fn a_test_serves_the_photos_a_task_downloads() {
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
+/// A task spawned by a request that writes starts once the request has committed, and only
+/// if it succeeded.
+#[test]
+fn a_task_starts_once_its_request_has_committed() {
+    let root = new_project("jobs", &["--db", "sqlite"]);
+    std::fs::create_dir_all(root.join("src/jobs")).unwrap();
+    std::fs::write(
+        root.join("src/jobs/mod.rs"),
+        include_str!("fixtures/jobs_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/jobs/tests.rs"),
+        include_str!("fixtures/jobs_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod jobs;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+}
+
 /// Bodies the rules of `Check` judge, written as the API reads them.
 const CASES: &[&str] = &[
     r#"{ "quantity": 3, "name": "ab", "address": { "city": "Lyon" } }"#,

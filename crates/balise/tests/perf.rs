@@ -232,17 +232,18 @@ mod orders {
         Ok(NoContent)
     }
 
-    /// A task that uses the request's `db` while the request waits for it: refused at once.
+    /// What the task that used the request's `db` was refused with.
+    pub static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    /// A task that uses the request's `db`, which it starts once the request has answered:
+    /// refused at once.
     #[post("/captured")]
     async fn captured(db: Db) -> Result<NoContent> {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
         balise::spawn(async move || {
             let refused = User::query().count(db).await.err();
-            let _ = sender.send(refused.map(|error| error.code().to_string()));
+            *REFUSED.lock().unwrap() = refused.map(|error| error.code().to_string());
             Ok(())
         });
-        let refused = receiver.await.ok().flatten();
-        assert_eq!(refused.as_deref(), Some("DB0022"));
         Ok(NoContent)
     }
 
@@ -615,6 +616,14 @@ async fn a_task_cannot_use_the_requests_db() {
     let _lines = logs();
     test_database(engine, &url).await.unwrap();
     call(&server(), "POST", "/captured").await;
+    for _ in 0..200 {
+        if let Some(refused) = orders::REFUSED.lock().unwrap().take() {
+            assert_eq!(refused, "DB0022");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the task did not answer");
 }
 
 #[tokio::test(flavor = "multi_thread")]

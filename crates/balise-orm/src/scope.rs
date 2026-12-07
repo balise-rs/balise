@@ -220,7 +220,6 @@ tokio::task_local! {
 }
 
 /// Runs `work`, a test's request, on the database of `db`.
-#[cfg(feature = "fake")]
 pub(crate) fn bound<F: Future>(database: u32, work: F) -> impl Future<Output = F::Output> {
     BOUND.scope(database, work)
 }

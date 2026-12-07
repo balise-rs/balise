@@ -540,11 +540,12 @@ impl Db {
         {
             let work = Box::pin(work);
             if self.scope == 0 {
-                tokio::spawn(async move {
+                // On the database of its `db`: a task it spawns is that of a test too.
+                tokio::spawn(scope::bound(self.database, async move {
                     if let Err(error) = work.await {
                         scope::report(error, "after_commit_at", at);
                     }
-                });
+                }));
                 return;
             }
             match scope::get(self.scope) {
