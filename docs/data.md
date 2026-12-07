@@ -297,6 +297,8 @@ Every Rust type maps to one precise SQL type, visible, and specific to the proje
 | `Date`, `Time` | `date`, `time` | `TEXT`, ISO 8601 |
 | `Json<T>`, `T` deriving `Input` and `Output` | `jsonb` | `TEXT` + `CHECK (json_valid(x))` |
 | `String` with `sql_type = "inet"` | `inet` | refused |
+| `Point` | `geography(Point,4326)` + a `GIST` index | refused (`RUN0010`) |
+| `Polygon` | `geography(MultiPolygon,4326)` + a `GIST` index | refused (`RUN0010`) |
 | `StoredFile`, a file of `storage.dir` | `text`, its path | `TEXT`, its path |
 | enum deriving `Enum` | `text` + `CHECK (x IN (…))` | `TEXT` + `CHECK (x IN (…))` |
 | `Option<T>` | nullable column | nullable column |
@@ -318,7 +320,33 @@ No lowest common denominator: types that exist in one engine are available under
 
 - **Arrays**, on PostgreSQL: `Vec<T>` of a type a column holds, `text[]` for `Vec<String>`. Its rules hold every item (`0 <= ALL(scores)` for unsigned integers, `cardinality(tags) <= 3` for `length(max = 3)`). SQLite has none: `Json<Vec<T>>` or a child table. A list is also one parameter of raw SQL: `WHERE id = ANY($1)` with `(page.ids(),)`.
 - **`#[field(sql_type = "inet")]`**, on PostgreSQL, for a type Balise does not map (`inet`, `macaddr`, `citext`, `interval`, `tsvector`, a range): the field is a `String`, written as text and converted by PostgreSQL (`$1::text::inet`), read as text as PostgreSQL writes it (`10.0.0.1/32`), compared as the column's type. An extension such as `citext` is created in the SQL part of the draft.
+- **Places and areas**, on PostgreSQL with PostGIS: `Point` and `Polygon` ([below](#places-and-areas)). SQLite refuses them (`RUN0010`).
 - Typed wrappers (`balise::pg::{Citext, Inet, Interval, TsVector, Range<T>}`) wait in the [log of alternatives](alternatives.md): they are worth their cost with operators of their own (full-text search, overlapping ranges), on a real case.
+
+### Places and areas
+
+`Point` (a place) and `Polygon` (an area) are the types of a location, a parcel, a boundary or a search area: WGS84 only, which is what GPS and the public map APIs give. They are stored in PostGIS `geography` columns, so that distances are in metres and areas in m², whatever the latitude, and an area across the antimeridian is an area. They exist on PostgreSQL only: SQLite has no equivalent that a query could use, so a model with one stops the startup there (`RUN0010`), as arrays do; a project on SQLite keeps `lat` and `lon` as two `f64` fields.
+
+```rust
+#[derive(Model)]
+#[model(public)]
+pub struct Parcel {
+    pub id: ParcelId,
+    pub centre: Point,             // geography(Point,4326)
+    pub outline: Option<Polygon>,  // geography(MultiPolygon,4326)
+}
+
+let here = Point::lat_lon(48.8566, 2.3522)?;      // latitude first, checked: VAL0009 out of range
+let zone = Polygon::from_geojson(&geometry)?;     // a Polygon or a MultiPolygon, from IGN or a map
+let search = Polygon::circle(here, 800.0)?;       // a point and a radius, as a 64-sided polygon
+```
+
+- **GeoJSON in and out.** An `Input` or an `Output` with a `Point` or a `Polygon` reads and writes the GeoJSON `geometry` a map library takes (`{"type":"Point","coordinates":[2.35,48.85]}`, longitude first; the API of Balise never takes two bare numbers). The generated client types them as `Point` and `Polygon`, GeoJSON objects that assign to `@types/geojson`. An invalid geometry (latitude beyond 90, a ring that is not closed, fewer than four positions) is `VAL0009`, on its field. Balise checks the shape of a geometry, not that it is simple: a polygon that crosses itself is stored as it is.
+- **One polygon type.** A `Polygon` has one or more parts, each an outer ring and its holes; it reads a GeoJSON `Polygon` or `MultiPolygon`, is stored as a `MultiPolygon`, and is written back as a `Polygon` when it has one part. `polygon.parts()` gives the rings.
+- **An index.** Each `Point` and `Polygon` column gets a `GIST` index (`houses_location_idx`), the one a spatial filter uses; there is no way to opt out, as a foreign key always has its index.
+- **The extension.** The first migration with such a column starts with `CREATE EXTENSION IF NOT EXISTS postgis;`. The plain `postgres` image of a new project does not have it: `DB0051` says to use `image: postgis/postgis:19-3.7` in `compose.yaml` (same major version, the `db` volume stays), or, on a managed server, to enable PostGIS there. `just test-postgres` in the repository uses that image.
+- **In tests.** Test databases are copies of a template built from the migrations, so they have PostGIS once the server does; PostGIS's own table `spatial_ref_sys` is neither emptied nor counted as rows of the template.
+- **Bulk.** `Sale::create_many(db, rows)` writes a place as one parameter: tens of thousands of rows from a CSV go in a few statements.
 
 ### Guardrails
 
@@ -834,6 +862,7 @@ let note = Note::fake().owned_by(&user).create(db).await?;
 - A field rule holds for each field. A `check` that ties several fields together is met on the model: `#[field(check = "discount_cents <= unit_price_cents", fake = 0)]` says what the factory gives that field, a Rust value of the field's type, the same for every row, which meets the check whatever the other fields hold. A test that needs another value sets it with `.set` (`DB0030` otherwise). `fake` is refused on a field that already has a way to be filled: a default, a reference, a unique key, the id and the timestamps.
 - A field with a default keeps it; an optional field is filled; an optional reference is left empty, and so is an optional file, added after its row: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))` gives one; a field of a unique key is numbered, so that rows never collide.
 - A `check = "…"` written in SQL is not read: a factory refused by one names the field, which takes a `fake = …` on the model.
+- Places and areas are drawn by `.around(center, metres)`: `Sale::fake().around(house.location, 500.0).create_many(db, 200)` places each `Point` of the rows within 500 m of the house, and each `Polygon` inside that disc, so that a seed has neighbours and a test can count them. Without it they are drawn within 10 km of 0°N 0°E (Null Island), which is no place a project means: say where. The radius is checked on a sphere with half a percent to spare, so a filter of the same radius on the database's spheroid keeps every row. A parent the factory creates has its own factory and draws in its own default; a `.set(|s| s.location = …)` or a `#[field(fake = …)]` wins over the draw. A radius that is not positive is `DB0053`.
 - `CreateOrder::fake()` builds a valid value of an `Input`, with its rules and those of its model, and `.set(|i| …)` changes it: a request body for API tests.
 - Factories and seeds exist only in dev and test builds, never in the production binary: the derives write them inside a macro of the facade that drops them from other builds, and a project enables Balise's `test` feature in its dev-dependencies, which cargo uses for `cargo test` only.
 

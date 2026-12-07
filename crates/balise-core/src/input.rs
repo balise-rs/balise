@@ -238,6 +238,10 @@ pub enum Problem {
     /// The errors of the fields of an object it holds, named from it: `city` of the
     /// `address` field is `address.city`.
     Nested(FieldErrors),
+    /// A value of the right kind that is not a valid place or area (`VAL0009`).
+    Invalid {
+        reason: String,
+    },
 }
 
 impl Problem {
@@ -247,6 +251,7 @@ impl Problem {
             Problem::WrongType { expected, found } => {
                 vec![FieldError::wrong_type(name, &expected, &found)]
             }
+            Problem::Invalid { reason } => vec![FieldError::invalid(name, &reason)],
             Problem::Nested(errors) => errors
                 .into_iter()
                 .map(|mut error| {
@@ -410,7 +415,7 @@ pub fn read_text<T>(value: Value, parse: impl Fn(&str) -> Option<T>) -> Result<T
 }
 
 /// A received value as messages show it: numbers as written, other values by kind.
-fn describe(value: &Value) -> String {
+pub(crate) fn describe(value: &Value) -> String {
     match value {
         Value::Number(number) => format!("`{}`", number_text(number)),
         other => other.kind().to_string(),
@@ -675,6 +680,9 @@ impl<T: InputValue> InputValue for Vec<T> {
                 Ok(item) => read.push(item),
                 Err(Problem::Nested(nested)) => {
                     errors.extend(Problem::Nested(nested).into_field_errors(&i.to_string()))
+                }
+                Err(invalid @ Problem::Invalid { .. }) => {
+                    errors.extend(invalid.into_field_errors(&i.to_string()))
                 }
                 Err(Problem::WrongType { found, .. }) => {
                     return Err(Problem::WrongType {

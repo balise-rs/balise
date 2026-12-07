@@ -19,6 +19,10 @@ pub enum Shape {
     Time,
     /// A JSON document: `Json<T>`.
     Json,
+    /// A place on Earth: `Point`.
+    Point,
+    /// An area on Earth, one or more polygons: `Polygon`.
+    Polygon,
     /// The path of a file in `storage.dir`: `StoredFile`.
     File,
     /// One of these texts: an enum that derives `Enum`.
@@ -49,6 +53,8 @@ impl Shape {
             Shape::Date => "Date".into(),
             Shape::Time => "Time".into(),
             Shape::Json => "Json<T>".into(),
+            Shape::Point => "Point".into(),
+            Shape::Polygon => "Polygon".into(),
             Shape::File => "StoredFile".into(),
             Shape::OneOf(_) => "an enum".into(),
             Shape::Id { .. } | Shape::Reference { .. } => "an id".into(),
@@ -103,7 +109,7 @@ pub fn unexpected(value: &Stored, expected: &str) -> String {
 #[diagnostic::on_unimplemented(
     message = "CMP0010: `{Self}` cannot be a field of a model",
     label = "Balise cannot store this type",
-    note = "fix: Use text, numbers, booleans, `DateTime`, `Date`, `Time`, an enum that derives `Enum`, an id, `BelongsTo<T>`, `Json<T>`, `StoredFile`, and `Option` of them.",
+    note = "fix: Use text, numbers, booleans, `DateTime`, `Date`, `Time`, an enum that derives `Enum`, an id, `BelongsTo<T>`, `Json<T>`, `StoredFile`, `Point`, `Polygon`, and `Option` of them.",
     note = "more: balise explain CMP0010"
 )]
 pub trait Shaped: Sized {

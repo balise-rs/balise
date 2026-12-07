@@ -522,6 +522,8 @@ fn type_name(ty: &Value) -> String {
         "time" => "Time".into(),
         "id" => format!("Id<{}>", text(ty, "model").unwrap_or_default()),
         "file" => "File".into(),
+        "point" => "Point".into(),
+        "polygon" => "Polygon".into(),
         "stored_file" => "StoredFile".into(),
         "optional" => format!("Option<{}>", of()),
         "list" => format!("Vec<{}>", of()),

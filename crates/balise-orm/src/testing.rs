@@ -292,7 +292,7 @@ async fn reset_of(address: &Address) -> Result<Option<Reset>, Event> {
     let tables = first(
         db.rows(&format!(
             "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname \
-             {USER_SCHEMAS} AND tablename NOT IN ('balise_migrations', 'balise_schema') \
+             {USER_SCHEMAS} AND tablename NOT IN ('balise_migrations', 'balise_schema', 'spatial_ref_sys') \
              ORDER BY 1"
         ))
         .await

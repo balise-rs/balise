@@ -506,6 +506,14 @@ impl<'a> Api<'a> {
                 name
             }
             "file" => "File".into(),
+            "point" => {
+                used.insert("Point".into());
+                "Point".into()
+            }
+            "polygon" => {
+                used.insert("Polygon".into());
+                "Polygon".into()
+            }
             "optional" => format!("{} | null", of(self, used)),
             "list" => {
                 let item = of(self, used);
@@ -612,7 +620,7 @@ impl<'a> Api<'a> {
             }
             body.push_str("}\n");
         }
-        let imports: Vec<&str> = ["Id", "NumberedPage", "Page"]
+        let imports: Vec<&str> = ["Id", "NumberedPage", "Page", "Point", "Polygon"]
             .into_iter()
             .filter(|name| used.contains(*name))
             .collect();
@@ -728,14 +736,29 @@ impl<'a> Api<'a> {
             }
             body.push_str("};\n");
         }
-        let client: Vec<&str> = ["CursorQuery", "NumberedPage", "NumberedQuery", "Page"]
-            .into_iter()
-            .filter(|name| used.contains(*name))
-            .collect();
+        let client: Vec<&str> = [
+            "CursorQuery",
+            "NumberedPage",
+            "NumberedQuery",
+            "Page",
+            "Point",
+            "Polygon",
+        ]
+        .into_iter()
+        .filter(|name| used.contains(*name))
+        .collect();
         let app: Vec<&String> = used
             .iter()
             .filter(|name| {
-                !["CursorQuery", "NumberedPage", "NumberedQuery", "Page"].contains(&name.as_str())
+                ![
+                    "CursorQuery",
+                    "NumberedPage",
+                    "NumberedQuery",
+                    "Page",
+                    "Point",
+                    "Polygon",
+                ]
+                .contains(&name.as_str())
             })
             .collect();
         let mut out = HEADER.to_string();
@@ -1029,7 +1052,7 @@ impl<'a> Api<'a> {
 
     fn index(&self) -> String {
         format!(
-            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure, subscribe }} from \"./client.ts\";\nexport type {{ ApiError, ChannelStatus, CursorQuery, FieldError, Id, NumberedPage, NumberedQuery, Page, Result }} from \"./client.ts\";\n"
+            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure, subscribe }} from \"./client.ts\";\nexport type {{ ApiError, ChannelStatus, CursorQuery, FieldError, Id, NumberedPage, NumberedQuery, Page, Point, Polygon, Result }} from \"./client.ts\";\n"
         )
     }
 }

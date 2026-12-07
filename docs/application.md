@@ -307,6 +307,10 @@ async fn logo(user: CurrentUser, id: Path<ShopId>, db: Db) -> Result<StoredFile>
 - A `StoredFile` is never a field of an `Input` or an `Output` (`CMP0010`): its path stays on the server. The generated client gives the URL of the route instead, for the browser to load with the session's cookie: `<img src={shops.logo.url({ params: { id } })} />`.
 - `stored.read().await?` loads it in memory; `stored.delete().await?` removes it from the disk, one already gone being no error, before the row is updated: `shop.update(db, |s| s.logo = Some(new)).await?` after deleting the old one. A row whose file is missing from the disk is a `500` (`FILE0007`): the volume of `storage.dir` is not mounted, or the file was deleted by hand.
 - A path read back from the database is checked to be one Balise stored, `<folder>/<name>.<extension>` within `storage.dir`; any other value is a `DB0018`. A factory leaves an `Option<StoredFile>` empty; `StoredFile::sample("logo.png")` writes a PNG of one pixel to `storage.dir/fakes`, that a page shows, for factories and seeds.
+### Places and areas
+
+A field of type `Point` (a place) or `Polygon` (an area) is a column of PostGIS on PostgreSQL ([data.md](data.md#places-and-areas)), and a field of an `Input` or an `Output` that a map library reads as GeoJSON: `Point::lat_lon(48.85, 2.35)?`, `Polygon::from_geojson(&text)?`, `Polygon::circle(centre, 800.0)?`, `polygon.parts()`. They are in the prelude and in `balise::{Point, Polygon}`. An invalid geometry is `VAL0009`. Factories draw them around a reference with `Order::fake().around(centre, metres)`, within 10 km of 0°N 0°E without one.
+
 ### Errors
  
 Use `?`. Errors from Balise (database, validation, not found…) become the right HTTP response with their code. Any other error becomes a `500` (`EXT0001`) that keeps it as its cause.

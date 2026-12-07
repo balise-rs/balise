@@ -7,7 +7,9 @@ use std::panic::Location;
 use std::pin::Pin;
 
 use balise_core::error::Error;
+use balise_core::error_codes::DB0053;
 use balise_core::fake::{self, Faker};
+use balise_core::geo::Point;
 
 use crate::db::Db;
 use crate::id::Id;
@@ -47,6 +49,7 @@ type Setter<'a, M> = Box<dyn FnMut(&mut M) + Send + 'a>;
 pub struct Fake<'a, M> {
     sets: Vec<Setter<'a, M>>,
     owner: Option<u128>,
+    around: Option<(Point, f64)>,
 }
 
 impl<'a, M: FakeModel> Fake<'a, M> {
@@ -55,7 +58,18 @@ impl<'a, M: FakeModel> Fake<'a, M> {
         Fake {
             sets: Vec::new(),
             owner: None,
+            around: None,
         }
+    }
+
+    /// Draws the places and areas of its rows (`Point`, `Polygon`) within `metres` of
+    /// `center`: `Sale::fake().around(house.location, 500.0)`, so that each is at most 500 m
+    /// from the house. Without it they are drawn within 10 km of 0°N 0°E. A reference
+    /// created for the row (a parent) has its own factory and draws there.
+    #[doc(alias("near", "nearby", "reference point", "center", "radius", "location"))]
+    pub fn around(mut self, center: Point, metres: f64) -> Fake<'a, M> {
+        self.around = Some((center, metres));
+        self
     }
 
     /// Sets fields over the fake values: `.set(|o| o.quantity = 3)`. A reference set here
@@ -107,9 +121,18 @@ impl<'a, M: FakeModel> Fake<'a, M> {
         count: usize,
         at: &'static Location<'static>,
     ) -> Result<Vec<M>, Error> {
+        if let Some((_, metres)) = self.around
+            && !(metres.is_finite() && metres > 0.0)
+        {
+            let metres = metres.to_string();
+            return Err(Error::coded(500, DB0053, &[("metres", &metres)]).at(at.file(), at.line()));
+        }
         let mut rows = Vec::with_capacity(count);
         for _ in 0..count {
-            let mut row = fake::with(M::fake_row);
+            let mut row = match self.around {
+                Some((center, metres)) => fake::with_around(center, metres, M::fake_row),
+                None => fake::with(M::fake_row),
+            };
             if let Some(owner) = self.owner {
                 M::own(&mut row, owner);
             }

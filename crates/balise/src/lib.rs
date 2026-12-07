@@ -16,6 +16,7 @@ pub mod prelude {
     pub use balise_core::error::{Error, Result};
     pub use balise_core::extract::{Body, Path, Query, RequestId};
     pub use balise_core::file::{File, StoredFile};
+    pub use balise_core::geo::{Point, Polygon};
     pub use balise_core::index::IndexBy as _;
     pub use balise_core::input::Patch;
     pub use balise_core::map::Map;
@@ -74,6 +75,7 @@ pub use balise_macros::{seed, state};
 pub use balise_mail::{Mail, Mailer};
 
 // Section: data. Models, the database, relations and owners.
+pub use balise_core::geo::{Point, Polygon};
 pub use balise_core::index::{Grouped, IndexBy, Indexed};
 #[cfg(feature = "orm")]
 pub use balise_macros::{Model, Row};

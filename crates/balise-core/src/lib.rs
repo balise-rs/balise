@@ -18,6 +18,7 @@ pub mod extract;
 pub mod fake;
 pub mod file;
 pub mod findings;
+pub mod geo;
 pub mod handler;
 pub mod index;
 pub mod input;
