@@ -40,6 +40,12 @@ export interface LineInput {
   quantity: number;
 }
 
+/** src/orders/api.rs:48 */
+export interface LineNote {
+  sku: string;
+  comment?: string | null;
+}
+
 /** src/orders/api.rs:25 */
 export interface OrderFilters {
   status?: OrderStatus | null;
@@ -59,6 +65,12 @@ export interface OrderView {
   status: OrderStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+/** src/orders/api.rs:40 */
+export interface Shipping {
+  carrier?: string;
+  phone?: string | null;
 }
 
 /** src/shops/mod.rs:49 */
@@ -81,6 +93,8 @@ export interface ShopView {
 export interface UpdateOrder {
   quantity?: number;
   note?: string | null;
+  shipping?: Shipping;
+  lines?: LineNote[];
   updatedAt: string;
 }
 

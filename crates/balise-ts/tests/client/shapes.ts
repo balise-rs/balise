@@ -8,10 +8,12 @@ export const shapes: Record<string, Shape> = {
   CreateOrder: { quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"] },
   CreateShop: { display_name: ["displayName"], website: ["website"], size: ["size"], address: ["address", "AddressInput"], lines: ["lines", "LineInput"], stock: ["stock", "{}LineInput"] },
   LineInput: { sku: ["sku"], quantity: ["quantity"] },
+  LineNote: { sku: ["sku"], comment: ["comment"] },
   OrderFilters: { status: ["status"] },
   OrderView: { id: ["id"], quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"], status: ["status"], created_at: ["createdAt"], updated_at: ["updatedAt"] },
+  Shipping: { carrier: ["carrier"], phone: ["phone"] },
   ShopFilters: { city: ["city"] },
   ShopView: { display_name: ["displayName"], address: ["address", "Address"], tags: ["tags"], rating: ["rating"], location: ["location"], zone: ["zone"], prices: ["prices"] },
-  UpdateOrder: { quantity: ["quantity"], note: ["note"], updated_at: ["updatedAt"] },
+  UpdateOrder: { quantity: ["quantity"], note: ["note"], shipping: ["shipping", "Shipping"], lines: ["lines", "LineNote"], updated_at: ["updatedAt"] },
   UploadLogo: { caption: ["caption"], logo: ["logo"], documents: ["documents"] },
 };

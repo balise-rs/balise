@@ -139,7 +139,10 @@ fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
     let rules = balise_ts::input_rules(&description());
     let update = rules.iter().find(|r| r.input == "UpdateOrder").unwrap();
     let fields: Vec<&str> = update.fields.iter().map(|(f, _)| f.as_str()).collect();
-    assert_eq!(fields, ["quantity", "note", "updatedAt"]);
+    assert_eq!(
+        fields,
+        ["quantity", "note", "shipping", "lines", "updatedAt"]
+    );
     assert!(
         update.fields[0].1.contains("max: 100"),
         "{:?}",
@@ -163,7 +166,10 @@ fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
             .map(|(_, inputs)| inputs.clone())
             .unwrap()
     };
-    assert_eq!(inputs("orders::update"), ["UpdateOrder"]);
+    assert_eq!(
+        inputs("orders::update"),
+        ["LineNote", "Shipping", "UpdateOrder"]
+    );
     assert_eq!(inputs("orders::delete"), Vec::<String>::new());
     assert_eq!(
         inputs("shops::create"),
