@@ -27,8 +27,8 @@ under the same names: use the tools when you have them.
 ## Working loop
 
 1. After each coherent change, run `balise check` instead of `cargo check`: it also runs the
-   project's lints{{#if front}}, and TypeScript on the front end{{/if}}, and gives each problem its code, where to fix
-   it and how. When you finish a task, `balise audit` runs on its own, after `balise check`,
+   project's lints, compiles the production build too (code without `dev` or tests){{#if front}}, and
+   checks TypeScript on the front end{{/if}}, and gives each problem its code, where to fix it and how. When you finish a task, `balise audit` runs on its own, after `balise check`,
    and blocks on what is left.
 2. An unclear error code, Balise's (`HTTP0003`), Rust's (`E0308`){{#if front}} or TypeScript's (`TS2339`){{/if}}:
    `balise explain <CODE>`.
