@@ -22,7 +22,5 @@ fn the_template_tables_follow_the_models() {
             .contains(&table)
         }),
         ("mail", &|table| table == "balise_outbox"),
-        // The ORM's own: the files of the rows deleted.
-        ("files", &|table| table == "balise_file_trash"),
     ]);
 }

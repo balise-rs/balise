@@ -197,7 +197,7 @@ fn variant_path(path: &str, choices: &Choices) -> Option<String> {
     }
 }
 
-/// The draft migration that creates the tables of the choices, the ORM's, the example's, the users' and
+/// The draft migration that creates the tables of the choices, the example's, the users' and
 /// the modules', in the SQL of the engine, as `balise migrate` writes it. A draft, not a
 /// frozen migration: a new project has deployed nothing, and removing the example rewrites
 /// it. Each part's tables are kept in `migrations/<engine>/<part>.json`, which a test of the
@@ -216,8 +216,6 @@ fn draft(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         None => "orders",
     };
     let parts = [
-        // The ORM's own table, in every project with a database.
-        Some("files"),
         choices.example.then_some(orders),
         users.as_deref(),
         choices.auth.map(|_| "auth"),
@@ -518,16 +516,7 @@ mod tests {
 
         let none = files(None, false);
         assert!(!none.iter().any(|(path, _)| path.starts_with("src/users/")));
-        // Only the ORM's own table, which every project with a database has.
-        let draft = file(&none, "migrations/draft/up.sql").unwrap();
-        assert!(
-            draft.contains("CREATE TABLE balise_file_trash ("),
-            "{draft}"
-        );
-        assert!(
-            !draft.contains("users") && !draft.contains("orders"),
-            "{draft}"
-        );
+        assert!(!none.iter().any(|(path, _)| path.starts_with("migrations/")));
         assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
     }
 

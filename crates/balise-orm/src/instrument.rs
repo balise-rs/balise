@@ -747,7 +747,7 @@ fn kind_and_table(sql: &str) -> (Kind, String) {
 }
 
 fn model_of(table: &str) -> Option<&'static ModelInfo> {
-    models().iter().find(|model| model.table == table)
+    models().iter().copied().find(|model| model.table == table)
 }
 
 fn model_name(table: &str) -> &str {

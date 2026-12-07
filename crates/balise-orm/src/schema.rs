@@ -434,7 +434,7 @@ fn unstorable(model: &ModelInfo, field: &FieldInfo, reason: &str) -> Event {
 /// whose type cannot be stored.
 pub fn check() -> Result<(), Event> {
     // By name: the linker gives them in any order, and messages stay the same.
-    let mut models: Vec<&ModelInfo> = models().iter().collect();
+    let mut models: Vec<&ModelInfo> = models().to_vec();
     models.sort_by_key(|model| model.name);
     for (i, first) in models.iter().enumerate() {
         for second in &models[i + 1..] {

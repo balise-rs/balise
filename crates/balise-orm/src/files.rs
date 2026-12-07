@@ -320,7 +320,8 @@ async fn write_paths(
 /// What `StoredFile::delete` asks of the core's hook: keeps `path` for removal after the
 /// commit of the request or task running; `None` when there is none.
 async fn keep(path: String) -> Option<Result<(), Error>> {
-    if crate::scope::current() == 0 {
+    // No model holds a file: no trash table, and the core removes it from memory.
+    if crate::scope::current() == 0 || !crate::model::holds_files() {
         return None;
     }
     let db = <Db as balise_core::task::FromTask>::from_task()
@@ -372,7 +373,8 @@ pub(crate) fn woken(database: u32) -> bool {
 /// seconds. Once, whatever the number of times the app starts.
 pub(crate) fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() {
+    // The table exists only where a model holds a `StoredFile`.
+    if !crate::model::holds_files() || STARTED.set(()).is_err() {
         return;
     }
     tokio::spawn(async {

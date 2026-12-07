@@ -16,7 +16,7 @@ use crate::schema::{Engine, check, owner};
 pub fn describe(config: &Config, _: &Files) -> Result<Value, Event> {
     check()?;
     let engine = Engine::of(config)?;
-    let mut models: Vec<&ModelInfo> = models().iter().collect();
+    let mut models: Vec<&ModelInfo> = models().to_vec();
     models.sort_by_key(|model| model.name);
     Ok(Value::Object(vec![
         ("engine".into(), text(engine.name())),
