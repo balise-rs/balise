@@ -31,4 +31,4 @@ sqlparser.workspace = true
 
 # Sending SIGTERM to the app and catching Ctrl-C in `balise dev`.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.190"
+libc.workspace = true

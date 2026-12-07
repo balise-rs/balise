@@ -13,7 +13,7 @@ publish = true
 [features]
 # Dev tooling: the watch on tasks that hold the event loop, the datasets of `balise seed`,
 # the requests passed to the front end's dev server, and the description of channels.
-dev = ["balise-core/dev", "balise-core/fake", "balise-realtime/dev", "hyper/client", "tokio/io-util"]
+dev = ["balise-core/dev", "balise-core/fake", "balise-realtime/dev", "hyper/client", "tokio/io-util", "dep:libc"]
 # Test builds: the runtime of each `#[balise::test]`.
 test = ["balise-core/fake"]
 
@@ -25,6 +25,10 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 tokio.workspace = true
+
+# The time the thread ran, to tell a step that blocks from one the system descheduled (dev).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "io-util"] }

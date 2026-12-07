@@ -264,6 +264,7 @@ pub(crate) fn watch<F: Future + Send + 'static>(
         Box::pin(Watched {
             future: Box::pin(future),
             what,
+            clock: probe,
             report: |what, elapsed| blocked_event(what, elapsed).emit(),
         })
     } else {
@@ -275,16 +276,82 @@ pub(crate) fn watch<F: Future + Send + 'static>(
 pub(crate) struct Watched<F> {
     pub(crate) future: Pin<Box<F>>,
     pub(crate) what: &'static str,
+    pub(crate) clock: fn() -> Probe,
     pub(crate) report: fn(&'static str, Duration),
+}
+
+/// What the clocks said at one moment: the wall clock, and, where the system tells it, the
+/// time the thread ran and how many times the system took it off its core.
+#[derive(Clone, Copy)]
+pub(crate) struct Probe {
+    pub(crate) wall: Instant,
+    pub(crate) cpu: Duration,
+    pub(crate) preempted: u64,
+}
+
+#[cfg(all(feature = "dev", target_os = "linux"))]
+pub(crate) fn probe() -> Probe {
+    let wall = Instant::now();
+    // SAFETY: `getrusage` only writes into the zeroed struct it is given.
+    let usage = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_THREAD, &mut usage) != 0 {
+            return Probe {
+                wall,
+                cpu: Duration::ZERO,
+                preempted: 0,
+            };
+        }
+        usage
+    };
+    let time =
+        |t: libc::timeval| Duration::new(t.tv_sec.max(0) as u64, (t.tv_usec.max(0) as u32) * 1000);
+    Probe {
+        wall,
+        cpu: time(usage.ru_utime) + time(usage.ru_stime),
+        preempted: usage.ru_nivcsw.max(0) as u64,
+    }
+}
+
+/// Elsewhere, the wall clock alone: nothing says whether the system ran something else.
+#[cfg(not(all(feature = "dev", target_os = "linux")))]
+pub(crate) fn probe() -> Probe {
+    Probe {
+        wall: Instant::now(),
+        cpu: Duration::ZERO,
+        preempted: 0,
+    }
+}
+
+/// How long a step held the event loop, between two probes of the same thread.
+///
+/// The time the step took on the clock, unless the system took the thread off its core
+/// during it: then the time it ran, so that a busy machine, which delays any step, is not
+/// reported as code that blocks. Without a preemption the wall time is the step's own, a
+/// blocking read or `std::thread::sleep` included, which use almost no CPU.
+///
+/// What it misses: a step that blocks and is also preempted is counted by its CPU time
+/// alone, and is not reported. This is accepted: a missed report, never a false one (a
+/// warning must not fire on correct code). A CPU quota (cgroup throttling) or a virtual
+/// machine whose host takes the core (steal) may delay a step without the thread counting a
+/// preemption; such a step is still reported by its wall time. Where the probe has no CPU
+/// time (not Linux, or not dev), it is the wall time.
+pub(crate) fn held(before: &Probe, after: &Probe) -> Duration {
+    let wall = after.wall.saturating_duration_since(before.wall);
+    if after.preempted > before.preempted {
+        after.cpu.saturating_sub(before.cpu).min(wall)
+    } else {
+        wall
+    }
 }
 
 impl<F: Future> Future for Watched<F> {
     type Output = F::Output;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        let started = Instant::now();
+        let before = (self.clock)();
         let poll = self.future.as_mut().poll(cx);
-        let elapsed = started.elapsed();
+        let elapsed = held(&before, &(self.clock)());
         if elapsed > BLOCKING_THRESHOLD {
             (self.report)(self.what, elapsed);
         }
@@ -325,22 +392,77 @@ fn capitalized(text: &str) -> String {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static REPORTED_MS: AtomicU64 = AtomicU64::new(0);
+    use std::cell::Cell;
 
-    #[tokio::test]
-    async fn a_step_longer_than_the_threshold_is_reported() {
-        let slow = async {
-            std::thread::sleep(Duration::from_millis(30));
-        };
-        Watched {
-            future: Box::pin(slow),
-            what: "a handler",
-            report: |_, elapsed| REPORTED_MS.store(elapsed.as_millis() as u64, Ordering::SeqCst),
+    thread_local! {
+        /// The probes the fake clock gives, in order.
+        static PROBES: Cell<(Option<Probe>, Option<Probe>)> = const { Cell::new((None, None)) };
+        static REPORTED: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    fn at(wall_ms: u64, cpu_ms: u64, preempted: u64, base: Instant) -> Probe {
+        Probe {
+            wall: base + Duration::from_millis(wall_ms),
+            cpu: Duration::from_millis(cpu_ms),
+            preempted,
         }
-        .await;
-        assert!(REPORTED_MS.load(Ordering::SeqCst) >= 30);
+    }
+
+    fn fake() -> Probe {
+        PROBES.with(|probes| {
+            let (first, second) = probes.get();
+            match first {
+                Some(first) => {
+                    probes.set((None, second));
+                    first
+                }
+                None => second.expect("two probes"),
+            }
+        })
+    }
+
+    /// Polls a ready future between the probes `first` and `second`; what was reported.
+    fn reported_for(first: Probe, second: Probe) -> Option<Duration> {
+        PROBES.with(|probes| probes.set((Some(first), Some(second))));
+        REPORTED.with(|reported| reported.set(None));
+        let mut watched = Box::pin(Watched {
+            future: Box::pin(async {}),
+            what: "a handler",
+            clock: fake,
+            report: |_, elapsed| REPORTED.with(|reported| reported.set(Some(elapsed))),
+        });
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(watched.as_mut().poll(&mut cx).is_ready());
+        REPORTED.with(Cell::get)
+    }
+
+    #[test]
+    fn a_step_that_blocks_without_being_preempted_is_reported() {
+        // `std::thread::sleep` or a blocking read: long on the clock, almost no CPU.
+        let base = Instant::now();
+        let reported = reported_for(at(0, 0, 3, base), at(30, 1, 3, base));
+        assert_eq!(reported, Some(Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn a_step_that_computes_past_the_threshold_is_reported() {
+        let base = Instant::now();
+        let reported = reported_for(at(0, 0, 3, base), at(30, 30, 5, base));
+        assert_eq!(reported, Some(Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn a_step_the_system_delayed_is_not_reported() {
+        // 30 ms on the clock, 4 ms of them on the core: the rest was another process's.
+        let base = Instant::now();
+        assert_eq!(reported_for(at(0, 0, 3, base), at(30, 4, 5, base)), None);
+    }
+
+    #[test]
+    fn a_short_step_is_not_reported() {
+        let base = Instant::now();
+        assert_eq!(reported_for(at(0, 0, 3, base), at(5, 5, 3, base)), None);
     }
 
     #[tokio::test]
