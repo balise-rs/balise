@@ -679,6 +679,9 @@ impl<'a> Api<'a> {
                 let mut rules = Rules {
                     kind: get(field, "type").map_or("text", |ty| self.form_kind(ty)),
                     required: text(field, "absent") == Some("required"),
+                    clearable: text(field, "absent") == Some("unchanged")
+                        && get(field, "type")
+                            .is_some_and(|ty| text(ty, "kind") == Some("optional")),
                     ..Rules::default()
                 };
                 for key in ["inherited", "rules"] {
@@ -1062,6 +1065,8 @@ impl<'a> Api<'a> {
 struct Rules {
     kind: &'static str,
     required: bool,
+    /// A nullable field of a partial update: `null` clears it.
+    clearable: bool,
     min: Option<f64>,
     max: Option<f64>,
     length_min: Option<u64>,
@@ -1123,6 +1128,9 @@ impl Rules {
         let mut parts = vec![format!("kind: \"{}\"", self.kind)];
         if self.required {
             parts.push("required: true".to_string());
+        }
+        if self.clearable {
+            parts.push("clearable: true".to_string());
         }
         if let Some(min) = self.min {
             parts.push(format!("min: {min}"));

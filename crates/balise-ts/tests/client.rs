@@ -145,6 +145,16 @@ fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
         "{:?}",
         update.fields
     );
+    assert!(
+        update.fields[1].1.contains("clearable: true"),
+        "{:?}",
+        update.fields
+    );
+    assert!(
+        !update.fields[0].1.contains("clearable"),
+        "{:?}",
+        update.fields
+    );
     let routes = balise_ts::route_inputs(&description());
     let inputs = |handler: &str| {
         routes

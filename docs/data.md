@@ -774,7 +774,7 @@ let order = Order::owned_by(&user).get(db, id).for_update().await?;
 order.update(db, |o| input.apply_to(o)).await?;
 ```
 
-`Patch<T>` is one type for every field of a partial update: absent leaves the field unchanged, a value sets it, and `null` clears a nullable field. `null` on a field that is not nullable is a `422`. With `#[input(model = Order)]`, the derive generates `apply_to`, which sets each `Patch` field of the input to the model's field of the same name, and only them: a `Patch` field the model does not have is a compile error on that field. The TypeScript type marks each field optional.
+`Patch<T>` is one type for every field of a partial update: absent leaves the field unchanged, a value sets it, and `null` clears a nullable field. `null` on a field that is not nullable is a `422`. `useForm` sends `null` for a `Patch<Option<T>>` field that had a value and is emptied. With `#[input(model = Order)]`, the derive generates `apply_to`, which sets each `Patch` field of the input to the model's field of the same name, and only them: a `Patch` field the model does not have is a compile error on that field. The TypeScript type marks each field optional.
 
 ### Updates in business logic
 

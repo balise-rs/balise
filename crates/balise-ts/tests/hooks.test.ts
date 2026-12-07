@@ -236,6 +236,54 @@ test("a form sends its values, with the route's path parameters, then says it is
   assert.equal(result.current.values.quantity, 5);
 });
 
+test("a nullable field of a partial update that had a value and is emptied is sent as null", async () => {
+  const bodies: unknown[] = [];
+  configure({
+    origin: "http://app.test",
+    fetch: (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(order(1)), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  const { result } = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { quantity: 1, note: "gift", updatedAt: READ_AT } }),
+    { wrapper },
+  );
+  act(() => result.current.field("note").onChange(typed("")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(bodies.length, 1));
+  assert.deepEqual(bodies[0], { quantity: 1, note: null, updated_at: READ_AT });
+  // The row came back without a note: it is empty now, and the next save leaves it be.
+  await waitFor(() => assert.equal(result.current.isPending, false));
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(bodies.length, 2));
+  assert.deepEqual(bodies[1], { quantity: 1, updated_at: READ_AT });
+});
+
+test("a nullable field that is untouched or was empty is not sent as null; one that cannot be cleared stays absent", async () => {
+  const bodies: unknown[] = [];
+  configure({
+    origin: "http://app.test",
+    fetch: (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(order(1)), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  const { result } = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { quantity: 1, note: "gift", updatedAt: READ_AT } }),
+    { wrapper },
+  );
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(bodies.length, 1));
+  assert.deepEqual(bodies[0], { quantity: 1, note: "gift", updated_at: READ_AT });
+  // A field that cannot be cleared, emptied, is absent: never sent as null (a 422).
+  act(() => result.current.field("quantity").onChange(typed("")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(bodies.length, 2));
+  // (The first save returned a row without a note: it is the form's base now.)
+  assert.deepEqual(bodies[1], { updated_at: READ_AT });
+});
+
 test("a form holds the row its save returned, and sends it back at the next save", async () => {
   const bodies: unknown[] = [];
   let saved = 0;
