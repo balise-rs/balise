@@ -25,6 +25,8 @@ pub(crate) struct Call {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub timeout: Duration,
+    /// The largest answer, in bytes: the call's own, or `http.max_response`.
+    pub max_response: usize,
 }
 
 /// What the service answered.
@@ -45,7 +47,7 @@ pub(crate) enum Failure {
     /// Too slow: the limit that was reached.
     Slow(Duration),
     /// The answer is larger than the limit.
-    TooLarge,
+    TooLarge(usize),
 }
 
 /// Makes `call`: connects, sends, reads the answer, follows redirects up to the setting.
@@ -78,7 +80,15 @@ async fn follow(
     let mut redirects = 0;
     loop {
         let headers = carried(&call.headers, &first, &target);
-        let reply = exchange(&method, &target, &headers, body.clone(), settings).await?;
+        let reply = exchange(
+            &method,
+            &target,
+            &headers,
+            body.clone(),
+            settings,
+            call.max_response,
+        )
+        .await?;
         let location = reply
             .headers
             .iter()
@@ -129,6 +139,7 @@ async fn exchange(
     headers: &[(String, String)],
     body: Option<Vec<u8>>,
     settings: Settings,
+    max_response: usize,
 ) -> Result<Reply, Failure> {
     let request = build(method, target, headers, body)?;
     let connecting = async {
@@ -154,8 +165,8 @@ async fn exchange(
         Err(_) => return Err(Failure::Slow(settings.connect_timeout)),
     };
     match connected {
-        Connected::Plain(stream) => talk(stream, request, settings.max_response).await,
-        Connected::Tls(stream) => talk(*stream, request, settings.max_response).await,
+        Connected::Plain(stream) => talk(stream, request, max_response).await,
+        Connected::Tls(stream) => talk(*stream, request, max_response).await,
     }
 }
 
@@ -233,7 +244,7 @@ where
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok());
     if declared.is_some_and(|length| length > max) {
-        return Err(Failure::TooLarge);
+        return Err(Failure::TooLarge(max));
     }
     let mut body = response.into_body();
     let mut bytes = Vec::new();
@@ -241,7 +252,7 @@ where
         let frame = frame.map_err(|error| Failure::Unreachable(describe_http(&error)))?;
         if let Some(data) = frame.data_ref() {
             if bytes.len() + data.len() > max {
-                return Err(Failure::TooLarge);
+                return Err(Failure::TooLarge(max));
             }
             bytes.extend_from_slice(data);
         }

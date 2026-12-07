@@ -20,6 +20,7 @@ use crate::error_codes::{
 use crate::event::Event;
 use crate::extract::{Body, FromParam, Path, Query, RequestId};
 use crate::file::{File, FileSpec};
+use crate::geo::{Point, Polygon};
 use crate::input::{Input, Patch, Rule};
 use crate::json::{Number, Value};
 use crate::map::Map;
@@ -51,6 +52,10 @@ pub enum Type {
         model: &'static str,
         prefix: &'static str,
     },
+    /// A place: GeoJSON `Point`.
+    Point,
+    /// An area: GeoJSON `Polygon` or `MultiPolygon`.
+    Polygon,
     /// A file of a multipart body.
     File,
     /// A file sent from `storage.dir`: what a route returning a `StoredFile` answers.
@@ -86,6 +91,8 @@ impl Type {
             Type::Date => "Date".into(),
             Type::Time => "Time".into(),
             Type::Id { model, .. } => format!("Id<{model}>"),
+            Type::Point => "Point".into(),
+            Type::Polygon => "Polygon".into(),
             Type::File => "File".into(),
             Type::StoredFile => "StoredFile".into(),
             Type::Optional(inner) => format!("Option<{}>", inner.rust()),
@@ -135,6 +142,8 @@ impl Type {
             Type::Date => "date",
             Type::Time => "time",
             Type::Id { .. } => "id",
+            Type::Point => "point",
+            Type::Polygon => "polygon",
             Type::File => "file",
             Type::StoredFile => "stored_file",
             Type::Optional(_) => "optional",
@@ -488,6 +497,8 @@ leaves!(
     DateTime => Type::DateTime,
     Date => Type::Date,
     Time => Type::Time,
+    Point => Type::Point,
+    Polygon => Type::Polygon,
 );
 
 impl<T: DescribeInput> DescribeInput for Option<T> {

@@ -186,6 +186,10 @@ pub mod postgres {
                     Stored::Text(std::str::from_utf8(raw.get(1..).unwrap_or_default())?.to_string())
                 }
                 Type::JSON => Stored::Text(std::str::from_utf8(raw)?.to_string()),
+                // PostGIS's types, which have no fixed number: their binary form is EWKB.
+                ref spatial if matches!(spatial.name(), "geography" | "geometry") => {
+                    Stored::Bytes(raw.to_vec())
+                }
                 ref array if matches!(array.kind(), Kind::Array(_)) => {
                     let Kind::Array(member) = array.kind() else {
                         unreachable!("matched as an array")

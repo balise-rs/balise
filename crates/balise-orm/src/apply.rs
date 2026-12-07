@@ -11,7 +11,9 @@
 #![allow(clippy::result_large_err)]
 
 use balise_core::config::Migration;
-use balise_core::error_codes::{DB0004, DB0007, DB0009, DB0011, DB0012, DB0013, DB0014, DB0043};
+use balise_core::error_codes::{
+    DB0004, DB0007, DB0009, DB0011, DB0012, DB0013, DB0014, DB0043, DB0051,
+};
 use balise_core::event::{Event, Level};
 use balise_core::json;
 
@@ -695,7 +697,12 @@ pub(crate) async fn run(db: &Connection, name: &str, sql: &str) -> Result<(), Ev
         if sqlite {
             let _ = db.batch("PRAGMA foreign_keys = ON;").await;
         }
-        let mut event = Event::coded(Level::Error, DB0014, &[("name", name), ("cause", &cause)]);
+        let missing_postgis = sql.contains("CREATE EXTENSION IF NOT EXISTS postgis;")
+            && (cause.contains("(0A000)") || cause.contains("(42501)"));
+        let mut event = match missing_postgis {
+            true => Event::coded(Level::Error, DB0051, &[("cause", &cause)]),
+            false => Event::coded(Level::Error, DB0014, &[("name", name), ("cause", &cause)]),
+        };
         event.location = Some(format!("migrations/{name}/up.sql"));
         return Err(event);
     }

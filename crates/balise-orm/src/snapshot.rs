@@ -162,6 +162,7 @@ impl Snapshot {
                         name: index_name.to_string(),
                         columns,
                         unique: matches!(get(index, "unique"), Some(Value::Bool(true))),
+                        gist: matches!(get(index, "gist"), Some(Value::Bool(true))),
                     });
                 }
             }
@@ -204,11 +205,16 @@ impl Snapshot {
                     let columns = index.columns.iter().map(|c| Value::String(c.clone()));
                     json::write_value(
                         &mut out,
-                        &Value::Object(vec![
-                            ("name".into(), Value::String(index.name.clone())),
-                            ("columns".into(), Value::Array(columns.collect())),
-                            ("unique".into(), Value::Bool(index.unique)),
-                        ]),
+                        &Value::Object(
+                            vec![
+                                ("name".into(), Value::String(index.name.clone())),
+                                ("columns".into(), Value::Array(columns.collect())),
+                                ("unique".into(), Value::Bool(index.unique)),
+                            ]
+                            .into_iter()
+                            .chain(index.gist.then(|| ("gist".to_string(), Value::Bool(true))))
+                            .collect(),
+                        ),
                     );
                 }
                 out.push_str("\n      ]");

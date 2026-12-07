@@ -95,6 +95,8 @@ pub struct Index {
     pub name: String,
     pub columns: Vec<String>,
     pub unique: bool,
+    /// A `GIST` index, which spatial queries use: on a `Point` or a `Polygon`.
+    pub gist: bool,
 }
 
 impl Index {
@@ -106,6 +108,15 @@ impl Index {
             name: format!("{table}_{}_{kind}", columns.join("_")),
             columns,
             unique,
+            gist: false,
+        }
+    }
+
+    /// The `GIST` index of a geographic column, named as PostgreSQL would: `houses_location_idx`.
+    pub fn spatial(table: &str, column: &str) -> Index {
+        Index {
+            gist: true,
+            ..Index::new(table, vec![column.to_string()], false)
         }
     }
 }
@@ -138,6 +149,16 @@ fn table(model: &ModelInfo, engine: Engine) -> Result<Table, Event> {
     for column in columns.iter().filter(|column| column.references.is_some()) {
         if !indexes.iter().any(|index| index.columns[0] == column.name) {
             indexes.push(Index::new(model.table, vec![column.name.into()], false));
+        }
+    }
+    // A place or an area is searched by its position: its `GIST` index.
+    for (column, field) in columns.iter().zip((model.fields)()) {
+        let shape = match &field.shape {
+            Shape::Optional(inner) => inner.as_ref(),
+            shape => shape,
+        };
+        if matches!(shape, Shape::Point | Shape::Polygon) {
+            indexes.push(Index::spatial(model.table, column.name));
         }
     }
     Ok(Table {
@@ -307,6 +328,14 @@ fn scalar(
         Shape::DateTime => (pick("timestamptz", "TEXT"), None),
         Shape::Date => (pick("date", "TEXT"), None),
         Shape::Time => (pick("time", "TEXT"), None),
+        Shape::Point | Shape::Polygon if !postgres => {
+            return Err(
+                "`Point` and `Polygon` need PostgreSQL with PostGIS, which SQLite has no equivalent of: use PostgreSQL, or keep the latitude and longitude as two `f64` fields"
+                    .into(),
+            );
+        }
+        Shape::Point => ("geography(Point,4326)", None),
+        Shape::Polygon => ("geography(MultiPolygon,4326)", None),
         Shape::Json => match postgres {
             true => ("jsonb", None),
             false => ("TEXT", Some(format!("json_valid({name})"))),
@@ -474,14 +503,19 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
                 .indexes
                 .iter()
                 .map(|index| {
-                    Value::Object(vec![
-                        ("name".into(), text(&index.name)),
-                        (
-                            "columns".into(),
-                            Value::Array(index.columns.iter().map(|c| text(c)).collect()),
-                        ),
-                        ("unique".into(), Value::Bool(index.unique)),
-                    ])
+                    Value::Object(
+                        vec![
+                            ("name".into(), text(&index.name)),
+                            (
+                                "columns".into(),
+                                Value::Array(index.columns.iter().map(|c| text(c)).collect()),
+                            ),
+                            ("unique".into(), Value::Bool(index.unique)),
+                        ]
+                        .into_iter()
+                        .chain(index.gist.then(|| ("gist".to_string(), Value::Bool(true))))
+                        .collect(),
+                    )
                 })
                 .collect();
             let mut fields = vec![

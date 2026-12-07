@@ -46,6 +46,9 @@ enum Source {
     /// The numeric tag of an image that its `stable` tag points to: the stable channel of a
     /// repository that also tags its betas.
     StableImage(&'static str),
+    /// The PostGIS version of the highest tag `<postgres>-<postgis>` of `postgis/postgis`:
+    /// `19-3.7` is `3.7`.
+    PostgisImage,
     /// The latest release of a GitHub repository: `taiki-e/cargo-hack`.
     GitHub(&'static str),
 }
@@ -239,13 +242,24 @@ fn pinned() -> Vec<Pinned> {
         Source::Image("library/postgres"),
         "postgres",
     );
+    // The tests' image is PostGIS's, tagged `<postgres>-<postgis>`: `19-3.7`.
+    let tests = between(&read("justfile"), " postgis/postgis:", " ").unwrap_or_default();
+    let (postgres, postgis) = tests.split_once('-').unwrap_or(("", ""));
     add(
         "PostgreSQL of the tests",
         "justfile",
-        between(&read("justfile"), " postgres:", " "),
+        Some(postgres.to_string()).filter(|v| !v.is_empty()),
         Pin::Major,
         Source::Image("library/postgres"),
         "postgres",
+    );
+    add(
+        "PostGIS of the tests",
+        "justfile",
+        Some(postgis.to_string()).filter(|v| !v.is_empty()),
+        Pin::Exact,
+        Source::PostgisImage,
+        "postgis",
     );
     for (what, file) in [
         (
@@ -394,6 +408,26 @@ fn latest(source: Source, name: &str) -> Option<String> {
                     !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '.')
                 })
                 .max_by_key(|name| numbers(name))
+        }
+        Source::PostgisImage => {
+            let value = fetch_json(
+                "https://hub.docker.com/v2/repositories/postgis/postgis/tags?page_size=100&ordering=last_updated",
+            )?;
+            let Value::Array(tags) = field(&value, "results")? else {
+                return None;
+            };
+            tags.iter()
+                .filter_map(|tag| string(tag, "name"))
+                .filter_map(|name| {
+                    let (postgres, postgis) = name.split_once('-')?;
+                    let plain = |text: &str| {
+                        !text.is_empty() && text.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    };
+                    (plain(postgres) && plain(postgis) && postgis.contains('.'))
+                        .then(|| (numbers(postgres), numbers(postgis), postgis.to_string()))
+                })
+                .max_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)))
+                .map(|(_, _, postgis)| postgis)
         }
         Source::StableImage(repository) => {
             let value = fetch_json(&format!(

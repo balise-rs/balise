@@ -99,4 +99,23 @@ list, a string…). The answer is `422`. Fields that do not pass are a `VAL0001`
 request's body.
 "#,
     }
+    VAL0009 {
+        title: "Not a valid place or area",
+        message: "{reason}",
+        fix: "Send GeoJSON the way a map library writes it: a `Point` is `{\"type\": \"Point\", \"coordinates\": [longitude, latitude]}` (longitude first, in degrees: -180 to 180, then -90 to 90); a `Polygon` or `MultiPolygon` has closed rings of at least four positions, the last one the first.",
+        explanation: r#"
+A field of type `Point` or `Polygon` holds a place or an area on Earth in WGS84, read from
+GeoJSON: a request's body, `Point::from_geojson(text)`, or `Polygon::from_geojson(text)`. The
+value is an object of the right kind, but it is not a valid place or area: a latitude beyond
+90 degrees or a longitude beyond 180, a position of fewer than two numbers, a ring that is
+not closed or has fewer than four positions, or a polygon without a ring. `Point::lat_lon`
+and `Polygon::new` refuse the same values. Over HTTP it appears in `fields` of a `VAL0001`
+error, with the message saying what is wrong; elsewhere it is a `422`.
+
+GeoJSON writes a position as `[longitude, latitude]`, the other way round from how places are
+spoken: a point of Paris is `[2.35, 48.85]`. Only WGS84 is read: coordinates of another
+system (Lambert 93, Web Mercator) are converted before they reach Balise. Balise checks the
+shape of the geometry, not that it is simple: a polygon that crosses itself is stored as it is.
+"#,
+    }
 }

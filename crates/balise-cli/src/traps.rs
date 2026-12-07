@@ -111,7 +111,7 @@ const SERDE: &str = "Derive `Input` for what a request sends and `Output` for wh
 const SERDE_ATTRIBUTE: &str = "Fields are read and written under their Rust name; a default is `#[input(default = …)]` on a field of an `Input`.";
 const VALIDATION: &str = "Declare rules on the fields of an `Input`: `#[input(min = 1, max = 100)]`, `#[input(length(max = 500))]`, `#[input(email)]`, `#[input(one_of(\"a\", \"b\"))]`, and a refused text with its own message, `#[input(refuse(ends_with(\"@gmail.com\"), message = \"must be a work address\"))]`. Balise checks them before the handler runs, and answers `422` with every field in error.";
 const ERRORS: &str = "Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = \"ORD0001\", message = \"…\", fix = \"…\")]`; return `Result<T>`, and `?` converts any error.";
-const HTTP_CLIENT: &str = "Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. In a test, `app.fake_http(url)` says what it answers.";
+const HTTP_CLIENT: &str = "Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.";
 const LOGS: &str = "Log with `balise::log::info!(order_id = id, \"Order {id} paid\")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.";
 const CONFIG: &str = "Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.";
 const MODELS: &str = "A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.";
@@ -122,6 +122,7 @@ const IDS: &str = "A model's id is the type `#[derive(Model)]` declares with it,
 const DATES: &str = "Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.";
 const DURATIONS: &str = "A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.";
 const FILES_SERVED: &str = "A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.";
+const PLACES: &str = "A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate.";
 const ENUMS: &str = "An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.";
 
 /// Names agents bring from other frameworks. Built from what agents write; each `instead`
@@ -255,6 +256,12 @@ pub const TRAPS: &[Trap] = &[
     trap("Utc", &[Type], "chrono", DATES),
     trap("time", &[Crate], "the time crate", DATES),
     trap("OffsetDateTime", &[Type], "the time crate", DATES),
+    trap("geo", &[Crate], "the geo crate", PLACES),
+    trap("geo_types", &[Crate], "the geo-types crate", PLACES),
+    trap("geojson", &[Crate], "the geojson crate", PLACES),
+    trap("postgis", &[Crate], "the postgis crate", PLACES),
+    trap("Geometry", &[Type], "geo-types and GeoAlchemy", PLACES),
+    trap("MultiPolygon", &[Type], "geo-types", PLACES),
     trap("strum", &[Crate], "strum", ENUMS),
     trap("EnumString", &[Derive], "strum", ENUMS),
 ];

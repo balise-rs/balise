@@ -21,7 +21,8 @@ use std::panic::Location;
 use std::pin::Pin;
 
 use balise_core::error::Error;
-use balise_core::error_codes::{DB0026, DB0042};
+use balise_core::error_codes::{DB0026, DB0042, DB0052};
+use balise_core::geo::{Point, Polygon};
 use balise_core::page::{NumberedPage, Page, PageParams, invalid_cursor, other_mode};
 use balise_core::shape::{Shaped, Stored};
 use balise_core::time::{Date, DateTime, Time};
@@ -164,9 +165,141 @@ impl<M, V: Shaped> Column<M, V> {
             nullable: self.nullable,
             descending,
             reversed: false,
+            near: None,
         }
     }
 }
+
+/// A column of places, `Point` or `Option<Point>`.
+#[diagnostic::on_unimplemented(
+    message = "CMP0057: a column of `{Self}` is not a place",
+    label = "not a `Point`",
+    note = "fix: Use a field of type `Point` (or `Option<Point>`): `.filter(|s| s.location.within(here, 1_000.0))`, `.with_distance(|s| s.location, here)`.",
+    note = "more: balise explain CMP0057"
+)]
+pub trait Placed: Shaped {}
+impl Placed for Point {}
+impl Placed for Option<Point> {}
+
+/// A column of areas, `Polygon` or `Option<Polygon>`.
+#[diagnostic::on_unimplemented(
+    message = "CMP0058: a column of `{Self}` is not an area",
+    label = "not a `Polygon`",
+    note = "fix: Use a field of type `Polygon` (or `Option<Polygon>`): `.filter(|p| p.outline.intersects(&zone))`, `.with_area(|p| p.outline)`.",
+    note = "more: balise explain CMP0058"
+)]
+pub trait Areal: Shaped {}
+impl Areal for Polygon {}
+impl Areal for Option<Polygon> {}
+
+/// The distance from a column of places to a point, to order by: `.asc()` nearest first,
+/// `.desc()` farthest first. In metres, on the spheroid.
+#[derive(Debug, Clone, Copy)]
+pub struct Distance {
+    column: &'static str,
+    index: usize,
+    nullable: bool,
+    point: Point,
+}
+
+impl Distance {
+    /// Nearest first: `.order_by(|s| s.location.distance_to(here).asc())`. A row without a
+    /// place comes last.
+    pub fn asc(&self) -> Sort {
+        self.sort(false)
+    }
+
+    /// Farthest first. A row without a place comes last.
+    pub fn desc(&self) -> Sort {
+        self.sort(true)
+    }
+
+    fn sort(&self, descending: bool) -> Sort {
+        Sort {
+            column: self.column,
+            index: self.index,
+            nullable: self.nullable,
+            descending,
+            reversed: false,
+            near: Some(self.point),
+        }
+    }
+}
+
+macro_rules! places {
+    ($($v:ty),*) => {$(
+        impl<M> Column<M, $v> {
+            /// At most `metres` from `point`, on the spheroid: `.filter(|s| s.location.within(here, 1_000.0))`.
+            /// A spatial index serves it. A radius below zero, or not a number, matches nothing.
+            #[doc(alias("near", "nearby", "radius", "distance", "ST_DWithin", "around", "perimeter"))]
+            pub fn within(&self, point: Point, metres: f64) -> Condition {
+                match metres >= 0.0 {
+                    true => Condition(Expr::Place {
+                        column: self.name,
+                        op: PlaceOp::Within(metres),
+                        shape: point.store(),
+                    }),
+                    false => Condition(Expr::Nothing),
+                }
+            }
+
+            /// Inside `area`: `.filter(|s| s.location.inside(&zone))`. A place exactly on the border may be
+            /// either side of it, as the arithmetic of floating point rounds. A spatial index serves it.
+            #[doc(alias("contained", "in", "covered", "ST_Covers", "containment", "polygon"))]
+            pub fn inside(&self, area: &Polygon) -> Condition {
+                Condition(Expr::Place {
+                    column: self.name,
+                    op: PlaceOp::InsideArea,
+                    shape: area.store(),
+                })
+            }
+
+            /// The distance to `point`, in metres, to order the rows by:
+            /// `.order_by(|s| s.location.distance_to(here).asc())`. Read with `.with_distance(…)`.
+            #[doc(alias("nearest", "closest", "sort", "order", "ST_Distance", "proximity"))]
+            pub fn distance_to(&self, point: Point) -> Distance {
+                Distance {
+                    column: self.name,
+                    index: self.index,
+                    nullable: self.nullable,
+                    point,
+                }
+            }
+        }
+    )*};
+}
+
+places!(Point, Option<Point>);
+
+macro_rules! areas {
+    ($($v:ty),*) => {$(
+        impl<M> Column<M, $v> {
+            /// Sharing a point with `area`: `.filter(|p| p.outline.intersects(&zone))`. A spatial index
+            /// serves it.
+            #[doc(alias("overlaps", "overlapping", "crosses", "touches", "ST_Intersects", "polygon"))]
+            pub fn intersects(&self, area: &Polygon) -> Condition {
+                Condition(Expr::Place {
+                    column: self.name,
+                    op: PlaceOp::Intersects,
+                    shape: area.store(),
+                })
+            }
+
+            /// Holding `point`: the parcel a house stands on,
+            /// `.filter(|p| p.outline.contains(house.location))`. A spatial index serves it.
+            #[doc(alias("covers", "holds", "includes", "ST_Covers", "point in polygon"))]
+            pub fn contains(&self, point: Point) -> Condition {
+                Condition(Expr::Place {
+                    column: self.name,
+                    op: PlaceOp::Contains,
+                    shape: point.store(),
+                })
+            }
+        }
+    )*};
+}
+
+areas!(Polygon, Option<Polygon>);
 
 impl<M> Column<M, String> {
     /// Holding `text`, with its case: `o.name.contains("tea")`.
@@ -238,22 +371,31 @@ pub struct Sort {
     /// Read backwards, for the page before a cursor: the other direction, empty values
     /// first.
     reversed: bool,
+    /// By the distance of the column's places to this one, not by the column.
+    near: Option<Point>,
 }
 
 impl Sort {
     /// As `ORDER BY` writes it, empty values last. A column that cannot be empty says
     /// nothing of them: SQLite reads an index in its order only for the order it is built in,
     /// and `NULLS LAST` after `ASC` is not that order.
-    pub(crate) fn sql(&self) -> String {
+    pub(crate) fn sql(&self, sql: &mut Sql) -> String {
         let direction = match self.descending != self.reversed {
             true => "DESC",
             false => "ASC",
         };
+        let key = match self.near {
+            Some(point) => {
+                let param = sql.param(point.store());
+                format!("ST_Distance({}, {param}::geography)", ident(self.column))
+            }
+            None => ident(self.column),
+        };
         if !self.nullable {
-            return format!("{} {direction}", ident(self.column));
+            return format!("{key} {direction}");
         }
         let nulls = if self.reversed { "FIRST" } else { "LAST" };
-        format!("{} {direction} NULLS {nulls}", ident(self.column))
+        format!("{key} {direction} NULLS {nulls}")
     }
 
     fn reversed(self) -> Sort {
@@ -292,9 +434,28 @@ pub(crate) enum Expr {
         id: &'static str,
         filter: Box<Expr>,
     },
+    /// A condition on a place or an area, in PostGIS: `shape` is its binary form.
+    Place {
+        column: &'static str,
+        op: PlaceOp,
+        shape: Stored,
+    },
     All(Vec<Expr>),
     Any(Vec<Expr>),
     Nothing,
+}
+
+/// What a spatial condition asks of a column.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PlaceOp {
+    /// A place at most this many metres from the point.
+    Within(f64),
+    /// A place inside the area.
+    InsideArea,
+    /// An area that shares a point with the area.
+    Intersects,
+    /// An area that holds the point.
+    Contains,
 }
 
 /// SQL as it is written, with its parameters.
@@ -409,6 +570,21 @@ impl Sql {
                     ident(id),
                     ident(table)
                 )
+            }
+            // Places exist on PostgreSQL only: SQLite stops at startup, when a model has one.
+            Expr::Place { .. } if self.engine == Engine::Sqlite => "1 = 0".to_string(),
+            Expr::Place { column, op, shape } => {
+                let value = self.param(shape.clone());
+                let column = ident(column);
+                match op {
+                    PlaceOp::Within(metres) => {
+                        let metres = self.param(Stored::Float(*metres));
+                        format!("ST_DWithin({column}, {value}::geography, {metres})")
+                    }
+                    PlaceOp::InsideArea => format!("ST_Covers({value}::geography, {column})"),
+                    PlaceOp::Intersects => format!("ST_Intersects({column}, {value}::geography)"),
+                    PlaceOp::Contains => format!("ST_Covers({column}, {value}::geography)"),
+                }
             }
             Expr::All(all) => self.join(all, " AND "),
             Expr::Any(any) => self.join(any, " OR "),
@@ -927,6 +1103,8 @@ pub struct Query<M, B> {
     backward: bool,
     /// The findings `.accept(…)` accepts.
     accepted: Vec<&'static str>,
+    /// A distance or an area read with each row: `.with_distance(…)`.
+    measure: Option<Measure>,
     state: State<M, B>,
 }
 
@@ -943,6 +1121,7 @@ impl<M: Model> Query<M, Unbounded> {
             offset: None,
             backward: false,
             accepted: Vec::new(),
+            measure: None,
             state: PhantomData,
         }
     }
@@ -971,6 +1150,7 @@ impl<M: Model, B> Query<M, B> {
             offset: self.offset,
             backward: self.backward,
             accepted: self.accepted,
+            measure: self.measure,
             state: PhantomData,
         }
     }
@@ -1376,6 +1556,7 @@ impl<M: Model, B> Query<M, B> {
                 nullable: false,
                 descending: keys.last().is_some_and(|sort| sort.descending),
                 reversed: false,
+                near: None,
             });
         }
         keys
@@ -1393,6 +1574,13 @@ impl<M: Model, B> Query<M, B> {
     fn where_clause(&self, sql: &mut Sql, after: Option<Expr>) -> String {
         let mut all: Vec<Expr> = self.filters.clone();
         all.extend(self.scope.clone());
+        // A row without a place has no distance, and a row without an area no surface.
+        if let Some(measure) = self.measure.as_ref().filter(|m| m.nullable) {
+            all.push(Expr::Null {
+                column: measure.column,
+                null: false,
+            });
+        }
         all.extend(after);
         match all.is_empty() {
             true => String::new(),
@@ -1402,18 +1590,33 @@ impl<M: Model, B> Query<M, B> {
 
     /// The rows, each with the values of its sort keys.
     async fn rows(
-        mut self,
+        self,
         db: Db,
         access: Access,
         limit: Option<u64>,
         after: Option<Expr>,
         at: &'static Location<'static>,
     ) -> Result<(Vec<M>, Vec<Vec<Stored>>), Error> {
+        let (models, sorted, _) = self.measured_rows(db, access, limit, after, at).await?;
+        Ok((models, sorted))
+    }
+
+    /// The rows, each with the values of its sort keys, and the measure `.with_distance(…)` or
+    /// `.with_area(…)` reads with each one.
+    async fn measured_rows(
+        mut self,
+        db: Db,
+        access: Access,
+        limit: Option<u64>,
+        after: Option<Expr>,
+        at: &'static Location<'static>,
+    ) -> Result<(Vec<M>, Vec<Vec<Stored>>, Vec<f64>), Error> {
         self.accepting(at);
         let keys = self.reading_keys();
         let mut sql = Sql::of::<M>(db.engine());
+        let measure = self.measure.as_ref().map(|measure| measure.sql(&mut sql));
         let filter = self.where_clause(&mut sql, after);
-        let order: Vec<String> = keys.iter().map(Sort::sql).collect();
+        let order: Vec<String> = keys.iter().map(|key| key.sql(&mut sql)).collect();
         let mut limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
         if let Some(offset) = self.offset {
             limit.push_str(&format!(" OFFSET {offset}"));
@@ -1423,8 +1626,11 @@ impl<M: Model, B> Query<M, B> {
             (Access::Lock, Engine::Postgres) => " FOR UPDATE",
             _ => "",
         };
+        let measured = measure
+            .map(|measure| format!(", {measure} AS balise_measure"))
+            .unwrap_or_default();
         sql.text = format!(
-            "SELECT {} FROM {}{filter} ORDER BY {}{limit}{lock}",
+            "SELECT {}{measured} FROM {}{filter} ORDER BY {}{limit}{lock}",
             columns::<M>(sql.engine),
             ident(M::TABLE),
             order.join(", ")
@@ -1432,14 +1638,222 @@ impl<M: Model, B> Query<M, B> {
         let rows = db.fetch(access, &sql.text, &sql.params, at).await?;
         let mut models = Vec::with_capacity(rows.rows.len());
         let mut sorted = Vec::with_capacity(rows.rows.len());
-        for row in rows.rows {
+        let mut measures = Vec::new();
+        for mut row in rows.rows {
+            if self.measure.is_some() {
+                measures.push(read_measure(row.pop().unwrap_or(Stored::Null), at)?);
+            }
             sorted.push(keys.iter().map(|key| row[key.index].clone()).collect());
             models.push(read_row(row, at)?);
         }
         // The relations, once the rows are read: on the transaction when the rows are locked.
         let loaders = std::mem::take(&mut self.loaders);
         load_all(loaders, db, &mut models, at).await?;
-        Ok((models, sorted))
+        Ok((models, sorted, measures))
+    }
+}
+
+/// A distance or an area, read with each row of a query.
+#[derive(Debug, Clone)]
+pub(crate) struct Measure {
+    column: &'static str,
+    nullable: bool,
+    kind: MeasureKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum MeasureKind {
+    Distance(Point),
+    Area,
+}
+
+impl Measure {
+    /// The expression that gives it, its point a parameter of `sql`.
+    fn sql(&self, sql: &mut Sql) -> String {
+        match self.kind {
+            MeasureKind::Distance(point) => {
+                let param = sql.param(point.store());
+                format!("ST_Distance({}, {param}::geography)", ident(self.column))
+            }
+            MeasureKind::Area => format!("ST_Area({})", ident(self.column)),
+        }
+    }
+}
+
+/// The number a measure gave, in metres or m².
+fn read_measure(value: Stored, at: &'static Location<'static>) -> Result<f64, Error> {
+    f64::load(value).map_err(|reason| {
+        let message = format!("a distance or an area cannot be read: {reason}");
+        let fix =
+            "Bring the database to the migrations: `balise dev` does it, or start the app again.";
+        located(
+            Error::coded(
+                500,
+                balise_core::error_codes::DB0018,
+                &[("cause", &message), ("fix", fix)],
+            ),
+            at,
+        )
+    })
+}
+
+/// A row with what a query measured: `row`, and `value`, its distance in metres from
+/// `.with_distance(…)`, or its area in m² from `.with_area(…)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measured<M> {
+    pub row: M,
+    pub value: f64,
+}
+
+/// A query that reads a distance or an area with each row, `.with_distance(|s| s.location,
+/// here)`: read with `.all(db)` after `.limit(n)`, `.first(db)` or `.page_numbered(db, page)`.
+#[must_use = "a query runs only with a terminal method: `.page_numbered(db, page)`, `.first(db)`, `.limit(n).all(db)`"]
+pub struct Measuring<M, B> {
+    query: Query<M, B>,
+}
+
+impl<M: Model, B> Measuring<M, B> {
+    /// At most `n` rows, for `.all(db)`.
+    pub fn limit(self, n: u64) -> Measuring<M, Bounded> {
+        Measuring {
+            query: self.query.limit(n),
+        }
+    }
+
+    /// Every row, deliberately, for `.all(db)`: the reason says why, and the audit lists it.
+    pub fn unbounded(self, reason: &'static str) -> Measuring<M, Bounded> {
+        Measuring {
+            query: self.query.unbounded(reason),
+        }
+    }
+
+    /// The rows with their measure, in the query's order: after `.limit(n)` or
+    /// `.unbounded(reason)`.
+    #[doc(alias("load", "fetch", "to_vec", "collect"))]
+    #[track_caller]
+    pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<Measured<M>>, Error>> + Send
+    where
+        B: IsBounded,
+    {
+        let at = Location::caller();
+        let limit = self.query.limit;
+        async move { self.query.measures(db, limit, at).await }
+    }
+
+    /// The first row in the query's order with its measure, or `None`.
+    #[track_caller]
+    pub fn first(self, db: Db) -> impl Future<Output = Result<Option<Measured<M>>, Error>> + Send {
+        let at = Location::caller();
+        async move {
+            let mut rows = self.query.measures(db, Some(1), at).await?;
+            Ok(rows.pop())
+        }
+    }
+
+    /// A page of the rows with their measure, by number: `?page=2`. A cursor cannot follow a
+    /// distance.
+    #[track_caller]
+    pub fn page_numbered(
+        self,
+        db: Db,
+        page: PageParams,
+    ) -> impl Future<Output = Result<NumberedPage<Measured<M>>, Error>> + Send {
+        let at = Location::caller();
+        let query = self.query;
+        let total = query.count_sql(db.engine());
+        async move {
+            if page.cursor().is_some() {
+                return Err(other_mode(true));
+            }
+            let number = page.page().unwrap_or(1);
+            let per_page = page.per_page() as u64;
+            let total = count(db, total, at).await?;
+            let mut query = query;
+            query.offset = Some(u64::from(number - 1) * per_page);
+            let items = query.measures(db, Some(per_page), at).await?;
+            Ok(NumberedPage {
+                items,
+                page: number,
+                per_page: per_page as u32,
+                total,
+                total_pages: total.div_ceil(per_page),
+            })
+        }
+    }
+}
+
+impl<M: Model, B> Query<M, B> {
+    /// The rows with the distance in metres from a place to `point`, in `.value`: the distances
+    /// of each house to the sales around it. Rows without a place, in an `Option<Point>`, are
+    /// left out. Read with `.all(db)` after `.limit(n)`, `.first(db)` or
+    /// `.page_numbered(db, page)`; order by it with `.order_by(|s| s.location.distance_to(here).asc())`.
+    ///
+    /// ```ignore
+    /// let near = Sale::query()
+    ///     .filter(|s| s.location.within(here, 1_000.0))
+    ///     .order_by(|s| s.location.distance_to(here).asc())
+    ///     .with_distance(|s| s.location, here)
+    ///     .page_numbered(db, page)
+    ///     .await?;                          // near.items[0].value is in metres
+    /// ```
+    #[doc(alias(
+        "distance",
+        "how far",
+        "proximity",
+        "ST_Distance",
+        "nearest",
+        "meters",
+        "metres"
+    ))]
+    pub fn with_distance<V: Placed>(
+        mut self,
+        column: impl FnOnce(&M::Columns) -> Column<M, V>,
+        point: Point,
+    ) -> Measuring<M, B> {
+        let column = column(&M::columns());
+        self.measure = Some(Measure {
+            column: column.name,
+            nullable: column.nullable,
+            kind: MeasureKind::Distance(point),
+        });
+        Measuring { query: self }
+    }
+
+    /// The rows with the area of a polygon in m², in `.value`: the surface of a parcel. Rows
+    /// without an area, in an `Option<Polygon>`, are left out. Read as `.with_distance(…)`.
+    ///
+    /// ```ignore
+    /// let parcels = Parcel::query().with_area(|p| p.outline).limit(50).all(db).await?;
+    /// ```
+    #[doc(alias("area", "surface", "square meters", "m2", "size", "ST_Area"))]
+    pub fn with_area<V: Areal>(
+        mut self,
+        column: impl FnOnce(&M::Columns) -> Column<M, V>,
+    ) -> Measuring<M, B> {
+        let column = column(&M::columns());
+        self.measure = Some(Measure {
+            column: column.name,
+            nullable: column.nullable,
+            kind: MeasureKind::Area,
+        });
+        Measuring { query: self }
+    }
+
+    /// The rows with the measure of the query.
+    async fn measures(
+        self,
+        db: Db,
+        limit: Option<u64>,
+        at: &'static Location<'static>,
+    ) -> Result<Vec<Measured<M>>, Error> {
+        let (rows, _, values) = self
+            .measured_rows(db, Access::Read, limit, None, at)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .zip(values)
+            .map(|(row, value)| Measured { row, value })
+            .collect())
     }
 }
 
@@ -1535,6 +1949,12 @@ impl<M: Model> GetPage<M> {
             return Err(other_mode(false));
         }
         query.accepting(at);
+        if query.sorts.iter().any(|sort| sort.near.is_some()) {
+            return Err(located(
+                Error::coded(500, DB0052, &[("model", M::RUST_NAME)]),
+                at,
+            ));
+        }
         let sorts = query.keys();
         let cursor = match page.cursor() {
             Some(cursor) => Some(cursor::read(cursor, M::TABLE, &sorts)?),
@@ -2148,6 +2568,7 @@ mod cursor {
                     nullable: true,
                     descending: true,
                     reversed: false,
+                    near: None,
                 },
                 Sort {
                     column: "id",
@@ -2155,6 +2576,7 @@ mod cursor {
                     nullable: false,
                     descending: false,
                     reversed: false,
+                    near: None,
                 },
             ]
         }
@@ -2205,5 +2627,53 @@ mod tests {
         assert_eq!(listed(PADDED_IN + 1).params.len(), PADDED_IN + 1);
         let lengths: std::collections::BTreeSet<usize> = (1..=PADDED_IN).map(padded).collect();
         assert_eq!(lengths.len(), 14);
+    }
+
+    struct Spot;
+
+    #[test]
+    fn places_are_asked_of_postgis_with_one_parameter_each() {
+        let here = Point::lat_lon(48.85, 2.35).unwrap();
+        let zone = Polygon::circle(here, 100.0).unwrap();
+        let places = Column::<Spot, Point>::new("location", 1, false);
+        let areas = Column::<Spot, Polygon>::new("outline", 2, true);
+        let text = |condition: Condition, engine| {
+            let mut sql = Sql::new(engine);
+            let text = sql.expr(&condition.0);
+            (text, sql.params.len())
+        };
+        let pg = Engine::Postgres;
+        assert_eq!(
+            text(places.within(here, 500.0), pg),
+            ("ST_DWithin(location, $1::geography, $2)".to_string(), 2)
+        );
+        assert_eq!(
+            text(places.inside(&zone), pg),
+            ("ST_Covers($1::geography, location)".to_string(), 1)
+        );
+        assert_eq!(
+            text(areas.intersects(&zone), pg),
+            ("ST_Intersects(outline, $1::geography)".to_string(), 1)
+        );
+        assert_eq!(
+            text(areas.contains(here), pg),
+            ("ST_Covers(outline, $1::geography)".to_string(), 1)
+        );
+        // A radius that is no distance matches nothing; SQLite has no places.
+        assert_eq!(text(places.within(here, -1.0), pg).0, "1 = 0");
+        assert_eq!(text(places.within(here, f64::NAN), pg).0, "1 = 0");
+        assert_eq!(text(places.within(here, 5.0), Engine::Sqlite).0, "1 = 0");
+
+        let mut sql = Sql::new(pg);
+        let nearest = places.distance_to(here).asc();
+        assert_eq!(
+            nearest.sql(&mut sql),
+            "ST_Distance(location, $1::geography) ASC"
+        );
+        let optional = Column::<Spot, Option<Point>>::new("spot", 3, true);
+        assert_eq!(
+            optional.distance_to(here).desc().sql(&mut sql),
+            "ST_Distance(spot, $2::geography) DESC NULLS LAST"
+        );
     }
 }

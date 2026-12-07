@@ -171,6 +171,19 @@ A stored file of the type its extension names, for factories and seeds, which le
 an `Option<StoredFile>` empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`.
 A `.png` is an image of one pixel, which a page shows. Dev and test builds only.
 
+### StoredFile::from_bytes
+
+`pub async fn from_bytes(folder: &str, bytes: &[u8], types: &[&str]) -> Result<StoredFile, Error>` · method of `StoredFile`
+
+Keeps `bytes` the app holds, a file downloaded with `Http`, in `folder` of
+`storage.dir`: the same `StoredFile` as `File::store`. `types` are the accepted
+types, checked against the content as `types(…)` of a `File` field is:
+`&["image/jpeg", "image/png", "image/webp"]`. Another content is `FILE0009`.
+
+```
+let photo = StoredFile::from_bytes("photos", &bytes, &["image/jpeg"]).await?;
+```
+
 ### StoredFile::read
 
 `pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `StoredFile`
@@ -958,6 +971,13 @@ Sends `body` as JSON: an `Output` or a value of one, such as a `Vec` of them.
 
 Gives this call `limit` instead of `http.timeout`, redirects and answer included.
 
+### HttpRequest::max_size
+
+`pub fn max_size(mut self, bytes: usize) -> HttpRequest` · method of `HttpRequest`
+
+Gives this call `bytes` as the largest answer instead of `http.max_response`, larger
+or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`.
+
 ### HttpRequest::send
 
 `pub async fn send(self) -> Result<HttpResponse, Error>` · method of `HttpRequest`
@@ -980,6 +1000,13 @@ answer that is not a success is an error, see `HttpResponse::json`.
 
 Makes the call and gives the answer as text. An answer that is not a success is an
 error, see `HttpResponse::text`.
+
+### HttpRequest::bytes
+
+`pub async fn bytes(self) -> Result<Vec<u8>, Error>` · method of `HttpRequest`
+
+Makes the call and gives the answer as it is, for an image or a PDF: keep it with
+`StoredFile::from_bytes`. A status that is not a success is an error, as for `text`.
 
 ### HttpResponse
 
@@ -1019,6 +1046,20 @@ does not declare is ignored. A status that is not a success is `UPS0005` for `40
 
 The answer as text. A status that is not a success is an error as for
 `json`(Self::json).
+
+### HttpResponse::bytes
+
+`pub fn bytes(&self) -> Result<Vec<u8>, Error>` · method of `HttpResponse`
+
+The answer as it is, bytes. A status that is not a success is an error as for
+`json`(Self::json).
+
+### HttpResponse::content_type
+
+`pub fn content_type(&self) -> Option<String>` · method of `HttpResponse`
+
+The type the service says the answer has, without its parameters and in lower case:
+`image/jpeg`. It is a claim: `StoredFile::from_bytes` checks the content itself.
 
 ### #[seed]
 
@@ -1077,6 +1118,85 @@ that fails sends nothing.
 
 Sends `mail` once the request or task succeeds. Refused only for an address that is
 not one, `MAIL0001`; what the mail server answers comes later, in the logs.
+
+### Point
+
+`pub struct Point` · in the prelude
+
+A place on Earth in WGS84: latitude and longitude in degrees. Stored as a PostGIS
+`geography(Point,4326)` with a spatial index; read and written as GeoJSON.
+
+```
+let here = Point::lat_lon(48.8566, 2.3522)?;
+let near = Sale::query().filter(|s| s.location.within(here, 1_000.0));
+```
+
+### Point::lat_lon
+
+`pub fn lat_lon(lat: f64, lon: f64) -> Result<Point, Error>` · method of `Point`
+
+A point from its latitude (-90 to 90) and its longitude (-180 to 180), in degrees.
+Anything else, or a number that is not finite, is a `422` (`VAL0009`).
+
+### Point::from_geojson
+
+`pub fn from_geojson(text: &str) -> Result<Point, Error>` · method of `Point`
+
+A point from GeoJSON text: `{"type":"Point","coordinates":[2.35,48.85]}`.
+
+### Point::lat
+
+`pub fn lat(&self) -> f64` · method of `Point`
+
+Its latitude, in degrees.
+
+### Point::lon
+
+`pub fn lon(&self) -> f64` · method of `Point`
+
+Its longitude, in degrees.
+
+### Polygon
+
+`pub struct Polygon` · in the prelude
+
+An area on Earth in WGS84: one or more parts, each an outer ring and its holes, as GeoJSON
+writes a `Polygon` or a `MultiPolygon`. Stored as a PostGIS `geography(MultiPolygon,4326)`
+with a spatial index; read as GeoJSON, either type, and written as a `Polygon` when it has
+one part, a `MultiPolygon` otherwise.
+
+```
+let parcel = Polygon::from_geojson(&feature_geometry)?;
+let search_area = Polygon::circle(Point::lat_lon(45.76, 4.83)?, 800.0);
+```
+
+### Polygon::new
+
+`pub fn new(parts: Vec<Vec<Vec<Point>>>) -> Result<Polygon, Error>` · method of `Polygon`
+
+A polygon from its parts, each a list of rings, the outer one first and its holes
+after; each ring is closed (its last point is its first) and has at least four points.
+Anything else is a `422` (`VAL0009`).
+
+### Polygon::from_geojson
+
+`pub fn from_geojson(text: &str) -> Result<Polygon, Error>` · method of `Polygon`
+
+A polygon from GeoJSON text, a `Polygon` or a `MultiPolygon` (a `geometry`, not a
+`Feature`).
+
+### Polygon::circle
+
+`pub fn circle(center: Point, metres: f64) -> Result<Polygon, Error>` · method of `Polygon`
+
+The disc of `metres` around `center`, as a polygon of 64 sides: a search area drawn as
+a point and a radius. A radius that is not positive and finite is a `422` (`VAL0009`).
+
+### Polygon::parts
+
+`pub fn parts(&self) -> &[Vec<Vec<Point>>]` · method of `Polygon`
+
+Its parts: each a list of rings, the outer one first, then its holes.
 
 ### Grouped
 
@@ -1546,7 +1666,7 @@ by email, the user a link was sent to, locked for an update, once: its token is 
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1888,6 +2008,35 @@ Deletes every row the query matches. How many rows were deleted. A row still
 referenced by others is refused, `409` (`DB0029`), unless their `#[field(on_delete = …)]`
 is `cascade` or `set_null`.
 
+### query::Query::with_distance
+
+`pub fn with_distance<V: Placed>(mut self, column: impl FnOnce(&M::Columns) -> Column<M, V>, point: Point) -> Measuring<M, B>` · method of `query::Query`
+
+The rows with the distance in metres from a place to `point`, in `.value`: the distances
+of each house to the sales around it. Rows without a place, in an `Option<Point>`, are
+left out. Read with `.all(db)` after `.limit(n)`, `.first(db)` or
+`.page_numbered(db, page)`; order by it with `.order_by(|s| s.location.distance_to(here).asc())`.
+
+```
+let near = Sale::query()
+    .filter(|s| s.location.within(here, 1_000.0))
+    .order_by(|s| s.location.distance_to(here).asc())
+    .with_distance(|s| s.location, here)
+    .page_numbered(db, page)
+    .await?;                          // near.items[0].value is in metres
+```
+
+### query::Query::with_area
+
+`pub fn with_area<V: Areal>(mut self, column: impl FnOnce(&M::Columns) -> Column<M, V>) -> Measuring<M, B>` · method of `query::Query`
+
+The rows with the area of a polygon in m², in `.value`: the surface of a parcel. Rows
+without an area, in an `Option<Polygon>`, are left out. Read as `.with_distance(…)`.
+
+```
+let parcels = Parcel::query().with_area(|p| p.outline).limit(50).all(db).await?;
+```
+
 ### query::RawUnscoped::sql
 
 `pub fn sql<T: Row>(self, sql: &'static str, params: impl Params) -> impl Future<Output = Result<Vec<T>, Error>> + Send` · method of `query::RawUnscoped`
@@ -2045,6 +2194,51 @@ The row only if it is `owner`'s: one of another owner answers `404`, as
 The row whoever owns it, deliberately: the reason says why, and the audit lists it.
 The guards of the route that runs it decide who reads it, not the database.
 
+### query::Distance::asc
+
+`pub fn asc(&self) -> Sort` · method of `query::Distance`
+
+Nearest first: `.order_by(|s| s.location.distance_to(here).asc())`. A row without a
+place comes last.
+
+### query::Distance::desc
+
+`pub fn desc(&self) -> Sort` · method of `query::Distance`
+
+Farthest first. A row without a place comes last.
+
+### query::Measuring::limit
+
+`pub fn limit(self, n: u64) -> Measuring<M, Bounded>` · method of `query::Measuring`
+
+At most `n` rows, for `.all(db)`.
+
+### query::Measuring::unbounded
+
+`pub fn unbounded(self, reason: &'static str) -> Measuring<M, Bounded>` · method of `query::Measuring`
+
+Every row, deliberately, for `.all(db)`: the reason says why, and the audit lists it.
+
+### query::Measuring::all
+
+`pub fn all(self, db: Db) -> impl Future<Output = Result<Vec<Measured<M>>, Error>> + Send where B: IsBounded` · method of `query::Measuring`
+
+The rows with their measure, in the query's order: after `.limit(n)` or
+`.unbounded(reason)`.
+
+### query::Measuring::first
+
+`pub fn first(self, db: Db) -> impl Future<Output = Result<Option<Measured<M>>, Error>> + Send` · method of `query::Measuring`
+
+The first row in the query's order with its measure, or `None`.
+
+### query::Measuring::page_numbered
+
+`pub fn page_numbered(self, db: Db, page: PageParams) -> impl Future<Output = Result<NumberedPage<Measured<M>>, Error>> + Send` · method of `query::Measuring`
+
+A page of the rows with their measure, by number: `?page=2`. A cursor cannot follow a
+distance.
+
 ### query::Independent::create
 
 `pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send` · method of `query::Independent`
@@ -2120,6 +2314,15 @@ module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
 `Order::fake()`. Dev and test builds only; the tests themselves are `#[balise::test]`.
+
+### test::Fake::around
+
+`pub fn around(mut self, center: Point, metres: f64) -> Fake<'a, M>` · method of `test::Fake`
+
+Draws the places and areas of its rows (`Point`, `Polygon`) within `metres` of
+`center`: `Sale::fake().around(house.location, 500.0)`, so that each is at most 500 m
+from the house. Without it they are drawn within 10 km of 0°N 0°E. A reference
+created for the row (a parent) has its own factory and draws there.
 
 ### test::Fake::set
 
@@ -2350,6 +2553,12 @@ A header of the response, by its name in lowercase.
 
 The body as text.
 
+### test::TestResponse::raw_body
+
+`pub fn raw_body(&self) -> &[u8]` · method of `test::TestResponse`
+
+The body as it is, not read as text: a stored file the route sent, `res.raw_body()`.
+
 ### test::TestResponse::assert_status
 
 `pub fn assert_status(&self, status: u16)` · method of `test::TestResponse`
@@ -2423,6 +2632,12 @@ Answers with `body` as JSON: `.json(json!({ "rates": { "USD": 1.08 } }))`.
 `pub fn text(self, body: &str)` · method of `test::FakeHttp`
 
 Answers with `body` as text.
+
+### test::FakeHttp::bytes
+
+`pub fn bytes(mut self, content_type: &str, body: &[u8])` · method of `test::FakeHttp`
+
+Answers with `body` as it is, with its type: `.bytes("image/jpeg", &photo)`.
 
 ### test::FakeHttp::empty
 
@@ -2523,7 +2738,7 @@ None of these exists in Balise; write what follows instead.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
-- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. In a test, `app.fake_http(url)` says what it answers.
+- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
 - `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
 - `save()` (Rails, Django and SeaORM), `save_changes()`, `insert_into` (Diesel), `create!`, `destroy()` (Rails): Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.
@@ -2532,6 +2747,7 @@ None of these exists in Balise; write what follows instead.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
 - `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
 - `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.
+- `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
@@ -2730,6 +2946,8 @@ session.lifetime = "30d"
 - `CMP0054` Cargo cannot write in `target/`
 - `CMP0055` A model without `updated_at`
 - `CMP0056` An integer and an `f64` in one calculation
+- `CMP0057` A field that is not a place
+- `CMP0058` A field that is not an area
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -2776,6 +2994,9 @@ session.lifetime = "30d"
 - `DB0048` A test's code ran outside its database
 - `DB0049` The row changed since it was read
 - `DB0050` A fake value a rule refuses
+- `DB0051` PostGIS is not available
+- `DB0052` A cursor cannot follow a distance
+- `DB0053` A reference point the factory cannot draw around
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` Install script refused by pnpm
@@ -2830,6 +3051,8 @@ session.lifetime = "30d"
 - `FILE0006` Invalid storage folder
 - `FILE0007` Stored file missing
 - `FILE0008` Cannot read file
+- `FILE0009` Bytes are not an accepted type
+- `FILE0010` Unknown file type
 - `HTTP0001` Port already in use
 - `HTTP0002` Connection error from the client
 - `HTTP0003` No route
@@ -2897,6 +3120,7 @@ session.lifetime = "30d"
 - `VAL0006` Rule not met
 - `VAL0007` Unknown field
 - `VAL0008` Text is not a JSON object
+- `VAL0009` Not a valid place or area
 - `WEB0001` The API called without the generated client
 - `WEB0002` An error in the page
 - `WEB0003` A call to the API by hand allowed without a reason
