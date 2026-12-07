@@ -92,7 +92,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Headers` | The request's headers: `headers.bearer()` is the token of `Authorization: Bearer …`, `headers.get("x-api-key")` a header by its name, whatever its case, and `headers.bearer_is(&secret)` compares the token with a secret in constant time (`false` when the header is missing); see [Guards](#guards) |
 | `RequestId` | The request identifier, as it appears in logs and in the `X-Request-Id` header of every response |
  
-At most one `Body` per handler. The order of parameters does not matter: the body is always read last, so a request that another parameter rejects (a wrong path, a missing user) is answered without reading it.
+At most one `Body` per handler. The order of parameters does not matter: the services (`CurrentUser`, `Db`…) answer first, then `Path`, `Query` and `PageParams`, then the body, so a visitor without a session gets `401` whatever id or query it sends, and a request that another parameter rejects is answered without reading its body.
 
 `Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer`, `Http`, `Headers` and `RequestId` are services, used as they are.
 
