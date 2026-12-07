@@ -196,7 +196,11 @@ fn routes_and_why_answer_as_the_app_routes() {
 #[test]
 fn config_check_is_the_apps() {
     let root = project("config");
-    std::fs::write(root.join("balise.toml"), "[env.prod]\nport = 4000\n").unwrap();
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[env.prod]\nport = 4000\n",
+    )
+    .unwrap();
     let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
     assert_eq!(code, 0, "{out}");
     // Each value, and where it comes from.
@@ -216,6 +220,36 @@ fn config_check_is_the_apps() {
         out.ends_with("✗ 1 error in the configuration for dev"),
         "{out}"
     );
+}
+
+/// The mail module's requirements are the startup's: the sender is an error, the server, a
+/// secret the deploy gives, is listed.
+#[test]
+fn config_check_asks_what_the_modules_need_in_production() {
+    let root = new_project("config_mail", &["--no-example", "--db", "sqlite"]);
+    welcome(&root, "\"mail\"");
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("MAIL0004") && out.contains("`mail.from`"),
+        "{out}"
+    );
+    assert!(!out.contains("Secrets not set here"), "{out}");
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[mail]\nfrom = \"Shop <no-reply@example.com>\"\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Secrets not set here, to give the app when it runs: SMTP_URL"),
+        "{out}"
+    );
+    // In dev, mails are captured: nothing is needed.
+    let (out, code) = balise(&root, &["config", "check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("Secrets not set here"), "{out}");
 }
 
 #[test]

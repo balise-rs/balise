@@ -34,7 +34,7 @@ Sources, from highest to lowest priority:
 - Every message about a value says where it comes from: a line of `balise.toml` (and its `[env.…]` section), or a variable.
 - Secrets are never written in `balise.toml` (`CFG0005`). They come from environment variables, or from a file through the `_FILE` suffix (`DATABASE_URL_FILE=/run/secrets/db`), which matches Docker and Kubernetes secrets. A secret's value never appears in a message.
 - Validation rules (strict in dev, fail at startup in prod for security and data settings) are described in [engine.md](engine.md#configuration).
-- The app's binary checks a configuration without starting: `./app config check --env prod`, exit code `0` or `1`. It applies the strictest rules whatever the environment: what only warns at a production startup is an error here. Run it in CI; `balise config check` runs it for you.
+- The app's binary checks a configuration without starting: `./app config check --env prod`, exit code `0` or `1`. It applies the strictest rules whatever the environment: what only warns at a production startup is an error here. Run it in CI; `balise config check` runs it for you. What a module needs in production (`mail.from`) is an error when missing; a secret the deploy gives (`SMTP_URL`) is listed as not set here. `balise build` lists the secrets and the settings with no default.
 - Modules declare their own settings (the `[database]` table for `orm`…); a module's keys exist only when it is enabled.
 
 | Setting | Default | Variable |

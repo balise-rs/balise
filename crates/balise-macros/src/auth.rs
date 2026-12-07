@@ -205,7 +205,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
 }
 
 /// By email, the links of mails: `user.link(db, purpose)` and `User::redeem(db, purpose,
-/// token)`, and at startup, the check that production knows the app's address.
+/// token)`, and the check, at startup and in `config check`, that production knows the app's address.
 fn links(name: &Ident, vis: &syn::Visibility) -> TokenStream {
     let private = quote!(::balise::__private);
     let check = Ident::new(
@@ -243,9 +243,7 @@ fn links(name: &Ident, vis: &syn::Visibility) -> TokenStream {
             }
         }
 
-        #private::__register_startup_task!(#check, |config, _| {
-            ::std::boxed::Box::pin(async move { #private::auth::check_links(config) })
-        });
+        #private::__register_config_check!(#check, #private::auth::link_requirements);
     }
 }
 

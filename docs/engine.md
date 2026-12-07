@@ -83,7 +83,7 @@ Strict in dev, fail at startup in prod for what matters, never fail at runtime.
  
 - Balise never falls back silently on a setting that affects security or data. A service that starts in an unsafe state is worse than one that does not start.
 - Failing at startup in prod does not cause downtime: during a rolling deployment, the orchestrator keeps the previous version running because the new one never becomes ready.
-- `balise config check --env prod` runs the same validation without starting the app, so CI catches a bad production config before deployment. It is never more lenient than a startup: every problem is an error, even those that only warn when production starts. When the configuration is valid, it lists each setting's effective value and where it comes from: a variable, `balise.toml`, or the default; a secret's value is never shown.
+- `balise config check --env prod` runs the same validation without starting the app, so CI catches a bad production config before deployment. It is never more lenient than a startup: every problem is an error, and each module says what it needs in production (`mail.from`, `app.url` with sign-in by email, a database URL), with the same code the startup gives. A secret the deploy gives (`SMTP_URL`, `DATABASE_URL`) cannot be seen from there: when it is not set, it is listed, not an error; when it is set, it is checked. Every problem is an error, even those that only warn when production starts. When the configuration is valid, it lists each setting's effective value and where it comes from: a variable, `balise.toml`, or the default; a secret's value is never shown.
 - At runtime, nothing in configuration can make a request fail: everything is validated once, at startup.
 ## Routing
  

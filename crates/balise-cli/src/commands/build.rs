@@ -133,6 +133,7 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
         made,
         port: config.port,
         secrets: secrets(&root),
+        required: required(&root),
         migrate_apart: config.module(balise_orm::MIGRATIONS) == Some("separate"),
     };
     crate::prod::built(&root);
@@ -293,9 +294,19 @@ fn secrets(root: &Path) -> Vec<&'static str> {
         secrets.push("DATABASE_URL");
     }
     if project::has_feature(root, "mail") {
-        secrets.push("SMTP_URL");
+        secrets.extend(balise_settings::mail::SECRETS);
     }
     secrets
+}
+
+/// The settings of `balise.toml` the app refuses to start without in production, by the
+/// modules it has: the ones a secret's variable does not give.
+fn required(root: &Path) -> Vec<&'static str> {
+    let mut required = Vec::new();
+    if project::has_feature(root, "mail") {
+        required.extend(balise_settings::mail::REQUIRED);
+    }
+    required
 }
 
 /// What was built, and how to run it.
@@ -303,6 +314,8 @@ struct Built {
     made: Made,
     port: u16,
     secrets: Vec<&'static str>,
+    /// Settings with no default in production, to write in `balise.toml`: `mail.from`.
+    required: Vec<&'static str>,
     /// `database.migrations = "separate"`: a step of the deploy runs `migrate` first.
     migrate_apart: bool,
 }
@@ -386,6 +399,12 @@ impl Built {
                 self.secrets.join(", ")
             ));
         }
+        if !self.required.is_empty() {
+            lines.push(format!(
+                "  Settings with no default, to set in balise.toml: {}.",
+                self.required.join(", ")
+            ));
+        }
         lines.join("\n")
     }
 
@@ -414,6 +433,10 @@ impl Built {
         fields.push((
             "secrets".to_string(),
             Value::Array(self.secrets.iter().map(|secret| text(secret)).collect()),
+        ));
+        fields.push((
+            "required_settings".to_string(),
+            Value::Array(self.required.iter().map(|key| text(key)).collect()),
         ));
         if let Some(size) = size {
             fields.push(("size".to_string(), Value::Number(Number::Unsigned(*size))));
@@ -477,6 +500,7 @@ mod tests {
             },
             port: 3000,
             secrets: vec!["DATABASE_URL", "SMTP_URL"],
+            required: vec!["mail.from"],
             migrate_apart: true,
         };
         assert_eq!(
@@ -484,7 +508,8 @@ mod tests {
             "✓ Built `shop:latest` and `shop:3f2a1c9`, 11.5 MB: the binary alone, static, run by a user without rights.\n  \
              Run it: docker run --rm -p 3000:3000 -e DATABASE_URL -e SMTP_URL -v shop-storage:/app/storage shop:latest\n  \
              Migrate first, at each deploy: docker run --rm -e DATABASE_URL -e SMTP_URL shop:latest migrate\n  \
-             Secrets, from the environment: DATABASE_URL, SMTP_URL."
+             Secrets, from the environment: DATABASE_URL, SMTP_URL.\n  \
+             Settings with no default, to set in balise.toml: mail.from."
         );
         let binary = Built {
             made: Made::Binary {
@@ -493,6 +518,7 @@ mod tests {
             },
             port: 3000,
             secrets: Vec::new(),
+            required: Vec::new(),
             migrate_apart: false,
         };
         assert_eq!(

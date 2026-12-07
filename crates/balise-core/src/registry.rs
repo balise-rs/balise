@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::config::load::Files;
-use crate::config::{Config, Setting};
+use crate::config::{Config, Requirement, Setting};
 use crate::error::Error;
 use crate::event::Event;
 use crate::file::FileSpec;
@@ -182,6 +182,20 @@ pub static STARTUP_TASKS: [StartupTask];
 /// The startup tasks of the optional modules built in.
 pub fn startup_tasks() -> &'static [StartupTask] {
     &STARTUP_TASKS
+}
+
+/// The requirements of an optional module for `config`, empty when it has all of them.
+#[doc(hidden)]
+pub type ConfigCheck = fn(&Config) -> Vec<Requirement>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static CONFIG_CHECKS: [ConfigCheck];
+
+/// What the optional modules built in need of the configuration.
+#[doc(hidden)]
+pub fn config_checks() -> &'static [ConfigCheck] {
+    &CONFIG_CHECKS
 }
 
 /// What an optional module does around each handler and each task: the ORM gives them a
@@ -511,6 +525,16 @@ macro_rules! __register_startup_check {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUP_CHECKS)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::StartupCheck = $check;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_config_check {
+    ($name:ident, $check:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::CONFIG_CHECKS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::ConfigCheck = $check;
     };
 }
 

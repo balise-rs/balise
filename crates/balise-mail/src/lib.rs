@@ -18,9 +18,10 @@ mod transport;
 pub use mail::Mail;
 pub use mailer::Mailer;
 
-// At startup: the mail server set up in production, and with the outbox, its worker.
-balise_core::__register_startup_task!(MAIL_TASK, |config, _| Box::pin(async move {
-    settings::check(config)?;
+// The mail server and the sender, which a production startup and `config check` need.
+balise_core::__register_config_check!(MAIL_CONFIG, settings::requirements);
+// At startup, with the outbox, its worker.
+balise_core::__register_startup_task!(MAIL_TASK, |_, _| Box::pin(async move {
     #[cfg(feature = "orm")]
     outbox::start();
     Ok(())

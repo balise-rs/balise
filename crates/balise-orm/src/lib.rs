@@ -132,6 +132,7 @@ macro_rules! __register_filler {
 }
 
 balise_core::__register_startup_check!(MODELS_CHECK, check);
+balise_core::__register_config_check!(DATABASE_CONFIG, requirements);
 balise_core::__register_startup_task!(MIGRATIONS_TASK, |config, files| Box::pin(start(
     config, files
 )));
@@ -179,6 +180,52 @@ balise_core::__register_app_command!(
         run: rehearse::command,
     }
 );
+
+/// What the database needs of the configuration, before any connection: an engine, built
+/// in, and for PostgreSQL a URL, a secret the deploy gives, of the engine's scheme.
+fn requirements(config: &balise_core::config::Config) -> Vec<balise_core::config::Requirement> {
+    use balise_core::config::Requirement;
+    use balise_core::event::{Event, Level};
+    let engine = match Engine::of(config) {
+        Ok(engine) => engine,
+        Err(event) => {
+            return vec![Requirement {
+                name: "database.engine",
+                secret: false,
+                event,
+            }];
+        }
+    };
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    {
+        let missing = engine == Engine::Postgres && config.module(settings::URL).is_none();
+        if missing {
+            return vec![Requirement {
+                name: "DATABASE_URL",
+                secret: true,
+                event: Event::coded(Level::Error, balise_core::error_codes::DB0016, &[]),
+            }];
+        }
+        match database::Address::of(config, engine) {
+            Ok(_) => Vec::new(),
+            Err(event) => vec![Requirement {
+                name: "database.url",
+                secret: false,
+                event,
+            }],
+        }
+    }
+    #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+    vec![Requirement {
+        name: "database.engine",
+        secret: false,
+        event: Event::coded(
+            Level::Error,
+            balise_core::error_codes::DB0015,
+            &[("engine", engine.name())],
+        ),
+    }]
+}
 
 /// At startup: connects to the database and applies the migrations embedded in the binary,
 /// once the models are known to be those of the last one. With `database.migrations =
