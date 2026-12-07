@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use balise_core::error::Error;
-use balise_core::error_codes::{UPS0001, UPS0002, UPS0003, UPS0004, UPS0005, UPS0006, UPS0007};
+use balise_core::error_codes::{
+    UPS0001, UPS0002, UPS0003, UPS0004, UPS0005, UPS0006, UPS0007, UPS0009,
+};
 use balise_core::handler::{FromRequest, Request};
 use balise_core::input::{Input, read_upstream};
 use balise_core::output::OutputValue;
@@ -35,9 +37,10 @@ use crate::url;
 ///
 /// The answer is read as an `Input`: its types, not its rules, and the fields it does not
 /// declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
-/// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`) or `504` (`UPS0003`), so `?` answers it; in
-/// production the body is the generic one and the code is in the logs. A call has
+/// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
+/// it; in production the body is the generic one and the code is in the logs. A call has
 /// `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
+/// A redirect is not followed unless `http.max_redirects` says so (0 by default).
 #[doc(alias(
     "http_client",
     "client",
@@ -56,7 +59,8 @@ pub struct Http {
 }
 
 impl Http {
-    /// A `GET` of `url`: `https://api.example.com/v1/rates`.
+    /// A `GET` of `url`: `https://api.example.com/v1/rates`. Redirects are followed only with
+    /// `http.max_redirects`, 0 by default.
     pub fn get(&self, url: &str) -> HttpRequest {
         HttpRequest::new("GET", url)
     }
@@ -105,6 +109,7 @@ impl balise_core::describe::DescribeParam for Http {
             (502, UPS0004),
             (502, UPS0005),
             (502, UPS0006),
+            (502, UPS0009),
             (500, UPS0007),
         ] {
             route.raises(status, code, "Http");
@@ -273,7 +278,7 @@ impl HttpResponse {
 
     /// The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
     /// does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
-    /// `403`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+    /// `403`, `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
     pub fn json<T: Input>(&self) -> Result<T, Error> {
         self.succeeded()?;
         read_upstream(&self.body)
@@ -322,6 +327,11 @@ impl HttpResponse {
             401 | 403 => Err(Error::coded(
                 502,
                 UPS0005,
+                &[("host", &self.host), ("status", &status)],
+            )),
+            300..=399 => Err(Error::coded(
+                502,
+                UPS0009,
                 &[("host", &self.host), ("status", &status)],
             )),
             _ => Err(Error::coded(
@@ -453,6 +463,31 @@ mod tests {
         assert!(error.message().contains("answered 503"));
         let error = HTTP.get(&url).text().await.unwrap_err();
         assert_eq!((error.status(), error.code()), (502, "UPS0005"));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_that_is_not_followed_is_ups0009_whatever_its_status() {
+        let (base, _) = service(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 301 Moved Permanently\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n",
+        ])
+        .await;
+        let url = format!("{base}/x");
+        for status in [302, 301, 304] {
+            let error = HTTP.get(&url).bytes().await.unwrap_err();
+            assert_eq!((error.status(), error.code()), (502, "UPS0009"));
+            assert!(
+                error.message().contains(&format!("answered {status}")),
+                "{}",
+                error.message()
+            );
+            assert!(
+                balise_core::error_codes::UPS0009
+                    .fix()
+                    .contains("http.max_redirects")
+            );
+        }
     }
 
     #[tokio::test]
