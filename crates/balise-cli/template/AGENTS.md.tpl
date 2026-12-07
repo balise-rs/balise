@@ -417,6 +417,8 @@ says where.
 - An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.
 - Fake values come from a seed: a failing test prints it, and `BALISE_SEED=… cargo test name`
   draws the same values again.
+  `balise audit` runs the tests with `BALISE_SEED=1`, so that two audits of the same code report
+  the same; a test whose result depends on a value sets it.
 - `balise seed dev` empties the dev database and loads the `dev` dataset again:
   `#[balise::seed] async fn dev(db: Db) -> Result<()>` in `src/seeds/dev.rs`, written with
   the factories. Keep it up to date when you add a model, so that each screen shows data.

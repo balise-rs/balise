@@ -2,6 +2,8 @@
 //! the binary alone, run without Docker. It needs Docker and the network, to download images
 //! and packages: only when `TEST_BALISE_DOCKER` is set, `just test-build`.
 
+mod support;
+
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
@@ -58,7 +60,7 @@ fn the_production_image_holds_the_app_and_its_front_end() {
         .unwrap();
     // SAFETY: set before this test, the only one of its binary, runs cargo.
     unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
-    let cwd = std::env::temp_dir().join("balise-build-tests");
+    let cwd = support::temp("balise-build-tests");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let path = workspace.to_str().unwrap();

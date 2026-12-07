@@ -1,6 +1,8 @@
 //! `balise check` on generated projects: a clean one passes, and the mistakes Balise knows
 //! come out with their codes, where the fix goes.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -76,7 +78,7 @@ fn project_with(test: &str, options: &[&str]) -> PathBuf {
         // SAFETY: set once, before any test of this file runs cargo.
         unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
     });
-    let cwd = std::env::temp_dir().join("balise-check-tests").join(test);
+    let cwd = support::temp("balise-check-tests").join(test);
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     // One name per project: in a shared target folder, cargo tells packages by their name.

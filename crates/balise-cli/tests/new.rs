@@ -1,5 +1,7 @@
 //! `balise new`, as an agent and as a person run it; the project it creates compiles.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -60,7 +62,7 @@ fn workspace() -> PathBuf {
 
 /// A fresh folder to create projects in.
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("balise-new-tests").join(name);
+    let dir = support::temp("balise-new-tests").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
