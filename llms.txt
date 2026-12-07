@@ -1462,7 +1462,7 @@ the field is a text in the form of a URL. Checked by the app only, as `email` is
 
 `#[field(unique)]` · option of `#[derive(Model)]`
 
-no two rows hold the same value; for several fields, `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the field.
+no two rows hold the same value; for several fields, `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the field (the owner of an owned model excepted).
 
 ### #[field(default = …)]
 
