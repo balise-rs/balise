@@ -94,6 +94,29 @@ async fn failing(db: Db) -> Result<ProductView> {
     Err(ProductError::OutOfStock.into())
 }
 
+/// What the task of `/products/spawned` read: `0` not yet, `1` the row, `2` nothing.
+static SPAWNED_READ: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Creates a row, spawns a task that looks for it once, and keeps its transaction open a while
+/// before answering: the task must wait for the commit to see the row.
+#[post("/products/spawned")]
+async fn spawned(db: Db) -> Result<NoContent> {
+    Product::create(db, new_product("Spawned", 1)).await?;
+    balise::spawn(async move |db: Db| {
+        let found = Product::query()
+            .filter(|p| p.name.eq("Spawned"))
+            .exists(db)
+            .await?;
+        SPAWNED_READ.store(
+            if found { 1 } else { 2 },
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        Ok(())
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    Ok(NoContent)
+}
+
 #[post("/products/{id}/sell")]
 async fn sell(id: Path<ProductId>, db: Db) -> Result<ProductView> {
     let product = Product::get(db, id).for_update().await?;
@@ -565,5 +588,30 @@ async fn a_request_commits_when_its_handler_succeeds() {
             .await
             .unwrap();
         assert!(made);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_spawned_by_a_request_reads_what_the_request_wrote() {
+    use std::sync::atomic::Ordering;
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("spawned") {
+        test_database(engine, &url).await.unwrap();
+        let address = start().await;
+        SPAWNED_READ.store(0, Ordering::SeqCst);
+
+        let response = request(address, "POST", "/products/spawned").await;
+        assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+        for _ in 0..200 {
+            if SPAWNED_READ.load(Ordering::SeqCst) != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            SPAWNED_READ.load(Ordering::SeqCst),
+            1,
+            "{engine:?}: the task read before the commit (0: it never ran)"
+        );
     }
 }

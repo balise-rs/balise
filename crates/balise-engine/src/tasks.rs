@@ -104,9 +104,13 @@ where
 /// ```
 ///
 /// Values from the handler are captured with `move`; services come as parameters, and a task
-/// that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs to the end
-/// even after the request that started it has answered, and a shutdown waits for it. Its logs
-/// carry that request's ID. An error or a panic is logged with the line of this call.
+/// that needs none has none: `balise::spawn(async move || { … Ok(()) })`. Called by a request,
+/// it starts once the request has committed and answered without an error, so it reads what
+/// the request wrote; called by a task, once that task returns `Ok`. A request or a task that
+/// fails starts nothing, and a route never waits for its tasks: they start after it answers.
+/// It then runs to the end even after the request that started it has answered, and a
+/// shutdown waits for it. Its logs carry that request's ID. An error or a panic is logged
+/// with the line of this call.
 #[doc(alias("background", "job", "task"))]
 #[track_caller]
 pub fn spawn<Params>(task: impl Task<Params>) {
@@ -162,10 +166,15 @@ pub fn spawn<Params>(task: impl Task<Params>) {
         Some(store) => Box::pin(balise_core::state::with_store(store, run)),
         None => Box::pin(run),
     };
-    match context {
-        Some(context) => tokio::spawn(REQUEST.scope(context, run)),
-        None => tokio::spawn(run),
-    };
+    // Inside a request, it starts once the request has committed and answered without an
+    // error; inside a task, once that task returns `Ok`. A failure starts nothing: what the
+    // task would have read is rolled back. Outside both, at once.
+    balise_core::after::on_success(move || {
+        match context {
+            Some(context) => tokio::spawn(REQUEST.scope(context, run)),
+            None => tokio::spawn(run),
+        };
+    });
 }
 
 /// What is in progress, for a shutdown to wait for it.
@@ -291,6 +300,7 @@ fn capitalized(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static REPORTED_MS: AtomicU64 = AtomicU64::new(0);
@@ -325,6 +335,69 @@ mod tests {
     async fn a_panic_in_blocking_work_keeps_its_report_in_the_caller() {
         let caught = Catch(Box::pin(blocking(|| -> u32 { panic!("heavy") }))).await;
         assert_eq!(caught.unwrap_err().message, "heavy");
+    }
+
+    fn started(flag: &Arc<AtomicUsize>) -> impl Future<Output = Result<(), ()>> + Send + 'static {
+        let flag = flag.clone();
+        async move {
+            // Nothing is spawned before the request or task that spawns it has ended.
+            balise_core::after::scoped(
+                async move {
+                    let seen = flag.clone();
+                    spawn(async move || {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    });
+                    tokio::task::yield_now().await;
+                    assert_eq!(flag.load(Ordering::SeqCst), 0);
+                    Ok(())
+                },
+                Result::is_ok,
+            )
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_starts_once_the_request_that_spawned_it_has_succeeded() {
+        let count = Arc::new(AtomicUsize::new(0));
+        started(&count).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_task_of_a_failed_request_never_starts() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let result = balise_core::after::scoped(
+            async move {
+                spawn(async move || {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                });
+                Err::<(), ()>(())
+            },
+            Result::is_ok,
+        )
+        .await;
+        assert!(result.is_err());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        // What it counted for the shutdown is released.
+        TASKS.idle().await;
+    }
+
+    #[tokio::test]
+    async fn a_task_spawned_outside_a_request_starts_at_once() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        spawn(async move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

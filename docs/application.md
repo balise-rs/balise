@@ -508,6 +508,7 @@ balise::spawn(async move |cache: State<PriceCache>| {
 });
 ```
 
+- A task spawned by a request starts once the request has committed and answered without an error, so it reads the rows the request wrote, with no wait; a request that fails starts nothing, as for `db.after_commit`. A task spawned by a task starts once its parent returns `Ok`. A route never waits for its tasks: they start after it answers, so awaiting what a task produces ends in the request's timeout.
 - A task's logs carry the request that started it; an error or a panic is logged with the line of `spawn`. Its services are its own: with the `orm` module, `db: Db` is the task's own, with the rules of a request: its writes commit when it returns `Ok`. The request's `db`, captured, is closed once the request has answered (`DB0022`).
 - What comes from the request (the current user, the input) is not a service: capture it with `move`.
 - Work that must happen only if the request's writes are saved goes in `db.after_commit(async move { ... })`.
