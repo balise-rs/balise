@@ -326,10 +326,19 @@ fn expand(
         let line = quote_spanned!(*span=> ::core::line!());
         quote!(#private::describe::Raised { path: #path, line: #line })
     });
-    // `Body` comes last, whatever its place: a request that another parameter rejects is
-    // answered before its body is read.
+    // Services first, then what the request carries that can be malformed (`Path`, `Query`,
+    // `PageParams`), then `Body`, whatever the places in the signature: a request without a
+    // session is answered `401` before its path, query or body says anything, and one that
+    // another parameter rejects is answered before its body is read. The sort is stable, so
+    // several `Path` values keep their order.
+    let stage = |ty: &Type| match last_segment(ty) {
+        Some(("Body", _)) => 2,
+        Some(("Path", _)) => 1,
+        _ if is_query(ty) || is_page_params(ty) => 1,
+        _ => 0,
+    };
     let mut order: Vec<usize> = (0..types.len()).collect();
-    order.sort_by_key(|i| matches!(last_segment(&types[*i]), Some(("Body", _))));
+    order.sort_by_key(|i| stage(&types[*i]));
     let extractions: Vec<_> = order
         .iter()
         .map(|i| (&values[*i], &types[*i], &unwrap[*i]))
@@ -601,6 +610,10 @@ pub(crate) fn last_segment(ty: &Type) -> Option<(&'static str, usize)> {
         _ => 1,
     };
     Some((name, arity))
+}
+
+fn is_page_params(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "PageParams"))
 }
 
 fn is_query(ty: &Type) -> bool {
