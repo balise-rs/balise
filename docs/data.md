@@ -456,6 +456,8 @@ Constraint names lead back to fields, so every violation becomes a Balise error 
 | foreign key on delete | `409` `DB0029`: "The `Shop` is still referenced by rows of `orders`, through `Order.shop`" |
 | check | `422` `DB0030`: the field and the rule, with the field |
 
+The field is named as the request's input spells it: `listing.url` when the row is the one of a nested input linked to its model (`#[input(model = Listing)]`), as a validation error is; `url` for the top level, a list item, an unlinked input or an ambiguous match ([application.md](application.md#input)).
+
 The values are never repeated: a log keeps the message. The rows that still refer to a deleted one are not counted: counting a large table, at the time of an error, would cost more than it tells.
 
 ### Constraints declared once

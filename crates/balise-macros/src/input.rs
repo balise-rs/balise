@@ -45,6 +45,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         None => quote!(::core::option::Option::None),
     };
 
+    let linked_model = model
+        .as_ref()
+        .and_then(|path| path.segments.last())
+        .map(|segment| segment.ident.to_string());
     let private = quote!(::balise::__private);
     let mut reads = Vec::new();
     let mut locals = Vec::new();
@@ -55,6 +59,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut own_rules = Vec::new();
     let mut fakes = Vec::new();
     let mut described = Vec::new();
+    let mut links = Vec::new();
     let input_name = name.to_string();
     for field in fields {
         let ident = field.ident.as_ref().expect("named fields");
@@ -84,6 +89,11 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             Some(_) => quote!(#private::FileField::inner),
             None => quote!(#private::InputField::inner),
         };
+        if !is_file {
+            links.push(quote_spanned! {ty.span()=>
+                (&#private::LinkProbe::<#ty>::new()).links(&#private::join_path(prefix, #json_name), out);
+            });
+        }
         described.push(rules.described(&private, ty, &json_name, model.as_ref(), &file));
         if let Some(spec) = file {
             files.push(spec);
@@ -220,6 +230,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     ::core::option::Option::None
                 }
 
+                fn links(prefix: &str, out: &mut ::std::vec::Vec<#private::InputLink>) {
+                    <Self as #private::Input>::links(prefix, out)
+                }
+
                 fn read_nested(
                     value: #private::Value,
                     stored: bool,
@@ -306,6 +320,15 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    let link_self = linked_model.map(|linked| {
+        quote! {
+            out.push(#private::InputLink {
+                path: prefix.to_string(),
+                model: #linked,
+                fields: &[#(#names),*],
+            });
+        }
+    });
     let from_text_doc = format!(
         "Reads JSON text as a `{name}`, with its rules, as a request's body is: `{name}::from_json_text(&payload)?`. Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422` `VAL0001` listing each one; `?` answers it."
     );
@@ -322,6 +345,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         impl #private::Input for #name {
             const FILES: &'static [#private::FileSpec] = &[#(#files),*];
+
+            fn links(prefix: &str, out: &mut ::std::vec::Vec<#private::InputLink>) {
+                #[allow(unused_imports)]
+                use #private::{FieldLinks as _, NoFieldLinks as _};
+                #link_self
+                #(#links)*
+            }
 
             fn from_fields(
                 mut __balise_fields: #private::Fields,

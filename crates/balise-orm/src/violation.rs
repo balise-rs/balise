@@ -282,7 +282,9 @@ pub(crate) fn error(
                 .iter()
                 .map(|field| FieldError::coded(field, DB0027, &args))
                 .collect();
-            Error::coded(409, DB0027, &args).with_fields(errors)
+            Error::coded(409, DB0027, &args)
+                .with_fields(errors)
+                .with_model(owner.model)
         }
         Violation::Check { constraint } => {
             let (owner, column) = schema.iter().find_map(|t| {
@@ -306,6 +308,7 @@ pub(crate) fn error(
                 ],
             )
             .with_fields(vec![FieldError::rule(column.field, &rule)])
+            .with_model(owner.model)
         }
         Violation::ForeignKey {
             constraint: Some(constraint),
@@ -333,6 +336,7 @@ pub(crate) fn error(
                     ],
                 )
                 .with_fields(vec![FieldError::rule(column.field, &rule)])
+                .with_model(child.model)
             } else {
                 Error::coded(
                     409,

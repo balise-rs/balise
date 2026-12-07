@@ -30,6 +30,8 @@ struct Details {
     message: String,
     fix: String,
     fields: Vec<FieldError>,
+    /// The model whose row the fields are about, so that a nested input names them.
+    model: Option<&'static str>,
     /// Where it was raised in application code: file and line.
     location: Option<(&'static str, u32)>,
     detail: Option<String>,
@@ -64,6 +66,7 @@ impl Error {
             message: code.format_message(args),
             fix: code.format_fix(args),
             fields: Vec::new(),
+            model: None,
             location: None,
             detail: None,
             cause: None,
@@ -82,6 +85,7 @@ impl Error {
             message,
             fix,
             fields: Vec::new(),
+            model: None,
             location: Some(caller()),
             detail: None,
             cause: None,
@@ -94,6 +98,47 @@ impl Error {
     pub fn with_fields(mut self, fields: Vec<FieldError>) -> Error {
         self.0.fields = fields;
         self
+    }
+
+    /// The model whose row the field errors are about: the response names a field from the
+    /// input of the request that carries it (`listing.url`), when that input is linked to it.
+    #[doc(hidden)]
+    pub fn with_model(mut self, model: &'static str) -> Error {
+        self.0.model = Some(model);
+        self
+    }
+
+    /// Names each field from the field of the request's input that holds the model's input:
+    /// `url` of `Listing` is `listing.url` when `listing` is an input linked to `Listing`
+    /// that declares `url`. The input itself, two inputs at the same depth, an input with
+    /// no link and the items of a list leave the name as it is.
+    fn nest_fields(&mut self, request: &Request) {
+        let Some(model) = self.0.model else { return };
+        let Some(links) = crate::extract::Links::of(request) else {
+            return;
+        };
+        for error in &mut self.0.fields {
+            let found = |link: &&crate::input::InputLink| {
+                link.model == model && link.fields.contains(&error.field.as_str())
+            };
+            let depth = |link: &crate::input::InputLink| match link.path.is_empty() {
+                true => 0,
+                false => link.path.matches('.').count() + 1,
+            };
+            let Some(first) = links.iter().filter(found).min_by_key(|l| depth(l)) else {
+                continue;
+            };
+            let nearest: Vec<_> = links
+                .iter()
+                .filter(found)
+                .filter(|l| depth(l) == depth(first))
+                .collect();
+            if let [only] = nearest[..]
+                && !only.path.is_empty()
+            {
+                error.field = crate::input::join_path(&only.path, &error.field);
+            }
+        }
     }
 
     /// Sets where the error was raised, for tests that need a fixed location.
@@ -119,7 +164,8 @@ impl Error {
     /// The response to a request. The error travels with it, outside the body, so that the
     /// engine logs it with the request's summary.
     #[doc(hidden)]
-    pub fn respond(self, request: &Request) -> Response {
+    pub fn respond(mut self, request: &Request) -> Response {
+        self.nest_fields(request);
         self.into_response(&request.request_id, request.error_details)
     }
 

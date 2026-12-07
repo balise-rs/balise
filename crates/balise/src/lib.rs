@@ -429,6 +429,7 @@ pub mod __private {
         __dev as dev, __fakes as fakes, __migrations as migrations, __run_test as run_test,
     };
     pub use balise_core::__register_state;
+    pub use balise_core::body::RequestBody;
     pub use balise_core::config::Files;
     pub use balise_core::config::{Asset, Migration};
     #[cfg(feature = "dev")]
@@ -444,8 +445,9 @@ pub mod __private {
         ResponseFuture, UnknownAnswers, extract, guarded, respond,
     };
     pub use balise_core::input::{
-        FieldRules, Fields, FileField, Input, InputField, InputValue, Match, ModelRules, Problem,
-        Rule, apply_patch, inherited, read_text, rules,
+        FieldLinks, FieldRules, Fields, FileField, Input, InputField, InputLink, InputValue,
+        LinkProbe, Match, ModelRules, NoFieldLinks, Problem, Rule, apply_patch, inherited,
+        join_path, read_text, rules,
     };
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};

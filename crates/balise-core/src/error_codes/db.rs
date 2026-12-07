@@ -438,6 +438,12 @@ in the message, which a log keeps. On an owned model, the owner is part of the k
 named, since the application sets it and no form carries it: the error names the fields the
 client sends (only the owner, when the key is nothing else).
 
+In a request whose input holds another input, the field is named from the field that holds
+it, as a validation error is (`listing.url`), when that input is linked to the model with
+`#[input(model = …)]` and declares the field. The name stays the model's (`url`) for the
+items of a list, for an input without `#[input(model = …)]`, and when two inputs of the same
+model sit at the same depth, since the response cannot tell which one the write came from.
+
     #[derive(Model)]
     #[unique(user, reference)]
     struct Order { … }
@@ -454,6 +460,12 @@ To insert a row or update the one with the same key, in one statement:
         explanation: r#"
 A `BelongsTo<T>` field holds the id of a row of `T`, and the database checks that the row
 exists: a write with an id of no row is refused, answered `422` with the field named.
+
+In a request whose input holds another input, the field is named from the field that holds
+it, as a validation error is (`listing.url`), when that input is linked to the model with
+`#[input(model = …)]` and declares the field. The name stays the model's (`url`) for the
+items of a list, for an input without `#[input(model = …)]`, and when two inputs of the same
+model sit at the same depth, since the response cannot tell which one the write came from.
 
 An id read from a request may be of a row deleted since, or of another kind of row: reading
 it first gives a `404` that names it.
@@ -484,6 +496,12 @@ What happens to the rows that refer to a deleted one is declared on their field:
 The rules declared on a model's field are constraints of its column too: `min`, `max`,
 `length`, `refuse` and `check = "…"` become a `CHECK` of the database, which refused this
 write, answered `422` with the field named.
+
+In a request whose input holds another input, the field is named from the field that holds
+it, as a validation error is (`listing.url`), when that input is linked to the model with
+`#[input(model = …)]` and declares the field. The name stays the model's (`url`) for the
+items of a list, for an input without `#[input(model = …)]`, and when two inputs of the same
+model sit at the same depth, since the response cannot tell which one the write came from.
 
 What reaches a client, and what does not:
 
