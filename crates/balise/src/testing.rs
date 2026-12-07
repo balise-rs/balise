@@ -484,7 +484,13 @@ impl TestRequest<'_> {
         let answer = balise_http::testing::scoped(app.http.clone(), answer);
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         let response = match app.db {
-            Some(db) => balise_orm::testing::on_database(db, answer).await,
+            Some(db) => {
+                let response = balise_orm::testing::on_database(db, answer).await;
+                // The files of the rows deleted go once the request committed.
+                balise_orm::testing::on_database(db, balise_orm::testing::remove_deleted_files(db))
+                    .await;
+                response
+            }
             None => answer.await,
         };
         #[cfg(not(any(feature = "postgres", feature = "sqlite")))]

@@ -527,7 +527,10 @@ pub(crate) use io::off_loop;
 mod io {
     use super::{File, StoredFile, find, storage, valid_folder};
     use crate::error::Error;
-    use crate::error_codes::{FILE0005, FILE0006, FILE0007, FILE0008, FILE0009, FILE0010};
+    use crate::error_codes::{
+        FILE0005, FILE0006, FILE0007, FILE0008, FILE0009, FILE0010, FILE0011,
+    };
+    use crate::event::{Event, Level};
 
     /// Runs file I/O on the blocking pool, so that a slow disk never holds the event loop.
     pub(crate) async fn off_loop<T, F>(work: F) -> std::io::Result<T>
@@ -679,14 +682,60 @@ mod io {
                 .map_err(|cause| self.failed(cause))
         }
 
-        /// Deletes it from `storage.dir`; one already gone is no error. The row that holds
-        /// it is updated after: `shop.logo = None`, or the new file.
+        /// Deletes it once the request commits, only if it succeeds; at once outside a
+        /// request. One already gone is no error; a removal that fails is logged and tried
+        /// again (`FILE0011`). Update the row that holds it: `shop.logo = None`.
         pub async fn delete(&self) -> Result<(), Error> {
+            if !crate::after::deferring() {
+                return self.remove_now().await;
+            }
+            if let Some(kept) = crate::registry::trash_file(&self.path).await {
+                return kept;
+            }
+            // Without the `orm` module there is no transaction: from memory, once the
+            // request or task succeeds.
+            let file = self.clone();
+            crate::after::on_success(move || {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    runtime.spawn(async move {
+                        if let Err(error) = file.remove_now().await {
+                            let path = file.path.clone();
+                            let args = [
+                                ("path", path.as_str()),
+                                ("cause", error.message()),
+                                ("next", "without the `orm` module it is not tried again"),
+                            ];
+                            Event::coded(Level::Warn, FILE0011, &args).emit();
+                        }
+                    });
+                }
+            });
+            Ok(())
+        }
+
+        /// Removes the file now; one already gone is no error.
+        async fn remove_now(&self) -> Result<(), Error> {
             let path = self.absolute();
             match off_loop(move || std::fs::remove_file(path)).await {
                 Err(cause) if cause.kind() != std::io::ErrorKind::NotFound => {
                     Err(self.failed(cause))
                 }
+                _ => Ok(()),
+            }
+        }
+
+        /// Removes the file of a path kept in the trash, now: for the worker of the ORM.
+        /// A path that is not one Balise stored is `InvalidInput`.
+        #[doc(hidden)]
+        pub fn remove_stored(path: &str) -> std::io::Result<()> {
+            let Some(file) = StoredFile::from_path(path) else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "not the path of a stored file",
+                ));
+            };
+            match std::fs::remove_file(file.absolute()) {
+                Err(cause) if cause.kind() != std::io::ErrorKind::NotFound => Err(cause),
                 _ => Ok(()),
             }
         }
@@ -763,6 +812,56 @@ mod io {
                 .await
                 .unwrap_err();
             assert_eq!(error.code(), "FILE0006");
+        }
+
+        #[tokio::test]
+        async fn a_delete_waits_for_the_success_of_the_request_that_asks_it() {
+            super::super::set_storage(
+                &std::env::temp_dir()
+                    .join("balise-core-file-tests")
+                    .display()
+                    .to_string(),
+            );
+            let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+            let kept = StoredFile::from_bytes("deferred", png, &["image/png"])
+                .await
+                .unwrap();
+            let gone = StoredFile::from_bytes("deferred", png, &["image/png"])
+                .await
+                .unwrap();
+            // A request that fails keeps what it deleted.
+            let _ = crate::after::scoped(
+                async {
+                    kept.delete().await.unwrap();
+                    assert!(kept.absolute().exists(), "not before the end");
+                    Err::<(), ()>(())
+                },
+                Result::is_ok,
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(kept.absolute().exists());
+            // One that succeeds deletes it once it ends.
+            crate::after::scoped(
+                async {
+                    gone.delete().await.unwrap();
+                    assert!(gone.absolute().exists(), "not before the end");
+                    Ok::<(), ()>(())
+                },
+                Result::is_ok,
+            )
+            .await
+            .unwrap();
+            for _ in 0..50 {
+                if !gone.absolute().exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(!gone.absolute().exists());
+            // Outside of both, at once.
+            kept.delete().await.unwrap();
+            assert!(!kept.absolute().exists());
         }
 
         #[test]

@@ -308,6 +308,41 @@ fn with_models(root: &Path, engine: &str, models: &str) {
     .unwrap();
 }
 
+/// The table of the files of deleted rows exists with the first model that holds a
+/// `StoredFile`, in the draft with its table, and a frozen migration is named after the app's.
+#[test]
+fn a_model_with_a_file_brings_the_table_of_deleted_files() {
+    let root = new_project("migrate-files", &["--no-example"]);
+    with_models(&root, "postgres", "    pub name: String,\n");
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(!sql.contains("balise_file_trash"), "{sql}");
+
+    with_models(
+        &root,
+        "postgres",
+        "    pub name: String,\n    pub logo: Option<StoredFile>,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("  create table `balise_file_trash`\n  create table `shops`\n"),
+        "{out}"
+    );
+    let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        sql.contains("CREATE TABLE balise_file_trash (") && sql.contains("CREATE TABLE shops ("),
+        "{sql}"
+    );
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("Frozen: migrations/0001_create_shops/up.sql\n"),
+        "{out}"
+    );
+}
+
 #[test]
 fn migrations_follow_the_models() {
     let root = new_project("migrate", &["--no-example"]);

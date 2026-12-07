@@ -30,6 +30,12 @@ pub async fn scoped<T>(future: impl Future<Output = T>, kept: impl FnOnce(&T) ->
     result
 }
 
+/// Whether a request or a task is running, which defers what it asks to do: `false` outside
+/// of both, where `on_success` does its work at once.
+pub fn deferring() -> bool {
+    PENDING.try_with(|_| ()).is_ok()
+}
+
 /// Does `work` once the request or task running succeeds; outside both, at once.
 pub fn on_success(work: impl FnOnce() + Send + 'static) {
     let mut work: Option<Work> = Some(Box::new(work));

@@ -7,11 +7,12 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use balise::__private::orm::{Engine, test_database};
+use balise::__private::orm::{Db, Engine, Row, test_database};
 use balise::__private::routes;
 use balise::prelude::*;
 use balise_core::config::{Config, Environment};
 use balise_core::router::Router;
+use balise_core::shape::Stored;
 use balise_engine::Server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -25,6 +26,36 @@ mod shops {
         pub id: ShopId,
         pub name: String,
         pub logo: Option<StoredFile>,
+    }
+
+    /// A photo of a shop: its file goes with the shop, by a cascade.
+    #[derive(Model, Debug)]
+    #[model(public)]
+    pub struct Photo {
+        pub id: PhotoId,
+        #[field(on_delete = cascade)]
+        pub shop: BelongsTo<Shop>,
+        pub file: StoredFile,
+    }
+
+    /// A caption of a photo, two cascades below the shop.
+    #[derive(Model, Debug)]
+    #[model(public)]
+    pub struct Caption {
+        pub id: CaptionId,
+        #[field(on_delete = cascade)]
+        pub photo: BelongsTo<Photo>,
+        pub audio: Option<StoredFile>,
+    }
+
+    /// A pin keeps its file when the shop goes: its reference is emptied.
+    #[derive(Model, Debug)]
+    #[model(public)]
+    pub struct Pin {
+        pub id: PinId,
+        #[field(on_delete = set_null)]
+        pub shop: Option<BelongsTo<Shop>>,
+        pub file: StoredFile,
     }
 
     #[derive(Input)]
@@ -85,6 +116,29 @@ mod shops {
         Ok(NoContent)
     }
 
+    #[delete("/shops/{id}")]
+    async fn close(id: Path<ShopId>, db: Db) -> Result<NoContent> {
+        Shop::get(db, id).for_update().await?.delete(db).await?;
+        Ok(NoContent)
+    }
+
+    /// Deletes the shop, then fails: nothing is deleted, nor any file.
+    #[delete("/shops/{id}/failing")]
+    async fn close_then_fail(id: Path<ShopId>, db: Db) -> Result<NoContent> {
+        Shop::get(db, id).for_update().await?.delete(db).await?;
+        Err(ShopError::NoLogo.into())
+    }
+
+    /// Deletes the file of the logo, then fails.
+    #[delete("/shops/{id}/logo-failing")]
+    async fn remove_then_fail(id: Path<ShopId>, db: Db) -> Result<NoContent> {
+        let shop = Shop::get(db, id).await?;
+        if let Some(logo) = &shop.logo {
+            logo.delete().await?;
+        }
+        Err(ShopError::NoLogo.into())
+    }
+
     #[get("/shops/{id}/logo")]
     async fn logo(id: Path<ShopId>, db: Db) -> Result<StoredFile> {
         let shop = Shop::get(db, id).await?;
@@ -92,7 +146,7 @@ mod shops {
     }
 }
 
-use shops::{NewShop, Shop};
+use shops::{Caption, NewCaption, NewPhoto, NewPin, NewShop, Photo, Pin, Shop};
 
 #[post("/sign-in")]
 async fn sign_in(sessions: Sessions) -> Result<NoContent> {
@@ -203,6 +257,11 @@ async fn session(address: SocketAddr) -> String {
     format!("Cookie: {}", set.split(';').next().unwrap())
 }
 
+/// What the worker does once a request committed, done at once.
+async fn drain(db: Db) {
+    balise_orm::testing::remove_deleted_files(db).await;
+}
+
 async fn upload(address: SocketAddr, cookie: &str, shop: &Shop, content: &[u8]) -> Answer {
     let mut body = b"--b\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
     body.extend_from_slice(content);
@@ -281,6 +340,7 @@ async fn a_stored_file_is_sent_by_its_route() {
         // Replaced: the old file is deleted, and the validator changes.
         let other = [PNG, b" again"].concat();
         assert_eq!(upload(address, &cookie, &shop, &other).await.status, 204);
+        drain(db).await;
         assert!(!storage().join(stored.path()).exists());
         let sent = logo(
             address,
@@ -295,6 +355,7 @@ async fn a_stored_file_is_sent_by_its_route() {
         let current = Shop::get(db, shop.id).await.unwrap().logo.unwrap();
         let head = format!("DELETE /api/shops/{}/logo", shop.id);
         assert_eq!(send(address, &head, &[&cookie], b"").await.status, 204);
+        drain(db).await;
         assert!(!storage().join(current.path()).exists());
         assert!(Shop::get(db, shop.id).await.unwrap().logo.is_none());
         // Deleting a file already gone is no error.
@@ -385,4 +446,233 @@ fn a_route_that_sends_a_file_is_described_so() {
     let described = describe::route(route, &mut Types::default()).unwrap();
     let answer = &described.answers[0];
     assert_eq!((answer.status, &answer.ty), (200, &Some(Type::StoredFile)));
+}
+
+/// A shop with a logo, two photos (one with a caption that has a file) and a pin.
+struct Stocked {
+    shop: Shop,
+    files: Vec<StoredFile>,
+    pin: StoredFile,
+}
+
+async fn stocked(db: Db, name: &str) -> Stocked {
+    let logo = StoredFile::sample("logo.png");
+    let shop = Shop::create(
+        db,
+        NewShop {
+            name: name.into(),
+            logo: Some(logo.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    let mut files = vec![logo];
+    for _ in 0..2 {
+        let file = StoredFile::sample("photo.png");
+        let photo = Photo::create(
+            db,
+            NewPhoto {
+                shop: shop.id.into(),
+                file: file.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        files.push(file);
+        let audio = StoredFile::sample("voice.wav");
+        Caption::create(
+            db,
+            NewCaption {
+                photo: photo.id.into(),
+                audio: Some(audio.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        files.push(audio);
+    }
+    let pin = StoredFile::sample("pin.png");
+    Pin::create(
+        db,
+        NewPin {
+            shop: Some(shop.id.into()),
+            file: pin.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    Stocked { shop, files, pin }
+}
+
+fn exists(file: &StoredFile) -> bool {
+    storage().join(file.path()).exists()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_of_a_deleted_row_go_with_it_after_the_commit() {
+    let _one = ONE.lock().await;
+    let address = start().await;
+    for (engine, url) in databases("cascade") {
+        let db = test_database(engine, &url).await.unwrap();
+        let cookie = session(address).await;
+        let kept = stocked(db, "Kept").await;
+        let gone = stocked(db, "Gone").await;
+
+        // A request that deletes then fails: the rows stay, and so do their files.
+        let head = format!("DELETE /api/shops/{}/failing", gone.shop.id);
+        assert_eq!(send(address, &head, &[&cookie], b"").await.status, 404);
+        drain(db).await;
+        assert!(Shop::get(db, gone.shop.id).await.is_ok(), "{engine:?}");
+        assert!(gone.files.iter().all(exists), "{engine:?}");
+
+        // One that succeeds: the shop's, its photos' and their captions' files go, a pin
+        // whose reference is emptied keeps its own.
+        let head = format!("DELETE /api/shops/{}", gone.shop.id);
+        assert_eq!(send(address, &head, &[&cookie], b"").await.status, 204);
+        assert!(Shop::get(db, gone.shop.id).await.is_err());
+        drain(db).await;
+        assert!(gone.files.iter().all(|f| !exists(f)), "{engine:?}");
+        assert!(exists(&gone.pin), "{engine:?}: set_null");
+        // The other shop's files are untouched, and the trash is empty.
+        assert!(kept.files.iter().all(exists), "{engine:?}");
+        let trash: Vec<String> = db
+            .sql::<Path>("SELECT path FROM balise_file_trash", ())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
+        assert!(trash.is_empty(), "{trash:?}");
+    }
+}
+
+/// A path of the trash.
+struct Path(String);
+
+impl Row for Path {
+    fn from_row(names: &[String], mut values: Vec<Stored>) -> Result<Path, String> {
+        Ok(Path(balise::__private::orm::row_column(
+            names,
+            &mut values,
+            "path",
+        )?))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bulk_delete_removes_the_files_of_the_rows_it_matches_only() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("bulk") {
+        let db = test_database(engine, &url).await.unwrap();
+        let first = stocked(db, "First").await;
+        let second = stocked(db, "Second").await;
+        // Outside a request, in a transaction of its own: the files go at once.
+        let deleted = Shop::query()
+            .filter(|s| s.name.eq("First"))
+            .delete(db)
+            .await
+            .unwrap();
+        assert_eq!(deleted, 1, "{engine:?}");
+        assert!(first.files.iter().all(|f| !exists(f)), "{engine:?}");
+        assert!(second.files.iter().all(exists), "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_deleted_by_a_handler_goes_only_when_the_request_succeeds() {
+    let _one = ONE.lock().await;
+    let address = start().await;
+    for (engine, url) in databases("handler") {
+        let db = test_database(engine, &url).await.unwrap();
+        let cookie = session(address).await;
+        let shop = stocked(db, "Handled").await;
+        let logo = shop.files[0].clone();
+
+        let head = format!("DELETE /api/shops/{}/logo-failing", shop.shop.id);
+        assert_eq!(send(address, &head, &[&cookie], b"").await.status, 404);
+        drain(db).await;
+        assert!(
+            exists(&logo),
+            "{engine:?}: a failed request keeps its files"
+        );
+
+        let head = format!("DELETE /api/shops/{}/logo", shop.shop.id);
+        assert_eq!(send(address, &head, &[&cookie], b"").await.status, 204);
+        // Not before the commit has been followed by the worker.
+        drain(db).await;
+        assert!(!exists(&logo), "{engine:?}");
+
+        // Outside a request, at once; a file already gone is no error.
+        let alone = StoredFile::sample("alone.png");
+        alone.delete().await.unwrap();
+        assert!(!exists(&alone));
+        alone.delete().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_removed_stays_in_the_trash_until_it_can() {
+    let _one = ONE.lock().await;
+    balise_core::file::set_storage(&storage().display().to_string());
+    for (engine, url) in databases("retry") {
+        let db = test_database(engine, &url).await.unwrap();
+        let stuck = stocked(db, "Stuck").await;
+        // A directory where the file was: removing it fails, for another reason than its
+        // absence.
+        let path = storage().join(stuck.files[0].path());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let name = "Stuck";
+        Shop::query()
+            .filter(|s| s.name.eq(name))
+            .delete(db)
+            .await
+            .unwrap();
+        let waiting = |db: Db| async move {
+            db.sql::<Path>("SELECT path FROM balise_file_trash", ())
+                .await
+                .unwrap()
+                .len()
+        };
+        // The other files went; this one waits for its next attempt.
+        assert_eq!(waiting(db).await, 1, "{engine:?}");
+        assert!(stuck.files[1..].iter().all(|f| !exists(f)), "{engine:?}");
+        let rows = db
+            .sql::<Attempts>("SELECT attempts, error FROM balise_file_trash", ())
+            .await
+            .unwrap();
+        assert_eq!(rows[0].0, 1, "{engine:?}");
+        assert!(rows[0].1.is_some(), "{engine:?}");
+
+        // Fixed, and due: the next shop deleted wakes the worker, which removes both.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        db.execute(
+            "UPDATE balise_file_trash SET next_attempt_at = $1",
+            (balise_core::time::DateTime::now(),),
+        )
+        .await
+        .unwrap();
+        let other = stocked(db, "Other").await;
+        let id = other.shop.id;
+        db.transaction(async move |db| Shop::get(db, id).for_update().await?.delete(db).await)
+            .await
+            .unwrap();
+        drain(db).await;
+        assert_eq!(waiting(db).await, 0, "{engine:?}");
+        assert!(!path.exists(), "{engine:?}");
+        assert!(other.files.iter().all(|f| !exists(f)), "{engine:?}");
+    }
+}
+
+/// How many attempts a path of the trash had, and its last error.
+struct Attempts(u32, Option<String>);
+
+impl Row for Attempts {
+    fn from_row(names: &[String], mut values: Vec<Stored>) -> Result<Attempts, String> {
+        Ok(Attempts(
+            balise::__private::orm::row_column(names, &mut values, "attempts")?,
+            balise::__private::orm::row_column(names, &mut values, "error")?,
+        ))
+    }
 }

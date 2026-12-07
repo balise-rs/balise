@@ -170,9 +170,35 @@ pub struct IndexInfo {
 #[linkme::distributed_slice]
 pub static MODELS: [ModelInfo];
 
-/// Every model of the application.
-pub fn models() -> &'static [ModelInfo] {
-    &MODELS
+/// The table of the files of the rows deleted: a model of Balise's own, which exists only
+/// where a model holds a `StoredFile`.
+pub(crate) const FILE_TRASH: &str = "balise_file_trash";
+
+/// Whether a model of the application has a `StoredFile` column, optional or not.
+pub(crate) fn holds_files() -> bool {
+    MODELS.iter().any(|model| {
+        model.table != FILE_TRASH
+            && (model.fields)().iter().any(|field| {
+                let shape = match &field.shape {
+                    Shape::Optional(inner) => inner.as_ref(),
+                    shape => shape,
+                };
+                matches!(shape, Shape::File)
+            })
+    })
+}
+
+/// Every model of the application, and those of Balise's own that it needs: the table of
+/// deleted files only with a model that holds a `StoredFile`.
+pub fn models() -> &'static [&'static ModelInfo] {
+    static ALL: std::sync::OnceLock<Vec<&'static ModelInfo>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let files = holds_files();
+        MODELS
+            .iter()
+            .filter(|model| files || model.table != FILE_TRASH)
+            .collect()
+    })
 }
 
 /// Registers a model. Used by `#[derive(Model)]`, never written by hand.

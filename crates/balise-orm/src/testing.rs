@@ -31,6 +31,14 @@ use crate::schema::{Engine, tables};
 use crate::settings::URL;
 use crate::snapshot::Snapshot;
 
+/// Removes the files of the rows a test's requests deleted, which the worker would remove
+/// after their commit: a test reads the disk at once, without waiting for it.
+pub async fn remove_deleted_files(db: Db) {
+    if crate::files::woken(db.database()) {
+        crate::files::remove_waiting(db).await;
+    }
+}
+
 /// What a run leaves behind is dropped by a later run after this long: a test that runs
 /// longer keeps its database.
 const LEFT_COPY: Duration = Duration::from_secs(3600);
