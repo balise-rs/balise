@@ -131,113 +131,6 @@ The request's identifier, as it appears in logs: `req_7f3a2c`.
 
 `pub fn as_str(&self) -> &str` · method of `RequestId`
 
-### File
-
-`pub struct File` · in the prelude
-
-A file received by a `File` field, already on disk. It is deleted at the end of the
-request unless it is stored with `File::store`.
-
-A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
-not of the field's types `415` (`FILE0002`), before the handler runs.
-
-### File::name
-
-`pub fn name(&self) -> &str` · method of `File`
-
-The name the client gave it, as information only: it is never used for a path.
-
-### File::content_type
-
-`pub fn content_type(&self) -> &'static str` · method of `File`
-
-The declared type its content matched, never the type the client claimed.
-
-### File::size
-
-`pub fn size(&self) -> u64` · method of `File`
-
-Its size in bytes.
-
-### File::store
-
-`pub async fn store(mut self, folder: &str) -> Result<StoredFile, Error>` · method of `File`
-
-Moves it into `storage.dir/<folder>`, under a name Balise generates:
-`input.photo.store("shops/logos").await?`.
-
-### File::read
-
-`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `File`
-
-Its content, loaded in memory: for files read once, such as an import. Prefer
-`File::store` for files kept.
-
-### StoredFile
-
-`pub struct StoredFile` · in the prelude
-
-A file moved into storage by `File::store`: a column of a model, `pub logo:
-Option<StoredFile>`, which holds its path within `storage.dir`. A route that returns it
-sends the file, behind the route's guards; it is never a field of an `Output`, since its
-path stays on the server.
-
-```
-#[get("/shops/{id}/logo")]
-async fn logo(db: Db, id: Path<ShopId>) -> Result<StoredFile> {
-    let shop = Shop::get(db, id).await?;
-    shop.logo.ok_or_else(|| ShopError::NoLogo.into())
-}
-```
-
-### StoredFile::path
-
-`pub fn path(&self) -> &str` · method of `StoredFile`
-
-Its path within `storage.dir`: `shops/logos/3f9c….png`.
-
-### StoredFile::content_type
-
-`pub fn content_type(&self) -> &'static str` · method of `StoredFile`
-
-The type it was stored as, from the extension Balise gave it: `image/png`.
-
-### StoredFile::sample
-
-`pub fn sample(name: &str) -> StoredFile` · method of `StoredFile`
-
-A stored file of the type its extension names, for factories and seeds, which leave
-an `Option<StoredFile>` empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`.
-A `.png` is an image of one pixel, which a page shows. Dev and test builds only.
-
-### StoredFile::from_bytes
-
-`pub async fn from_bytes(folder: &str, bytes: &[u8], types: &[&str]) -> Result<StoredFile, Error>` · method of `StoredFile`
-
-Keeps `bytes` the app holds, a file downloaded with `Http`, in `folder` of
-`storage.dir`: the same `StoredFile` as `File::store`. `types` are the accepted
-types, checked against the content as `types(…)` of a `File` field is:
-`&["image/jpeg", "image/png", "image/webp"]`. Another content is `FILE0009`.
-
-```
-let photo = StoredFile::from_bytes("photos", &bytes, &["image/jpeg"]).await?;
-```
-
-### StoredFile::read
-
-`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `StoredFile`
-
-Its content, loaded in memory: `shop.logo.read().await?`. A route that sends it
-returns the `StoredFile` instead, which streams it.
-
-### StoredFile::delete
-
-`pub async fn delete(&self) -> Result<(), Error>` · method of `StoredFile`
-
-Deletes it once the request commits, only if it succeeds; at once outside a
-request. One already gone is no error; a removal that fails is logged and tried
-again (`FILE0011`). Update the row that holds it: `shop.logo = None`.
-
 ### Patch
 
 `pub enum Patch<T>` · in the prelude
@@ -741,6 +634,113 @@ OrderEvent { … })`.
 
 One instance of a channel, to publish on: `shop_orders(shop_id)`, the function of the same
 name as the channel's handler, which `#[channel]` writes.
+
+### File
+
+`pub struct File` · in the prelude
+
+A file received by a `File` field, already on disk. It is deleted at the end of the
+request unless it is stored with `File::store`.
+
+A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
+not of the field's types `415` (`FILE0002`), before the handler runs.
+
+### File::name
+
+`pub fn name(&self) -> &str` · method of `File`
+
+The name the client gave it, as information only: it is never used for a path.
+
+### File::content_type
+
+`pub fn content_type(&self) -> &'static str` · method of `File`
+
+The declared type its content matched, never the type the client claimed.
+
+### File::size
+
+`pub fn size(&self) -> u64` · method of `File`
+
+Its size in bytes.
+
+### File::store
+
+`pub async fn store(mut self, folder: &str) -> Result<StoredFile, Error>` · method of `File`
+
+Moves it into `storage.dir/<folder>`, under a name Balise generates:
+`input.photo.store("shops/logos").await?`.
+
+### File::read
+
+`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `File`
+
+Its content, loaded in memory: for files read once, such as an import. Prefer
+`File::store` for files kept.
+
+### StoredFile
+
+`pub struct StoredFile` · in the prelude
+
+A file moved into storage by `File::store`: a column of a model, `pub logo:
+Option<StoredFile>`, which holds its path within `storage.dir`. A route that returns it
+sends the file, behind the route's guards; it is never a field of an `Output`, since its
+path stays on the server.
+
+```
+#[get("/shops/{id}/logo")]
+async fn logo(db: Db, id: Path<ShopId>) -> Result<StoredFile> {
+    let shop = Shop::get(db, id).await?;
+    shop.logo.ok_or_else(|| ShopError::NoLogo.into())
+}
+```
+
+### StoredFile::path
+
+`pub fn path(&self) -> &str` · method of `StoredFile`
+
+Its path within `storage.dir`: `shops/logos/3f9c….png`.
+
+### StoredFile::content_type
+
+`pub fn content_type(&self) -> &'static str` · method of `StoredFile`
+
+The type it was stored as, from the extension Balise gave it: `image/png`.
+
+### StoredFile::sample
+
+`pub fn sample(name: &str) -> StoredFile` · method of `StoredFile`
+
+A stored file of the type its extension names, for factories and seeds, which leave
+an `Option<StoredFile>` empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`.
+A `.png` is an image of one pixel, which a page shows. Dev and test builds only.
+
+### StoredFile::from_bytes
+
+`pub async fn from_bytes(folder: &str, bytes: &[u8], types: &[&str]) -> Result<StoredFile, Error>` · method of `StoredFile`
+
+Keeps `bytes` the app holds, a file downloaded with `Http`, in `folder` of
+`storage.dir`: the same `StoredFile` as `File::store`. `types` are the accepted
+types, checked against the content as `types(…)` of a `File` field is:
+`&["image/jpeg", "image/png", "image/webp"]`. Another content is `FILE0009`.
+
+```
+let photo = StoredFile::from_bytes("photos", &bytes, &["image/jpeg"]).await?;
+```
+
+### StoredFile::read
+
+`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `StoredFile`
+
+Its content, loaded in memory: `shop.logo.read().await?`. A route that sends it
+returns the `StoredFile` instead, which streams it.
+
+### StoredFile::delete
+
+`pub async fn delete(&self) -> Result<(), Error>` · method of `StoredFile`
+
+Deletes it once the request commits, only if it succeeds; at once outside a
+request. One already gone is no error; a removal that fails is logged and tried
+again (`FILE0011`). Update the row that holds it: `shop.logo = None`.
 
 ### Sessions
 
