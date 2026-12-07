@@ -19,6 +19,7 @@ Install the launcher with `cargo install balise --version '>=0.1.0-alpha'` (with
 - A model's `#[field(fake = ...)]` gives a factory a value that meets a check over several fields.
 - Values that PostgreSQL quotes in the cause of a data exception are replaced by `"***"`.
 - Files can be stored and served.
+- `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that `Point` and `Polygon` need, checks it, and puts the previous `compose.yaml` and image back if a step fails (`DEV0037` to `DEV0039`).
 
 **Web and front end**
 - The routes and types of the app generate a TypeScript client and a React template, with forms whose validation runs in the browser and on the server from the same `Input`.

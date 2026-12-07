@@ -471,4 +471,47 @@ wrote are in the message), or `tsc` failed without reporting an error it could r
 front end is not checked, the summary says so, and `--ci` fails on this warning.
 "#,
     }
+    DEV0037 {
+        title: "PostGIS needs a PostgreSQL project",
+        message: "`balise add postgis` switches the dev database of a project on PostgreSQL, and {cause}",
+        fix: "PostGIS belongs to PostgreSQL: start a new project with `balise new --db postgis`, or move this one to PostgreSQL (the `postgres` feature of `balise` in `Cargo.toml`, a `db` service in `compose.yaml`), then run `balise add postgis`. On SQLite, keep a place as two `f64` fields.",
+        explanation: r#"
+`balise add postgis` replaces the image of the `db` service of `compose.yaml`, the dev
+database that only a project on PostgreSQL has. A project on SQLite has no such service, and
+SQLite has no equivalent of PostGIS (a model with a `Point` or a `Polygon` stops its startup,
+`RUN0010`). A project without the `orm` module has no database at all.
+"#,
+    }
+    DEV0038 {
+        title: "The db image is not the one of the template",
+        message: "`balise add postgis` changes the `db` service of `compose.yaml` only when it has the image of a new project, `postgres:{major}`: {found}",
+        fix: "Make the edit by hand in `compose.yaml`: {edit}. Then recreate the database with `docker compose up --detach --force-recreate db`: its data stays in the `db` volume.",
+        explanation: r#"
+`balise add postgis` is the one command that edits `compose.yaml` for the user, and it does so
+only on the image it wrote itself: `image: postgres:<major>` in the `db` service. Another
+image (a variant such as `-alpine`, another registry, a major version that is not the
+template's) may carry choices Balise cannot see, and the PostGIS image of the template was
+checked against the PostgreSQL image of the same major version only: the same Debian release,
+so the collations of the data stay the same. The message shows the edit to make by hand.
+
+A PostGIS image needs the same major version as the data in the `db` volume, which one major
+version of PostgreSQL cannot read from another. A project already on `postgis/postgis` is not
+refused: the command says there is nothing to change.
+"#,
+    }
+    DEV0039 {
+        title: "The database could not be switched to PostGIS",
+        message: "`balise add postgis` stopped at the step `{step}`: {cause}. {restored}",
+        fix: "Fix what the cause says (Docker, the disk, a user that cannot create extensions), then run `balise add postgis` again. If the message says the previous state was not restored, put the `image:` of the `db` service in `compose.yaml` back to what it was and run `docker compose up --detach --force-recreate db`.",
+        explanation: r#"
+The command changes `compose.yaml`, recreates `db` on the same volume, then checks the
+result in this order: `recreate` (the new container starts and is healthy), `pg_isready`,
+`available` (`postgis` is listed in `pg_available_extensions`), `create` (`CREATE EXTENSION
+IF NOT EXISTS postgis` works for the dev user, in a transaction that is rolled back) and
+`data` (`balise_migrations` still reads, when it exists). When a step fails, it puts the
+previous `compose.yaml` back and recreates `db` on the previous image, so the project is as it
+was, and says so. If that restore fails too, the message says which file or container is not
+as before. The data of the `db` volume is never removed.
+"#,
+    }
 }

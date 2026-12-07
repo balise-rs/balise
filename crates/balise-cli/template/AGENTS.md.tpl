@@ -463,7 +463,12 @@ says where.
   install scripts and known advisories. A name it does not find (`DEP0005`) or finds close
   to another (`DEP0007`) is checked on its page, never retried with a guess. Each new
   dependency is a sensitive decision, `dependency.crate.<name>` or `dependency.npm.<name>`.
-
+{{#if plain_postgres}}- A model with a `Point` or a `Polygon` needs PostGIS, which the `postgres` image of this project's
+  `compose.yaml` does not have (`DB0051`): run `balise add postgis` once, before the first
+  migration with such a field. It switches the dev database to the PostGIS image of the same
+  major version on the same volume, checks it, and puts everything back if a step fails
+  (`DEV0039`). It does not touch production, which needs PostGIS too: say so to the user.
+{{/if}}
 ## Debugging
 
 Investigate through Balise, never inside its dependencies:

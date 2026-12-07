@@ -364,7 +364,8 @@ fn the_postgis_image_is_pinned_once() {
         .lines()
         .find_map(|line| line.trim().strip_prefix("image: postgis/postgis:"))
         .expect("the template has a PostGIS image");
-    let image = format!("postgis/postgis:{image}");
+    // Pinned by digest in the template; the documents name the tag.
+    let image = format!("postgis/postgis:{}", image.split('@').next().unwrap());
     for (file, text) in [
         ("DB0051", read("../balise-core/src/error_codes/db.rs")),
         ("environments.md", read("../../docs/environments.md")),
