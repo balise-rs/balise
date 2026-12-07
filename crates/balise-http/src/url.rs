@@ -21,6 +21,27 @@ impl Target {
         format!("{scheme}://{}{path}", self.authority)
     }
 
+    /// What a fake is compared on: `without_query` with the scheme and the host in lower
+    /// case and no port that is the scheme's default, so that two spellings of one URL
+    /// are one fake.
+    #[cfg_attr(not(feature = "test"), allow(dead_code))]
+    pub fn match_key(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        let path = self.path_and_query.split('?').next().unwrap_or("/");
+        let host = self.host.to_ascii_lowercase();
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        let default = if self.tls { 443 } else { 80 };
+        if self.port == default {
+            format!("{scheme}://{host}{path}")
+        } else {
+            format!("{scheme}://{host}:{}{path}", self.port)
+        }
+    }
+
     #[cfg_attr(not(feature = "test"), allow(dead_code))]
     pub fn full(&self) -> String {
         let scheme = if self.tls { "https" } else { "http" };

@@ -128,7 +128,7 @@ impl FakeHttp {
         });
         FakeHttp {
             shared,
-            url: target.without_query(),
+            url: target.match_key(),
             method: None,
             status: 200,
             headers: Vec::new(),
@@ -201,15 +201,32 @@ impl FakeHttp {
 
     fn register(self, answer: Answer) {
         let mut faked = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        // The newest answer to the same call wins: a test changes what a service says.
-        faked
-            .fakes
-            .retain(|fake| !(fake.url == self.url && fake.method == self.method));
-        faked.fakes.push(Fake {
+        faked.declare(Fake {
             method: self.method.clone(),
             url: self.url.clone(),
             answer,
         });
+    }
+}
+
+impl Faked {
+    /// The newest answer to a call wins: a test changes what a service says. A fake
+    /// replaces the older ones it answers for: those of its method, or of any method when
+    /// it has none.
+    fn declare(&mut self, fake: Fake) {
+        self.fakes.retain(|old| {
+            !(old.url == fake.url && (fake.method.is_none() || old.method == fake.method))
+        });
+        self.fakes.push(fake);
+    }
+
+    /// The newest fake that matches the call.
+    fn find(&self, key: &str, method: &str) -> Option<Answer> {
+        self.fakes
+            .iter()
+            .rev()
+            .find(|fake| fake.url == key && fake.method.as_deref().is_none_or(|m| m == method))
+            .map(|fake| fake.answer.clone())
     }
 }
 
@@ -237,18 +254,7 @@ pub(crate) async fn answer(
                 .as_ref()
                 .map(|body| String::from_utf8_lossy(body).into_owned()),
         });
-        let key = target.without_query();
-        let matching = |fake: &&Fake| {
-            fake.url == key && fake.method.as_deref().is_none_or(|m| m == call.method)
-        };
-        // A fake of this method before one of any method.
-        let best = faked
-            .fakes
-            .iter()
-            .rev()
-            .filter(matching)
-            .max_by_key(|fake| fake.method.is_some());
-        best.map(|fake| fake.answer.clone())
+        faked.find(&target.match_key(), &call.method)
     });
     let host = target.authority.clone();
     match found {
@@ -280,5 +286,72 @@ pub(crate) async fn answer(
             host,
             Err(Failure::Unreachable("a test made it unreachable".into())),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake(method: Option<&str>, url: &str, answer: Answer) -> Fake {
+        Fake {
+            method: method.map(str::to_string),
+            url: url::parse(url).unwrap().match_key(),
+            answer,
+        }
+    }
+
+    fn key(url: &str) -> String {
+        url::parse(url).unwrap().match_key()
+    }
+
+    fn is_timeout(answer: Option<Answer>) -> bool {
+        matches!(answer, Some(Answer::Timeout))
+    }
+
+    const U: &str = "https://api.example.com/v1/x";
+
+    #[test]
+    fn a_later_fake_without_a_method_replaces_one_of_a_method() {
+        let mut faked = Faked::default();
+        faked.declare(fake(Some("GET"), U, Answer::Unreachable));
+        faked.declare(fake(None, U, Answer::Timeout));
+        assert!(is_timeout(faked.find(&key(U), "GET")));
+        assert_eq!(faked.fakes.len(), 1);
+    }
+
+    #[test]
+    fn a_fake_of_a_method_narrows_an_older_one_without() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, U, Answer::Unreachable));
+        faked.declare(fake(Some("POST"), U, Answer::Timeout));
+        assert!(is_timeout(faked.find(&key(U), "POST")));
+        assert!(matches!(
+            faked.find(&key(U), "GET"),
+            Some(Answer::Unreachable)
+        ));
+    }
+
+    #[test]
+    fn the_last_fake_of_a_url_answers() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, U, Answer::Unreachable));
+        faked.declare(fake(None, U, Answer::Timeout));
+        assert!(is_timeout(faked.find(&key(U), "GET")));
+    }
+
+    #[test]
+    fn two_spellings_of_a_url_are_one_fake() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, U, Answer::Unreachable));
+        faked.declare(fake(
+            None,
+            "HTTPS://API.Example.com:443/v1/x?a=1",
+            Answer::Timeout,
+        ));
+        assert_eq!(faked.fakes.len(), 1);
+        assert!(is_timeout(faked.find(&key(U), "GET")));
+        assert_ne!(key("https://api.example.com:8443/v1/x"), key(U));
+        assert_ne!(key("https://api.example.com/V1/x"), key(U));
     }
 }

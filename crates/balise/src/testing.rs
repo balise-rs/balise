@@ -301,8 +301,8 @@ impl TestApp {
     /// app.fake_http("https://api.frankfurter.dev/v1/latest").timeout();
     /// ```
     ///
-    /// The newest fake of a URL replaces the older one, so a test changes what a service
-    /// says. A call no fake answers fails the test: `UPS0008`.
+    /// The newest fake that matches a call answers it, so a test changes what a service says:
+    /// a fake without `.method(…)` replaces the older fakes of the URL, whatever their method. A call no fake answers fails the test: `UPS0008`.
     #[cfg(feature = "http")]
     #[doc(alias("mock", "stub", "wiremock", "nock", "fake_service", "mock_http"))]
     pub fn fake_http(&self, url: &str) -> FakeHttp {
