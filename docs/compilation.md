@@ -17,7 +17,7 @@ In the framework's design:
 
 In the generated project:
  
-- The agent loop runs `balise check`, which uses `cargo clippy` (a `cargo check` that also applies the lints), in its own `target/check` folder. A full build happens only when the app is started.
+- The agent loop runs `balise check`, which uses `cargo clippy` (a `cargo check` that also applies the lints), in its own `target/check` folder, twice: with `dev` and the tests, then the production build, with neither (the code under `cfg(not(any(test, feature = "dev")))` compiles only there). A full build happens only when the app is started.
 - Dependencies are optimized in dev; the user's code is not. Debug info is reduced to line tables.
 - The default linker is kept: rust-lld is already the default on Linux x86_64 since Rust 1.90.
 - `target/` and the Cargo registry are Docker volumes, so restarts do not recompile ([environments.md](environments.md#dev-with-docker)).
@@ -53,7 +53,7 @@ What counts is what a user waits for: a command that runs long, a reload, a buil
 | `image_mb` | the size of the production image |
 | `start_with_migrations`, `start` | the production image, from `docker run` to `/ready`, on an empty database, then on one up to date |
 
-`compile-bench measure` runs only the compilations of `balise check` (clippy with `dev`, in `target/check`) and of `balise dev` (a build with `dev`), cold and after the same edits, without Docker or a database: what CI runs.
+`compile-bench measure` runs only the compilations of `balise check` (clippy with `dev` and the tests, then clippy without either, in `target/check`) and of `balise dev` (a build with `dev`), cold and after the same edits, without Docker or a database: what CI runs.
 
 Cold scenarios run once. Edit scenarios run once to warm up, then five times; the median is kept. On the same version, two runs differ by 4% at most, 10% for the first start in Docker, which downloads; a lead counts when it changes a scenario by more than 5% and 0.1 s.
 
@@ -93,6 +93,7 @@ Leads measured, each against its own baseline, settled in the [log of alternativ
 | Routes collected by `inventory` instead of `linkme` | none beyond the noise, at any command or at startup |
 | HTTP/2 (`h2`, and `hyper-util`'s server for both versions) | none beyond the noise on cold builds (within 2%); image +0.2 MB |
 | `multer`'s dependencies | none beyond the noise on cold builds (within 2%) |
+| The production build in `balise check`: a second clippy, with neither `dev` nor the tests, in the same `target/check` (#84) | cold 12.9 s to 15.7 s (+2.8 s); after an edit, `body` 0.39 s to 0.66 s, `field` 0.45 s to 0.71 s, `model` 0.52 s to 0.85 s (median of five, one run each, 2026-12-07); a dev clippy after a production one, and the reverse, check only the project's crate: the dependencies are not rebuilt |
 | `cargo check` instead of clippy in `balise check` | 0.07 to 0.13 s less per check after an edit (6 to 10%) |
 | cargo-chef instead of the caches of BuildKit, `docker build` alone | 23 s cold against 19.8 s, 6.5 s after an edit against 5.5 s, 23.7 s after a new dependency against 6.3 s; in CI without kept caches, 6.5 s against 19.8 s, plus importing the layer of dependencies |
 | The same in CI, measured 2026-11-30: a builder without cache for each build, as a new runner, its layers exported and imported (`--cache-to`, `--cache-from`) | after an edit, 18 s against 32 s, the steps before cargo imported in both; the caches of BuildKit are not exported, the dependencies built again (22.3 s); cargo-chef's layer of dependencies is 152 MB compressed, read and extracted in 2.5 s from a local disk |
