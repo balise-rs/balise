@@ -126,3 +126,30 @@ async fn wide_bounds_are_constraints_and_factories_meet_them() {
         }
     }
 }
+
+/// The text of a bound is the `CHECK` a frozen migration holds: a bound written with `_`
+/// keeps its text, so a project that froze `<= 100_000_000_000` gets no new draft.
+#[test]
+fn the_check_keeps_the_bound_as_written_so_a_frozen_migration_is_current() {
+    use balise_orm::{diff, snapshot::Snapshot, tables};
+    for engine in [Engine::Postgres, Engine::Sqlite] {
+        let tables = tables(engine).unwrap();
+        let invoices = tables.iter().find(|t| t.name == "invoices").unwrap();
+        let amount = invoices
+            .columns
+            .iter()
+            .find(|c| c.name == "amount_cents")
+            .unwrap();
+        assert_eq!(
+            amount.check.as_deref(),
+            Some("amount_cents >= 0 AND amount_cents <= 100_000_000_000"),
+            "{engine:?}"
+        );
+        let new = Snapshot::of(engine, &tables);
+        // The snapshot taken with the text the compiler wrote before this change.
+        let frozen =
+            Snapshot::from_value(&balise_core::json::parse(new.to_json().as_bytes()).unwrap())
+                .unwrap();
+        assert!(diff::diff(&frozen, &new, &[]).unwrap().changes.is_empty());
+    }
+}

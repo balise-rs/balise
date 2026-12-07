@@ -932,12 +932,9 @@ impl FieldRules {
         let rule = quote!(#private::Rule);
         let mut data = Vec::new();
         let bound = |lit: &Lit| {
-            // Without `_`: the text goes into the `CHECK` of the column too.
-            let shown = match lit {
-                Lit::Int(int) => int.base10_digits().to_string(),
-                Lit::Float(float) => float.base10_digits().to_string(),
-                _ => quote!(#lit).to_string(),
-            };
+            // As written, `_` included: the text goes into the `CHECK` of the column, which a
+            // frozen migration holds, and PostgreSQL 16 and later read the separators.
+            let shown = quote!(#lit).to_string();
             // An integer goes through `i128`: a bare literal in `as f64` would be an `i32`.
             let value = match lit {
                 Lit::Int(int) if int.suffix().is_empty() => quote!((#lit as i128) as f64),
