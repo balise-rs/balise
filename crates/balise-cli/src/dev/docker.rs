@@ -2,15 +2,16 @@
 //! --inside`) in a container; this side checks Docker and the port, gives compose what it
 //! derives from the configuration, and relays the container's logs.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use balise_core::config::SETTINGS;
 use balise_core::config::load::variable_name;
-use balise_core::error_codes::{DEV0004, DEV0005, DEV0006, DEV0007};
+use balise_core::error_codes::{DEV0004, DEV0005, DEV0006, DEV0007, DEV0040};
 use balise_core::router::HEALTH_PATHS;
 
 use balise_core::json;
@@ -34,6 +35,15 @@ const DATABASE_NAME: &str = "app";
 const BROWSER: &str = "browser";
 const BROWSER_PORT: &str = "9222";
 
+/// How long a command waits for a container that a stop is still removing, and how often it
+/// looks.
+const REMOVAL_LIMIT: Duration = Duration::from_secs(30);
+const REMOVAL_POLL: Duration = Duration::from_millis(500);
+
+/// How much of compose's standard error a failure keeps: its last lines, bounded.
+const TAIL_LINES: usize = 20;
+const TAIL_BYTES: usize = 4096;
+
 /// The project's dev environment in Docker.
 pub struct Compose {
     root: PathBuf,
@@ -43,6 +53,8 @@ pub struct Compose {
     variables: Vec<(String, String)>,
     /// The image is known to be up to date: a temporary container does not build it first.
     built: bool,
+    /// How often, and how long, to look at a container that is being removed.
+    patience: (Duration, Duration),
 }
 
 impl Compose {
@@ -80,6 +92,7 @@ impl Compose {
                 .map(|(name, value)| (name.to_string(), value))
                 .collect(),
             built: false,
+            patience: (REMOVAL_POLL, REMOVAL_LIMIT),
         })
     }
 
@@ -87,6 +100,13 @@ impl Compose {
     /// without `compose build`, which takes a second even with nothing to build.
     pub fn assume_built(mut self) -> Compose {
         self.built = true;
+        self
+    }
+
+    /// How often, and for how long, a command looks at a container a stop is still removing.
+    #[cfg(test)]
+    fn with_patience(mut self, poll: Duration, limit: Duration) -> Compose {
+        self.patience = (poll, limit);
         self
     }
 
@@ -339,6 +359,7 @@ impl Compose {
     /// Starts the headless browser of `balise page` when it does not run, and gives where
     /// its port answers on this machine: `127.0.0.1:49153`.
     pub fn browser_up(&self, machine: &dyn Machine) -> Result<String, Failure> {
+        self.wait_removed(machine, BROWSER)?;
         self.run(&["up", "--detach", "--wait", BROWSER], true)?;
         let args = ["compose", "port", BROWSER, BROWSER_PORT];
         let text = machine
@@ -354,14 +375,50 @@ impl Compose {
     /// Starts the dev database, and waits until it accepts connections. Already running and
     /// healthy, it is left as it is: `up --wait` takes 0.7 s even then, `ps` 0.1 s.
     pub fn database_up(&self, machine: &dyn Machine) -> Result<(), Failure> {
-        let args = ["compose", "ps", "--format", "json", DATABASE];
-        let healthy = machine
-            .output("docker", &args, &self.root, &self.variables)
-            .is_ok_and(|text| text.lines().any(is_healthy));
+        let healthy = self
+            .states(machine, DATABASE)
+            .is_some_and(|text| text.lines().any(is_healthy));
         if healthy {
             return Ok(());
         }
-        self.run(&["up", "--detach", "--wait", DATABASE], true)
+        // A stop that has not returned is still removing the container: `up` then fails
+        // with an error of Docker's that says nothing about waiting.
+        self.wait_removed(machine, DATABASE)?;
+        match self.run(&["up", "--detach", "--wait", DATABASE], true) {
+            // The removal began between the look and `up`: once more, after it.
+            Err(_) if self.is_removing(machine, DATABASE) => {
+                self.wait_removed(machine, DATABASE)?;
+                self.run(&["up", "--detach", "--wait", DATABASE], true)
+            }
+            other => other,
+        }
+    }
+
+    /// What `compose ps` says of a service's containers, the stopped ones too.
+    fn states(&self, machine: &dyn Machine, service: &str) -> Option<String> {
+        let args = ["compose", "ps", "--all", "--format", "json", service];
+        machine
+            .output("docker", &args, &self.root, &self.variables)
+            .ok()
+    }
+
+    fn is_removing(&self, machine: &dyn Machine, service: &str) -> bool {
+        self.states(machine, service)
+            .is_some_and(|text| text.lines().any(is_removing))
+    }
+
+    /// Waits while a container of `service` is being removed, by a `balise dev stop` or a
+    /// `docker compose down` that has not returned; `DEV0040` when it still is after the limit.
+    fn wait_removed(&self, machine: &dyn Machine, service: &str) -> Result<(), Failure> {
+        let (poll, limit) = self.patience;
+        let started = Instant::now();
+        while self.is_removing(machine, service) {
+            if started.elapsed() >= limit {
+                return Err(Failure::problem(DEV0040, &[("service", service)], &[]));
+            }
+            std::thread::sleep(poll);
+        }
+        Ok(())
     }
 
     /// Recreates the dev database from the image `compose.yaml` names now, on the same volume,
@@ -454,44 +511,101 @@ impl Compose {
         // Its own group: the terminal's Ctrl-C reaches it only once, through this process.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
-            .map_err(|error| failed(args[0], &error.to_string()))?;
         let mut seen = 0;
-        let status = loop {
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|e| failed(args[0], &e.to_string()))?
-            {
-                break status;
-            }
-            if let Some((received, signal)) = super::signal::received_since(seen) {
-                // One signal at a time, so that compose reacts to each: the first stops the
-                // container cleanly, the second forces it; past that, compose does not
-                // answer, and is killed so that the terminal is given back.
-                for count in seen + 1..=received {
-                    match count {
-                        1 => eprintln!("Stopping the app… Ctrl-C again to force."),
-                        2 => eprintln!("Forcing… Ctrl-C again to leave without waiting."),
-                        _ => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            eprintln!(
-                                "Left without waiting for Docker: `balise dev status` says what runs, `balise dev stop` stops it."
-                            );
-                            return Ok(());
-                        }
+        let run = run_capturing(command, |child| {
+            let Some((received, signal)) = super::signal::received_since(seen) else {
+                return false;
+            };
+            // One signal at a time, so that compose reacts to each: the first stops the
+            // container cleanly, the second forces it; past that, compose does not
+            // answer, and is killed so that the terminal is given back.
+            for count in seen + 1..=received {
+                match count {
+                    1 => eprintln!("Stopping the app… Ctrl-C again to force."),
+                    2 => eprintln!("Forcing… Ctrl-C again to leave without waiting."),
+                    _ => {
+                        eprintln!(
+                            "Left without waiting for Docker: `balise dev status` says what runs, `balise dev stop` stops it."
+                        );
+                        return true;
                     }
-                    forward(&child, signal);
                 }
-                seen = received;
+                forward(child, signal);
             }
-            std::thread::sleep(Duration::from_millis(50));
+            seen = received;
+            false
+        })
+        .map_err(|error| failed(args[0], &error.to_string()))?;
+        let Some((status, tail)) = run else {
+            return Ok(());
         };
         match status.success() || super::stop_requested() {
             true => Ok(()),
-            false => Err(failed(args[0], &super::app::describe(status))),
+            false => {
+                let mut cause = super::app::describe(status);
+                if !tail.is_empty() {
+                    cause = format!("{cause}: {tail}");
+                }
+                Err(failed(args[0], &cause))
+            }
         }
+    }
+}
+
+/// Runs `command` with its standard error relayed as it comes, and kept: the last lines,
+/// on one line, so that a failure says what Docker said even where nobody sees the
+/// terminal. `tick` runs every 50 ms while it runs, and returns `true` to leave without
+/// waiting: the command is killed, and the result is `None`.
+fn run_capturing(
+    mut command: Command,
+    mut tick: impl FnMut(&Child) -> bool,
+) -> std::io::Result<Option<(ExitStatus, String)>> {
+    let mut child = command.stderr(Stdio::piped()).spawn()?;
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut tail = VecDeque::new();
+        if let Some(stderr) = stderr {
+            let mut lines = std::io::BufReader::new(stderr);
+            let mut line = Vec::new();
+            while std::io::BufRead::read_until(&mut lines, b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let _ = std::io::stderr().write_all(&line);
+                let text = String::from_utf8_lossy(&line).trim().to_string();
+                if !text.is_empty() {
+                    if tail.len() == TAIL_LINES {
+                        tail.pop_front();
+                    }
+                    tail.push_back(text);
+                }
+                line.clear();
+            }
+        }
+        collapse(tail)
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if tick(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let tail = reader.join().unwrap_or_default();
+    Ok(Some((status, tail)))
+}
+
+/// The lines on one line, the end kept when it is too long.
+fn collapse(lines: VecDeque<String>) -> String {
+    let text = Vec::from(lines).join(" | ");
+    let mut start = text.len().saturating_sub(TAIL_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    match start {
+        0 => text,
+        _ => format!("…{}", &text[start..]),
     }
 }
 
@@ -625,6 +739,12 @@ fn user() -> String {
     "root".to_string()
 }
 
+/// Whether a line of `docker compose ps --format json` is a container being removed.
+fn is_removing(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains(r#""State":"removing""#)
+}
+
 /// Whether a line of `docker compose ps --format json` is a container running and healthy.
 fn is_healthy(line: &str) -> bool {
     let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
@@ -679,6 +799,111 @@ mod tests {
         }
     }
 
+    /// A machine that answers each `compose ps` with the next of `states`, the last one
+    /// again and again, and counts the asks.
+    struct Sequence {
+        states: Vec<&'static str>,
+        asked: std::sync::Mutex<usize>,
+    }
+
+    impl Machine for Sequence {
+        fn installed(&self, _: &str) -> bool {
+            true
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            "Linux".into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            let mut asked = self.asked.lock().unwrap();
+            let said = self.states[(*asked).min(self.states.len() - 1)];
+            *asked += 1;
+            Ok(said.to_string())
+        }
+    }
+
+    fn quick(name: &str, machine: &Sequence) -> Compose {
+        let root = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Compose::new(&root, machine, false)
+            .unwrap()
+            .with_patience(Duration::from_millis(5), Duration::from_millis(100))
+    }
+
+    #[test]
+    fn a_container_being_removed_is_waited_for() {
+        let removing = r#"{"Service":"db","State":"removing","Health":""}"#;
+        let machine = Sequence {
+            states: vec![removing, removing, removing, ""],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-removing", &machine);
+        // After the wait, `up` runs for real and fails: there is no compose file here. What
+        // counts is that it was not `DEV0040`, and that the waiting looked three times.
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_ne!(error.code.code(), "DEV0040", "{}", error.report());
+        assert!(*machine.asked.lock().unwrap() >= 4);
+    }
+
+    #[test]
+    fn a_container_removed_too_long_is_its_own_error() {
+        let machine = Sequence {
+            states: vec![r#"{"Service":"db","State":"removing"}"#],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-stuck", &machine);
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_eq!(error.code.code(), "DEV0040", "{}", error.report());
+        assert!(error.report().contains("`db` container"));
+    }
+
+    #[test]
+    fn what_compose_said_ends_the_failure() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo first >&2; echo boom >&2; exit 1"]);
+        let (status, tail) = run_capturing(command, |_| false).unwrap().unwrap();
+        assert!(!status.success());
+        assert_eq!(tail, "first | boom");
+    }
+
+    #[test]
+    fn what_compose_said_is_bounded() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "i=0; while [ $i -lt 100 ]; do echo line-$i >&2; i=$((i+1)); done; exit 1",
+        ]);
+        let (_, tail) = run_capturing(command, |_| false).unwrap().unwrap();
+        assert!(tail.starts_with("line-80 | "), "{tail}");
+        assert!(tail.ends_with("line-99"), "{tail}");
+        let long = VecDeque::from(["é".repeat(3000)]);
+        let kept = collapse(long);
+        assert!(
+            kept.starts_with('…') && kept.len() <= TAIL_BYTES + 3,
+            "{}",
+            kept.len()
+        );
+    }
+
+    #[test]
+    fn a_command_left_without_waiting_is_killed() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 30"]);
+        assert!(run_capturing(command, |_| true).unwrap().is_none());
+    }
+
     #[test]
     fn a_healthy_database_is_not_started_again() {
         let root = std::env::temp_dir().join("balise-database-up");
@@ -694,7 +919,7 @@ mod tests {
         compose.database_up(&machine).unwrap();
         assert_eq!(
             *machine.asked.lock().unwrap(),
-            ["compose ps --format json db"]
+            ["compose ps --all --format json db"]
         );
     }
 
