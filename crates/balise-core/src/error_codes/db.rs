@@ -858,4 +858,19 @@ a number leaves nothing to draw in. Without `.around`, the factories draw within
 rows far apart gives each factory its own center.
 "#,
     }
+    DB0054 {
+        title: "Clearing a field that is not optional",
+        message: "`.clear()` empties `{field}` of `{model}`, which is not an `Option`: no row was written",
+        fix: "Declare the field `Option<T>` and migrate (`balise migrate`) to allow an empty value, or set a value: `.set(value)`.",
+        explanation: r#"
+In a bulk update, `.clear()` sets a column to NULL for every row the query matches:
+
+    Message::query().filter(|m| m.read_at.is_not_null()).update(db, |m| m.read_at.clear()).await?;
+
+Only the column of an `Option` field can be empty. `.clear()` on another field is refused
+before any SQL is sent, so nothing is written; a database would refuse it too, with no way
+to tell which field was meant. Make the field optional, `pub read_at: Option<DateTime>`, then
+migrate, or give the field a value with `.set(value)` instead.
+"#,
+    }
 }

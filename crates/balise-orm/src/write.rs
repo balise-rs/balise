@@ -554,7 +554,8 @@ impl Independent {
 /// A change of a column in a bulk update: `p.stock.decrement(1)`, `p.status.set(…)`.
 #[must_use = "a change is given to `.update(db, |p| …)`"]
 pub struct Set<M> {
-    column: &'static str,
+    pub(crate) column: &'static str,
+    nullable: bool,
     change: Change,
     model: PhantomData<fn() -> M>,
 }
@@ -563,12 +564,21 @@ enum Change {
     To(Stored),
     Add(Stored),
     Subtract(Stored),
+    Clear,
+}
+
+impl<M> Set<M> {
+    /// Clears a column that is not an `Option`: refused before any SQL is sent (`DB0054`).
+    pub(crate) fn clears_required(&self) -> bool {
+        matches!(self.change, Change::Clear) && !self.nullable
+    }
 }
 
 impl<M, V: Shaped> Column<M, V> {
     fn change(&self, change: Change) -> Set<M> {
         Set {
             column: self.name,
+            nullable: self.nullable,
             change,
             model: PhantomData,
         }
@@ -577,6 +587,12 @@ impl<M, V: Shaped> Column<M, V> {
     /// Sets the column to `value` in every row a bulk update writes.
     pub fn set(&self, value: impl crate::query::Comparable<V>) -> Set<M> {
         self.change(Change::To(value.stored()))
+    }
+
+    /// Empties an `Option` field in a bulk update: `m.read_at.clear()`.
+    #[doc(alias("null", "unset", "none", "empty", "reset"))]
+    pub fn clear(&self) -> Set<M> {
+        self.change(Change::Clear)
     }
 }
 
@@ -651,6 +667,7 @@ pub(crate) fn assignments<M: Model>(sql: &mut Sql, changes: Vec<Set<M>>) -> Stri
                 Change::To(value) => {
                     format!("{column} = {}", sql.param_for(set.column, value.clone()))
                 }
+                Change::Clear => format!("{column} = NULL"),
                 Change::Add(value) => format!("{column} = {column} + {}", sql.param(value.clone())),
                 Change::Subtract(value) => {
                     format!("{column} = {column} - {}", sql.param(value.clone()))

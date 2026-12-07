@@ -29,6 +29,7 @@ pub struct Product {
     pub name: String,
     pub stock: i64,
     pub note: Option<String>,
+    pub archived_at: Option<DateTime>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -132,6 +133,7 @@ fn new_product(name: &str, stock: i64) -> NewProduct {
         name: name.to_string(),
         stock,
         note: None,
+        archived_at: None,
     }
 }
 
@@ -396,6 +398,34 @@ async fn bulk_writes_compute_in_sql() {
         assert_eq!((read.stock, read.note.as_deref()), (3, Some("on sale")));
         assert!(read.updated_at > products[0].updated_at);
 
+        // `clear()` empties optional columns of every matching row, in one statement.
+        let mut stale = new_product("Old", 1);
+        stale.note = Some("old".to_string());
+        stale.archived_at = Some(DateTime::now());
+        let stale = Product::create(db, stale).await.unwrap();
+        let cleared = Product::query()
+            .filter(|p| p.archived_at.is_not_null())
+            .update(db, |p| (p.note.clear(), p.archived_at.clear()))
+            .await
+            .unwrap();
+        assert_eq!(cleared, 1);
+        let read = Product::get(db, stale.id).await.unwrap();
+        assert_eq!((read.note, read.archived_at), (None, None));
+        assert!(read.updated_at > stale.updated_at);
+        assert_eq!(
+            Product::get(db, tea).await.unwrap().note.as_deref(),
+            Some("on sale")
+        );
+
+        // A field that is not an `Option` cannot be cleared: refused before any write.
+        let error = Product::query()
+            .filter(|p| p.id.eq(tea))
+            .update(db, |p| p.name.clear())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0054");
+        assert_eq!(Product::get(db, tea).await.unwrap().name, "Tea");
+
         let error = Product::query()
             .update(db, |p| p.stock.increment(1))
             .await
@@ -410,7 +440,7 @@ async fn bulk_writes_compute_in_sql() {
             .update(db, |p| p.stock.increment(10))
             .await
             .unwrap();
-        assert_eq!(all, 2);
+        assert_eq!(all, 3);
 
         // Owned rows: the scope applies to bulk writes too.
         let users = User::create_many(
