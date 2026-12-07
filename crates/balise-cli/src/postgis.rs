@@ -67,10 +67,8 @@ fn db_image(compose: &str) -> Option<(usize, &str)> {
         let indent = line.len() - trimmed.len();
         if indent <= 2 {
             in_db = indent == 2 && trimmed.trim_end() == "db:";
-        } else if in_db && indent > 2 {
-            if let Some(value) = trimmed.strip_prefix("image:") {
-                return Some((number, value.trim()));
-            }
+        } else if in_db && let Some(value) = trimmed.strip_prefix("image:") {
+            return Some((number, value.trim()));
         }
     }
     None
