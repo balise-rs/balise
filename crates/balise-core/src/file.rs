@@ -527,7 +527,7 @@ pub(crate) use io::off_loop;
 mod io {
     use super::{File, StoredFile, find, storage, valid_folder};
     use crate::error::Error;
-    use crate::error_codes::{FILE0005, FILE0006, FILE0007, FILE0008};
+    use crate::error_codes::{FILE0005, FILE0006, FILE0007, FILE0008, FILE0009, FILE0010};
 
     /// Runs file I/O on the blocking pool, so that a slow disk never holds the event loop.
     pub(crate) async fn off_loop<T, F>(work: F) -> std::io::Result<T>
@@ -586,6 +586,77 @@ mod io {
     }
 
     impl StoredFile {
+        /// Keeps `bytes` the app holds, a file downloaded with `Http`, in `folder` of
+        /// `storage.dir`: the same `StoredFile` as `File::store`. `types` are the accepted
+        /// types, checked against the content as `types(…)` of a `File` field is:
+        /// `&["image/jpeg", "image/png", "image/webp"]`. Another content is `FILE0009`.
+        ///
+        /// ```ignore
+        /// let photo = StoredFile::from_bytes("photos", &bytes, &["image/jpeg"]).await?;
+        /// ```
+        #[doc(alias("download", "bytes", "save", "photo", "image", "attachment"))]
+        pub async fn from_bytes(
+            folder: &str,
+            bytes: &[u8],
+            types: &[&str],
+        ) -> Result<StoredFile, Error> {
+            if !valid_folder(folder) {
+                return Err(Error::coded(500, FILE0006, &[("folder", folder)]));
+            }
+            let mut known = Vec::new();
+            for mime in types {
+                match find(mime) {
+                    Some(file_type) => known.push(file_type),
+                    None => return Err(Error::coded(500, FILE0010, &[("type", mime)])),
+                }
+            }
+            let head = &bytes[..bytes.len().min(super::SNIFF_LENGTH)];
+            let declared: Vec<&'static str> = known.iter().map(|t| t.mime).collect();
+            let matched = match super::binary_match(&declared, head) {
+                Some(mime) => Some(mime),
+                None => declared
+                    .iter()
+                    .copied()
+                    .find(|mime| super::is_text(mime))
+                    .filter(|_| std::str::from_utf8(bytes).is_ok()),
+            };
+            let Some(mime) = matched else {
+                let found = match super::describe(head).as_str() {
+                    "text" => "text that is not valid UTF-8".to_string(),
+                    other => other.to_string(),
+                };
+                let expected = super::list(types);
+                return Err(Error::coded(
+                    500,
+                    FILE0009,
+                    &[
+                        ("folder", folder),
+                        ("expected", &expected),
+                        ("found", &found),
+                    ],
+                ));
+            };
+            let extension = find(mime).map_or("bin", |t| t.extension);
+            let relative = format!("{folder}/{}.{extension}", crate::text::unique_id());
+            let destination = storage().join(&relative);
+            let (dir, to, content) = (storage().join(folder), destination.clone(), bytes.to_vec());
+            off_loop(move || {
+                std::fs::create_dir_all(dir)?;
+                std::fs::write(to, content)
+            })
+            .await
+            .map_err(|cause| {
+                let what = format!("`{}`", destination.display());
+                Error::coded(
+                    500,
+                    FILE0005,
+                    &[("what", &what), ("cause", &cause.to_string())],
+                )
+                .with_cause(cause)
+            })?;
+            Ok(StoredFile { path: relative })
+        }
+
         /// Its content, loaded in memory: `shop.logo.read().await?`. A route that sends it
         /// returns the `StoredFile` instead, which streams it.
         pub async fn read(&self) -> Result<Vec<u8>, Error> {
@@ -653,6 +724,32 @@ mod io {
             ] {
                 assert!(StoredFile::from_path(bad).is_none(), "{bad}");
             }
+        }
+
+        #[tokio::test]
+        async fn bytes_of_another_type_or_for_another_folder_are_refused() {
+            let jpeg = b"\xff\xd8\xff\xe0\0\x10JFIF\0";
+            let kinds = &["image/jpeg", "image/png"];
+            let error = StoredFile::from_bytes("photos", b"%PDF-1.4", kinds)
+                .await
+                .unwrap_err();
+            assert_eq!((error.status(), error.code()), (500, "FILE0009"));
+            assert!(
+                error.message().contains("application/pdf")
+                    && error.message().contains("image/jpeg or image/png"),
+                "{}",
+                error.message()
+            );
+            let page = StoredFile::from_bytes("photos", b"<html>404</html>", kinds).await;
+            assert!(page.unwrap_err().message().contains("text"));
+            let error = StoredFile::from_bytes("photos", jpeg, &["image/svg"])
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "FILE0010");
+            let error = StoredFile::from_bytes("../x", jpeg, kinds)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), "FILE0006");
         }
 
         #[test]

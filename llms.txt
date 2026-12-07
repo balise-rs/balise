@@ -171,6 +171,19 @@ A stored file of the type its extension names, for factories and seeds, which le
 an `Option<StoredFile>` empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`.
 A `.png` is an image of one pixel, which a page shows. Dev and test builds only.
 
+### StoredFile::from_bytes
+
+`pub async fn from_bytes(folder: &str, bytes: &[u8], types: &[&str]) -> Result<StoredFile, Error>` · method of `StoredFile`
+
+Keeps `bytes` the app holds, a file downloaded with `Http`, in `folder` of
+`storage.dir`: the same `StoredFile` as `File::store`. `types` are the accepted
+types, checked against the content as `types(…)` of a `File` field is:
+`&["image/jpeg", "image/png", "image/webp"]`. Another content is `FILE0009`.
+
+```
+let photo = StoredFile::from_bytes("photos", &bytes, &["image/jpeg"]).await?;
+```
+
 ### StoredFile::read
 
 `pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `StoredFile`
@@ -958,6 +971,13 @@ Sends `body` as JSON: an `Output` or a value of one, such as a `Vec` of them.
 
 Gives this call `limit` instead of `http.timeout`, redirects and answer included.
 
+### HttpRequest::max_size
+
+`pub fn max_size(mut self, bytes: usize) -> HttpRequest` · method of `HttpRequest`
+
+Gives this call `bytes` as the largest answer instead of `http.max_response`, larger
+or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`.
+
 ### HttpRequest::send
 
 `pub async fn send(self) -> Result<HttpResponse, Error>` · method of `HttpRequest`
@@ -980,6 +1000,13 @@ answer that is not a success is an error, see `HttpResponse::json`.
 
 Makes the call and gives the answer as text. An answer that is not a success is an
 error, see `HttpResponse::text`.
+
+### HttpRequest::bytes
+
+`pub async fn bytes(self) -> Result<Vec<u8>, Error>` · method of `HttpRequest`
+
+Makes the call and gives the answer as it is, for an image or a PDF: keep it with
+`StoredFile::from_bytes`. A status that is not a success is an error, as for `text`.
 
 ### HttpResponse
 
@@ -1019,6 +1046,20 @@ does not declare is ignored. A status that is not a success is `UPS0005` for `40
 
 The answer as text. A status that is not a success is an error as for
 `json`(Self::json).
+
+### HttpResponse::bytes
+
+`pub fn bytes(&self) -> Result<Vec<u8>, Error>` · method of `HttpResponse`
+
+The answer as it is, bytes. A status that is not a success is an error as for
+`json`(Self::json).
+
+### HttpResponse::content_type
+
+`pub fn content_type(&self) -> Option<String>` · method of `HttpResponse`
+
+The type the service says the answer has, without its parameters and in lower case:
+`image/jpeg`. It is a claim: `StoredFile::from_bytes` checks the content itself.
 
 ### #[seed]
 
@@ -2350,6 +2391,12 @@ A header of the response, by its name in lowercase.
 
 The body as text.
 
+### test::TestResponse::raw_body
+
+`pub fn raw_body(&self) -> &[u8]` · method of `test::TestResponse`
+
+The body as it is, not read as text: a stored file the route sent, `res.raw_body()`.
+
 ### test::TestResponse::assert_status
 
 `pub fn assert_status(&self, status: u16)` · method of `test::TestResponse`
@@ -2423,6 +2470,12 @@ Answers with `body` as JSON: `.json(json!({ "rates": { "USD": 1.08 } }))`.
 `pub fn text(self, body: &str)` · method of `test::FakeHttp`
 
 Answers with `body` as text.
+
+### test::FakeHttp::bytes
+
+`pub fn bytes(mut self, content_type: &str, body: &[u8])` · method of `test::FakeHttp`
+
+Answers with `body` as it is, with its type: `.bytes("image/jpeg", &photo)`.
 
 ### test::FakeHttp::empty
 
@@ -2523,7 +2576,7 @@ None of these exists in Balise; write what follows instead.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
-- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. In a test, `app.fake_http(url)` says what it answers.
+- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
 - `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
 - `save()` (Rails, Django and SeaORM), `save_changes()`, `insert_into` (Diesel), `create!`, `destroy()` (Rails): Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.
@@ -2830,6 +2883,8 @@ session.lifetime = "30d"
 - `FILE0006` Invalid storage folder
 - `FILE0007` Stored file missing
 - `FILE0008` Cannot read file
+- `FILE0009` Bytes are not an accepted type
+- `FILE0010` Unknown file type
 - `HTTP0001` Port already in use
 - `HTTP0002` Connection error from the client
 - `HTTP0003` No route

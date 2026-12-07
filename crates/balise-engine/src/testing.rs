@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use balise_core::config::Config;
@@ -14,6 +15,7 @@ use balise_core::limits::RouteLimits;
 use balise_core::log::{self, Format, Logger, Sink};
 use balise_core::registry;
 use balise_core::router::Router;
+use tokio::sync::Notify;
 
 use crate::Server;
 
@@ -139,4 +141,56 @@ mod audit {
         }
         journal::record(&Value::Object(record));
     }
+}
+
+/// The tasks a test's request started, and the ones they started, counted so that the
+/// request returns once they are done.
+pub(crate) struct Tracker {
+    running: AtomicUsize,
+    idle: Notify,
+}
+
+tokio::task_local! {
+    static TRACKER: Arc<Tracker>;
+}
+
+/// Runs `work`, then waits for the tasks it spawned with `balise::spawn`, and the tasks
+/// those spawned: in a test, what a request starts is done when it returns, as a mail is
+/// sent at once. A task that fails is logged, as everywhere.
+pub async fn settled<T>(work: impl Future<Output = T>) -> T {
+    let tracker = Arc::new(Tracker {
+        running: AtomicUsize::new(0),
+        idle: Notify::new(),
+    });
+    let output = TRACKER.scope(tracker.clone(), work).await;
+    loop {
+        let notified = tracker.idle.notified();
+        if tracker.running.load(Ordering::SeqCst) == 0 {
+            return output;
+        }
+        notified.await;
+    }
+}
+
+/// A task of a test being counted until the guard is dropped.
+pub(crate) struct Counted(Arc<Tracker>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        if self.0.running.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+/// The tracker of the test running and a count for the task being spawned, if any.
+pub(crate) fn track() -> Option<(Arc<Tracker>, Counted)> {
+    let tracker = TRACKER.try_with(Clone::clone).ok()?;
+    tracker.running.fetch_add(1, Ordering::SeqCst);
+    Some((tracker.clone(), Counted(tracker)))
+}
+
+/// Runs `work` as part of what `tracker` waits for.
+pub(crate) async fn tracked<T>(tracker: Arc<Tracker>, work: impl Future<Output = T>) -> T {
+    TRACKER.scope(tracker, work).await
 }

@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use balise_core::error::Error;
 use balise_core::error_codes::UPS0008;
 use balise_core::json;
+use balise_core::registry::Scope;
+use balise_core::task::TaskFuture;
 use balise_core::wire::SendJson;
 
 use crate::client::{Call, Failure, Reply};
@@ -42,6 +44,23 @@ enum Answer {
 tokio::task_local! {
     static CURRENT: Shared;
 }
+
+/// A task spawned in a test calls the services the test faked: the fakes of the request
+/// or task that spawns it go with it.
+fn task(future: TaskFuture) -> TaskFuture {
+    match CURRENT.try_with(Clone::clone) {
+        Ok(shared) => Box::pin(CURRENT.scope(shared, future)),
+        Err(_) => future,
+    }
+}
+
+balise_core::__register_scope!(
+    HTTP_FAKES,
+    Scope {
+        request: |response, _| response,
+        task,
+    }
+);
 
 /// Runs `future`, the calls it makes answered by the fakes of `shared`.
 pub async fn scoped<T>(shared: Shared, future: impl Future<Output = T>) -> T {
@@ -92,7 +111,7 @@ pub fn calls(shared: &Shared) -> Vec<HttpCall> {
 }
 
 /// What a service answers, being declared: `app.fake_http(url).json(json!({ … }))`.
-#[must_use = "a fake answers once it ends with `.json(…)`, `.text(…)`, `.empty()`, `.timeout()` or `.unreachable()`"]
+#[must_use = "a fake answers once it ends with `.json(…)`, `.text(…)`, `.bytes(…)`, `.empty()`, `.timeout()` or `.unreachable()`"]
 pub struct FakeHttp {
     shared: Shared,
     url: String,
@@ -149,6 +168,18 @@ impl FakeHttp {
             status: self.status,
             headers: self.headers.clone(),
             body: body.as_bytes().to_vec(),
+        };
+        self.register(answer)
+    }
+
+    /// Answers with `body` as it is, with its type: `.bytes("image/jpeg", &photo)`.
+    pub fn bytes(mut self, content_type: &str, body: &[u8]) {
+        self.headers
+            .push(("content-type".into(), content_type.into()));
+        let answer = Answer::Reply {
+            status: self.status,
+            headers: self.headers.clone(),
+            body: body.to_vec(),
         };
         self.register(answer)
     }
@@ -229,6 +260,9 @@ pub(crate) async fn answer(
                 ("target", &target.without_query()),
             ],
         )),
+        Some(Answer::Reply { body, .. }) if body.len() > call.max_response => {
+            Ok((host, Err(Failure::TooLarge(call.max_response))))
+        }
         Some(Answer::Reply {
             status,
             headers,

@@ -52,6 +52,8 @@ Option A is the one implemented first.
 | 2026-10-10 | Handler names | Short verbs in the resource module (`orders::create`) | Verb and resource (`create_order`) | Agents | settled 2026-12-02: A, 12 runs: 8 held, 4 unclear, no problem. Some names were not verbs (`create_order`, `shop_orders`, `orders`, `latest_rates`), with no trouble finding the routes again |
 | 2026-12-03 | Calling another service | `Http`, Balise's own client over hyper and rustls, one connection per call, no retry | `hyper-rustls` and the pool of `hyper-util`, or documenting `reqwest` (its types in the app, a second TLS stack, no `TestApp` fake) | Compile (the crate adds no dependency to the lock), the calls an agent writes by hand against `balise search http client` | to test |
 | 2026-12-03 | Calls to a service that fails | No retry: a route repeats what may be repeated | `http.retries`, for `GET` only, with a delay that grows | Agents (a retry hiding an outage, a repeated `POST`) | to test |
+| 2026-12-07 | Downloading a file | `http.get(url).bytes()` then `StoredFile::from_bytes(folder, &bytes, types)`, two steps that also serve bytes from elsewhere | One step, `http.get(url).download(folder, types)` or `response.file(folder, types)`, which also checks the `Content-Type` of the answer | Agents | open: A, a second way to keep bytes is not worth the short call (#48) |
+| 2026-12-07 | Tests and the tasks a request spawns | `send()` returns once they are done, the tasks they spawned included | `app.wait_for_tasks().await`, written by the test after the request | Agents | open: A, no call to forget and no flaky wait; B would let a test look between the request and its tasks (#48) |
 
 ### Data
 

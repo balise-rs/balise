@@ -143,6 +143,20 @@ pub fn spawn<Params>(task: impl Task<Params>) {
             event.emit();
         }
     };
+    // In a test, the request that started it returns once it is done.
+    #[cfg(feature = "test")]
+    let run = {
+        let tracked = crate::testing::track();
+        async move {
+            match tracked {
+                Some((tracker, counted)) => {
+                    crate::testing::tracked(tracker, run).await;
+                    drop(counted);
+                }
+                None => run.await,
+            }
+        }
+    };
     // A task spawned by a test reads the test's states.
     let run: Pin<Box<dyn Future<Output = ()> + Send>> = match balise_core::state::scoped() {
         Some(store) => Box::pin(balise_core::state::with_store(store, run)),

@@ -101,4 +101,29 @@ In a container, the volume of `storage.dir` must be writable by the user the app
 `65532` in the image `balise build` makes.
 "#,
     }
+    FILE0009 {
+        title: "Bytes are not an accepted type",
+        message: "The bytes for `{folder}` are {found}; the accepted types are {expected}",
+        fix: "Check what the bytes are: a service that answers an error page, or another kind of file, with a `200`, gives text where an image was expected, so check the URL and the service's answer. If this type should be accepted, add it to the `types` given to `StoredFile::from_bytes`.",
+        explanation: r#"
+`StoredFile::from_bytes(folder, bytes, types)` keeps bytes the app holds, such as a file
+downloaded with `Http`, only if they are one of `types`. As for a `File` field, Balise checks
+the content, its first bytes, not the `Content-Type` of the answer or the name of the file,
+which anyone can set. A text type (`text/csv`, `text/plain`, `application/json`) is checked
+as valid UTF-8 text. Nothing is written when the check fails. In a request the answer is
+`500`: the bytes are the app's, not the user's.
+"#,
+    }
+    FILE0010 {
+        title: "Unknown file type",
+        message: "`{type}` is not a type Balise recognizes",
+        fix: "Give `StoredFile::from_bytes` types Balise recognizes by content, such as `image/jpeg`, `image/png`, `image/webp` or `application/pdf`; `balise explain FILE0002` lists how a type is checked.",
+        explanation: r#"
+`types` names the types that `StoredFile::from_bytes` accepts. Balise recognizes a file by
+its content, so it only accepts the types it knows how to check: images, documents,
+archives, audio, video and text (`text/plain`, `text/csv`, `text/markdown`,
+`application/json`). A type outside that list, or one misspelled, is a mistake in the
+code, so the answer is `500`.
+"#,
+    }
 }
