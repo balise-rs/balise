@@ -357,7 +357,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   values, blacklist, domain, webmail, reserved, banned words.
 /// - `#[field(unique)]`: no two rows hold the same value; for several fields,
 ///   `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the
-///   field.
+///   field (the owner of an owned model excepted).
 ///   Search words: unique key, duplicate.
 /// - `#[field(default = …)]`: a Rust value of the field's type, written into the migration
 ///   (`DEFAULT`). The field is not in `NewOrder`: set it with `.with_<field>(…)`.

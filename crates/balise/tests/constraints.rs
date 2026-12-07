@@ -58,11 +58,39 @@ pub struct Order {
 
 #[derive(Model, Debug)]
 #[model(owned_through = order)]
+#[unique(order, sku)]
 pub struct Line {
     pub id: LineId,
     #[field(on_delete = cascade)]
     pub order: BelongsTo<Order>,
     pub sku: String,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+#[unique(user)]
+pub struct Profile {
+    pub id: ProfileId,
+    pub user: BelongsTo<User>,
+    pub bio: String,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+#[unique(user, shop)]
+pub struct Favorite {
+    pub id: FavoriteId,
+    pub user: BelongsTo<User>,
+    pub shop: BelongsTo<Shop>,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+#[unique(shop, label)]
+pub struct Tag {
+    pub id: TagId,
+    pub shop: BelongsTo<Shop>,
+    pub label: String,
 }
 
 #[derive(Input, Debug)]
@@ -134,6 +162,39 @@ fn order(user: UserId, shop: ShopId, reference: &str, quantity: u32) -> NewOrder
     }
 }
 
+/// The fields a response names, sorted: the keys of `"fields":{…}`, read without a parser.
+fn field_names(error: Error) -> Vec<String> {
+    let body = String::from_utf8(error.into_response("r", true).body).unwrap();
+    let Some((_, rest)) = body.split_once(r#""fields":{"#) else {
+        return Vec::new();
+    };
+    let (mut depth, mut key, mut names) = (1, String::new(), Vec::new());
+    let mut in_string = false;
+    for c in rest.chars() {
+        match c {
+            '"' if in_string => {
+                in_string = false;
+                let text = std::mem::take(&mut key);
+                if depth == 1 {
+                    names.push(text);
+                }
+            }
+            '"' => in_string = true,
+            _ if in_string => key.push(c),
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    names.sort();
+    names
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn violations_name_the_field() {
     let _one = ONE.lock().await;
@@ -175,8 +236,10 @@ async fn violations_name_the_field() {
             .unwrap_err();
         assert_eq!(
             error.message(),
-            "A `Order` with this `user` and `reference` already exists"
+            "A `Order` with this `reference` already exists"
         );
+        // The owner is set by the application, no form has it: only `reference` is named.
+        assert_eq!(field_names(error), ["reference"], "{engine:?}");
         // Another owner's key is another key.
         Order::create(db, order(data.bob, data.shop, "A-1", 3))
             .await
@@ -415,5 +478,89 @@ async fn a_cause_does_not_quote_the_value_of_a_data_exception() {
             "{}",
             error.message()
         );
+    }
+}
+
+/// The owner is set by the application and no form carries it: a key taken names the fields
+/// the client sends, the owner only when the key is nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_taken_does_not_name_the_owner() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("owner_not_named") {
+        let db = test_database(engine, &url).await.unwrap();
+        let data = fill(db).await;
+        let alice = Owner::trusted(data.alice, "the user of the test");
+
+        // The owner alone: nothing else to name.
+        Profile::create(
+            db,
+            NewProfile {
+                user: alice,
+                bio: "a".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let error = Profile::create(
+            db,
+            NewProfile {
+                user: alice,
+                bio: "b".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), "DB0027", "{engine:?}");
+        assert_eq!(
+            error.message(),
+            "A `Profile` with this `user` already exists"
+        );
+        assert_eq!(field_names(error), ["user"], "{engine:?}");
+
+        // The owner and a relation: the relation is named, the owner is not, whoever the
+        // owner is (an admin writes for another user with `Owner::trusted`).
+        for user in [data.alice, data.bob] {
+            let owner = Owner::trusted(user, "the user of the test");
+            let new = || NewFavorite {
+                user: owner,
+                shop: data.shop.into(),
+            };
+            Favorite::create(db, new()).await.unwrap();
+            let error = Favorite::create(db, new()).await.unwrap_err();
+            assert_eq!(
+                error.message(),
+                "A `Favorite` with this `shop` already exists"
+            );
+            assert_eq!(field_names(error), ["shop"], "{engine:?}");
+        }
+
+        // A model without owner names every field of its key.
+        let new = || NewTag {
+            shop: data.shop.into(),
+            label: "tea".into(),
+        };
+        Tag::create(db, new()).await.unwrap();
+        let error = Tag::create(db, new()).await.unwrap_err();
+        assert_eq!(
+            error.message(),
+            "A `Tag` with this `shop` and `label` already exists"
+        );
+        assert_eq!(field_names(error), ["label", "shop"], "{engine:?}");
+
+        // Owned through a parent: the parent is a field the client sends.
+        let order = Order::create(db, order(data.alice, data.shop, "A-1", 1))
+            .await
+            .unwrap();
+        let new = || NewLine {
+            order: order.id.into(),
+            sku: "tea".into(),
+        };
+        Line::create(db, new()).await.unwrap();
+        let error = Line::create(db, new()).await.unwrap_err();
+        assert_eq!(
+            error.message(),
+            "A `Line` with this `order` and `sku` already exists"
+        );
+        assert_eq!(field_names(error), ["order", "sku"], "{engine:?}");
     }
 }

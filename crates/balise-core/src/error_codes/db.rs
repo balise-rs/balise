@@ -434,7 +434,9 @@ When it is, the reason says so, and the audit lists it:
         explanation: r#"
 A unique key, `#[field(unique)]` or `#[unique(…)]` on the model, keeps two rows from having
 the same values: the database refused this write, answered `409`. The value is not repeated
-in the message, which a log keeps.
+in the message, which a log keeps. On an owned model, the owner is part of the key but is not
+named, since the application sets it and no form carries it: the error names the fields the
+client sends (only the owner, when the key is nothing else).
 
     #[derive(Model)]
     #[unique(user, reference)]

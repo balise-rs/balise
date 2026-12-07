@@ -451,7 +451,7 @@ Constraint names lead back to fields, so every violation becomes a Balise error 
 
 | Violation | Response |
 | --- | --- |
-| unique | `409` `DB0027`: "A `Order` with this `user` and `reference` already exists" |
+| unique | `409` `DB0027`: "A `Order` with this `reference` already exists" (the owner is set by the application, no form carries it: it is not named, unless the key is nothing else) |
 | foreign key on insert | `422` `DB0028`: "`shop` of `Order` refers to a `Shop` that does not exist", with the field |
 | foreign key on delete | `409` `DB0029`: "The `Shop` is still referenced by rows of `orders`, through `Order.shop`" |
 | check | `422` `DB0030`: the field and the rule, with the field |
@@ -803,7 +803,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 | `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update the row with the same unique key, `\|o\| (o.shop, o.day)` for several columns; on an owned model, the key includes the field to the owner |
 
 - A bulk update or delete without a filter needs `.unbounded(reason)`, like `.all()`; without either, it fails with `DB0026` before writing. The scope of an owned model is not a filter: emptying one user's rows says why.
-- A unique violation becomes a `409` naming the field (`DB0027`). An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`.
+- A unique violation becomes a `409` naming the fields of the key the client sends (`DB0027`), never the owner of an owned model (`owned_by`) unless the key is only that. An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`.
 - An upsert keeps the row's id and `created_at`, and writes every other column of the new row.
 - Inserts return the full row, including values set by the database (`RETURNING`).
 
