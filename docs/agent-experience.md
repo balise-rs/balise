@@ -277,7 +277,7 @@ Each finding is a `PERF` event with its location and expected fix ([errors-and-l
 
 ### Audit report
 
-**The scenarios are the tests.** They already call the routes with consistent data and the right signed-in user; no other description of a scenario is written. `balise audit` runs them with `cargo test --features dev`: the instrumentation of dev watches each request (N+1, duplicates, writes in a loop, `EXPLAIN`, a transaction held open), and each test writes what its requests did in a journal of the run, `.balise/dev/audit/`: its route, its queries, the size of its response, its time, its findings with their line, and how each test ended. A project with few tests gets a thin audit, and the report says so: it lists the routes no test calls.
+**The scenarios are the tests.** They already call the routes with consistent data and the right signed-in user; no other description of a scenario is written. `balise audit` runs them with `cargo test --features dev`: the instrumentation of dev watches each request (N+1, duplicates, writes in a loop, `EXPLAIN`, a transaction held open), and each test writes what its requests did in a journal of the run, `.balise/dev/audit/`: its route, its queries, the size of its response, its time, its findings with their line, and how each test ended. A project with few tests gets a thin audit, and the report says so: it lists the routes no test calls. The tests draw their fake values from the seed `1` (`BALISE_SEED=1`), so that two audits of the same code report the same; `BALISE_SEED=… balise audit` draws others, and a test that depends on a value sets it (`.set(|o| o.quantity = 3)`), as it does for `cargo test`.
 
 The report, in the terminal, as JSON (`--json`) and through the `audit` MCP tool:
 

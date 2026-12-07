@@ -2,6 +2,8 @@
 //! refuses before anything is installed, what it installs, and what it puts back when the
 //! install fails. The real registries are asked in the front end's suite.
 
+mod support;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -54,7 +56,7 @@ impl Machine for Registries {
 }
 
 fn project(test: &str) -> PathBuf {
-    let root = std::env::temp_dir().join("balise-add-tests").join(test);
+    let root = support::temp("balise-add-tests").join(test);
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("frontend")).unwrap();
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();

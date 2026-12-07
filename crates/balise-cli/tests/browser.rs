@@ -3,6 +3,8 @@
 //! to download images and packages: only when `TEST_BALISE_BROWSER` is set, `just
 //! test-browser`.
 
+mod support;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -33,7 +35,7 @@ fn a_page_is_rendered_signed_in_or_not() {
         .join("../..")
         .canonicalize()
         .unwrap();
-    let cwd = std::env::temp_dir().join("balise-browser-tests");
+    let cwd = support::temp("balise-browser-tests");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let args = [

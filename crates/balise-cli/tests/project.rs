@@ -1,6 +1,8 @@
 //! The commands that read a project, answered by its dev build: `routes`, `why`,
 //! `introspect`, `config check`; and `explain config`, `policy set`, which need no build.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -107,7 +109,7 @@ fn new_project(test: &str, options: &[&str]) -> PathBuf {
         // SAFETY: set once, before any test of this file runs cargo.
         unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
     });
-    let cwd = std::env::temp_dir().join("balise-project-tests").join(test);
+    let cwd = support::temp("balise-project-tests").join(test);
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let name = format!("app_{test}");
@@ -2211,7 +2213,7 @@ fn the_whole_api_is_explained_with_signatures() {
 
 #[test]
 fn policy_set_changes_one_type_in_a_terminal_only() {
-    let cwd = std::env::temp_dir().join("balise-project-tests/policy");
+    let cwd = support::temp("balise-project-tests").join("policy");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(cwd.join(".balise")).unwrap();
     std::fs::write(cwd.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
@@ -2554,11 +2556,8 @@ fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 /// the escape hatches of the code, and at scale, an N+1 the few rows of a test hide; then,
 /// once fixed, what changed. The end-of-task hook blocks on a warning of the audit.
 ///
-/// KNOWN FLAKY (#45): this test fails now and then under load (once `PERF0003` came back where
-/// none was expected), whatever the change. When it fails, run it alone before looking for the
-/// cause in your change:
-/// `cargo test -p balise-cli --test project the_audit_reports_what_the_tests_did`.
-/// If it passes alone, it is this flake: add its failure output to #45.
+/// The audit's tests draw the same fake values each run (`BALISE_SEED=1`), and the test sets
+/// what its findings depend on: three quantities that differ, or the loop would be a duplicate.
 #[test]
 fn the_audit_reports_what_the_tests_did() {
     let root = new_project("audit", &["--db", "sqlite"]);
@@ -2703,7 +2702,7 @@ mod tests {{
     assert!(!items(scale, "tables").is_empty(), "{out}");
 
     // A loop the tests reach: the hook blocks on it, after a clean `balise check`.
-    let three = "        Order::fake().create_many(db, 3).await?;\n";
+    let three = "        for quantity in 1..=3 {\n            Order::fake().set(|o| o.quantity = quantity).create(db).await?;\n        }\n";
     let text = route(n_plus_one).replace("        Order::fake().create(db).await?;\n", three);
     std::fs::write(root.join("src/recent/mod.rs"), text).unwrap();
     let (out, code) = balise(&root, &["audit", "--hook"], false);
