@@ -1,7 +1,7 @@
 //! What the application's binary does when it starts: serve, or run `config check`.
 
 use balise_core::config::load::{self, Files, Mode};
-use balise_core::config::{Config, Environment, Kind, settings};
+use balise_core::config::{Config, Environment, Kind, Requirement, settings};
 use balise_core::error_codes::CFG0008;
 use balise_core::event::{Event, Level};
 use balise_core::json::Value;
@@ -163,17 +163,45 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
     };
     let budgets = RouteLimits::resolve(registry::routes(), &config, files.budgets).err();
     let valid = loaded.is_ok();
-    let errors: Vec<Event> = loaded
+    // What the modules need, as the startup: a secret is given by the deploy, which is not
+    // seen from here, so it is listed; the rest is an error.
+    let needs: Vec<Requirement> = match valid {
+        true => registry::config_checks()
+            .iter()
+            .flat_map(|check| check(&config))
+            .collect(),
+        false => Vec::new(),
+    };
+    let secrets: Vec<&str> = needs
+        .iter()
+        .filter(|need| need.secret)
+        .map(|need| need.name)
+        .collect();
+    let mut errors: Vec<Event> = loaded
         .err()
         .into_iter()
         .flatten()
         .chain(budgets.into_iter().flatten())
         .collect();
+    let mut shown: Vec<Event> = Vec::new();
+    for need in needs.into_iter().filter(|need| !need.secret) {
+        // One event may stand for several settings: show it once.
+        if !shown.iter().any(|e| e.message == need.event.message) {
+            shown.push(need.event.clone());
+            errors.push(need.event);
+        }
+    }
     match errors.is_empty() {
         true => {
             println!("✓ The configuration is valid for {}", environment.name());
             if valid {
                 println!("{}", values(&config, environment, variables));
+            }
+            if !secrets.is_empty() {
+                println!(
+                    "Secrets not set here, to give the app when it runs: {}",
+                    secrets.join(", ")
+                );
             }
             0
         }

@@ -458,8 +458,8 @@ pub mod __private {
     pub use balise_core::task::task_future;
     pub use balise_core::time::DateTime;
     pub use balise_core::{
-        __register_app_code, __register_guard, __register_linked_input, __register_route,
-        __register_seed, __register_startup_task,
+        __register_app_code, __register_config_check, __register_guard, __register_linked_input,
+        __register_route, __register_seed, __register_startup_task,
     };
     #[cfg(feature = "dev")]
     pub use balise_core::{
@@ -482,7 +482,9 @@ pub mod __private {
     pub mod auth {
         #[cfg(feature = "dev")]
         pub use balise_auth::dev_sign_in;
-        pub use balise_auth::{AuthUser, authenticate, check_links, invalid_link, link, redeem};
+        pub use balise_auth::{
+            AuthUser, authenticate, invalid_link, link, link_requirements, redeem,
+        };
     }
 
     /// What `#[derive(Model)]` writes names.

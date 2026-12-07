@@ -480,4 +480,4 @@ Investigate through Balise, never inside its dependencies:
   with a cookie file and a sign-in first, to check a route after a change.{{#if mail}} The mails the
   request sent are shown under the body, with their links: no `balise mails` after it.{{/if}}
   `--session <name>` sends the session kept under that name and keeps what the app sets;
-- `balise config check --env prod`: the configuration, without starting the app.
+- `balise config check --env prod`: the configuration, without starting the app. A setting a module needs in production and has no default (`mail.from`, `app.url`) is an error; secrets given by the deploy (`SMTP_URL`, `DATABASE_URL`) are listed as not set here.
