@@ -146,7 +146,7 @@ pub fn spawn<Params>(task: impl Task<Params>) {
     // In a test, the request that started it returns once it is done.
     #[cfg(feature = "test")]
     let run = {
-        let tracked = crate::testing::track();
+        let tracked = crate::testing::track(spawned_at);
         async move {
             match tracked {
                 Some((tracker, counted)) => {

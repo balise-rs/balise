@@ -639,10 +639,23 @@ mod io {
             let extension = find(mime).map_or("bin", |t| t.extension);
             let relative = format!("{folder}/{}.{extension}", crate::text::unique_id());
             let destination = storage().join(&relative);
+            let temporary = super::uploads().join(format!("{}.part", crate::text::unique_id()));
             let (dir, to, content) = (storage().join(folder), destination.clone(), bytes.to_vec());
             off_loop(move || {
-                std::fs::create_dir_all(dir)?;
-                std::fs::write(to, content)
+                // Written aside and moved in place, so that a failure never leaves a
+                // partial file in the folder.
+                let written = (|| {
+                    if let Some(parent) = temporary.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    std::fs::write(&temporary, content)?;
+                    std::fs::create_dir_all(dir)?;
+                    std::fs::rename(&temporary, to)
+                })();
+                if written.is_err() {
+                    let _ = std::fs::remove_file(&temporary);
+                }
+                written
             })
             .await
             .map_err(|cause| {

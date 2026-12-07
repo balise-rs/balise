@@ -5,7 +5,8 @@
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use balise_core::config::Config;
 use balise_core::config::load::Files;
@@ -146,9 +147,15 @@ mod audit {
 /// The tasks a test's request started, and the ones they started, counted so that the
 /// request returns once they are done.
 pub(crate) struct Tracker {
-    running: AtomicUsize,
+    /// The tasks running, each with its number and the line of its `spawn`.
+    running: Mutex<Vec<(usize, String)>>,
+    next: AtomicUsize,
     idle: Notify,
 }
+
+/// How long a request of a test waits for its tasks: as long as a request may run
+/// (`limits.timeout`, 30 s).
+const TASKS_WAIT: Duration = Duration::from_secs(30);
 
 tokio::task_local! {
     static TRACKER: Arc<Tracker>;
@@ -156,41 +163,131 @@ tokio::task_local! {
 
 /// Runs `work`, then waits for the tasks it spawned with `balise::spawn`, and the tasks
 /// those spawned: in a test, what a request starts is done when it returns, as a mail is
-/// sent at once. A task that fails is logged, as everywhere.
+/// sent at once. A task that fails is logged, and one still running after 30 s fails the
+/// test, naming the line that spawned it.
 pub async fn settled<T>(work: impl Future<Output = T>) -> T {
+    settled_within(TASKS_WAIT, work).await
+}
+
+async fn settled_within<T>(limit: Duration, work: impl Future<Output = T>) -> T {
     let tracker = Arc::new(Tracker {
-        running: AtomicUsize::new(0),
+        running: Mutex::new(Vec::new()),
+        next: AtomicUsize::new(0),
         idle: Notify::new(),
     });
     let output = TRACKER.scope(tracker.clone(), work).await;
-    loop {
-        let notified = tracker.idle.notified();
-        if tracker.running.load(Ordering::SeqCst) == 0 {
-            return output;
+    let waiting = async {
+        loop {
+            let notified = tracker.idle.notified();
+            if tracker.running().is_empty() {
+                return;
+            }
+            notified.await;
         }
-        notified.await;
+    };
+    if tokio::time::timeout(limit, waiting).await.is_err() {
+        let at = tracker.running().join(", ");
+        panic!(
+            "A task started by this request is still running after {}s: spawned at {at}. A task of a test must end: check for a loop or an await that never completes.",
+            limit.as_secs_f64()
+        );
+    }
+    output
+}
+
+impl Tracker {
+    fn running(&self) -> Vec<String> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.iter().map(|(_, at)| at.clone()).collect()
     }
 }
 
 /// A task of a test being counted until the guard is dropped.
-pub(crate) struct Counted(Arc<Tracker>);
+pub(crate) struct Counted(Arc<Tracker>, usize);
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        if self.0.running.fetch_sub(1, Ordering::SeqCst) == 1 {
+        let mut running = self.0.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.retain(|(id, _)| *id != self.1);
+        if running.is_empty() {
             self.0.idle.notify_waiters();
         }
     }
 }
 
-/// The tracker of the test running and a count for the task being spawned, if any.
-pub(crate) fn track() -> Option<(Arc<Tracker>, Counted)> {
+/// The tracker of the test running and a count for the task being spawned from `at`, if any.
+pub(crate) fn track(at: &std::panic::Location<'_>) -> Option<(Arc<Tracker>, Counted)> {
     let tracker = TRACKER.try_with(Clone::clone).ok()?;
-    tracker.running.fetch_add(1, Ordering::SeqCst);
-    Some((tracker.clone(), Counted(tracker)))
+    let id = tracker.next.fetch_add(1, Ordering::SeqCst);
+    let place = format!("{}:{}", at.file(), at.line());
+    tracker
+        .running
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((id, place));
+    Some((tracker.clone(), Counted(tracker, id)))
 }
 
 /// Runs `work` as part of what `tracker` waits for.
 pub(crate) async fn tracked<T>(tracker: Arc<Tracker>, work: impl Future<Output = T>) -> T {
     TRACKER.scope(tracker, work).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_tasks_of_a_task_are_waited_for() {
+        let done = Arc::new(AtomicUsize::new(0));
+        let (outer, inner) = (done.clone(), done.clone());
+        settled(async move {
+            crate::spawn(async move || {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                crate::spawn(async move || {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    inner.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                });
+                outer.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+        })
+        .await;
+        assert_eq!(done.load(Ordering::SeqCst), 2);
+        // Outside a test's request, nothing is counted.
+        assert!(track(std::panic::Location::caller()).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_task_that_never_ends_fails_the_test_with_its_line() {
+        let run = settled_within(Duration::from_millis(100), async {
+            crate::spawn(async move || {
+                std::future::pending::<()>().await;
+                Ok(())
+            });
+        });
+        let message = futures_catch(run).await.expect_err("the wait is bounded");
+        assert!(
+            message.contains("still running after 0.1s")
+                && message.contains("spawned at crates/balise-engine/src/testing.rs:"),
+            "{message}"
+        );
+    }
+
+    /// Runs `work`, the message of its panic if it panics.
+    async fn futures_catch(work: impl Future<Output = ()> + Send + 'static) -> Result<(), String> {
+        let task = tokio::spawn(work);
+        match task.await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let payload = error.into_panic();
+                Err(payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default())
+            }
+        }
+    }
 }
