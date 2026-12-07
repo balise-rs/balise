@@ -19,15 +19,16 @@ the host and the cause are in the logs.
     UPS0002 {
         title: "Service answered an error",
         message: "`{host}` answered {status}",
-        fix: "A `5xx` is the service failing: see its status page, and show the user a message that says to try again. A `4xx` means the request is wrong: its path, its parameters or its body. A `429` means the app calls it too often: keep its answers instead of asking each time. A `3xx` is a redirect, followed up to `http.max_redirects`.",
+        fix: "A `5xx` is the service failing: see its status page, and show the user a message that says to try again. A `4xx` means the request is wrong: its path, its parameters or its body. A `429` means the app calls it too often: keep its answers instead of asking each time.",
         explanation: r#"
 The service answered with a status that is not a success, and the route asked for its body
 (`.json()` or `.text()`). The route answers `502`. A route that has its own answer for such
 a status, a `404` meaning "no such rate", reads the response of `.send()` and looks at its
 `status()` first.
 
-A `401` or a `403` is `UPS0005`. In production the response body is the generic `HTTP0500`,
-with the `502` status; the code, the host and the status are in the logs.
+A `401` or a `403` is `UPS0005`, and a `3xx` is `UPS0009`. In production the response body
+is the generic `HTTP0500`, with the `502` status; the code, the host and the status are in
+the logs.
 "#,
     }
     UPS0003 {
@@ -98,6 +99,23 @@ test is built without the `test` feature of `balise`, where `fake_http` does not
 the method (any, unless `.method(…)`) and the URL without its query answers; the case of
 the host and a default port do not matter. `app.http_calls()` gives
 the calls the app made.
+"#,
+    }
+    UPS0009 {
+        title: "Service answered a redirect",
+        message: "`{host}` answered {status}, which is not followed",
+        fix: "Redirects are followed only up to `http.max_redirects` (0 by default, at most 10): raise it in `balise.toml` or with `BALISE_HTTP_MAX_REDIRECTS`. A `3xx` without a `Location` header, or a chain longer than 10, is not a redirect Balise can follow: read it with `.send()`.",
+        explanation: r#"
+The service answered with a `3xx` status, and the route asked for its body (`.json()`,
+`.text()` or `.bytes()`). Balise follows a `301`, `302`, `303`, `307` or `308` that has a
+`Location` header, and only up to `http.max_redirects`: `0` by default, so no redirect is
+followed, and a file served behind a redirect fails with this code. Each hop is a call of its
+own; the headers that carry a key are not sent to another host or over a less secure scheme.
+
+The code also covers the answers that are never followed: a `300` or a `304`, a `3xx`
+without a `Location`, and a chain longer than the limit, which stops at its last `3xx`. The
+route answers `502`. To read such an answer, call `.send()` and read `response.status()` and
+`response.header("location")`.
 "#,
     }
 }

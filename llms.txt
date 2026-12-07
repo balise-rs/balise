@@ -876,15 +876,17 @@ async fn rates(http: Http) -> Result<Json<Rates>> {
 
 The answer is read as an `Input`: its types, not its rules, and the fields it does not
 declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
-`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`) or `504` (`UPS0003`), so `?` answers it; in
-production the body is the generic one and the code is in the logs. A call has
+`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
+it; in production the body is the generic one and the code is in the logs. A call has
 `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
+A redirect is not followed unless `http.max_redirects` says so (0 by default).
 
 ### Http::get
 
 `pub fn get(&self, url: &str) -> HttpRequest` · method of `Http`
 
-A `GET` of `url`: `https://api.example.com/v1/rates`.
+A `GET` of `url`: `https://api.example.com/v1/rates`. Redirects are followed only with
+`http.max_redirects`, 0 by default.
 
 ### Http::post
 
@@ -1014,7 +1016,7 @@ A header of the answer, by name, whatever its case: `response.header("retry-afte
 
 The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
 does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
-`403`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+`403`, `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
 
 ### HttpResponse::text
 
@@ -2917,7 +2919,7 @@ database.url = (not set)
 http.connect_timeout = "5s"
   a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_CONNECT_TIMEOUT
 http.max_redirects = 0
-  a number of redirects from 0 to 10; variable BALISE_HTTP_MAX_REDIRECTS
+  a number of redirects from 0 to 10; 0, the default, follows none; variable BALISE_HTTP_MAX_REDIRECTS
 http.max_response = "5MB"
   a size such as `512KB` or `5MB`; variable BALISE_HTTP_MAX_RESPONSE
 http.timeout = "10s"
@@ -3214,6 +3216,7 @@ session.lifetime = "30d"
 - `UPS0006` Answer too large
 - `UPS0007` Invalid service URL
 - `UPS0008` No fake for this call
+- `UPS0009` Service answered a redirect
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type
