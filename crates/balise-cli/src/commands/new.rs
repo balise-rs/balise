@@ -57,8 +57,8 @@ pub const COMMAND: Command = Command {
         Opt::value(
             "--db",
             "database",
-            &["postgres", "sqlite"],
-            "the database (default: postgres)",
+            &["postgres", "sqlite", "postgis"],
+            "the database (default: postgres; postgis: PostgreSQL with PostGIS, required to store geographic data, `Point` and `Polygon`)",
         ),
         Opt::flag("--no-example", "without the example resource"),
         Opt::value(
@@ -79,8 +79,10 @@ pub const COMMAND: Command = Command {
 struct Plan {
     name: String,
     front: Option<String>,
-    /// `postgres` or `sqlite`, with the `orm` module.
+    /// The engine, `postgres` or `sqlite`, with the `orm` module.
     database: Option<String>,
+    /// `--db postgis`: the engine is `postgres`, and the dev database is the PostGIS image.
+    postgis: bool,
     /// With the `auth` module, what users sign in with: `email` or `username`.
     auth: Option<String>,
     /// With the `mail` module.
@@ -182,6 +184,7 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
     let modules = modules(parsed, context, &mut defaults)?;
 
     // The database comes with the `orm` module.
+    let mut postgis = parsed.value("--db") == Some("postgis");
     let database = match (parsed.value("--db"), modules.orm) {
         (Some(_), false) => {
             let flag = ["--no-orm", "--minimal"]
@@ -194,21 +197,27 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
                 &[],
             ));
         }
+        (Some("postgis"), true) => Some("postgres".to_string()),
         (Some(db), true) => Some(db.to_string()),
         (None, false) => None,
         (None, true) if context.interactive => {
             let options = [
                 ("postgres", "PostgreSQL, run by `balise dev` in a container"),
                 ("sqlite", "SQLite: a file next to the app, nothing to run"),
+                (
+                    "postgis",
+                    "PostgreSQL with PostGIS: required to store geographic data (`Point`, `Polygon`)",
+                ),
             ];
             let i = ask::choose(context, "Database?", &options, 0);
-            Some(options[i].0.to_string())
+            postgis = options[i].0 == "postgis";
+            Some(if postgis { "postgres" } else { options[i].0 }.to_string())
         }
         (None, true) => {
             defaults.push((
                 "database",
                 "postgres".to_string(),
-                "change it: --db sqlite, or --no-orm".to_string(),
+                "change it: --db sqlite or --db postgis (geographic data), or --no-orm".to_string(),
             ));
             Some("postgres".to_string())
         }
@@ -307,6 +316,7 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
         name,
         front,
         database,
+        postgis,
         auth,
         mail: modules.mail,
         example,
@@ -488,6 +498,7 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
         checkout: source.checkout.as_deref(),
         example: plan.example,
         database: plan.database.as_deref(),
+        postgis: plan.postgis,
         front: plan.front.as_deref(),
         auth: plan.auth.as_deref(),
         mail: plan.mail,
@@ -588,7 +599,14 @@ fn summary(plan: &Plan, p: Painter) -> String {
         Some(("Project", plan.name.as_str())),
         Some(("Modules", modules.as_str())),
         Some(("Front end", plan.front.as_deref().unwrap_or("none"))),
-        Some(("Database", plan.database.as_deref().unwrap_or("none"))),
+        Some((
+            "Database",
+            if plan.postgis {
+                "postgis"
+            } else {
+                plan.database.as_deref().unwrap_or("none")
+            },
+        )),
         sign_in,
         Some(("Example", if plan.example { "orders" } else { "none" })),
         Some(("Policy", plan.policy.as_str())),
@@ -608,6 +626,7 @@ fn equivalent_command(plan: &Plan) -> String {
         None => command.push_str(" --no-front"),
     }
     match (&plan.database, plan.mail) {
+        (Some(_), _) if plan.postgis => command.push_str(" --db postgis"),
         (Some(db), _) => command.push_str(&format!(" --db {db}")),
         (None, true) => command.push_str(" --no-orm"),
         (None, false) => command.push_str(" --minimal"),

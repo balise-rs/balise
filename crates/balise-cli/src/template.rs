@@ -30,6 +30,9 @@ pub struct Choices<'a> {
     pub example: bool,
     /// The database, `postgres` or `sqlite`, with the `orm` module; none without it.
     pub database: Option<&'a str>,
+    /// With `postgres`: the dev database is the PostGIS image (`--db postgis`), for `Point`
+    /// and `Polygon`. Nothing else changes.
+    pub postgis: bool,
     /// The front end's framework, `react`: its files are those of `frontend/react/`, and the
     /// client is generated for it. None for an API alone.
     pub front: Option<&'a str>,
@@ -66,6 +69,14 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("published", choices.checkout.is_none()),
         ("orm", choices.database.is_some()),
         ("postgres", choices.database == Some("postgres")),
+        (
+            "postgis",
+            choices.database == Some("postgres") && choices.postgis,
+        ),
+        (
+            "plain_postgres",
+            choices.database == Some("postgres") && !choices.postgis,
+        ),
         ("sqlite", choices.database == Some("sqlite")),
         ("front", choices.front.is_some()),
         ("auth", choices.auth.is_some()),
@@ -348,6 +359,7 @@ mod tests {
                 checkout: None,
                 example: false,
                 database,
+                postgis: false,
                 front: None,
                 auth: None,
                 mail: false,
@@ -368,6 +380,43 @@ mod tests {
         let compose = file(&postgres, "compose.yaml").unwrap();
         assert!(compose.contains("  db:\n    image: postgres:"), "{compose}");
         assert!(compose.contains("DATABASE_URL=postgres://"), "{compose}");
+
+        assert!(compose.contains("    image: postgres:19\n"), "{compose}");
+        assert!(!compose.contains("postgis"), "{compose}");
+
+        // `--db postgis`: the same project, but for the image of the database.
+        let postgis = {
+            let choices = Choices {
+                name: "shop",
+                dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+                checkout: None,
+                example: false,
+                database: Some("postgres"),
+                postgis: true,
+                front: None,
+                auth: None,
+                mail: false,
+            };
+            render(&choices)
+        };
+        let geo = file(&postgis, "compose.yaml").unwrap();
+        assert!(geo.contains("  db:\n    image: postgis/postgis:"), "{geo}");
+        assert!(geo.contains("    image: postgis/postgis:19-3.7\n"), "{geo}");
+        let image = |text: &str| {
+            text.lines()
+                .filter(|line| {
+                    !line.contains("image: postgis") && !line.contains("image: postgres")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(image(&geo), image(&compose));
+        assert_eq!(
+            file(&postgis, "balise.toml"),
+            file(&postgres, "balise.toml")
+        );
+        assert_eq!(file(&postgis, "Cargo.toml"), file(&postgres, "Cargo.toml"));
 
         let sqlite = files(Some("sqlite"));
         assert!(
@@ -396,6 +445,7 @@ mod tests {
             checkout: None,
             example,
             database: Some("postgres"),
+            postgis: false,
             front: None,
             auth: None,
             mail: false,
@@ -421,6 +471,7 @@ mod tests {
                 checkout,
                 example: false,
                 database: Some("postgres"),
+                postgis: false,
                 front: None,
                 auth: None,
                 mail: false,
@@ -467,6 +518,7 @@ mod tests {
                 checkout: None,
                 example: false,
                 database: Some("sqlite"),
+                postgis: false,
                 front: None,
                 auth,
                 mail,
@@ -530,6 +582,7 @@ mod tests {
                 checkout: None,
                 example,
                 database: Some("postgres"),
+                postgis: false,
                 front,
                 auth: None,
                 mail: false,
@@ -636,6 +689,7 @@ mod tests {
             checkout: None,
             example,
             database: Some("postgres"),
+            postgis: false,
             // With the example, every part: the front end's and the modules' too.
             front: example.then_some("react"),
             auth: example.then_some("email"),
@@ -756,6 +810,7 @@ mod tests {
                 checkout: None,
                 example: false,
                 database: Some("postgres"),
+                postgis: false,
                 front,
                 auth: None,
                 mail,
@@ -807,6 +862,7 @@ mod tests {
             checkout: None,
             example: false,
             database: Some("postgres"),
+            postgis: false,
             front: None,
             auth: None,
             mail: false,
@@ -843,6 +899,7 @@ mod tests {
                 checkout,
                 example: false,
                 database: Some("postgres"),
+                postgis: false,
                 front: None,
                 auth: None,
                 mail: false,
@@ -895,6 +952,7 @@ mod tests {
                             checkout: None,
                             example,
                             database,
+                            postgis: false,
                             front,
                             auth,
                             mail,
