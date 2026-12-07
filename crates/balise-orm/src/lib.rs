@@ -17,6 +17,29 @@ mod db;
 mod describe;
 #[cfg(feature = "fake")]
 mod factory;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod files;
+/// Without a driver, no database to delete in: the statement says so.
+#[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+mod files {
+    use std::panic::Location;
+
+    use balise_core::error::Error;
+    use balise_core::shape::Stored;
+
+    use crate::db::Db;
+
+    pub(crate) async fn delete_rows(
+        db: Db,
+        table: &'static str,
+        filter: String,
+        params: Vec<Stored>,
+        at: &'static Location<'static>,
+    ) -> Result<u64, Error> {
+        let sql = format!("DELETE FROM {}{filter}", crate::sql::ident(table));
+        db.run(&sql, &params, at).await
+    }
+}
 #[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
 mod fill;
 mod id;
@@ -180,6 +203,7 @@ async fn start(
             settings::pool_size(config),
             settings::pool_wait(config),
         ));
+        files::start();
         Ok(())
     }
     #[cfg(not(any(feature = "postgres", feature = "sqlite")))]

@@ -750,9 +750,11 @@ Each side effect is handled according to what losing it costs:
 | `channels.publish()` | after the commit, from memory | lost: realtime events are ephemeral, clients reload on reconnection |
 | `mailer.send(mail).await` | written to the `balise_outbox` table in the request's transaction, sent by a worker | kept: sent at least once |
 | `db.after_commit(async { … })` | after the commit, before the response; at the end of the request if it wrote nothing; dropped when the request fails | lost |
+| `StoredFile::delete()`, the files of the rows deleted | their paths written to `balise_file_trash` in the request's transaction, the files removed by a worker after the commit; at once outside a request | kept: removed at least once |
 | `balise::spawn(async move \|db: Db\| { … })` | at once, never deferred | lost |
 
 - **`balise_outbox`** is an internal table managed by Balise: it appears in the snapshot and the migrations, and the agent never edits it. The worker is woken once a request that sent mails commits, and looks every `mail.poll` (5 s) for those due. It claims a few at a time, for 10 minutes: a worker stopped while it sends leaves them to another, which sends them again. With several instances, a mail is claimed by one only (`FOR UPDATE SKIP LOCKED` on PostgreSQL; SQLite has one writer).
+- **`balise_file_trash`** is the same kind of table, for files: internal, in the snapshot and the migrations, never edited by the agent. A worker removes the files after the commit, woken by the request and every 5 s; a file it cannot remove is tried again after a minute, then twice as long up to six hours, each failure a warning (`FILE0011`), and after 10 attempts it stays in the table with its error. A file already gone is no error. In tests, `send()` removes the files of the rows its request deleted before it returns, as it settles the tasks; a delete outside a request (a test's setup, a seed) removes them at once.
 - **Mails are delivered at least once**, each with a `Message-ID` fixed when sent, the same at each attempt, so that a mail sent twice is known as one. A mail sent is deleted. One the mail server cannot take now is tried again after a minute, then twice as long each time up to six hours, `mail.max_attempts` times (10), each attempt a warning (`MAIL0002`); one it refuses for good, or past its attempts, is given up (`MAIL0003`) and stays in the table, with `failed_at` and its error.
 - `mailer.send()` returns an error only for an invalid address, and for the outbox's write: sending happens later.
 - **Without the `orm` module**, there is no outbox: `mailer.send()` sends from memory after the request, three attempts in a few seconds, and is lost on a crash. The durable integration compiles only when both `mail` and `orm` are enabled.
@@ -808,6 +810,8 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 ### Deletes and cascades
 
 The foreign key declares what happens on delete: `#[field(on_delete = cascade)]` on a `BelongsTo` field, with `restrict`, `cascade` or `set_null` (on an `Option<BelongsTo<…>>`). The default is `restrict`: deleting a shop that still has orders fails with `DB0029`, which names the table and the field, instead of erasing data silently. The answer is `409`, the same on PostgreSQL and SQLite; with `cascade` the children go with it, with `set_null` their field is emptied.
+
+The `StoredFile`s of the rows deleted go with them, those of the children a cascade deletes too, at any depth, and only once the request commits: `Shop::delete`, a bulk `delete` and the cascades they cause write the paths of these files to `balise_file_trash` in the request's transaction, and a worker removes the files after the commit. A request that fails or rolls back keeps its rows and their files; a crash after the commit leaves the paths, which the next worker removes (at least once, as the mails of the outbox). Rows emptied by `set_null`, and a file replaced or cleared by an update (`shop.logo = None`), keep their files: delete them with `StoredFile::delete()`, which waits for the commit the same way. A `DELETE` written in raw SQL is not covered.
 
 ## Non-optimal queries
 

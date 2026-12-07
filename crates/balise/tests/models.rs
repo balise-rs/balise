@@ -69,12 +69,13 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
     balise_orm::check().unwrap();
     let postgres = tables(Engine::Postgres).unwrap();
     let names: Vec<&str> = postgres.iter().map(|table| table.name).collect();
-    // With the tables of the `auth` and `mail` modules, which these tests enable.
+    // With the tables of the ORM and of the `auth` and `mail` modules, which these tests enable.
     assert_eq!(
         names,
         [
             "balise_auth_tokens",
             "balise_devices",
+            "balise_file_trash",
             "balise_outbox",
             "balise_sessions",
             "balise_sign_in_failures",
@@ -83,7 +84,7 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
             "users"
         ]
     );
-    let postgres = &postgres[5..];
+    let postgres = &postgres[6..];
 
     let mut json = String::new();
     balise_core::json::write_value(&mut json, &to_value(Engine::Postgres, &postgres[1..2]));

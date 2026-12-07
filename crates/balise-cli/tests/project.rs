@@ -318,11 +318,14 @@ fn migrations_follow_the_models() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         out,
-        "Draft migration: migrations/draft/up.sql\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
+        "Draft migration: migrations/draft/up.sql\n  create table `balise_file_trash`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
     );
     let sql = std::fs::read_to_string(&draft).unwrap();
     assert!(
-        sql.ends_with("-- generated\nCREATE TABLE shops (\n    id uuid PRIMARY KEY,\n    name text NOT NULL\n);\n"),
+        sql.contains("CREATE TABLE balise_file_trash (")
+            && sql.ends_with(
+                "CREATE TABLE shops (\n    id uuid PRIMARY KEY,\n    name text NOT NULL\n);\n"
+            ),
         "{sql}"
     );
     // Before anything is frozen, the check names the change since the draft, not every table.
@@ -495,7 +498,7 @@ fn a_draft_that_fails_on_rows_is_not_frozen() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(
-            "\nRehearsed on 2 rows made from the last frozen schema: no constraint fails."
+            "\nRehearsed on 4 rows made from the last frozen schema: no constraint fails."
         ),
         "{out}"
     );
@@ -650,7 +653,12 @@ fn a_resource_is_removed_with_its_table() {
         "Removed the resource `orders`: src/orders/, `mod orders;` in src/main.rs, its 2 blocks in src/seeds/dev.rs\nIts tables leave the draft migration: `orders`\nNext: balise check\nNo resource is left: balise generate resource <name> writes one to fill in"
     );
     assert!(!root.join("src/orders").exists());
-    assert!(!root.join("migrations/draft").exists());
+    // What is left of the draft is the ORM's own table.
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains("CREATE TABLE balise_file_trash (") && !draft.contains("orders"),
+        "{draft}"
+    );
     let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
     assert!(!main.contains("orders"), "{main}");
     let dev = std::fs::read_to_string(root.join("src/seeds/dev.rs")).unwrap();

@@ -9,6 +9,7 @@ use std::pin::Pin;
 
 use crate::config::load::Files;
 use crate::config::{Config, Setting};
+use crate::error::Error;
 use crate::event::Event;
 use crate::file::FileSpec;
 use crate::handler::{Answers, HandlerFn, Method, Request, Response, ResponseFuture};
@@ -213,6 +214,27 @@ pub fn task_scoped(task: TaskFuture) -> TaskFuture {
     SCOPES
         .iter()
         .fold(task, |future, scope| (scope.task)(future))
+}
+
+/// Keeps the file of a row deleted, or of `StoredFile::delete`, until the transaction of the
+/// request or task commits: the ORM writes its path to `balise_file_trash` in it, and a
+/// worker removes the file after the commit. `None` when it has no transaction to write in,
+/// outside a request or a task; the core then removes the file itself.
+pub type FileTrash = fn(String) -> Pin<Box<dyn Future<Output = Option<Result<(), Error>>> + Send>>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static FILE_TRASHES: [FileTrash];
+
+/// Asks the optional modules built in to keep `path` for removal after the commit: whether
+/// one did, or the error of its write.
+pub async fn trash_file(path: &str) -> Option<Result<(), Error>> {
+    for trash in FILE_TRASHES.iter() {
+        if let Some(done) = trash(path.to_string()).await {
+            return Some(done);
+        }
+    }
+    None
 }
 
 /// What an optional module reads of the configuration the server runs with, when it is
@@ -509,6 +531,16 @@ macro_rules! __register_scope {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::SCOPES)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::Scope = $scope;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_file_trash {
+    ($name:ident, $trash:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::FILE_TRASHES)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::FileTrash = $trash;
     };
 }
 

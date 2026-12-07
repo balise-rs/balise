@@ -1,0 +1,23 @@
+{
+  "engine": "sqlite",
+  "tables": [
+    {
+      "name": "balise_file_trash",
+      "columns": [
+        {"name":"id","type":"BLOB","nullable":false},
+        {"name":"path","type":"TEXT","nullable":false},
+        {"name":"attempts","type":"INTEGER","nullable":false,"check":"attempts >= 0"},
+        {"name":"next_attempt_at","type":"TEXT","nullable":false},
+        {"name":"claim","type":"TEXT","nullable":true},
+        {"name":"claimed_until","type":"TEXT","nullable":true},
+        {"name":"failed_at","type":"TEXT","nullable":true},
+        {"name":"error","type":"TEXT","nullable":true},
+        {"name":"created_at","type":"TEXT","nullable":false}
+      ],
+      "indexes": [
+        {"name":"balise_file_trash_next_attempt_at_idx","columns":["next_attempt_at"],"unique":false},
+        {"name":"balise_file_trash_path_key","columns":["path"],"unique":true}
+      ]
+    }
+  ]
+}

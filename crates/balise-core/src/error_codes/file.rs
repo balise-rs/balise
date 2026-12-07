@@ -126,4 +126,25 @@ archives, audio, video and text (`text/plain`, `text/csv`, `text/markdown`,
 code, so the answer is `500`.
 "#,
     }
+    FILE0011 {
+        title: "File not removed yet",
+        message: "`{path}` could not be removed from `storage.dir`: {cause}; {next}",
+        fix: "Check that the app's user can write `storage.dir` and the folders in it: the file is removed at the next attempt, nothing else to do.",
+        explanation: r#"
+A file of a row deleted, or removed with `StoredFile::delete()`, is not removed before the
+request commits: its path is written to the table `balise_file_trash` in the request's
+transaction, and a worker removes the file once the transaction is committed. A rollback
+keeps both the row and the file; a crash after the commit leaves the path in the trash, and
+the next worker removes the file.
+
+This warning means that the removal itself failed: the app's user has no permission on the
+file or its folder, or the disk returned an error. The path stays in the trash and is tried
+again, after a minute, then twice as long each time, up to six hours; after
+`10` attempts it stays in the table with its error and `failed_at`, and nothing tries it
+again. A file already gone is no error.
+
+Without the `orm` module, the file is removed from memory once the request succeeds, and a
+failure is logged here without a new attempt.
+"#,
+    }
 }

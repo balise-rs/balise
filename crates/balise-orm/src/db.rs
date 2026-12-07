@@ -272,6 +272,12 @@ impl Db {
         self.database
     }
 
+    /// Whether it is the `db` of a request, a task or a transaction, which commits later.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) fn in_request(self) -> bool {
+        self.scope != 0
+    }
+
     /// The engine of the app's database, which SQL is written for: for the modules that
     /// write their own, as the `mail` module's outbox.
     #[doc(hidden)]

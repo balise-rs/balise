@@ -167,7 +167,7 @@ impl<M: Model> Locked<M> {
     }
 
     /// Deletes the row. A row still referenced by others is refused, `409` (`DB0029`), unless
-    /// their `#[field(on_delete = …)]` is `cascade` or `set_null`.
+    /// their `#[field(on_delete = …)]` is `cascade` or `set_null`. Their files go after the commit.
     #[doc(alias("destroy", "remove", "delete_one"))]
     #[track_caller]
     pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send {
@@ -176,12 +176,10 @@ impl<M: Model> Locked<M> {
         async move {
             let mut sql = Sql::of::<M>(db.engine());
             let param = sql.param(id);
-            sql.text = format!(
-                "DELETE FROM {} WHERE {} = {param}",
-                ident(M::TABLE),
-                ident(M::COLUMNS[0])
-            );
-            db.run(&sql.text, &sql.params, at).await.map(|_| ())
+            let filter = format!(" WHERE {} = {param}", ident(M::COLUMNS[0]));
+            crate::files::delete_rows(db, M::TABLE, filter, sql.params, at)
+                .await
+                .map(|_| ())
         }
     }
 }

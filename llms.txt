@@ -195,8 +195,9 @@ returns the `StoredFile` instead, which streams it.
 
 `pub async fn delete(&self) -> Result<(), Error>` · method of `StoredFile`
 
-Deletes it from `storage.dir`; one already gone is no error. The row that holds
-it is updated after: `shop.logo = None`, or the new file.
+Deletes it once the request commits, only if it succeeds; at once outside a
+request. One already gone is no error; a removal that fails is logged and tried
+again (`FILE0011`). Update the row that holds it: `shop.logo = None`.
 
 ### Patch
 
@@ -2006,7 +2007,7 @@ if taken == 0 {
 
 Deletes every row the query matches. How many rows were deleted. A row still
 referenced by others is refused, `409` (`DB0029`), unless their `#[field(on_delete = …)]`
-is `cascade` or `set_null`.
+is `cascade` or `set_null`. Their files go after the commit.
 
 ### query::Query::with_distance
 
@@ -2266,7 +2267,7 @@ write: `row.unchanged_since(input.updated_at)?;` then `row.update(db, …)`.
 `pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send` · method of `query::Locked`
 
 Deletes the row. A row still referenced by others is refused, `409` (`DB0029`), unless
-their `#[field(on_delete = …)]` is `cascade` or `set_null`.
+their `#[field(on_delete = …)]` is `cascade` or `set_null`. Their files go after the commit.
 
 ### query::NewRow::into_model
 
@@ -3056,6 +3057,7 @@ session.lifetime = "30d"
 - `FILE0008` Cannot read file
 - `FILE0009` Bytes are not an accepted type
 - `FILE0010` Unknown file type
+- `FILE0011` File not removed yet
 - `HTTP0001` Port already in use
 - `HTTP0002` Connection error from the client
 - `HTTP0003` No route
