@@ -17,6 +17,7 @@ mod output;
 mod route;
 mod row;
 mod run;
+mod startup;
 mod state;
 mod test;
 
@@ -537,6 +538,36 @@ pub fn auth_user(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn guard(attr: TokenStream, item: TokenStream) -> TokenStream {
     attribute(attr, item, guard::expand)
+}
+
+/// `#[balise::startup]`: an `async fn` the app runs when it starts, after the migrations and
+/// the states, before its first request. Its parameters are services, as a task's; it
+/// returns `Result<()>`, and an error stops the app (`RUN0013`). It runs on every start, in
+/// every instance:
+///
+/// ```ignore
+/// #[balise::startup]
+/// async fn resume(db: Db) -> Result<()> {
+///     for job in Job::all_owners("system").filter(|j| j.status.is_in([Running, Pending])).list(db).await? {
+///         let id = job.id;
+///         balise::spawn(async move |db: Db| run(db, id).await);
+///     }
+///     Ok(())
+/// }
+/// ```
+#[doc(alias(
+    "boot",
+    "on_start",
+    "init",
+    "initialize",
+    "resume",
+    "recover",
+    "restart",
+    "hook"
+))]
+#[proc_macro_attribute]
+pub fn startup(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, startup::expand)
 }
 
 /// `#[balise::state]`: a function that creates one value of shared state at startup, read

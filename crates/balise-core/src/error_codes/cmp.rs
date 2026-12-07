@@ -962,4 +962,15 @@ type `Polygon`, or `Option<Polygon>`, where a row without an area is left out:
 A field of another type has no area to measure.
 "#,
     }
+    CMP0059 {
+        title: "A startup function Balise cannot run",
+        message: "This startup function cannot run: {reason}",
+        fix: "Write it as `#[balise::startup] async fn resume(db: Db) -> Result<()>`, with the services it needs as parameters.",
+        explanation: r#"
+`#[balise::startup]` goes on an `async fn` with no generics that returns `Result<()>`; its
+parameters are services, as a task's: `State<T>`, `Db` with the `orm` module, `Mailer`. The
+app runs it when it starts, after the migrations and the states, and before the first
+request; an error stops the app (`RUN0013`).
+"#,
+    }
 }

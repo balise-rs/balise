@@ -10,8 +10,8 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section, and the
-  names of other frameworks; `balise explain api http` (`files`, `app`, `data`, `rules`, `query`,
-  `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>`
+  names of other frameworks; `balise explain api http` (`files`, `app`, `tasks`, `data`,
+  `rules`, `query`, `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>`
   only the entries that mention the word. Read the list once before writing code that uses
   Balise, and a section before using its names.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
@@ -149,6 +149,10 @@ says where.
   `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`;
   to wait (pacing calls, a retry), in a task: `balise::sleep(duration).await`.
+- Work to do when the app starts, such as resuming what a restart interrupted:
+  `#[balise::startup] async fn resume(db: Db) -> Result<()>`, run on every start, in every
+  instance, before the first request; write it to be safe to repeat, and claim a row before
+  working on it. An error stops the app (`RUN0013`). Tests and `balise seed` do not run it.
 - Realtime, when the user asks for it: a channel is an `async fn shop_orders` with
   `#[channel("/shops/{shop_id}/orders")]` returning `Result<Channel<E>>`, `E` the `Output` of
   its events, its error refusing the subscription; publish with `channels: Channels` and

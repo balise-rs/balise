@@ -426,7 +426,7 @@ impl Db {
     }
 
     /// Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
-    /// otherwise. For a test or a startup function; handlers and tasks have one already, and
+    /// otherwise. For a test; handlers, tasks and `#[balise::startup]` functions have one already, and
     /// inside them it is a savepoint: an error rolls back what `work` wrote, and only that.
     ///
     /// ```ignore

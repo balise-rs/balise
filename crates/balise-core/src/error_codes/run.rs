@@ -165,4 +165,26 @@ needs the whole range of an `i64`, such as a hash, is sent as text:
     struct ChecksumView { checksum: String }      // checksum.to_string()
 "#,
     }
+    RUN0013 {
+        title: "A startup function failed",
+        message: "The startup function `{name}` failed: {cause}",
+        fix: "Fix it at {location}. If its failure should not stop the app, do that work in a `balise::spawn` task, whose errors are logged and never stop the app.",
+        explanation: r#"
+A function with `#[balise::startup]` runs when the app starts, after the migrations and the
+states, and before the server accepts its first request. It runs in a transaction, as a task
+does: when it returns an error or panics, what it wrote is rolled back, the tasks it spawned
+do not start, and the app does not start: an app that failed to resume its work would serve
+as if it had not.
+
+    #[balise::startup]
+    async fn resume(db: Db) -> Result<()> {
+        …
+    }
+
+It runs again on every start, in every instance: write it to be safe to repeat, and claim
+the rows before working on them (a status change in the same transaction) so that two
+instances do not take the same one. A task started with `balise::spawn` from it starts once
+the function has returned `Ok`, and its errors are logged only.
+"#,
+    }
 }

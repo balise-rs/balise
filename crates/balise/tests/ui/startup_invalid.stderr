@@ -1,0 +1,23 @@
+error: CMP0059: This startup function cannot run: it must be an `async fn`: `async fn resume(db: Db) -> Result<()>`
+         fix: Write it as `#[balise::startup] async fn resume(db: Db) -> Result<()>`, with the services it needs as parameters.
+         more: balise explain CMP0059
+ --> tests/ui/startup_invalid.rs:2:1
+  |
+2 | fn not_async() -> balise::Result<()> {
+  | ^^
+
+error: CMP0059: This startup function cannot run: it must return a `Result<()>`, so that `?` works in it
+         fix: Write it as `#[balise::startup] async fn resume(db: Db) -> Result<()>`, with the services it needs as parameters.
+         more: balise explain CMP0059
+ --> tests/ui/startup_invalid.rs:7:10
+  |
+7 | async fn returns_nothing() {}
+  |          ^^^^^^^^^^^^^^^
+
+error: CMP0059: This startup function cannot run: the attribute takes no arguments
+         fix: Write it as `#[balise::startup] async fn resume(db: Db) -> Result<()>`, with the services it needs as parameters.
+         more: balise explain CMP0059
+ --> tests/ui/startup_invalid.rs:9:19
+  |
+9 | #[balise::startup(now)]
+  |                   ^^^

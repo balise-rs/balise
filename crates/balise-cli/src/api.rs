@@ -30,22 +30,23 @@ pub struct Item {
 /// facade declares them with a `// Section: <name>.` line. `rules` is the exception: the
 /// options of the derives are in it, whatever the section of their derive.
 pub const SECTIONS: &[(&str, &str)] = &[
-    (
-        "http",
-        "routes, what they read and answer, their errors, pages and files",
-    ),
+    ("http", "routes, what they read and answer, errors, pages"),
     (
         "files",
-        "files received by a route, kept in storage and sent back: `File`, `StoredFile`",
+        "files received by a route, stored and sent back: `File`, `StoredFile`",
     ),
     (
         "app",
-        "what runs around the routes: state, tasks, time, sessions, mails, logs",
+        "around the routes: state, time, sessions, mails, calls to services, logs",
+    ),
+    (
+        "tasks",
+        "background tasks, startup functions, blocking work",
     ),
     ("data", "models, the database, relations and owners"),
     (
         "rules",
-        "the options of `#[input(…)]` and `#[field(…)]`: rules, files, defaults, constraints",
+        "the options of `#[input]` and `#[field]`: rules, files, defaults, constraints",
     ),
     (
         "query",
@@ -53,7 +54,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "geo",
-        "the places of models: points and polygons, distance and area, spatial filters and sorts",
+        "points and polygons: distance, area, spatial filters and sorts",
     ),
     (
         "write",
