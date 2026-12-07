@@ -83,6 +83,8 @@ export type FieldKind = "text" | "number" | "boolean" | "file" | "files" | "obje
 export interface FieldRules {
   kind: FieldKind;
   required?: boolean;
+  /** A nullable field of a partial update: `null` clears it, absent leaves it. */
+  clearable?: boolean;
   min?: number;
   max?: number;
   length?: { min?: number; max?: number };
