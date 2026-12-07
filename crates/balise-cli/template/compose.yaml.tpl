@@ -43,7 +43,7 @@ services:
   # The dev database: its data stays in the `db` volume between runs.
   # The same major version either way, so the `db` volume stays when one replaces the other.
   db:
-    image: postgres:19
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     environment:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise
@@ -59,7 +59,7 @@ services:
   # The dev database: its data stays in the `db` volume between runs.
   # The same major version either way, so the `db` volume stays when one replaces the other.
   db:
-    image: postgis/postgis:19-3.7
+    image: postgis/postgis:19-3.7@sha256:094e684e5fb28521c4a476bb8507653ecfc03bcea54a696cd0d827f4cc08065a
     environment:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise

@@ -237,14 +237,14 @@ fn pinned() -> Vec<Pinned> {
     add(
         "PostgreSQL of a new project",
         "crates/balise-cli/template/compose.yaml.tpl",
-        between(&compose, "image: postgres:", "\n"),
+        image_tag(&compose, "image: postgres:"),
         Pin::Major,
         Source::Image("library/postgres"),
         "postgres",
     );
     // The PostGIS image of `--db postgis`, which `just test-postgres` reads too, is tagged
     // `<postgres>-<postgis>`: `19-3.7`.
-    let tests = between(&compose, "image: postgis/postgis:", "\n").unwrap_or_default();
+    let tests = image_tag(&compose, "image: postgis/postgis:").unwrap_or_default();
     let (postgres, postgis) = tests.split_once('-').unwrap_or(("", ""));
     add(
         "PostgreSQL of PostGIS",
@@ -550,6 +550,13 @@ fn quoted_after(text: &str, marker: &str) -> Option<String> {
 }
 
 /// The text between `start` and the next `end`, trimmed.
+/// The tag after `prefix` in a line of an image, without its digest: `19-3.7` of
+/// `image: postgis/postgis:19-3.7@sha256:…`.
+fn image_tag(text: &str, prefix: &str) -> Option<String> {
+    let line = between(text, prefix, "\n")?;
+    Some(line.split('@').next().unwrap_or("").to_string())
+}
+
 fn between(text: &str, start: &str, end: &str) -> Option<String> {
     let from = text.find(start)? + start.len();
     let rest = &text[from..];
