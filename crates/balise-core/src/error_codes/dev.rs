@@ -432,4 +432,43 @@ Create button is while a form is being sent.
 The action stopped the run, with the page as it was.
 "#,
     }
+    DEV0034 {
+        title: "TypeScript was not run: the front end's packages are not installed or not linked",
+        message: "TypeScript was not run on the front end: {cause}",
+        fix: "Run `balise dev start`, which installs the packages (`pnpm install` in the dev container, or with the pnpm of this machine); `balise check` type-checks the front end from then on. If a package stays missing, check what is in the way, then run `pnpm install` in `frontend/` and read what it says: a `node_modules` that is a symbolic link should be a real folder (pnpm may fail with `ERR_PNPM_STORE_DIR_RESOLVE_OPERATION_LOCK`). `balise add npm <package>` links them again too. Until then, treat the front end as not checked.",
+        explanation: r#"
+`balise check` runs `tsc --noEmit` in `frontend/`, which reads the types of the packages
+`frontend/package.json` names. When one is missing from `frontend/node_modules`, or the
+packages were installed before `package.json` or `pnpm-lock.yaml` last changed, TypeScript
+is not run: it would report the missing package instead of the real errors. The summary says
+`front end not checked`, and `--ci` fails on this warning.
+
+It happens in a fresh worktree, when `node_modules` is a symbolic link (pnpm can refuse
+to install through it), and after a `git pull` or `git stash` that brings back a dependency.
+`balise check` never installs packages on the machine: `balise dev` does, and relinks the
+ones that are missing when it starts.
+"#,
+    }
+    DEV0035 {
+        title: "TypeScript was not run: nothing to run it with",
+        message: "TypeScript was not run on the front end: {cause}",
+        fix: "Install Docker and run `balise dev start`, which builds the image of the dev container (`balise check` then runs TypeScript in a temporary container), or install pnpm on this machine. Until then, treat the front end as not checked.",
+        explanation: r#"
+`balise check` runs TypeScript with the dev container when it runs, else in a temporary
+container of its image once built, else with the pnpm of this machine. None of them can run
+here: pnpm is not installed and the image is not built, or pnpm did not start. The front end
+is not checked, the summary says so, and `--ci` fails on this warning.
+"#,
+    }
+    DEV0036 {
+        title: "TypeScript was not run: its packages did not install or `tsc` failed",
+        message: "TypeScript was not run on the front end: {cause}",
+        fix: "Run `pnpm install` in `frontend/` and read what it says: a version that does not exist, a lockfile that does not follow `package.json`, no network. Fix `frontend/package.json` or the lockfile, then run `balise check` again. Until then, treat the front end as not checked.",
+        explanation: r#"
+`balise check` installs the front end's packages in a temporary container with `pnpm install
+--frozen-lockfile`, then runs `tsc --noEmit`. Either the install failed (the lines pnpm
+wrote are in the message), or `tsc` failed without reporting an error it could read. The
+front end is not checked, the summary says so, and `--ci` fails on this warning.
+"#,
+    }
 }

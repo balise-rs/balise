@@ -55,6 +55,16 @@ impl Checked {
         self.count(Severity::Warning)
     }
 
+    /// The diagnostic that says TypeScript did not run on the front end, if it did not.
+    pub fn front_unchecked(&self) -> Option<&Diagnostic> {
+        const CODES: [&str; 6] = [
+            "DEV0034", "DEV0035", "DEV0036", "DEP0001", "DEP0002", "DEP0003",
+        ];
+        self.diagnostics
+            .iter()
+            .find(|d| CODES.contains(&d.code.as_str()))
+    }
+
     fn count(&self, severity: Severity) -> usize {
         self.diagnostics
             .iter()
@@ -299,9 +309,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         diagnostics.extend(front::protections(root));
         if builds {
             let declarations = balise_ts::declarations(&description);
-            let (found, not_run) = front::typescript(root, &declarations, &calls, typescript);
-            diagnostics.extend(found);
-            notes.extend(not_run);
+            diagnostics.extend(front::typescript(root, &declarations, &calls, typescript));
         }
     }
     if ci {

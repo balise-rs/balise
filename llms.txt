@@ -3042,6 +3042,9 @@ session.lifetime = "30d"
 - `DEV0031` No field or control matches an action
 - `DEV0032` Several fields or controls match an action
 - `DEV0033` An action cannot be done on what it found
+- `DEV0034` TypeScript was not run: the front end's packages are not installed or not linked
+- `DEV0035` TypeScript was not run: nothing to run it with
+- `DEV0036` TypeScript was not run: its packages did not install or `tsc` failed
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type

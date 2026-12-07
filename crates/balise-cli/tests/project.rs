@@ -824,9 +824,9 @@ fn a_generated_resource_works_and_leaves_with_its_removal() {
     // TypeScript runs with the front end's packages, installed only where the suite has them.
     let last = out.lines().last().unwrap_or_default();
     assert!(
-        last.strip_suffix(" · front end not checked")
-            .unwrap_or(last)
-            == "✓ 0 errors · 0 warnings",
+        last == "✓ 0 errors · 0 warnings"
+            || (last == "✓ 0 errors · 1 warning · front end not checked"
+                && out.contains("DEV0034")),
         "{out}"
     );
     formatted(&root);
@@ -1319,7 +1319,7 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     // TypeScript runs once the packages of the front end are installed.
     assert!(
         out.ends_with("✓ 0 errors · 0 warnings")
-            || out.ends_with("✓ 0 errors · 0 warnings · front end not checked"),
+            || out.ends_with("✓ 0 errors · 1 warning · front end not checked"),
         "{out}"
     );
     formatted(&root);
@@ -1644,10 +1644,12 @@ fn a_react_front_end_builds() {
     );
     assert!(
         out.contains(
-            "note: TypeScript was not run on the front end: its packages are not installed"
-        ),
+            "TypeScript was not run on the front end: its packages are not installed yet (not linked in `node_modules`:"
+        ) && out.contains("DEV0034")
+            && out.ends_with(" · front end not checked"),
         "{out}"
     );
+
     // The packages of the template install under its protections: none too recent, none
     // with a script.
     let frontend = root.join("frontend");
