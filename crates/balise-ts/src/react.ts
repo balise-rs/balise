@@ -105,10 +105,10 @@ export function BaliseProvider({ children }: { children: ReactNode }): ReactNode
   return createElement(QueryClientProvider, { client }, children);
 }
 
-/** A read again after an API that did not answer or failed, once; never after a refusal. */
+/** A read again after an API that did not answer or failed, once; never after a refusal or an abort. */
 function retry(failures: number, error: unknown): boolean {
-  const status = (error as ApiError).status;
-  return failures < 1 && (status === 0 || status >= 500);
+  const { status, code } = error as ApiError;
+  return code !== "HTTP0017" && failures < 1 && (status === 0 || status >= 500);
 }
 
 /**
@@ -304,6 +304,7 @@ function call(route: AnyRoute, args: unknown, signal?: AbortSignal): Promise<Res
  * read is no longer wanted, a search typed further for one.
  */
 async function read(route: AnyRoute, args: unknown, signal?: AbortSignal): Promise<unknown> {
+  // An aborted read throws `HTTP0017`, which TanStack Query drops: the read was cancelled.
   const res = await call(route, args, signal);
   if (!res.ok) throw res.error;
   return res.data;

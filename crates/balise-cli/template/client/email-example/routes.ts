@@ -13,7 +13,7 @@ export { validate };
 
 export const auth = {
   /** POST /api/auth/confirm · src/auth/mod.rs:87 */
-  confirm: route<{ body: ConfirmEmail }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  confirm: route<{ body: ConfirmEmail }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/confirm",
@@ -25,7 +25,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** GET /api/auth/me · src/auth/mod.rs:121 */
-  me: route<{}, CurrentUserView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  me: route<{}, CurrentUserView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0017" | "HTTP0500" | (string & {})>({
     resource: "auth",
     method: "GET",
     path: "/api/auth/me",
@@ -37,7 +37,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/password-reset · src/auth/mod.rs:127 */
-  requestPasswordReset: route<{ body: RequestPasswordReset }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "MAIL0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  requestPasswordReset: route<{ body: RequestPasswordReset }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "MAIL0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/password-reset",
@@ -49,7 +49,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/password-reset/confirm · src/auth/mod.rs:150 */
-  resetPassword: route<{ body: ResetPassword }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  resetPassword: route<{ body: ResetPassword }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/password-reset/confirm",
@@ -61,7 +61,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** GET /api/auth/settings · src/auth/mod.rs:23 */
-  settings: route<{}, AuthSettings, "HTTP0015" | "HTTP0500" | (string & {})>({
+  settings: route<{}, AuthSettings, "HTTP0015" | "HTTP0017" | "HTTP0500" | (string & {})>({
     resource: "auth",
     method: "GET",
     path: "/api/auth/settings",
@@ -73,7 +73,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-in · src/auth/mod.rs:107 */
-  signIn: route<{ body: SignIn }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  signIn: route<{ body: SignIn }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-in",
@@ -85,7 +85,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-out · src/auth/mod.rs:114 */
-  signOut: route<{}, void, "DB0019" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  signOut: route<{}, void, "DB0019" | "HTTP0015" | "HTTP0017" | "HTTP0500" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-out",
@@ -97,7 +97,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-up · src/auth/mod.rs:31 */
-  signUp: route<{ body: SignUp }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "MAIL0001" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  signUp: route<{ body: SignUp }, void, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "MAIL0001" | "USR0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-up",
@@ -112,7 +112,7 @@ export const auth = {
 
 export const orders = {
   /** GET /api/orders · src/orders/mod.rs:15 */
-  list: route<{ query?: OrderFilters & CursorQuery }, Page<OrderView>, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0500" | "VAL0001" | (string & {})>({
+  list: route<{ query?: OrderFilters & CursorQuery }, Page<OrderView>, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "VAL0001" | (string & {})>({
     resource: "orders",
     method: "GET",
     path: "/api/orders",
@@ -124,7 +124,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/orders · src/orders/mod.rs:37 */
-  create: route<{ body: CreateOrder }, OrderView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  create: route<{ body: CreateOrder }, OrderView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "orders",
     method: "POST",
     path: "/api/orders",
@@ -136,7 +136,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** GET /api/orders/{id} · src/orders/mod.rs:31 */
-  get: route<{ params: { id: OrderId } }, OrderView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  get: route<{ params: { id: OrderId } }, OrderView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0015" | "HTTP0017" | "HTTP0500" | (string & {})>({
     resource: "orders",
     method: "GET",
     path: "/api/orders/{id}",
@@ -148,7 +148,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** PATCH /api/orders/{id} · src/orders/mod.rs:54 */
-  update: route<{ params: { id: OrderId }; body: UpdateOrder }, OrderView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "ORD0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  update: route<{ params: { id: OrderId }; body: UpdateOrder }, OrderView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "ORD0001" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "orders",
     method: "PATCH",
     path: "/api/orders/{id}",
@@ -160,7 +160,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** DELETE /api/orders/{id} · src/orders/mod.rs:69 */
-  delete: route<{ params: { id: OrderId } }, void, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  delete: route<{ params: { id: OrderId } }, void, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0010" | "HTTP0015" | "HTTP0017" | "HTTP0500" | (string & {})>({
     resource: "orders",
     method: "DELETE",
     path: "/api/orders/{id}",

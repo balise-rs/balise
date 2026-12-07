@@ -211,6 +211,23 @@ The server did not answer: it is still starting, it stopped on an error (its lin
 the logs), or it listens on another port. Only a dev build passes requests on.
 "#,
     }
+    HTTP0017 {
+        title: "Call aborted",
+        message: "The call to {path} was aborted by its signal",
+        fix: "Ignore this result: its caller aborted the call because it no longer wants the answer, a search typed further. Showing it to the user is a bug in the page.",
+        explanation: r#"
+Given by the generated client of the front end, never by the app: the `signal` given in the
+options of the call, `orders.list({ query }, { signal })`, was aborted before the request was
+sent, while it was in progress, or while its answer was read. The call returns
+`{ ok: false, error }` with `status` `0` and this code, as any other failure: it never
+throws, so no `try`/`catch` is needed around an aborted call.
+
+It is not a failure of the API, and nothing is wrong: the caller that aborted ignores the
+result, usually because a newer call replaces it. The hooks abort a read that is no longer
+wanted themselves, and never show this error. A page that shows it to the user, or counts it
+as a failure, has a bug. It is not read again.
+"#,
+    }
     HTTP0500 {
         title: "Internal error",
         message: "Internal error",
