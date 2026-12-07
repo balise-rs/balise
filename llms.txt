@@ -3172,6 +3172,7 @@ session.lifetime = "30d"
 - `HTTP0014` Reserved path
 - `HTTP0015` No answer from the API
 - `HTTP0016` The front end's dev server does not answer
+- `HTTP0017` Call aborted
 - `HTTP0500` Internal error
 - `MAIL0001` Not an email address
 - `MAIL0002` A mail not sent yet

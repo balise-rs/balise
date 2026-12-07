@@ -120,6 +120,31 @@ test("a read no longer wanted is aborted: a search typed further", async () => {
   assert.deepEqual(aborted, ["http://app.test/api/orders?status=pending"]);
 });
 
+test("a read aborted is not read again, as an API that did not answer is", async () => {
+  const asked: string[] = [];
+  configure({
+    origin: "http://app.test",
+    fetch: ((url: string, init: RequestInit) =>
+      new Promise((resolve, reject) => {
+        asked.push(url);
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        if (url.endsWith("status=cancelled")) {
+          const page = { items: [], next_cursor: null, prev_cursor: null, has_more: false, total: null, total_estimated: false };
+          resolve(new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } }));
+        }
+      })) as typeof fetch,
+  });
+  const { result, rerender } = renderHook(
+    ({ status }: { status: "pending" | "cancelled" }) => useQuery(orders.list, { query: { status } }),
+    { wrapper, initialProps: { status: "pending" } },
+  );
+  rerender({ status: "cancelled" });
+  await waitFor(() => assert.equal(result.current.isSuccess, true));
+  await new Promise((done) => setTimeout(done, 1500));
+  assert.deepEqual(asked, ["http://app.test/api/orders?status=pending", "http://app.test/api/orders?status=cancelled"]);
+  assert.equal(result.current.error, null);
+});
+
 test("a change makes the reads of its resource stale: they are read again", async () => {
   let quantity = 1;
   const sent = serve((method) => {

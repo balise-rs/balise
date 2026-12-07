@@ -53,7 +53,7 @@ if (res.ok) {
 ```
 
 - A route function takes one object: `params` for the path, `query`, `body`.
-- Every call returns `{ ok: true, data }` or `{ ok: false, error }`. No exception for HTTP errors. `error.code` is typed with the codes the route can answer; `HTTP0015` when the API gave no answer.
+- Every call returns `{ ok: true, data }` or `{ ok: false, error }`. No exception for HTTP errors, nor for an abort. `error.code` is typed with the codes the route can answer; `HTTP0015` when the API gave no answer, `HTTP0017` when the call was aborted by its `signal`.
 - Names follow the front end's convention (`product_id` becomes `productId`), converted field by field from the types, in both directions and in the paths of field errors (`lines.0.unitPrice`): never on whole objects, so the keys of a value the API holds are never touched.
 - A cursor list returns a `Page<T>`, for infinite scroll, a numbered one a `NumberedPage<T>`, for page controls; each route says which, and its page sizes.
 - A route that sends a stored file is not called: `shops.logo.url({ params: { id } })` gives its URL, for the browser to load with the session's cookie, `<img src={…} />` or a link.
@@ -82,11 +82,11 @@ const update = useMutation(orders.update);
 update.mutate({ params: { id }, body: { quantity: 2 } });
 ```
 
-- A route's function takes the options of the call after its arguments: `orders.list({ query }, { signal })` is aborted with its signal, and then rejects with the signal's reason, as `fetch` does; nothing else makes it reject. The hooks abort a read no longer wanted, a search typed further.
+- A route's function takes the options of the call after its arguments: `orders.list({ query }, { signal })` is aborted with its signal, and then gives `{ ok: false, error }` with `HTTP0017`, whatever the moment of the abort (before the request, during it, while its answer is read); no call rejects. The caller that aborted ignores that result, a search typed further is replaced by the next; showing it is a bug in the page. The hooks abort a read no longer wanted, and never show it.
 - Names are TanStack Query's, the same across hooks: `data`, `error`, `isPending`, `isError`, `isSuccess`, `isFetching`, `refetch`; `mutate`, `mutateAsync`, `reset`. A hook takes the route function, then what the route function takes: `params`, `query`, `body`.
 - `error` is the route's error, typed with its codes: the hooks never throw. `mutateAsync` gives a `Result`, as the route function does.
 - A change makes stale every read of its resource, `orders`, which is read again where it is shown.
-- A read the API refused is not tried again; one it failed (`5xx`, `HTTP0015`) is, once. A numbered page keeps the last one shown while the next is read.
+- A read the API refused is not tried again; one it failed (`5xx`, `HTTP0015`) is, once; one aborted (`HTTP0017`) never. A numbered page keeps the last one shown while the next is read.
 - `BaliseProvider`, around the app, keeps what the hooks read.
 
 The template's `vite.config.ts` sets the `@/` alias and the dev server's port.

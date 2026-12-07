@@ -385,8 +385,9 @@ says where.
     reads above stay as they are on the server; `live.last`, `live.status`.
 - Outside a component, `import { orders } from "@/balise";` then
   `const res = await orders.update({ params: { id }, body: { quantity: 2 } });`: `res.ok`
-  then `res.data`, or `res.error`. A call never throws for an HTTP error;
-  `orders.list({ query }, { signal })` aborts with its signal.
+  then `res.data`, or `res.error`. A call never throws;
+  `orders.list({ query }, { signal })` aborts with its signal and gives `HTTP0017` in
+  `res.error`: ignore that result, never show it.
 - An error has its `code`, its `message` and `fields`, by field: show
   `error.fields.quantity?.message` under its input.
 - Names are camelCase in TypeScript (`unitPriceCents` for `unit_price_cents`).

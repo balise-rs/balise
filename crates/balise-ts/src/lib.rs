@@ -897,7 +897,7 @@ impl<'a> Api<'a> {
             .iter()
             .filter_map(|e| text(e, "code"))
             .collect();
-        codes.extend(["HTTP0015", "HTTP0500"]);
+        codes.extend(["HTTP0015", "HTTP0017", "HTTP0500"]);
         let codes: Vec<String> = codes.iter().map(|c| format!("\"{c}\"")).collect();
 
         let page_spec = match (get(route, "page").filter(|p| **p != Value::Null), mode) {

@@ -12,7 +12,7 @@ export { validate };
 
 export const auth = {
   /** GET /api/auth/me · src/auth/mod.rs:49 */
-  me: route<{}, CurrentUserView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  me: route<{}, CurrentUserView, "AUTH0004" | "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0015" | "HTTP0017" | "HTTP0500" | (string & {})>({
     resource: "auth",
     method: "GET",
     path: "/api/auth/me",
@@ -24,7 +24,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-in · src/auth/mod.rs:35 */
-  signIn: route<{ body: SignIn }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  signIn: route<{ body: SignIn }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-in",
@@ -36,7 +36,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-out · src/auth/mod.rs:42 */
-  signOut: route<{}, void, "DB0019" | "HTTP0015" | "HTTP0500" | (string & {})>({
+  signOut: route<{}, void, "DB0019" | "HTTP0015" | "HTTP0017" | "HTTP0500" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-out",
@@ -48,7 +48,7 @@ export const auth = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** POST /api/auth/sign-up · src/auth/mod.rs:17 */
-  signUp: route<{ body: SignUp }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+  signUp: route<{ body: SignUp }, CurrentUserView, "DB0019" | "DB0027" | "DB0028" | "DB0029" | "DB0030" | "DB0042" | "DB0049" | "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
     resource: "auth",
     method: "POST",
     path: "/api/auth/sign-up",

@@ -65,7 +65,7 @@ export interface ApiError<C extends string = string> {
   requestId?: string | undefined;
 }
 
-/** What a call gives: never an exception for an HTTP error. */
+/** What a call gives: never an exception, an aborted call included (`HTTP0017`, to ignore). */
 export type Result<T, C extends string = string> =
   | { ok: true; status: number; data: T }
   | { ok: false; error: ApiError<C> };
@@ -139,8 +139,8 @@ export interface CallOptions {
 
 /**
  * A route of the API: called with its parameters, query and body, then the options of the
- * call. An aborted call rejects with the signal's reason, as `fetch` does; nothing else
- * makes it reject.
+ * call. An aborted call gives `{ ok: false }` with the code `HTTP0017`, which the
+ * caller that aborted ignores; nothing makes a call reject.
  */
 export type Route<A, T, C extends string> = RouteSpec &
   ({} extends A
@@ -282,16 +282,23 @@ async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, 
   }
   if (spec.response.status === 303) init.redirect = "manual";
 
+  if (call?.signal?.aborted) return aborted(path);
   let response: Response;
   try {
     response = await (options.fetch ?? fetch)(url, init);
   } catch (cause) {
-    if (call?.signal?.aborted) throw call.signal.reason;
+    if (call?.signal?.aborted) return aborted(path);
     return unreached(path, String(cause));
   }
   if (response.ok || response.type === "opaqueredirect" || response.status === 303) {
     if (spec.response.shape === null) return { ok: true, status: response.status, data: undefined };
-    const raw = await response.json();
+    let raw: unknown;
+    try {
+      raw = await response.json();
+    } catch (cause) {
+      if (call?.signal?.aborted) return aborted(path);
+      return unreached(path, String(cause));
+    }
     const data = spec.response.page === null
       ? convert(raw, spec.response.shape, shapes, false)
       : page(raw, spec.response.shape, spec.response.page, shapes);
@@ -301,6 +308,7 @@ async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, 
   try {
     body = await response.json();
   } catch {
+    if (call?.signal?.aborted) return aborted(path);
     return unreached(path, `it answered ${response.status} without an error of Balise`);
   }
   const error = (body as { error?: Record<string, unknown> })?.error;
@@ -341,6 +349,19 @@ function unreached(path: string, cause: string): Result<unknown> {
       status: 0,
       code: "HTTP0015",
       message: `The request to ${path} got no answer from the API: ${cause}`,
+      fields: {},
+    },
+  };
+}
+
+/** `HTTP0017`: the call's `signal` was aborted; its caller does not want the result. */
+function aborted(path: string): Result<unknown> {
+  return {
+    ok: false,
+    error: {
+      status: 0,
+      code: "HTTP0017",
+      message: `The call to ${path} was aborted by its signal`,
       fields: {},
     },
   };

@@ -191,18 +191,51 @@ test("the rules are the API's, with its codes and messages", () => {
   assert.deepEqual(validate("UpdateOrder", { updatedAt: "2026-10-24T10:00:00Z" }), {});
 });
 
-test("an aborted call rejects with the signal's reason, and is never sent after", async () => {
-  configure({
-    origin: "http://app.test",
-    fetch: ((_: string, init: RequestInit) =>
-      new Promise((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-      })) as typeof fetch,
-  });
+test("an aborted call gives HTTP0017 and never rejects, at any moment", async () => {
+  const hang = ((_: string, init: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    })) as typeof fetch;
+  configure({ origin: "http://app.test", fetch: hang });
+
+  // During the request.
   const controller = new AbortController();
   const pending = orders.list({}, { signal: controller.signal });
   controller.abort(new Error("typed further"));
-  await assert.rejects(pending, /typed further/);
+  const during = await pending;
+  assert.equal(during.ok, false);
+  assert.equal(!during.ok && during.error.code, "HTTP0017");
+  assert.equal(!during.ok && during.error.status, 0);
+
+  // Before the call: nothing is sent.
+  let sent = 0;
+  configure({ origin: "http://app.test", fetch: ((...args: Parameters<typeof fetch>) => (sent++, hang(...args))) as typeof fetch });
+  const before = new AbortController();
+  before.abort();
+  const early = await orders.list({}, { signal: before.signal });
+  assert.equal(!early.ok && early.error.code, "HTTP0017");
+  assert.equal(sent, 0);
+
+  // While the answer is read.
+  const reading = new AbortController();
+  configure({
+    origin: "http://app.test",
+    fetch: (async () => ({
+      ok: true,
+      status: 200,
+      type: "basic",
+      json: () => new Promise((_resolve, reject) => reading.signal.addEventListener("abort", () => reject(reading.signal.reason))),
+    })) as unknown as typeof fetch,
+  });
+  const late = orders.list({}, { signal: reading.signal });
+  setTimeout(() => reading.abort(), 0);
+  const read = await late;
+  assert.equal(!read.ok && read.error.code, "HTTP0017");
+
+  // A failure that is not an abort stays HTTP0015.
+  configure({ origin: "http://app.test", fetch: (async () => { throw new TypeError("down"); }) as typeof fetch });
+  const failed = await orders.list({});
+  assert.equal(!failed.ok && failed.error.code, "HTTP0015");
 });
 
 /** An `EventSource` the tests drive: what the server would send, or the connection lost. */
