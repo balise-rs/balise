@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use crate::document::Json;
 use crate::error_codes::DB0050;
+use crate::geo::{FAKE_CENTER, FAKE_RADIUS, Point, Polygon};
 use crate::input::{Patch, Rule};
 use crate::map::Map;
 use crate::time::{Date, DateTime, Time};
@@ -123,6 +124,8 @@ pub trait Fake: Sized {
 pub struct Faker {
     state: u64,
     counter: u64,
+    /// Where the places and areas of a row are drawn: a center and a radius in metres.
+    around: Option<(Point, f64)>,
 }
 
 impl Faker {
@@ -130,6 +133,7 @@ impl Faker {
         Faker {
             state: seed,
             counter: 0,
+            around: None,
         }
     }
 
@@ -226,6 +230,17 @@ pub fn with<T>(make: impl FnOnce(&mut Faker) -> T) -> T {
     let value = make(&mut faker);
     FAKER.with(|slot| *slot.borrow_mut() = Some(faker));
     value
+}
+
+/// Makes up a value with this thread's generator, its places and areas drawn within `metres`
+/// of `center`: what `.around(center, metres)` on a factory says.
+pub fn with_around<T>(center: Point, metres: f64, make: impl FnOnce(&mut Faker) -> T) -> T {
+    with(|faker| {
+        faker.around = Some((center, metres));
+        let value = make(faker);
+        faker.around = None;
+        value
+    })
 }
 
 /// What a model gives with `#[field(fake = …)]` must meet the field's `refuse` rules: a value
@@ -689,6 +704,72 @@ impl<T: Fake> Fake for Patch<T> {
     }
 }
 
+impl Faker {
+    /// A number in `0.0..1.0`.
+    pub fn unit(&mut self) -> f64 {
+        (self.draw() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Where places are drawn: the factory's reference point, or Null Island. A little inside
+    /// the radius, which the database measures on the spheroid and Balise on a sphere.
+    fn reference(&self) -> (Point, f64) {
+        let (center, radius) = self.around.unwrap_or((FAKE_CENTER, FAKE_RADIUS));
+        (center, radius * 0.995)
+    }
+
+    /// A point within `radius` of `center`, uniformly over the disc.
+    fn point_around(&mut self, center: Point, radius: f64) -> Point {
+        let bearing = self.unit() * std::f64::consts::TAU;
+        center.destination(bearing, radius * self.unit().sqrt())
+    }
+
+    /// A simple ring of 6 to 12 corners around `center`, none beyond `size`, counter-clockwise.
+    fn ring_around(&mut self, center: Point, size: f64) -> Vec<Point> {
+        let corners = self.between(6, 12) as usize;
+        let mut ring: Vec<Point> = (0..corners)
+            .map(|i| {
+                let jitter = 0.5 + 0.5 * self.unit();
+                let bearing =
+                    -(i as f64 + 0.5 * self.unit()) * std::f64::consts::TAU / corners as f64;
+                center.destination(bearing, size * jitter)
+            })
+            .collect();
+        ring.push(ring[0]);
+        ring
+    }
+}
+
+impl Fake for Point {
+    /// Within the factory's reference radius of its center, or of Null Island.
+    fn fake(faker: &mut Faker, _: &Hint) -> Point {
+        let (center, radius) = faker.reference();
+        faker.point_around(center, radius)
+    }
+}
+
+impl Fake for Polygon {
+    /// A simple polygon within the factory's reference radius: one part, and two apart in about
+    /// one row of eight.
+    fn fake(faker: &mut Faker, _: &Hint) -> Polygon {
+        let (center, radius) = faker.reference();
+        let parts = match faker.chance(12) {
+            true => {
+                let bearing = faker.unit() * std::f64::consts::TAU;
+                [bearing, bearing + std::f64::consts::PI]
+                    .map(|bearing| center.destination(bearing, radius * 0.5))
+                    .into_iter()
+                    .map(|at| vec![faker.ring_around(at, radius * 0.2)])
+                    .collect()
+            }
+            false => {
+                let at = faker.point_around(center, radius * 0.5);
+                vec![vec![faker.ring_around(at, radius * 0.5)]]
+            }
+        };
+        Polygon::new(parts).expect("rings are closed and have corners")
+    }
+}
+
 impl<T: Fake> Fake for Json<T> {
     fn fake(faker: &mut Faker, hint: &Hint) -> Json<T> {
         Json(T::fake(faker, hint))
@@ -918,5 +999,30 @@ mod tests {
             (0..500).map(|_| String::fake(&mut faker, &short)).collect();
         assert_eq!(codes.len(), 500);
         assert!(codes.iter().all(|c| c.chars().count() <= 6));
+    }
+
+    #[test]
+    fn places_are_drawn_within_the_reference_radius() {
+        let center = Point::lat_lon(89.9, 179.9).unwrap();
+        let mut faker = Faker::new(3);
+        for _ in 0..300 {
+            faker.around = Some((center, 500.0));
+            let point = Point::fake(&mut faker, &hint("location", &[]));
+            assert!(center.sphere_distance(&point) <= 500.0);
+            let area = Polygon::fake(&mut faker, &hint("outline", &[]));
+            for part in area.parts() {
+                for ring in part {
+                    assert!(ring.iter().all(|p| center.sphere_distance(p) <= 500.0));
+                }
+            }
+        }
+        faker.around = None;
+        let point = Point::fake(&mut faker, &hint("location", &[]));
+        assert!(FAKE_CENTER.sphere_distance(&point) <= FAKE_RADIUS);
+        let mut other = Faker::new(3);
+        assert_eq!(
+            Point::fake(&mut other, &hint("location", &[])),
+            Point::fake(&mut Faker::new(3), &hint("location", &[]))
+        );
     }
 }

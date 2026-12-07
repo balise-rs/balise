@@ -119,7 +119,9 @@ Each field of a model is a column, of one SQL type for the project's engine (`ba
 shows them). Some Rust types have none: `u64` and `usize` go beyond the largest database
 integer, `i64`. Others have one on PostgreSQL only: a list (`Vec<String>`) is an array there;
 on SQLite, it is a document, `Json<Vec<T>>`, or a table of its own whose rows refer to the
-model. `sql_type` names a type of PostgreSQL, and SQLite has none of its own.
+model. `sql_type` names a type of PostgreSQL, and SQLite has none of its own. `Point` and
+`Polygon` are PostGIS's on PostgreSQL, and SQLite has no equivalent: a project that keeps
+places uses PostgreSQL, or two `f64` fields.
 
 Most of these are reported when the code compiles; this one comes from a type the derive
 could not recognize, such as an alias, so the app does not start.

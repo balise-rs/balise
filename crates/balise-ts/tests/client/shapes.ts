@@ -11,7 +11,7 @@ export const shapes: Record<string, Shape> = {
   OrderFilters: { status: ["status"] },
   OrderView: { id: ["id"], quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"], status: ["status"], created_at: ["createdAt"], updated_at: ["updatedAt"] },
   ShopFilters: { city: ["city"] },
-  ShopView: { display_name: ["displayName"], address: ["address", "Address"], tags: ["tags"], rating: ["rating"], prices: ["prices"] },
+  ShopView: { display_name: ["displayName"], address: ["address", "Address"], tags: ["tags"], rating: ["rating"], location: ["location"], zone: ["zone"], prices: ["prices"] },
   UpdateOrder: { quantity: ["quantity"], note: ["note"], updated_at: ["updatedAt"] },
   UploadLogo: { caption: ["caption"], logo: ["logo"], documents: ["documents"] },
 };

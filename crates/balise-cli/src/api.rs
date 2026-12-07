@@ -48,6 +48,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
         "the queries of models: filters, sorts, pages, relations",
     ),
     (
+        "geo",
+        "the places of models: points and polygons, distance and area, spatial filters and sorts",
+    ),
+    (
         "write",
         "the writes of rows: create, upsert, update, delete, locked rows",
     ),

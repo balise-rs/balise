@@ -36,6 +36,17 @@ export interface NumberedPage<T> {
   totalPages: number;
 }
 
+/** A place, as a map library reads it: GeoJSON, longitude first. */
+export interface Point {
+  type: "Point";
+  coordinates: [longitude: number, latitude: number];
+}
+
+/** An area, as a map library reads it: a GeoJSON `Polygon`, or a `MultiPolygon` for several parts. */
+export type Polygon =
+  | { type: "Polygon"; coordinates: [longitude: number, latitude: number][][] }
+  | { type: "MultiPolygon"; coordinates: [longitude: number, latitude: number][][][] };
+
 /** What one field did not pass. */
 export interface FieldError {
   code: string;

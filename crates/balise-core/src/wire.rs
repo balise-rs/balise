@@ -4,6 +4,7 @@
 //! struct.
 
 use crate::document::Json;
+use crate::geo::{Point, Polygon};
 use crate::input::{InputValue, Patch};
 use crate::json::{self, Value};
 use crate::map::Map;
@@ -46,7 +47,8 @@ macro_rules! leaves {
 }
 
 leaves!(
-    String, bool, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f64, Date, DateTime, Time
+    String, bool, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f64, Date, DateTime, Time,
+    Point, Polygon
 );
 
 impl SendJson for str {

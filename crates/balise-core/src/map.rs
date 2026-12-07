@@ -143,6 +143,9 @@ impl<T: InputValue> InputValue for Map<T> {
                         found: format!("an object where `{key}` is {found}"),
                     });
                 }
+                Err(invalid @ Problem::Invalid { .. }) => {
+                    errors.extend(invalid.into_field_errors(&key))
+                }
                 Err(Problem::Missing) => {
                     return Err(Problem::WrongType {
                         expected: Self::expected(),

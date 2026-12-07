@@ -804,4 +804,56 @@ the first time the factory makes a row, which stops with this error. Without `fa
 factory draws a value that meets the rule.
 "#,
     }
+    DB0051 {
+        title: "PostGIS is not available",
+        message: "The database cannot create the `postgis` extension that `Point` and `Polygon` fields need: {cause}",
+        fix: "Use a PostgreSQL server with PostGIS: in dev, `image: postgis/postgis:19-3.7` in place of `postgres:19` in `compose.yaml` (the same major version keeps the `db` volume); on a managed server, enable PostGIS in its console or have an administrator run `CREATE EXTENSION postgis;` in the database.",
+        explanation: r#"
+A model with a `Point` or a `Polygon` field is stored in a PostGIS `geography` column, so its
+first migration creates the extension: `CREATE EXTENSION IF NOT EXISTS postgis;`. The server
+refused, for one of two reasons:
+
+- it does not have PostGIS installed (`extension "postgis" is not available`): the plain
+  `postgres` image does not, and new projects use it: a project that adds its first geographic
+  field changes the `db` service of `compose.yaml` to the PostGIS image, which has the same
+  major version and keeps the data of the `db` volume:
+
+      db:
+        image: postgis/postgis:19-3.7
+
+- the user of the app is not allowed to create it (`permission denied to create extension`).
+  PostGIS is not one of the extensions a database owner may create. Managed servers (RDS,
+  Cloud SQL, Neon, Supabase, Scaleway…) offer it from their console or to their administrator
+  role: run `CREATE EXTENSION postgis;` once as that role, in the app's database. With
+  `database.migrations = "separate"`, the step that runs `./app migrate` can use that role.
+
+Tests copy a database built from the migrations, so the extension is part of every test
+database once the server has it. SQLite has no equivalent: a model with a `Point` or a
+`Polygon` stops the startup there (`RUN0010`).
+"#,
+    }
+    DB0052 {
+        title: "A cursor cannot follow a distance",
+        message: "`{model}` is ordered by distance, which a cursor cannot follow",
+        fix: "Read the list by page number: `.page_numbered(db, page)`, and send `?page=2` instead of a cursor.",
+        explanation: r#"
+`.page(db, page)` reads the page after a cursor: the values of the last row's sort keys, which
+the next page starts after. A distance (`.order_by(|s| s.location.distance_to(here).asc())`)
+is not a column of the row: it is computed for a point, and rows at the same distance have no
+key to be told apart by. A query ordered by distance is read with `.page_numbered(db, page)`,
+`.limit(n).all(db)` or `.first(db)`; the list route's client sends `page` instead of `cursor`.
+"#,
+    }
+    DB0053 {
+        title: "A reference point the factory cannot draw around",
+        message: "`.around(center, {metres})` needs a radius in metres that is positive and finite",
+        fix: "Give a positive radius: `Sale::fake().around(house.location, 500.0)`.",
+        explanation: r#"
+`Model::fake().around(center, metres)` says where a factory draws the places and areas of its
+rows: within `metres` of `center`, a `Point`. A radius that is zero, negative, infinite or not
+a number leaves nothing to draw in. Without `.around`, the factories draw within 10 km of 0°N
+0°E (Null Island), for rows to be near one another in a test or a seed; a test that needs
+rows far apart gives each factory its own center.
+"#,
+    }
 }

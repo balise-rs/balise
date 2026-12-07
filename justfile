@@ -20,11 +20,11 @@ publish version remote="public":
     cargo run --quiet -p release -- {{version}} {{remote}}
 
 # The tests of the database on PostgreSQL too, in a container removed afterwards, with TLS
-# by the image's own certificate, and `pg_stat_statements` for `./app report`
+# by the image's own certificate, `pg_stat_statements` for `./app report`, and PostGIS for geographic types
 test-postgres *args:
     #!/usr/bin/env bash
     set -u
-    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 postgres:19 \
+    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 postgis/postgis:19-3.7 \
         -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
         -c shared_preload_libraries=pg_stat_statements > /dev/null
     until docker exec balise-test-postgres pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; do sleep 0.5; done

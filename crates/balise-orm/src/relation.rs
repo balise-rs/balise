@@ -610,7 +610,7 @@ fn children_sql<T: Model>(
     }];
     filters.extend(scope.cloned());
     let filter = sql.expr(&Expr::All(filters));
-    let mut order: Vec<String> = sorts.iter().map(Sort::sql).collect();
+    let mut order: Vec<String> = sorts.iter().map(|sort| sort.sql(&mut sql)).collect();
     if !sorts.iter().any(|sort| sort.index == 0) {
         let direction = match sorts.last().is_some_and(|sort| sort.descending) {
             true => "DESC",

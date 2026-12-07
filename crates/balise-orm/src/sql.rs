@@ -39,6 +39,11 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
             .unwrap_or_else(|| name.to_string())
     };
 
+    // PostGIS holds the geographic types: created before the first table that needs it.
+    if postgres && uses_postgis(new) && !uses_postgis(old) {
+        before.push("CREATE EXTENSION IF NOT EXISTS postgis;".to_string());
+    }
+
     // SQLite rebuilds a table to drop or alter a column, or to make one required.
     let mut rebuilt: Vec<&str> = Vec::new();
     if !postgres {
@@ -329,12 +334,22 @@ fn alter(
     }
 }
 
+/// Whether a column of the schema is a place or an area, which PostGIS holds.
+fn uses_postgis(snapshot: &Snapshot) -> bool {
+    snapshot
+        .tables
+        .iter()
+        .flat_map(|table| &table.columns)
+        .any(|column| column.sql.starts_with("geography("))
+}
+
 /// `CREATE INDEX`, or `CREATE UNIQUE INDEX` for a unique key.
 fn create_index(table: &str, index: &Index) -> String {
     let unique = if index.unique { "UNIQUE " } else { "" };
     let columns: Vec<String> = index.columns.iter().map(|c| ident(c)).collect();
+    let using = if index.gist { " USING GIST" } else { "" };
     format!(
-        "CREATE {unique}INDEX {} ON {} ({});",
+        "CREATE {unique}INDEX {} ON {}{using} ({});",
         ident(&index.name),
         ident(table),
         columns.join(", ")

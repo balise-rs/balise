@@ -9,7 +9,7 @@ use std::future::Future;
 
 use crate::error::Error;
 use crate::error_codes::{
-    ErrorCode, HTTP0010, VAL0001, VAL0002, VAL0003, VAL0004, VAL0005, VAL0006, VAL0007,
+    ErrorCode, HTTP0010, VAL0001, VAL0002, VAL0003, VAL0004, VAL0005, VAL0006, VAL0007, VAL0009,
 };
 use crate::handler::{FromRequest, Request};
 use crate::input::{Fields, Input};
@@ -34,6 +34,12 @@ impl FieldError {
     /// like `a whole number` and `text`.
     pub fn wrong_type(field: &str, expected: &str, found: &str) -> FieldError {
         FieldError::new(field, VAL0005, &[("expected", expected), ("found", found)])
+    }
+
+    /// A geometry that is not a valid place or area (`VAL0009`): `reason` reads like
+    /// `latitude 91 is not between -90 and 90`.
+    pub fn invalid(field: &str, reason: &str) -> FieldError {
+        FieldError::new(field, VAL0009, &[("reason", reason)])
     }
 
     /// A value breaks a declared rule (`VAL0006`): `rule` reads like `must be at most 100`.
