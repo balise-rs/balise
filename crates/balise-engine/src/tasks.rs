@@ -107,9 +107,10 @@ where
 /// that needs none has none: `balise::spawn(async move || { … Ok(()) })`. Called by a request,
 /// it starts once the request has committed and answered without an error, so it reads what
 /// the request wrote; called by a task, once that task returns `Ok`. A request or a task that
-/// fails starts nothing. It then runs to the end even after the request that started it has
-/// answered, and a shutdown waits for it. Its logs carry that request's ID. An error or a
-/// panic is logged with the line of this call.
+/// fails starts nothing, and a route never waits for its tasks: they start after it answers.
+/// It then runs to the end even after the request that started it has answered, and a
+/// shutdown waits for it. Its logs carry that request's ID. An error or a panic is logged
+/// with the line of this call.
 #[doc(alias("background", "job", "task"))]
 #[track_caller]
 pub fn spawn<Params>(task: impl Task<Params>) {
