@@ -893,6 +893,30 @@ A write to a `Shared` value, used like a `&mut T`.
 Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
 Logs from inside keep the request they belong to.
 
+### sleep
+
+`pub async fn sleep(duration: Duration)` · `use balise::sleep;`
+
+Pauses a task.
+
+Waits for `duration` without holding a thread, then continues.
+
+```
+balise::spawn(async move |http: Http| {
+    for url in urls {
+        http.get(url).text().await?;
+        balise::sleep(Duration::from_secs(3)).await;
+    }
+    Ok(())
+});
+```
+
+Pace calls to an outside site, or wait before a retry, in a `balise::spawn` task. In a
+handler, the wait keeps the request and its transaction open and counts against
+`limits.timeout`. It is a real wait, in tests too: `send()` already waits for the tasks a
+request spawned, so a test has nothing else to wait for. Never wait with
+`balise::blocking(|| std::thread::sleep(…))`, which holds a thread of the pool.
+
 ### spawn
 
 `pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`

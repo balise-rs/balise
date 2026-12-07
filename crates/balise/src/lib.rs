@@ -69,7 +69,7 @@ pub use balise_core::file::{File, StoredFile};
 pub use balise_auth::Sessions;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
-pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
+pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
 #[cfg(feature = "http")]
 pub use balise_http::{Http, HttpRequest, HttpResponse};
 pub use balise_macros::{seed, state};

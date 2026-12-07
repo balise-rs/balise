@@ -91,6 +91,30 @@ where
     }
 }
 
+/// Pauses a task.
+///
+/// Waits for `duration` without holding a thread, then continues.
+///
+/// ```ignore
+/// balise::spawn(async move |http: Http| {
+///     for url in urls {
+///         http.get(url).text().await?;
+///         balise::sleep(Duration::from_secs(3)).await;
+///     }
+///     Ok(())
+/// });
+/// ```
+///
+/// Pace calls to an outside site, or wait before a retry, in a `balise::spawn` task. In a
+/// handler, the wait keeps the request and its transaction open and counts against
+/// `limits.timeout`. It is a real wait, in tests too: `send()` already waits for the tasks a
+/// request spawned, so a test has nothing else to wait for. Never wait with
+/// `balise::blocking(|| std::thread::sleep(…))`, which holds a thread of the pool.
+#[doc(alias("delay", "wait", "pause", "throttle", "backoff", "rate limit"))]
+pub async fn sleep(duration: Duration) {
+    tokio::time::sleep(duration).await;
+}
+
 /// Starts a background task: an `async move` closure whose parameters are services, and whose
 /// body returns a `Result`, so that `?` works in it.
 ///

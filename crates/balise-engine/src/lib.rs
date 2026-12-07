@@ -23,7 +23,7 @@ mod testing;
 
 pub use shutdown::signal;
 pub use start::start;
-pub use tasks::{Shared, SharedRead, SharedWrite, blocking, spawn};
+pub use tasks::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
 #[cfg(feature = "test")]
 pub use testing::{run_test, settled, subscribe_test, test_server};
 
