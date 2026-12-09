@@ -291,3 +291,85 @@ fn a_crate_is_added_with_cargo() {
     assert_eq!(code, 2, "{out}");
     assert!(out.starts_with("CLI0004: "), "{out}");
 }
+
+/// An RFC 3339 date `seconds` before now.
+fn ago(seconds: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    balise_core::event::rfc3339(now - seconds * 1000)
+}
+
+#[test]
+fn a_version_a_second_too_young_for_pnpm_is_not_picked() {
+    let root = project("to-the-second");
+    // 7 days less an hour old: the same UTC day count as 7 days, but pnpm refuses it.
+    let young = ago(7 * 86_400 - 3_600);
+    let machine = registries(vec![
+        (
+            "https://registry.npmjs.org/zod",
+            npm(&[("3.0.0", "2020-01-01T00:00:00Z", ""), ("3.1.0", &young, "")]),
+        ),
+        (NO_ADVISORY.0, NO_ADVISORY.1.into()),
+    ]);
+    let (out, code) = balise(&root, &["add", "npm", "zod", "--native"], &machine);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("Added `zod@3.0.0`"), "{out}");
+    let (out, code) = balise(&root, &["add", "npm", "zod@3.1.0", "--native"], &machine);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("DEP0006: "), "{out}");
+}
+
+#[test]
+fn a_dependency_already_approved_is_not_called_pending() {
+    let root = project("approved");
+    std::fs::create_dir_all(root.join(".balise")).unwrap();
+    std::fs::write(
+        root.join(".balise/approvals.toml"),
+        "[[approval]]\nid = \"dependency.npm.zod\"\ntype = \"dependency\"\nvalue = 0\nreason = \"validation\"\nauthor = \"human:arthur\"\ndate = \"2026-12-01\"\n",
+    )
+    .unwrap();
+    let machine = registries(vec![
+        (
+            "https://registry.npmjs.org/zod",
+            npm(&[("3.0.0", "2020-01-01T00:00:00Z", "")]),
+        ),
+        (NO_ADVISORY.0, NO_ADVISORY.1.into()),
+    ]);
+    let (out, code) = balise(&root, &["add", "npm", "zod", "--native"], &machine);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.ends_with("note: `dependency.npm.zod` is already approved (human:arthur, 2026-12-01)"),
+        "{out}"
+    );
+    assert!(!out.contains("pending"), "{out}");
+}
+
+#[test]
+fn a_package_that_came_with_it_too_recent_is_its_own_error() {
+    let root = project("transitive");
+    let mut machine = registries(vec![
+        (
+            "https://registry.npmjs.org/zod",
+            npm(&[("3.0.0", "2020-01-01T00:00:00Z", "")]),
+        ),
+        (NO_ADVISORY.0, NO_ADVISORY.1.into()),
+    ]);
+    machine.install = Err(
+        "Error: ERR_PNPM_NO_MATURE_MATCHING_VERSION\n  ╰─▶ 1 version does not meet the minimumReleaseAge constraint:\n        postcss@8.5.31 was published at 2026-10-18T19:39:43.015Z, within the\n".into(),
+    );
+    let (out, code) = balise(&root, &["add", "npm", "zod", "--native"], &machine);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("DEP0013: pnpm refused `postcss@8.5.31`, which come with `zod@3.0.0`"),
+        "{out}"
+    );
+    assert!(out.contains("balise add npm zod@<older version>"), "{out}");
+
+    machine.install = Err(
+        "Error: ERR_PNPM_NO_MATURE_MATCHING_VERSION\n  ╰─▶ 1 version does not meet the minimumReleaseAge constraint:\n        zod@3.0.0 was published at 2026-10-18T19:39:43.015Z, within the\n".into(),
+    );
+    let (out, _) = balise(&root, &["add", "npm", "zod", "--native"], &machine);
+    assert!(out.starts_with("DEP0001: "), "{out}");
+}

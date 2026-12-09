@@ -21,6 +21,8 @@ const SHOWN: usize = 5;
 pub struct Refusal {
     pub code: &'static ErrorCode,
     pub packages: String,
+    /// The same packages, one by one, as `name@version`.
+    pub names: Vec<String>,
 }
 
 /// The refusal of a policy in what `pnpm install` wrote, when it is one.
@@ -64,6 +66,7 @@ pub fn refusal(output: &str) -> Option<Refusal> {
     Some(Refusal {
         code,
         packages: shown,
+        names: packages,
     })
 }
 
@@ -343,6 +346,10 @@ mod tests {
             Some(Refusal {
                 code: DEP0001,
                 packages: "`@oxc-project/types@0.155.0`, `rolldown@1.2.15`".into(),
+                names: vec![
+                    "@oxc-project/types@0.155.0".into(),
+                    "rolldown@1.2.15".into()
+                ],
             })
         );
         let direct = "Error: ERR_PNPM_NO_MATURE_MATCHING_VERSION\n  ╰─▶ 1 version does not meet the minimumReleaseAge constraint:\n        postcss@8.5.31 was published at 2026-10-18T19:39:43.015Z, within the\n";

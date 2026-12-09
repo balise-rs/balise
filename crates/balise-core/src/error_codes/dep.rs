@@ -135,4 +135,19 @@ reason than a protection of the project (`DEP0001` to `DEP0003`), the files they
 are put back, and what they said is the cause.
 "#,
     }
+    DEP0013 {
+        title: "A package that came with the one added is too recent",
+        message: "pnpm refused {packages}, which come with `{name}@{version}`: published within the release age of `frontend/pnpm-workspace.yaml`",
+        fix: "`{name}@{version}` is old enough, but what it depends on is not: add an older version of it, whose dependencies are old enough (`balise add npm {name}@<older version>`), or wait until they are. Nothing was changed. Never lower `minimumReleaseAge` or exclude a package to get it sooner.",
+        explanation: r#"
+pnpm applies the release age (`minimumReleaseAge` in `frontend/pnpm-workspace.yaml`) to
+every package an install brings, not only to the one asked for. `balise add` picks a
+version of the package that is old enough, but a package it depends on can be younger,
+with no older version its range accepts. The packages named are those, not the one added:
+there is nothing to change in `frontend/package.json` for them.
+
+Lowering the release age, or listing a package in `minimumReleaseAgeExclude`, takes the
+protection away: it is the user's decision, which `balise check` reports (`DEP0004`).
+"#,
+    }
 }
