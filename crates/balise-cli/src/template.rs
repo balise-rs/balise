@@ -951,6 +951,9 @@ mod tests {
             for front in [None, Some("react")] {
                 for auth in [None, Some("email"), Some("username")] {
                     for (example, mail) in [(false, false), (true, true)] {
+                        if auth == Some("username") && mail {
+                            continue; // `--auth username` leaves the mail module out
+                        }
                         let choices = Choices {
                             name: "shop",
                             dependency: "\"=0.1.0\"",
