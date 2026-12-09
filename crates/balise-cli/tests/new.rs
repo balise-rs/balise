@@ -219,7 +219,11 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
     assert!(model.contains("pub username: String"), "{model}");
     let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
     assert!(draft.contains("CREATE TABLE users ("), "{draft}");
-    assert!(draft.contains("CREATE TABLE balise_outbox ("), "{draft}");
+    assert!(!draft.contains("balise_outbox"), "{draft}");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(!manifest.contains("\"mail\""), "{manifest}");
+    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(!config.contains("[mail]"), "{config}");
     assert!(root.join(".git").exists());
     let commits = Command::new("git")
         .args(["rev-list", "--all", "--count"])
@@ -233,6 +237,36 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
     );
     let policy = std::fs::read_to_string(root.join(".balise/policy.toml")).unwrap();
     assert!(policy.contains("Preset: autonomous"));
+}
+
+#[test]
+fn by_username_leaves_the_mail_module_out() {
+    let cwd = folder("username");
+    let workspace = workspace();
+    let args = [
+        "new",
+        "shop",
+        "--no-front",
+        "--auth",
+        "username",
+        "--balise-path",
+        workspace.to_str().unwrap(),
+    ];
+    let (out, code, _) = balise(&cwd, &args, false, "", &EVERYTHING);
+    assert_eq!(code, 0, "{out}");
+    let root = cwd.join("shop");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(
+        manifest.contains("features = [\"postgres\", \"auth\", \"http\"]"),
+        "{manifest}"
+    );
+    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(!config.contains("[mail]"), "{config}");
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert!(!settings.contains("balise mails"), "{settings}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(!draft.contains("balise_outbox"), "{draft}");
+    assert!(!out.contains("--no-mail"), "{out}");
 }
 
 #[test]
@@ -275,7 +309,7 @@ fn generated_projects_compile() {
     for (name, extra) in [
         ("full", &[][..]),
         ("bare", &["--no-example"][..]),
-        ("names", &["--no-mail", "--db", "sqlite"][..]),
+        ("names", &["--auth", "username", "--db", "sqlite"][..]),
         ("minimal", &["--minimal"][..]),
     ] {
         let mut args = vec!["new", name, "--no-front", "--balise-path", path];

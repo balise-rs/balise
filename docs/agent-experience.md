@@ -67,7 +67,7 @@ The questions, in order:
 1. modules: all (`orm`, `auth`, `mail`, and those to come), none, or one by one;
 2. database: PostgreSQL or SQLite, when `orm` is chosen;
 3. front end: React, or none;
-4. how users sign in, with `auth` and `mail`: by email or by username (without `mail`, by username);
+4. how users sign in, with `auth` and `mail`: by email or by username (by username, the `mail` module is left out; without `mail`, by username);
 5. the example resource: yes by default;
 6. the policy for sensitive decisions: `autonomous`, `strict` or `full-auto`, each explained in one line ([Sensitive decisions](#sensitive-decisions)).
 
@@ -77,7 +77,7 @@ A summary is confirmed, then `balise new` prints the equivalent command with fla
 | --- | --- |
 | `--front <framework>` or `--no-front` | required, exactly one of the two; `react` today, Vue and Svelte later |
 | `--no-orm`, `--no-auth`, `--no-mail` | every module by default; `--minimal` refuses them all; `auth` needs `orm`, which `--no-orm` leaves out with it |
-| `--auth email\|username` | `email` with the `mail` module, `username` without; `email` is an error with `--no-mail` |
+| `--auth email\|username` | `email` with the `mail` module, `username` without; `--auth username` leaves `mail` out; `email` is an error with `--no-mail` |
 | `--db postgres\|sqlite\|postgis` | `postgres` by default; `postgis` is PostgreSQL with the PostGIS image, required for `Point` and `Polygon`; an error with `--no-orm` |
 | `--no-example` | the example resource by default |
 

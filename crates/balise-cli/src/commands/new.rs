@@ -52,7 +52,7 @@ pub const COMMAND: Command = Command {
             "--auth",
             "sign-in",
             crate::template::SIGN_INS,
-            "what users sign in with (default: email with the mail module, username without)",
+            "what users sign in with (default: email with the mail module, username without; username leaves the mail module out)",
         ),
         Opt::value(
             "--db",
@@ -251,6 +251,7 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
     };
 
     // By email, sign-up and password resets send mails: without the module, by username.
+    // By username, nothing sends mail: the module is left out, added when a first mail is sent.
     let auth = match (modules.auth, parsed.value("--auth")) {
         (false, _) => None,
         (true, Some(way)) => Some(way.to_string()),
@@ -261,7 +262,10 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
                     "email",
                     "their email, confirmed by a mail; a forgotten password is reset by mail",
                 ),
-                ("username", "a username and a password, without mail"),
+                (
+                    "username",
+                    "a username and a password, without mail (the mail module is left out)",
+                ),
             ];
             let i = ask::choose(context, "How do users sign in?", &options, 0);
             Some(options[i].0.to_string())
@@ -312,13 +316,14 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
         false => "strict".to_string(),
     };
 
+    let mail = modules.mail && auth.as_deref() != Some("username");
     Ok(Plan {
         name,
         front,
         database,
         postgis,
         auth,
-        mail: modules.mail,
+        mail,
         example,
         policy,
         balise_path: parsed.value("--balise-path").map(str::to_string),
@@ -380,6 +385,14 @@ fn modules(
         auth: true,
         mail: true,
     };
+    // By username, nothing sends mail: `--auth username` leaves the module out.
+    if parsed.value("--auth") == Some("username") {
+        return Ok(Modules {
+            orm: true,
+            auth: true,
+            mail: false,
+        });
+    }
     // `--db` and `--auth` say the modules they need: the others come with them.
     let said = parsed.value("--db").is_some() || parsed.value("--auth").is_some();
     if !context.interactive || said {
@@ -634,11 +647,12 @@ fn equivalent_command(plan: &Plan) -> String {
     if plan.database.is_some() && plan.auth.is_none() {
         command.push_str(" --no-auth");
     }
-    if !plan.mail && plan.database.is_some() {
+    let by_username = plan.auth.as_deref() == Some("username");
+    if !plan.mail && plan.database.is_some() && !by_username {
         command.push_str(" --no-mail");
     }
-    // By username without mail, which signs in by email.
-    if plan.auth.as_deref() == Some("username") && plan.mail {
+    // `--auth username` also leaves the mail module out.
+    if by_username {
         command.push_str(" --auth username");
     }
     // Without the database, there is no example to leave out.

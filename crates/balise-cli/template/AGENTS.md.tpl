@@ -164,7 +164,10 @@ says where.
   `channels.publish(shop_orders(shop_id), event)`, sent once the request succeeds. Clients
   send through routes. In tests, `app.subscribe(path).await`, then `.next().await`.
 - Mails, with the `"mail"` feature of the `balise` dependency, added when the user asks for
-  it: `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
+  it. Without the module (`Mailer` does not compile), add it first: `"mail"` to the features
+  of `balise` in the manifest, `[mail]` with `from = "App <no-reply@example.com>"` in
+  `balise.toml` (required in production), then `balise migrate` for its outbox table, and
+  allow the command `balise mails` in `.claude/settings.json`. Then `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
   `app.mails().await`.
 - Another service (the `"http"` feature, already in this project): `http: Http`, then
