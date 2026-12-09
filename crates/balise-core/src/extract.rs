@@ -12,7 +12,7 @@ use crate::error_codes::{
     ErrorCode, HTTP0010, VAL0001, VAL0002, VAL0003, VAL0004, VAL0005, VAL0006, VAL0007, VAL0009,
 };
 use crate::handler::{FromRequest, Request};
-use crate::input::{Fields, Input};
+use crate::input::{Fields, Input, InputLink};
 use crate::json;
 
 /// A field that did not pass, with the code of its cause: `quantity`, `VAL0006`,
@@ -214,6 +214,7 @@ impl<T: Input + Send> FromRequest for Query<T> {
         if request.limits.page.is_some() {
             pairs.retain(|(key, _)| !crate::page::KEYS.contains(&key.as_str()));
         }
+        request.cache.insert(Links(T::links));
         let value = T::from_fields(Fields::from_query(pairs))
             .map(Query)
             .map_err(validation_failed);
@@ -227,10 +228,25 @@ impl<T: Input + Send> FromRequest for Body<T> {
     }
 }
 
+/// The links of the request's input, kept for the response: a database error on a nested
+/// input is named from the field that holds it.
+#[derive(Clone, Copy)]
+pub(crate) struct Links(fn(&str, &mut Vec<InputLink>));
+
+impl Links {
+    pub(crate) fn of(request: &Request) -> Option<Vec<InputLink>> {
+        let Links(links) = request.cache.get::<Links>()?;
+        let mut out = Vec::new();
+        links("", &mut out);
+        Some(out)
+    }
+}
+
 const JSON: &str = "application/json";
 
 /// Reads the body as JSON, or as multipart when the `Input` has files.
 async fn read_body<T: Input>(request: &mut Request) -> Result<T, Error> {
+    request.cache.insert(Links(T::links));
     let content_type = request.header("content-type").map(str::to_string);
     let essence = content_type
         .as_deref()

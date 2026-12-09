@@ -21,6 +21,14 @@ pub trait Input: Sized {
 
     fn from_fields(fields: Fields) -> Result<Self, FieldErrors>;
 
+    /// Where this input and the inputs it holds are linked to a model (`#[input(model = …)]`),
+    /// by the path of the field that holds them (`listing`; empty for this input): what names
+    /// a database error's field as the request spelled it. Lists are not followed.
+    #[doc(hidden)]
+    fn links(prefix: &str, out: &mut Vec<InputLink>) {
+        let _ = (prefix, out);
+    }
+
     /// Reads JSON text as this input, with its rules, as a request's body is; `#[derive(Input)]`
     /// gives the struct the same function, `OrderLine::from_json_text(&payload)?`.
     fn from_json_text(text: &str) -> Result<Self, Error> {
@@ -31,6 +39,64 @@ pub trait Input: Sized {
             })
             .map_err(|cause| Error::coded(422, VAL0008, &[("cause", &cause)]))?;
         Self::from_fields(fields).map_err(crate::extract::validation_failed)
+    }
+}
+
+/// An input linked to a model, and where it sits in the input of a request.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputLink {
+    /// The path of the field that holds it: `listing`, `` for the input itself.
+    pub path: String,
+    pub model: &'static str,
+    /// The names of its fields.
+    pub fields: &'static [&'static str],
+}
+
+/// Reads the links of a field's type when it can be one, and none otherwise, so that a type
+/// Balise cannot read is reported once (`CMP0010`), by the read, not again by the links.
+#[doc(hidden)]
+pub struct LinkProbe<T>(std::marker::PhantomData<T>);
+
+impl<T> LinkProbe<T> {
+    pub fn new() -> LinkProbe<T> {
+        LinkProbe(std::marker::PhantomData)
+    }
+}
+
+impl<T> Default for LinkProbe<T> {
+    fn default() -> LinkProbe<T> {
+        LinkProbe::new()
+    }
+}
+
+#[doc(hidden)]
+pub trait FieldLinks {
+    fn links(&self, prefix: &str, out: &mut Vec<InputLink>);
+}
+
+impl<T: InputField> FieldLinks for LinkProbe<T> {
+    fn links(&self, prefix: &str, out: &mut Vec<InputLink>) {
+        T::links(prefix, out)
+    }
+}
+
+/// Found after `FieldLinks`, for a type that is not an `InputField`.
+#[doc(hidden)]
+pub trait NoFieldLinks {
+    fn links(&self, prefix: &str, out: &mut Vec<InputLink>);
+}
+
+impl<T> NoFieldLinks for &LinkProbe<T> {
+    fn links(&self, _: &str, _: &mut Vec<InputLink>) {}
+}
+
+/// `listing` and `url` give `listing.url`; the input itself has no prefix.
+#[doc(hidden)]
+pub fn join_path(prefix: &str, name: &str) -> String {
+    match prefix.is_empty() {
+        true => name.to_string(),
+        false => format!("{prefix}.{name}"),
     }
 }
 
@@ -386,6 +452,12 @@ pub trait InputValue: Sized {
         })
     }
 
+    /// The links of an input this value is, under `prefix`; none for any other value.
+    #[doc(hidden)]
+    fn links(prefix: &str, out: &mut Vec<InputLink>) {
+        let _ = (prefix, out);
+    }
+
     /// The number `min` and `max` compare, for the rules a model declares.
     #[doc(hidden)]
     fn number(&self) -> Option<f64> {
@@ -437,10 +509,19 @@ pub trait InputField: Sized {
     fn read(raw: Option<Raw>) -> Result<Self, Problem>;
     /// The value to check, when there is one.
     fn inner(&self) -> Option<&Self::Inner>;
+    /// The links of the input this field holds, if it holds one.
+    #[doc(hidden)]
+    fn links(prefix: &str, out: &mut Vec<InputLink>) {
+        let _ = (prefix, out);
+    }
 }
 
 impl<T: InputValue> InputField for T {
     type Inner = T;
+
+    fn links(prefix: &str, out: &mut Vec<InputLink>) {
+        T::links(prefix, out)
+    }
 
     fn read(raw: Option<Raw>) -> Result<T, Problem> {
         match raw {
@@ -457,6 +538,10 @@ impl<T: InputValue> InputField for T {
 
 impl<T: InputValue> InputField for Option<T> {
     type Inner = T;
+
+    fn links(prefix: &str, out: &mut Vec<InputLink>) {
+        T::links(prefix, out)
+    }
 
     fn read(raw: Option<Raw>) -> Result<Option<T>, Problem> {
         match raw {
@@ -482,6 +567,10 @@ pub enum Patch<T> {
 
 impl<T: InputField> InputField for Patch<T> {
     type Inner = T::Inner;
+
+    fn links(prefix: &str, out: &mut Vec<InputLink>) {
+        T::links(prefix, out)
+    }
 
     fn read(raw: Option<Raw>) -> Result<Patch<T>, Problem> {
         match raw {
