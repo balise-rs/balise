@@ -362,7 +362,7 @@ says where.
   budget, `page.timeout`, covers the whole run.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
-  (`DEP0001` to `DEP0003`), follow the fix; never lower these settings yourself: it is the
+  (`DEP0001` to `DEP0003`, or `DEP0013` for a package that came with the one you added), follow the fix; never lower these settings yourself: it is the
   user's decision.
 - In a component, read and change through the hooks of `@/balise/react`, which keep what
   they read and read it again after a change of its resource:

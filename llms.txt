@@ -3116,6 +3116,7 @@ session.lifetime = "30d"
 - `DEP0010` A registry that does not answer
 - `DEP0011` Nothing to install with
 - `DEP0012` A dependency that could not be added
+- `DEP0013` A package that came with the one added is too recent
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app

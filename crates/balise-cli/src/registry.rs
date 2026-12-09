@@ -13,8 +13,8 @@ use crate::Failure;
 use crate::tools::Machine;
 use crate::value::{get, text};
 
-/// The days a version waits before it is added.
-pub const RELEASE_AGE_DAYS: i64 = 7;
+/// How long a version waits before it is added, in seconds: pnpm's `minimumReleaseAge`.
+pub const RELEASE_AGE: i64 = crate::pnpm::RELEASE_AGE as i64 * 60;
 
 /// The names of the most used packages, from `tools/popular`.
 const POPULAR: &str = include_str!("popular.txt");
@@ -78,7 +78,7 @@ pub fn wanted(text: &str) -> (&str, Option<&str>) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
-    /// Days since 1970-01-01.
+    /// Seconds since 1970-01-01T00:00:00Z.
     pub published: i64,
     /// Withdrawn: deprecated on npm, yanked on crates.io.
     pub withdrawn: bool,
@@ -114,7 +114,7 @@ fn npm_releases(document: &Value) -> Vec<Release> {
     versions
         .iter()
         .filter_map(|(version, manifest)| {
-            let published = days_of(times.and_then(|t| text(t, version))?)?;
+            let published = seconds_of(times.and_then(|t| text(t, version))?)?;
             let mut scripts: Vec<String> = ["preinstall", "install", "postinstall"]
                 .iter()
                 .filter(|script| {
@@ -141,7 +141,7 @@ fn crate_releases(document: &Value) -> Vec<Release> {
         .filter_map(|version| {
             Some(Release {
                 version: text(version, "num")?.to_string(),
-                published: days_of(text(version, "created_at")?)?,
+                published: seconds_of(text(version, "created_at")?)?,
                 withdrawn: matches!(get(version, "yanked"), Some(Value::Bool(true))),
                 scripts: Vec::new(),
             })
@@ -164,7 +164,7 @@ pub enum NotPicked<'a> {
 pub fn pick<'a>(
     releases: &'a [Release],
     asked: Option<&str>,
-    today: i64,
+    now: i64,
 ) -> Result<&'a Release, NotPicked<'a>> {
     let exact = asked.filter(|asked| asked.split('.').count() >= 3 || asked.contains('-'));
     let mut candidates: Vec<&Release> = releases
@@ -183,7 +183,7 @@ pub fn pick<'a>(
     candidates
         .into_iter()
         .rev()
-        .find(|release| today - release.published >= RELEASE_AGE_DAYS)
+        .find(|release| now - release.published >= RELEASE_AGE)
         .ok_or(NotPicked::TooRecent(newest))
 }
 
@@ -202,21 +202,28 @@ fn numbers(version: &str) -> Vec<u64> {
         .collect()
 }
 
-/// `today`, `1 day ago`, `12 days ago`.
-pub fn age(published: i64, today: i64) -> String {
-    match today - published {
+/// `today`, `1 day ago`, `12 days ago`: whole days.
+pub fn age(published: i64, now: i64) -> String {
+    match (now - published).div_euclid(86_400) {
         n if n <= 0 => "today".into(),
         1 => "1 day ago".into(),
         n => format!("{n} days ago"),
     }
 }
 
-/// Days since 1970-01-01, now.
-pub fn today() -> i64 {
-    let seconds = SystemTime::now()
+/// Seconds since 1970-01-01T00:00:00Z, now.
+pub fn now() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    (seconds / 86_400) as i64
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Seconds since the epoch of an RFC 3339 date in UTC (`2026-10-09T10:00:00.000Z`).
+pub fn seconds_of(date: &str) -> Option<i64> {
+    let time = date.get(11..19).unwrap_or("00:00:00");
+    let mut parts = time.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+    Some(days_of(date)? * 86_400 + h * 3_600 + m * 60 + s)
 }
 
 /// Days since 1970-01-01 of an RFC 3339 date (`2026-10-09T…`).
@@ -381,10 +388,13 @@ fn fetch(
 mod tests {
     use super::*;
 
-    fn release(version: &str, published: i64) -> Release {
+    const DAY: i64 = 86_400;
+
+    /// A release published `days` days after the epoch.
+    fn release(version: &str, days: i64) -> Release {
         Release {
             version: version.into(),
-            published,
+            published: days * DAY,
             withdrawn: false,
             scripts: Vec::new(),
         }
@@ -406,7 +416,7 @@ mod tests {
 
     #[test]
     fn the_newest_version_old_enough_is_picked() {
-        let today = 100;
+        let today = 100 * DAY;
         let mut withdrawn = release("2.1.0", 10);
         withdrawn.withdrawn = true;
         let releases = [
@@ -427,6 +437,25 @@ mod tests {
         assert_eq!(
             pick(&releases, Some("2.3.0"), today),
             Err(NotPicked::TooRecent(&releases[5]))
+        );
+    }
+
+    #[test]
+    fn a_version_is_old_enough_to_the_second_as_pnpm_counts() {
+        let now = 1_000 * DAY;
+        let mut young = release("2.0.0", 0);
+        young.published = now - RELEASE_AGE + 1;
+        let mut old = release("1.0.0", 0);
+        old.published = now - RELEASE_AGE - 5;
+        let releases = [old, young];
+        // 6 days 23 h 59 min 59 s old: the day count would say 7.
+        assert_eq!(
+            pick(&releases, None, now).map(|r| r.version.as_str()),
+            Ok("1.0.0")
+        );
+        assert_eq!(
+            pick(&releases, None, now + 1).map(|r| r.version.as_str()),
+            Ok("2.0.0")
         );
     }
 
@@ -454,8 +483,11 @@ mod tests {
     fn dates_become_days_and_ages() {
         assert_eq!(days_of("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(days_of("2026-10-25T10:00:00.000Z"), Some(20_751));
-        assert_eq!(age(10, 10), "today");
-        assert_eq!(age(9, 10), "1 day ago");
-        assert_eq!(age(1, 10), "9 days ago");
+        assert_eq!(seconds_of("1970-01-02T01:02:03.000Z"), Some(DAY + 3_723));
+        assert_eq!(seconds_of("1970-01-02"), Some(DAY));
+        assert_eq!(age(10 * DAY, 10 * DAY + 5), "today");
+        assert_eq!(age(9 * DAY + 5, 10 * DAY), "today");
+        assert_eq!(age(9 * DAY, 10 * DAY), "1 day ago");
+        assert_eq!(age(DAY, 10 * DAY), "9 days ago");
     }
 }
