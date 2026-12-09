@@ -22,7 +22,7 @@ pub struct Item {
     pub members: Vec<String>,
     /// Words people use for it: `upload` for `File`.
     pub aliases: Vec<String>,
-    /// Its section of `balise explain api`: `http`, `files`, `app`, `tasks`, `data`, `rules`, `query`, `write`, `test`.
+    /// Its section of `balise explain api`: `http`, `files`, `app`, `settings`, `tasks`, `data`, `rules`, `query`, `write`, `test`.
     pub section: String,
 }
 
@@ -41,6 +41,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
     (
         "app",
         "around the routes: state, time, sessions, mails, calls to services, logs",
+    ),
+    (
+        "settings",
+        "the app's own settings and secrets: `#[derive(Settings)]`, `Secret`",
     ),
     (
         "tasks",
@@ -217,10 +221,13 @@ pub fn reference(items: &[Item], level: usize) -> String {
 #[cfg(test)]
 pub fn names_in(text: &str) -> (usize, Vec<String>) {
     let items = items(INDEX);
-    // Rust's own names, the `T` of the examples, and the models of the examples with what
+    // Rust's own names, the `T` of the examples, the `Cron` of the settings example, and the models of the examples with what
     // `#[derive(Model)]` writes for them, their views and inputs.
     let known = [
         "Vec",
+        "String",
+        "Clone",
+        "Debug",
         "Option",
         "Duration",
         "Duration::from_secs",
@@ -229,6 +236,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "Ok",
         "Some",
         "T",
+        "Cron",
         "Order",
         "OrderId",
         "NewOrder",

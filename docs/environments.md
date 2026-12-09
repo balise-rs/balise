@@ -36,6 +36,7 @@ Sources, from highest to lowest priority:
 - Validation rules (strict in dev, fail at startup in prod for security and data settings) are described in [engine.md](engine.md#configuration).
 - The app's binary checks a configuration without starting: `./app config check --env prod`, exit code `0` or `1`. It applies the strictest rules whatever the environment: what only warns at a production startup is an error here. Run it in CI; `balise config check` runs it for you. What a module needs in production (`mail.from`) is an error when missing; a secret the deploy gives (`SMTP_URL`) is listed as not set here. `balise build` lists the secrets and the settings with no default.
 - Modules declare their own settings (the `[database]` table for `orm`…); a module's keys exist only when it is enabled.
+- The app declares its own: a struct that derives `Settings` is a section of `balise.toml`, read as a parameter (`cron: Cron`). Its keys are `<section>.<field>`, its variables `BALISE_<SECTION>_<FIELD>` (and `_FILE` for a `Secret`), and it follows the rules above: environment sections, errors with codes, `config check` (which lists them with where each is declared). A required value missing stops the startup (`CFG0014`); a missing `Secret` stops it in production only (`CFG0015`). [application.md](application.md#settings) shows how an app declares, reads and tests them.
 
 | Setting | Default | Variable |
 | --- | --- | --- |

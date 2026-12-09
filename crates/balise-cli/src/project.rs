@@ -109,7 +109,7 @@ pub fn loaded(root: &Path, variables: &[(String, String)]) -> Result<Config, Vec
         root: "",
     };
     let dev = Environment::Dev;
-    load::load(&files, dev, dev, variables, Mode::Start).map(|loaded| loaded.config)
+    load::load(&files, dev, dev, variables, Mode::Tool).map(|loaded| loaded.config)
 }
 
 #[cfg(test)]
@@ -145,6 +145,23 @@ timeout = "20s"
         });
         assert_eq!(loaded.port, 4100);
         assert_eq!(config(&root, &variables).port, 4100);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The keys of the app's own settings are unknown to the CLI, which does not stop at them:
+    /// only the app checks them (`balise config check`).
+    #[test]
+    fn the_settings_of_the_app_do_not_stop_the_cli() {
+        let root = std::env::temp_dir().join("balise-project-app-settings");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = "port = 4200\n[cron]\nrender_url = \"http://renderer\"\n[env.prod.signup]\nopen = false\n";
+        std::fs::write(root.join("balise.toml"), file).unwrap();
+        let variables = vec![("BALISE_CRON_TOKEN".to_string(), "s3cret".to_string())];
+        let loaded = loaded(&root, &variables).unwrap_or_else(|events| {
+            let messages: Vec<_> = events.iter().map(|e| e.message.clone()).collect();
+            panic!("the file is rejected: {messages:?}")
+        });
+        assert_eq!(loaded.port, 4200);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

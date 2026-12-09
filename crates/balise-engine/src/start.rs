@@ -182,6 +182,7 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
         .into_iter()
         .flatten()
         .chain(budgets.into_iter().flatten())
+        .chain(balise_core::settings::check().err())
         .collect();
     let mut shown: Vec<Event> = Vec::new();
     for need in needs.into_iter().filter(|need| !need.secret) {
@@ -226,6 +227,11 @@ fn values(config: &Config, environment: Environment, variables: &[(String, Strin
     let rows: Vec<(String, String)> = origins(config, environment, variables)
         .into_iter()
         .map(|(key, value, origin)| {
+            // A setting of the app says where its struct is.
+            let origin = match balise_core::settings::declared_at(key) {
+                Some(at) => format!("{origin}; declared at {at}"),
+                None => origin,
+            };
             let shown = match value {
                 None => "(not set)".to_string(),
                 Some(value) if value == "***" || value.parse::<i64>().is_ok() => value,

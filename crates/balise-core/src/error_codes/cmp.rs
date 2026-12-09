@@ -90,7 +90,9 @@ are the ones listed in the documentation, and nothing else:
   `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …` and `secret`;
 - on an `Output`: `#[output(from = Order)]`;
 - on a field of an `Output` with `from`: `#[output(from = |order| order.photo.is_some())]`, a
-  value computed from the row.
+  value computed from the row;
+- on a `Settings` struct: `#[settings(section = "cron")]`, and on a field `#[setting(default = …)]`,
+  a literal of the field's type (`"30s"` for a `Duration`); a `Secret` and an `Option` have none.
 
 The message names what is wrong and the fix gives the right form.
 "#,

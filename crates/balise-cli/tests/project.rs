@@ -1158,6 +1158,32 @@ fn a_guard_checks_the_token_of_a_cron() {
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+    // The app's own setting is listed by `config check`, with where it is declared; its
+    // secret is given by the deploy: listed, not an error.
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("cron.token") && out.contains("declared at src/cron/mod.rs:"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Secrets not set here") && out.contains("BALISE_CRON_TOKEN"),
+        "{out}"
+    );
+    // A secret is never written in `balise.toml`, and a typo is suggested.
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    std::fs::write(
+        root.join("balise.toml"),
+        format!("{toml}\n[cron]\ntoken = \"x\"\ntokn = \"y\"\n"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("CFG0005") && out.contains("CFG0001") && out.contains("cron.token"),
+        "{out}"
+    );
+    assert!(!out.contains("\"x\""), "{out}");
 }
 
 /// A photo downloaded with `Http` and kept as a `StoredFile`, in a request and in a task: a
@@ -2906,10 +2932,12 @@ fn the_cli_links_every_crate_that_registers_settings() {
                 let path = entry.unwrap().path();
                 match path.extension().and_then(|e| e.to_str()) {
                     _ if path.is_dir() => sources.push(path),
+                    // The derive writes the registration into the app, which the CLI does not read.
                     Some("rs")
-                        if std::fs::read_to_string(&path)
-                            .unwrap()
-                            .contains("__register_setting!(") =>
+                        if dir.file_name().is_some_and(|name| name != "balise-macros")
+                            && std::fs::read_to_string(&path)
+                                .unwrap()
+                                .contains("__register_setting!(") =>
                     {
                         registering.push(dir.file_name().unwrap().to_string_lossy().to_string());
                     }

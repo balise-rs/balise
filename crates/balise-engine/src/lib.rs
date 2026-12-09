@@ -89,6 +89,9 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
     if let Err(event) = registry::check_linked_inputs() {
         fail(event);
     }
+    if let Err(event) = balise_core::settings::check() {
+        fail(event);
+    }
     // What the modules need of the configuration, which `config check` reports as well.
     if let Some(need) = registry::config_checks()
         .iter()
@@ -125,7 +128,7 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
                 fail(event);
             }
         }
-        if let Err(event) = state::create(&state::STATES, registry::routes()).await {
+        if let Err(event) = state::create(&state::STATES, registry::routes(), &config).await {
             fail(event);
         }
         #[cfg(feature = "dev")]

@@ -1,0 +1,47 @@
+error: CMP0008: Invalid `Settings` declaration: it needs the section of `balise.toml` its keys are in: `#[settings(section = "cron")]`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/settings_invalid.rs:4:8
+  |
+4 | struct NoSection {
+  |        ^^^^^^^^^
+
+error: CMP0008: Invalid `Settings` declaration: the section is written in lowercase letters, digits and `_`: `cron`, `sign_up`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/settings_invalid.rs:9:22
+  |
+9 | #[settings(section = "Shop")]
+  |                      ^^^^^^
+
+error: CMP0008: Invalid `Settings` declaration: a field is a `String`, a `Secret`, a `bool`, a whole number, an `f64` or a `Duration`, or an `Option` of one of them
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/settings_invalid.rs:17:11
+   |
+17 |     list: Vec<String>,
+   |           ^^^
+
+error: CMP0008: Invalid `Settings` declaration: a `Secret` has no default: it is given by the deploy, never written in the code
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/settings_invalid.rs:23:25
+   |
+23 |     #[setting(default = "x")]
+   |                         ^^^
+
+error: CMP0008: Invalid `Settings` declaration: the default of a `Duration` field is written as a text: `default = "…"`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/settings_invalid.rs:30:25
+   |
+30 |     #[setting(default = 30)]
+   |                         ^^
+
+error: CMP0008: Invalid `Settings` declaration: an `Option` field is not set when nothing gives it a value: it has no default
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/settings_invalid.rs:37:25
+   |
+37 |     #[setting(default = "x")]
+   |                         ^^^
