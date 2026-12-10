@@ -156,7 +156,7 @@ The same `Input` struct works for `Body` and `Query`. In a query string every va
  
 ### Dates and enums
 
-`DateTime` is an instant in UTC, `Date` a day of the calendar, `Time` a time of day: all are written in ISO 8601 in JSON, query strings, paths and logs (`2026-10-19T12:34:56Z`, `2026-10-19`, `14:30:00`). A received instant with an offset is converted to UTC. `DateTime::now()` and `Date::today()` give the current ones, and a `Duration` is added to or subtracted from a `DateTime`. Instants keep the microsecond, as databases store them.
+`DateTime` is an instant in UTC, `Date` a day of the calendar, `Time` a time of day: all are written in ISO 8601 in JSON, query strings, paths and logs (`2026-10-19T12:34:56Z`, `2026-10-19`, `14:30:00`). A received instant with an offset (`+02:00`, `-05:00`) is converted to UTC. Parse them from ISO 8601 with `.parse::<Date>()`, `.parse::<DateTime>()` or `.parse::<Time>()`, and write them as text with `.to_string()` (`date.to_string()` gives `YYYY-MM-DD`; today's date as text is `Date::today().to_string()` or `DateTime::now().date().to_string()`). `DateTime::now()` and `Date::today()` give the current ones; `DateTime::days_ago(7)` and `DateTime::days_from_now(7)` shift by whole days of 24 hours, and any `Duration` is added to or subtracted from a `DateTime`. Instants keep the microsecond, as databases store them.
 
 An enum without data derives `Enum`: each variant is written as its name in snake_case (`InProgress` is `"in_progress"`), and `to_string()` gives the same text. In an `Input`, any other value is a `VAL0005` that lists the accepted ones; in a path, a `404` (`HTTP0010`).
 

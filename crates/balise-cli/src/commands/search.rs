@@ -652,6 +652,33 @@ mod tests {
     }
 
     #[test]
+    fn dates_document_parsing_formatting_and_days_from_now() {
+        let (result, text) = search("Date");
+        assert_eq!(result, "found");
+        assert!(text.contains(".parse::<Date>()"), "{text}");
+        assert!(text.contains("to_string()"), "{text}");
+
+        let (result, text) = search("DateTime");
+        assert_eq!(result, "found");
+        assert!(text.contains(".parse::<DateTime>()"), "{text}");
+        assert!(text.contains("days_from_now"), "{text}");
+
+        let (result, text) = search("days_from_now");
+        assert_eq!(result, "found");
+        assert!(
+            text.starts_with("DateTime::days_from_now · method"),
+            "{text}"
+        );
+
+        for query in ["parse", "format", "to_string", "ISO 8601"] {
+            let (_, text) = search(query);
+            assert!(text.contains("Date ·"), "{query}: {text}");
+            assert!(text.contains("DateTime ·"), "{query}: {text}");
+            assert!(text.contains("Time ·"), "{query}: {text}");
+        }
+    }
+
+    #[test]
     fn words_start_alike_from_four_letters() {
         assert!(alike("page", "paginate"));
         assert!(alike("timeout", "timeouts"));

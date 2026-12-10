@@ -795,6 +795,10 @@ used like a `&PriceCache`.
 
 A day of the calendar, without a time or a time zone: `2026-10-19` in JSON.
 
+Parse from ISO 8601 with `"2026-10-19".parse::<Date>()`, and write as `YYYY-MM-DD` with
+`date.to_string()`. Today's date as text is `Date::today().to_string()` (or
+`DateTime::now().date().to_string()`).
+
 ### Date::today
 
 `pub fn today() -> Date` · method of `Date`
@@ -806,15 +810,21 @@ Today, in UTC.
 `pub struct DateTime` · in the prelude
 
 An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
-one; a received value with an offset (`+02:00`) is converted to UTC.
+one; a received value with an offset (`+02:00`, `-05:00`) is converted to UTC.
+
+Parse from ISO 8601 with `"2026-10-19T12:34:56Z".parse::<DateTime>()` (`Z` or a numeric
+offset such as `+02:00` or `-05:00`, converted to UTC), and write in UTC with
+`.to_string()`. Today's date as text is `DateTime::now().date().to_string()`.
 
 A `Duration`, `std::time::Duration`, in the prelude, moves it; `DateTime::days_ago(7)`
-is the start of the last seven days, for a filter or a factory's `created_at`:
+is seven days before now and `DateTime::days_from_now(7)` seven days after, for a filter
+or a factory's timestamps:
 
 ```
 let expires_at = DateTime::now() + Duration::from_secs(3600);
 let week = Order::owned_by(&user).query().filter(|o| o.created_at.gte(DateTime::days_ago(7)));
 let old = Order::fake().set(|o| o.created_at = DateTime::days_ago(30));
+let due = Order::fake().set(|o| o.due_at = DateTime::days_from_now(7));
 ```
 
 Kept to the microsecond, as databases store it.
@@ -831,6 +841,12 @@ The current instant.
 
 The instant `days` days of 24 hours before now: `DateTime::days_ago(7)`.
 
+### DateTime::days_from_now
+
+`pub fn days_from_now(days: u32) -> DateTime` · method of `DateTime`
+
+The instant `days` days of 24 hours after now: `DateTime::days_from_now(7)`.
+
 ### DateTime::date
 
 `pub fn date(&self) -> Date` · method of `DateTime`
@@ -843,6 +859,9 @@ Its day, in UTC.
 
 A time of day, without a date or a time zone: `14:30:00` in JSON. Kept to the
 microsecond, as databases store it.
+
+Parse from ISO 8601 with `"14:30:00".parse::<Time>()` (`"14:30"` and fractional seconds
+such as `"14:30:00.5"` are accepted), and write as `HH:MM:SS` with `time.to_string()`.
 
 ### Time::new
 
@@ -2919,7 +2938,7 @@ None of these exists in Balise; write what follows instead.
 - `migrate!` (SQLx), `embed_migrations!` (Diesel), `refinery`: Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
-- `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
+- `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, `DateTime::days_from_now(7)` seven days after, and `DateTime::now() - Duration::from_hours(2)` any instant before.
 - `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.
 - `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate. The dev database needs the PostGIS image (`DB0051`): `balise add postgis` switches it, checks it and puts everything back if a step fails.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
