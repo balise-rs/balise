@@ -129,8 +129,10 @@ the draft keeps what was written.
         explanation: r#"
 Migrations are applied when the new version starts, while the previous one may still answer
 requests. A compatible change keeps the previous version working: a new table, a new column
-that may be empty. A breaking change does not: a drop, a rename, a new required column, a
-narrower type or `CHECK`. The previous version would fail on what it no longer finds.
+that may be empty, or dropping one of Balise's own tables (`balise_*`) when its module or
+feature is removed. A breaking change does not: dropping an application table or column, a
+rename, a new required column, a narrower type or `CHECK`. The previous version would fail on
+what it no longer finds.
 
 Two ways out:
 

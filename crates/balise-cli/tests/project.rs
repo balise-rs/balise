@@ -379,6 +379,52 @@ fn a_model_with_a_file_brings_the_table_of_deleted_files() {
     );
 }
 
+/// Removing a module after a first freeze drops its internal table without a breaking change
+/// or approval: the draft notes that remaining rows are dropped and freezes as-is.
+#[test]
+fn removing_a_module_drops_its_table_without_a_breaking_change() {
+    let root = new_project("drop-mail", &["--no-example", "--db", "sqlite"]);
+    with_models(&root, "sqlite", "    pub name: String,\n");
+    let manifest_path = root.join("Cargo.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+    assert!(manifest.contains("features = [\""), "{manifest}");
+    std::fs::write(
+        &manifest_path,
+        manifest.replacen("features = [\"", "features = [\"mail\", \"", 1),
+    )
+    .unwrap();
+
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    let first = std::fs::read_to_string(root.join("migrations/0001_create_shops/up.sql")).unwrap();
+    assert!(first.contains("CREATE TABLE balise_outbox ("), "{first}");
+
+    // Remove the `mail` module: `balise_outbox` is dropped as a compatible change.
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("  drop table `balise_outbox`\n"), "{out}");
+    assert!(!out.contains("breaking"), "{out}");
+
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains(
+            "-- internal table of Balise; any remaining rows (such as unsent mail) are dropped\nDROP TABLE balise_outbox;\n"
+        ),
+        "{draft}"
+    );
+    assert!(!draft.contains("-- before drop:"), "{draft}");
+
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    let second = "migrations/0002_drop_balise_outbox/up.sql";
+    assert!(out.starts_with(&format!("Frozen: {second}\n")), "{out}");
+    assert!(!out.contains("sensitive decision"), "{out}");
+    assert!(!out.contains("approve"), "{out}");
+    let frozen = std::fs::read_to_string(root.join(second)).unwrap();
+    assert!(!frozen.contains("-- breaking:"), "{frozen}");
+}
+
 #[test]
 fn migrations_follow_the_models() {
     let root = new_project("migrate", &["--no-example"]);

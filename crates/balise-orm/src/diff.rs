@@ -12,6 +12,11 @@ use crate::schema::Index;
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
 use crate::sql::ident;
 
+/// Whether a table is one of Balise's own (`balise_*`), not an application model.
+pub fn is_internal(table: &str) -> bool {
+    table.starts_with("balise_")
+}
+
 /// A decision about a name that the last migration has and the models no longer have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -170,6 +175,8 @@ impl Change {
 
     /// Whether the version running during a deploy fails once it is applied: it no longer
     /// finds a name, writes a row without a required value, or a value the type refuses.
+    /// Dropping one of Balise's own tables (`balise_*`) is not breaking: it leaves with the
+    /// module or feature that owned it.
     pub fn breaking(&self) -> bool {
         match self {
             Change::CreateTable(_) => false,
@@ -185,8 +192,8 @@ impl Change {
                         && !looser(from.check.as_deref(), to.check.as_deref()))
                     || (from.references != to.references && to.references.is_some())
             }
-            Change::DropTable(_)
-            | Change::RenameTable { .. }
+            Change::DropTable(table) => !is_internal(table),
+            Change::RenameTable { .. }
             | Change::DropColumn { .. }
             | Change::RenameColumn { .. } => true,
         }
@@ -339,16 +346,19 @@ pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Di
     for table in &removed {
         match position(decisions, |d| *d == Decision::Drop(table.name.clone())) {
             Some(i) => used[i] = true,
-            None if !added.is_empty() => {
-                let other = &added[0].name;
-                ambiguous.get_or_insert_with(|| {
-                    ambiguity(
-                        &format!("the table `{}`", table.name),
-                        &format!("the table `{other}`"),
-                        &format!("{}={other}", table.name),
-                        &table.name,
-                    )
-                });
+            // Balise's own tables never rename to or from an application table.
+            None if !is_internal(&table.name) => {
+                if let Some(other) = added.iter().find(|other| !is_internal(&other.name)) {
+                    let other = &other.name;
+                    ambiguous.get_or_insert_with(|| {
+                        ambiguity(
+                            &format!("the table `{}`", table.name),
+                            &format!("the table `{other}`"),
+                            &format!("{}={other}", table.name),
+                            &table.name,
+                        )
+                    });
+                }
             }
             None => {}
         }
@@ -775,5 +785,52 @@ mod tests {
         let required = alter(optional, column("n", "text"));
         assert!(required.breaking());
         assert_eq!(required.data_step().as_deref(), Some("orders.n"));
+        assert!(!Change::DropTable("balise_outbox".into()).breaking());
+        assert!(!Change::DropTable("balise_sessions".into()).breaking());
+        assert!(Change::DropTable("orders".into()).breaking());
+    }
+
+    #[test]
+    fn balise_tables_are_never_rename_candidates() {
+        let outbox = table("balise_outbox", vec![]);
+        let trash = table("balise_file_trash", vec![]);
+        let orders = table("orders", vec![]);
+
+        // Dropped internal table + added app table.
+        assert_eq!(
+            summaries(
+                &schema(vec![outbox.clone()]),
+                &schema(vec![orders.clone()]),
+                &[]
+            ),
+            ["create table `orders`", "drop table `balise_outbox`"]
+        );
+        // Dropped app table + added internal table.
+        assert_eq!(
+            summaries(
+                &schema(vec![orders.clone()]),
+                &schema(vec![outbox.clone()]),
+                &[]
+            ),
+            ["create table `balise_outbox`", "drop table `orders`"]
+        );
+        // Dropped internal table + added internal table.
+        assert_eq!(
+            summaries(&schema(vec![outbox.clone()]), &schema(vec![trash]), &[]),
+            [
+                "create table `balise_file_trash`",
+                "drop table `balise_outbox`"
+            ]
+        );
+        // Dropped app table + both internal and app tables added: ambiguity names the app table.
+        let error = diff(
+            &schema(vec![table("contacts", vec![])]),
+            &schema(vec![outbox, table("customers", vec![])]),
+            &[],
+        )
+        .unwrap_err()
+        .event;
+        assert_eq!(error.code, Some(DB0005));
+        assert!(error.message.contains("`customers`"), "{}", error.message);
     }
 }
