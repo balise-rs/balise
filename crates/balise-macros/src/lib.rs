@@ -346,6 +346,10 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///
 /// On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
 /// give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
+/// `public` is about the ORM only: rows are read directly (`Shop::get(db, id)`,
+/// `Shop::query()`) without `.owned_by(…)`; it exposes nothing over HTTP, where the route and
+/// its guards still decide who calls it. A model may declare none of the three, which is the
+/// same as `public`, except when it has a `BelongsTo<User>` field (`CMP0029`).
 /// `owned_through = order` is for a row whose parent is owned (`order: BelongsTo<Order>`): it
 /// has its parent's owner, and `OrderLine::owned_by(&user)` reads it. Loading a relation to
 /// an owned model says whose rows: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one
