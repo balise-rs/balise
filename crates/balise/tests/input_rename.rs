@@ -4,16 +4,17 @@
 use std::sync::Arc;
 
 use balise::__private::describe::{self, Types};
-use balise::__private::orm::Engine;
-use balise::__private::wire::SendJson;
+use balise::__private::orm::{Engine, test_database};
+use balise::__private::wire::{ReadJson, SendJson};
 use balise::__private::{FieldErrors, Fields, Input, routes};
 use balise::prelude::*;
 use balise::test::json;
-use balise_core::config::load::Files;
-use balise_core::config::{Config, Environment, Migration};
+use balise_core::config::{Config, Environment};
+use balise_core::handler::Response;
+use balise_core::json::Value;
 use balise_core::limits::RouteLimits;
 use balise_core::router::Router;
-use balise_engine::Server;
+use balise_engine::{Call, CallBody, Server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -184,35 +185,77 @@ fn errors(result: Result<impl std::fmt::Debug, FieldErrors>) -> Vec<String> {
         .collect()
 }
 
-fn files() -> Files {
-    use balise_orm::{diff, migration, snapshot::Snapshot, sql, tables};
-    let engine = Engine::Sqlite;
-    let empty = Snapshot::empty(engine);
-    let models = Snapshot::of(engine, &tables(engine).unwrap());
-    let changes = diff::diff(&empty, &models, &[]).unwrap().changes;
-    let steps = sql::steps(&changes, &empty, &models);
-    let sql = migration::render(
-        &["The models of input_rename."],
-        &[],
-        false,
-        &steps,
-        &migration::Parsed::default(),
-    );
-    let migration = Migration {
-        name: "0001_create",
-        sql: Box::leak(sql.into_boxed_str()),
-        schema: Box::leak(models.to_json().into_boxed_str()),
-    };
-    Files {
-        config: "[database]\nengine = \"sqlite\"\n",
-        budgets: "",
-        crate_name: "input_rename",
-        version: "0.1.0",
-        commit: None,
-        root: env!("CARGO_MANIFEST_DIR"),
-        migrations: Box::leak(Box::new([migration])),
-        assets: &[],
+/// The databases to run on: a fresh SQLite file, and PostgreSQL when given.
+fn databases(test: &str) -> Vec<(Engine, String)> {
+    let path = std::env::temp_dir().join(format!("balise-input-rename-{test}.sqlite3"));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
+    let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
+    match std::env::var("BALISE_TEST_POSTGRES") {
+        Ok(url) => targets.push((Engine::Postgres, url)),
+        Err(_) => {
+            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+        }
+    }
+    targets
+}
+
+/// One test at a time: they share the database of `Db`.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn test_server() -> Arc<Server> {
+    let config = Config::defaults(Environment::Test);
+    let router = Router::build(routes(), &config.api_base()).unwrap();
+    Arc::new(Server::new(router, &config))
+}
+
+/// Sends a JSON body through `SendJson` (the same path `TestApp::body` uses).
+async fn call(server: &Arc<Server>, method: &str, path: &str, body: impl SendJson) -> Response {
+    let mut text = String::new();
+    body.write_sent(&mut text);
+    let call = Call {
+        method: method.to_string(),
+        path: format!("/api{path}"),
+        query: String::new(),
+        headers: vec![("content-type".to_string(), "application/json".to_string())],
+        body: CallBody::Bytes(text.into_bytes()),
+    };
+    balise_engine::answer(server.clone(), call, false).await
+}
+
+fn read_json<T: ReadJson>(response: &Response) -> T {
+    let value = balise_core::json::parse(&response.body).unwrap();
+    T::read_json(value).unwrap()
+}
+
+/// The `(code, fields)` of an error response, as `(field, code)` pairs.
+fn error_summary(response: &Response) -> (String, Vec<(String, String)>) {
+    let Value::Object(root) = balise_core::json::parse(&response.body).unwrap() else {
+        panic!("expected JSON object");
+    };
+    let Some((_, Value::Object(error))) = root.into_iter().find(|(k, _)| k == "error") else {
+        panic!("expected `error` object");
+    };
+    let mut code = String::new();
+    let mut fields = Vec::new();
+    for (k, v) in error {
+        match (k.as_str(), v) {
+            ("code", Value::String(c)) => code = c,
+            ("fields", Value::Object(entries)) => {
+                for (name, detail) in entries {
+                    if let Value::Object(parts) = detail
+                        && let Some((_, Value::String(fc))) =
+                            parts.into_iter().find(|(pk, _)| pk == "code")
+                    {
+                        fields.push((name, fc));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (code, fields)
 }
 
 #[test]
@@ -351,119 +394,143 @@ fn inherited_rules_fakes_and_descriptions_keep_the_model_link() {
     assert!(!fields[2].inherited.is_empty(), "email inherited rules");
 }
 
-#[test]
-fn test_app_patch_and_database_errors_use_the_wire_name() {
-    balise::__private::test::run_with(
-        files(),
-        "input_rename_test_app",
-        true,
-        |mut ctx| async move {
-            let app = ctx.app();
+#[tokio::test(flavor = "multi_thread")]
+async fn test_app_patch_and_database_errors_use_the_wire_name() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("patch_and_db_errors") {
+        let _db = test_database(engine, &url).await.unwrap();
+        let server = test_server();
 
-            // `TestApp` sends `CreateListing` under its wire names.
-            let created = app
-                .post("/listings")
-                .body(CreateListing {
-                    ban_id: "ban_001".into(),
-                    seat_count: 10,
-                    email: "host@example.com".into(),
-                    label: "Main".into(),
-                })
-                .send()
-                .await;
-            created.assert_status(201);
-            let view: ListingView = created.json();
-            assert_eq!(view.ban_id, "ban_001");
-            assert_eq!(view.seat_count, 10);
+        // `TestApp` (`SendJson`) sends `CreateListing` under its wire names.
+        let created = call(
+            &server,
+            "POST",
+            "/listings",
+            CreateListing {
+                ban_id: "ban_001".into(),
+                seat_count: 10,
+                email: "host@example.com".into(),
+                label: "Main".into(),
+            },
+        )
+        .await;
+        assert_eq!(created.status, 201, "{engine:?}");
+        let view: ListingView = read_json(&created);
+        assert_eq!(view.ban_id, "ban_001");
+        assert_eq!(view.seat_count, 10);
 
-            // `Patch` with a model link: `TestApp` sends renamed keys, `apply_to` updates the row.
-            let patched = app
-                .patch(&format!("/listings/{}", view.id))
-                .body(UpdateListing {
-                    ban_id: Patch::Unchanged,
-                    seat_count: Patch::Set(25),
-                    label: Patch::Set("Updated".into()),
-                })
-                .send()
-                .await;
-            patched.assert_status(200);
-            let updated: ListingView = patched.json();
-            assert_eq!(updated.ban_id, "ban_001");
-            assert_eq!(updated.seat_count, 25);
-            assert_eq!(updated.label, "Updated");
+        // `Patch` with a model link: `SendJson` sends renamed keys, `apply_to` updates the row.
+        let patched = call(
+            &server,
+            "PATCH",
+            &format!("/listings/{}", view.id),
+            UpdateListing {
+                ban_id: Patch::Unchanged,
+                seat_count: Patch::Set(25),
+                label: Patch::Set("Updated".into()),
+            },
+        )
+        .await;
+        assert_eq!(patched.status, 200, "{engine:?}");
+        let updated: ListingView = read_json(&patched);
+        assert_eq!(updated.ban_id, "ban_001");
+        assert_eq!(updated.seat_count, 25);
+        assert_eq!(updated.label, "Updated");
 
-            // Database unique violation at the root is keyed by the wire name (`banId`), not `ban_id`.
-            let dup = app
-                .post("/listings")
-                .body(CreateListing {
+        // Database unique violation at the root is keyed by the wire name (`banId`), not `ban_id`.
+        let dup = call(
+            &server,
+            "POST",
+            "/listings",
+            CreateListing {
+                ban_id: "ban_001".into(),
+                seat_count: 5,
+                email: "other@example.com".into(),
+                label: "Dup".into(),
+            },
+        )
+        .await;
+        assert_eq!(dup.status, 409, "{engine:?}");
+        assert_eq!(
+            error_summary(&dup),
+            ("DB0027".into(), vec![("banId".into(), "DB0027".into())]),
+            "{engine:?}"
+        );
+
+        // Database check violation at the root is keyed by the wire name (`display-label`).
+        let empty_label = call(
+            &server,
+            "POST",
+            "/listings",
+            json!({
+                "banId": "ban_002",
+                "seatCount": 5,
+                "contactEmail": "other@example.com",
+                "display-label": ""
+            }),
+        )
+        .await;
+        assert_eq!(empty_label.status, 422, "{engine:?}");
+        assert_eq!(
+            error_summary(&empty_label),
+            (
+                "DB0030".into(),
+                vec![("display-label".into(), "VAL0006".into())]
+            ),
+            "{engine:?}"
+        );
+
+        // Database errors on a nested renamed input are keyed by both renamed segments.
+        let nested_dup = call(
+            &server,
+            "POST",
+            "/bundles",
+            CreateBundle {
+                name: "Pack".into(),
+                listing: CreateListing {
                     ban_id: "ban_001".into(),
                     seat_count: 5,
-                    email: "other@example.com".into(),
-                    label: "Dup".into(),
-                })
-                .send()
-                .await;
-            dup.assert_status(409);
-            assert_eq!(dup.error().code(), "DB0027");
-            assert_eq!(dup.error().fields(), [("banId", "DB0027")]);
+                    email: "nested@example.com".into(),
+                    label: "Nested".into(),
+                },
+            },
+        )
+        .await;
+        assert_eq!(nested_dup.status, 409, "{engine:?}");
+        assert_eq!(
+            error_summary(&nested_dup),
+            (
+                "DB0027".into(),
+                vec![("mainListing.banId".into(), "DB0027".into())]
+            ),
+            "{engine:?}"
+        );
 
-            // Database check violation at the root is keyed by the wire name (`display-label`).
-            let empty_label = app
-                .post("/listings")
-                .body(json!({
-                    "banId": "ban_002",
+        let nested_check = call(
+            &server,
+            "POST",
+            "/bundles",
+            json!({
+                "bundle-name": "Pack",
+                "mainListing": {
+                    "banId": "ban_003",
                     "seatCount": 5,
-                    "contactEmail": "other@example.com",
+                    "contactEmail": "nested@example.com",
                     "display-label": ""
-                }))
-                .send()
-                .await;
-            empty_label.assert_status(422);
-            assert_eq!(empty_label.error().code(), "DB0030");
-            assert_eq!(empty_label.error().fields(), [("display-label", "VAL0006")]);
-
-            // Database errors on a nested renamed input are keyed by both renamed segments.
-            let nested_dup = app
-                .post("/bundles")
-                .body(CreateBundle {
-                    name: "Pack".into(),
-                    listing: CreateListing {
-                        ban_id: "ban_001".into(),
-                        seat_count: 5,
-                        email: "nested@example.com".into(),
-                        label: "Nested".into(),
-                    },
-                })
-                .send()
-                .await;
-            nested_dup.assert_status(409);
-            assert_eq!(nested_dup.error().code(), "DB0027");
-            assert_eq!(
-                nested_dup.error().fields(),
-                [("mainListing.banId", "DB0027")]
-            );
-
-            let nested_check = app
-                .post("/bundles")
-                .body(json!({
-                    "bundle-name": "Pack",
-                    "mainListing": {
-                        "banId": "ban_003",
-                        "seatCount": 5,
-                        "contactEmail": "nested@example.com",
-                        "display-label": ""
-                    }
-                }))
-                .send()
-                .await;
-            nested_check.assert_status(422);
-            assert_eq!(nested_check.error().code(), "DB0030");
-            assert_eq!(
-                nested_check.error().fields(),
-                [("mainListing.display-label", "VAL0006")]
-            );
-        },
-    );
+                }
+            }),
+        )
+        .await;
+        assert_eq!(nested_check.status, 422, "{engine:?}");
+        assert_eq!(
+            error_summary(&nested_check),
+            (
+                "DB0030".into(),
+                vec![("mainListing.display-label".into(), "VAL0006".into())]
+            ),
+            "{engine:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
