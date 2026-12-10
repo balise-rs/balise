@@ -87,7 +87,8 @@ are the ones listed in the documentation, and nothing else:
 
 - on an `Input`: `#[input(model = Order)]` and `#[input(allow_unknown_fields)]`;
 - on an `Input` field: `min`, `max`, `length(min = …, max = …)`, `email`, `url`,
-  `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …` and `secret`;
+  `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …`, `secret` and
+  `rename = "…"`;
 - on an `Output`: `#[output(from = Order)]`;
 - on a field of an `Output` with `from`: `#[output(from = |order| order.photo.is_some())]`, a
   value computed from the row;

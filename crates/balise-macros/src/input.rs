@@ -14,7 +14,7 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, Lit, LitInt, LitStr};
 
 use crate::error;
 
-const FIELD_ATTRIBUTES: &str = "`min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `one_of(\"a\", \"b\")`, `default = …`, `secret`, and for files `max_size = …`, `types(…)`, `max_count = …`";
+const FIELD_ATTRIBUTES: &str = "`min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `one_of(\"a\", \"b\")`, `default = …`, `secret`, `rename = \"…\"`, and for files `max_size = …`, `types(…)`, `max_count = …`";
 const STRUCT_ATTRIBUTES: &str = "`model = …`, `allow_unknown_fields`";
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -53,7 +53,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut reads = Vec::new();
     let mut locals = Vec::new();
     let mut idents = Vec::new();
-    let mut names = Vec::new();
+    let mut wire_names = Vec::new();
+    let mut rust_names = Vec::new();
+    let mut seen_wire: Vec<(String, String)> = Vec::new();
+    let mut seen_camel: Vec<(String, String)> = Vec::new();
     let mut files = Vec::new();
     let mut patches = Vec::new();
     let mut own_rules = Vec::new();
@@ -64,10 +67,33 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     for field in fields {
         let ident = field.ident.as_ref().expect("named fields");
         let ty = &field.ty;
-        let json_name = ident.unraw().to_string();
-        let local = format_ident!("__balise_{}", json_name);
+        let rust_name = ident.unraw().to_string();
+        let local = format_ident!("__balise_{}", rust_name);
         let rules = FieldRules::parse(field)?;
-        let file = rules.file(field, &json_name)?;
+        let (wire_name, wire_span) = match &rules.rename {
+            Some((_, lit)) => (lit.value(), lit.span()),
+            None => (rust_name.clone(), ident.span()),
+        };
+        if let Some((_, first)) = seen_wire.iter().find(|(wire, _)| *wire == wire_name) {
+            return Err(invalid(
+                wire_span,
+                "Input",
+                &format!("two fields read the JSON key `{wire_name}`: `{first}` and `{rust_name}`"),
+            ));
+        }
+        let client_name = camel(&wire_name);
+        if let Some((_, first_wire)) = seen_camel.iter().find(|(c, _)| *c == client_name) {
+            return Err(invalid(
+                wire_span,
+                "Input",
+                &format!(
+                    "two fields become the same client name `{client_name}`: `{first_wire}` and `{wire_name}`"
+                ),
+            ));
+        }
+        seen_wire.push((wire_name.clone(), rust_name.clone()));
+        seen_camel.push((client_name, wire_name.clone()));
+        let file = rules.file(field, &rust_name, &wire_name)?;
         let is_file = file.is_some();
 
         let read = match &rules.default {
@@ -78,12 +104,12 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     }
                     _ => quote!(#default),
                 };
-                quote_spanned!(ty.span()=> __balise_fields.read_or::<#ty>(#json_name, || #default))
+                quote_spanned!(ty.span()=> __balise_fields.read_or::<#ty>(#wire_name, || #default))
             }
             None if file.is_some() => {
-                quote_spanned!(ty.span()=> __balise_fields.read_file::<#ty>(#json_name))
+                quote_spanned!(ty.span()=> __balise_fields.read_file::<#ty>(#wire_name))
             }
-            None => quote_spanned!(ty.span()=> __balise_fields.read::<#ty>(#json_name)),
+            None => quote_spanned!(ty.span()=> __balise_fields.read::<#ty>(#wire_name)),
         };
         let inner = match file {
             Some(_) => quote!(#private::FileField::inner),
@@ -91,28 +117,35 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         };
         if !is_file {
             links.push(quote_spanned! {ty.span()=>
-                (&#private::LinkProbe::<#ty>::new()).links(&#private::join_path(prefix, #json_name), out);
+                (&#private::LinkProbe::<#ty>::new()).links(&#private::join_path(prefix, #wire_name), out);
             });
         }
-        described.push(rules.described(&private, ty, &json_name, model.as_ref(), &file));
+        described.push(rules.described(
+            &private,
+            ty,
+            &wire_name,
+            &rust_name,
+            model.as_ref(),
+            &file,
+        ));
         if let Some(spec) = file {
             files.push(spec);
         }
         let mut checks = rules.checks(&private);
         if rules.any() {
             let data = rules.data(&private);
-            own_rules.push(quote!(#private::FieldRules { field: #json_name, rules: #data }));
+            own_rules.push(quote!(#private::FieldRules { field: #rust_name, rules: #data }));
         }
         {
             let data = rules.data(&private);
             let inherited = match model.as_ref().filter(|_| !is_file) {
                 Some(path) => quote! {
-                    #private::fake::inherited(<#path as #private::ModelRules>::RULES, #json_name)
+                    #private::fake::inherited(<#path as #private::ModelRules>::RULES, #rust_name)
                 },
                 None => quote!(&[]),
             };
             let unique = match model.as_ref().filter(|_| !is_file) {
-                Some(path) => quote!(<#path as #private::ModelRules>::UNIQUE.contains(&#json_name)),
+                Some(path) => quote!(<#path as #private::ModelRules>::UNIQUE.contains(&#rust_name)),
                 None => quote!(false),
             };
             let one_of = rules
@@ -123,7 +156,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             fakes.push(quote_spanned! {ty.span()=>
                 #ident: (&#private::fake::Field::<#ty>::new()).make(faker, &#private::fake::Hint {
                     owner: #input_name,
-                    field: #json_name,
+                    field: #rust_name,
                     rules: #data,
                     inherited: #inherited,
                     one_of: &[#(#one_of),*],
@@ -138,7 +171,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 0,
                 quote_spanned!(ty.span()=> #private::rules::inherited(
                     __balise_value,
-                    #json_name,
+                    #rust_name,
                     <#path as #private::ModelRules>::RULES,
                 )),
             );
@@ -149,13 +182,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 if let ::core::option::Option::Some(__balise_value) =
                     #local.as_ref().and_then(#inner)
                 {
-                    #(__balise_fields.check(#json_name, #checks);)*
+                    #(__balise_fields.check(#wire_name, #checks);)*
                 }
             }
         });
-        let secret = rules
-            .secret
-            .then(|| quote!(__balise_fields.secret(#json_name);));
+        let secret = (rules.secret
+            || (wire_name != rust_name && balise_core::log::is_secret(&rust_name)))
+        .then(|| quote!(__balise_fields.secret(#wire_name);));
         reads.push(quote! {
             #secret
             let #local = #read;
@@ -166,7 +199,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         locals.push(local);
         idents.push(ident);
-        names.push(json_name);
+        wire_names.push(wire_name);
+        rust_names.push(rust_name);
     }
 
     // `#[input(model = …)]` links the input to its model: it inherits the model's rules,
@@ -293,7 +327,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         use #private::wire::{NoSend as _, SendField as _};
                         out.push('{');
                         let written = false;
-                        #(let written = (&#private::wire::Sent(&self.#idents)).write(out, written, #names);)*
+                        #(let written = (&#private::wire::Sent(&self.#idents)).write(out, written, #wire_names);)*
                         let _ = written;
                         out.push('}');
                     }
@@ -325,7 +359,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             out.push(#private::InputLink {
                 path: prefix.to_string(),
                 model: #linked,
-                fields: &[#(#names),*],
+                fields: &[#((#rust_names, #wire_names)),*],
             });
         }
     });
@@ -357,7 +391,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 mut __balise_fields: #private::Fields,
             ) -> ::core::result::Result<Self, #private::FieldErrors> {
                 #(#reads)*
-                let __balise_errors = __balise_fields.finish(&[#(#names),*], #allow_unknown);
+                let __balise_errors = __balise_fields.finish(&[#(#wire_names),*], #allow_unknown);
                 match (#(#locals,)*) {
                     (#(::core::option::Option::Some(#locals),)*) if __balise_errors.is_empty() => {
                         ::core::result::Result::Ok(Self { #(#idents: #locals),* })
@@ -369,6 +403,23 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         #nested
         #model
     })
+}
+
+/// `unit_price_cents` as `unitPriceCents`, matching the TypeScript client.
+fn camel(name: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for (i, c) in name.chars().enumerate() {
+        if c == '_' && i > 0 {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Whether a field is a `Patch<…>`, which `apply_to` sets.
@@ -500,6 +551,7 @@ pub(crate) struct FieldRules {
     one_of: Option<(Ident, Vec<LitStr>)>,
     default: Option<Expr>,
     secret: bool,
+    rename: Option<(Ident, LitStr)>,
     max_size: Option<(Ident, LitStr)>,
     types: Option<(Ident, Vec<LitStr>)>,
     max_count: Option<(Ident, LitInt)>,
@@ -544,6 +596,19 @@ impl FieldRules {
                         }
                     }
                     "secret" => rules.secret = true,
+                    "rename" => {
+                        let wire: LitStr = meta.value()?.parse()?;
+                        if wire.value().is_empty() {
+                            return Err(invalid(
+                                wire.span(),
+                                "Input",
+                                "`rename` needs a non-empty name: `rename = \"banId\"`",
+                            ));
+                        }
+                        if rules.rename.replace((ident.clone(), wire)).is_some() {
+                            return Err(twice());
+                        }
+                    }
                     "max_size" => {
                         let size: LitStr = meta.value()?.parse()?;
                         if rules.max_size.replace((ident.clone(), size)).is_some() {
@@ -847,11 +912,21 @@ impl FieldRules {
 
     /// For a field that holds files, its `FileSpec`; `None` for other fields. Everything is
     /// checked here, so that a wrong declaration never reaches the app.
-    fn file(&self, field: &syn::Field, name: &str) -> syn::Result<Option<TokenStream>> {
+    fn file(
+        &self,
+        field: &syn::Field,
+        rust_name: &str,
+        wire_name: &str,
+    ) -> syn::Result<Option<TokenStream>> {
         let declared = self.max_size.is_some() || self.types.is_some() || self.max_count.is_some();
         let shape = file_shape(&field.ty);
         let invalid = |span: Span, reason: &str| {
-            error(span, CMP0017, &[("field", name), ("reason", reason)], &[])
+            error(
+                span,
+                CMP0017,
+                &[("field", rust_name), ("reason", reason)],
+                &[],
+            )
         };
         if !declared {
             return match shape {
@@ -949,7 +1024,7 @@ impl FieldRules {
         let private = quote!(::balise::__private);
         Ok(Some(quote! {
             #private::FileSpec {
-                field: #name,
+                field: #wire_name,
                 max_size: #max_size,
                 types: &[#(#types),*],
                 max_count: #max_count,
@@ -1009,7 +1084,8 @@ impl FieldRules {
         &self,
         private: &TokenStream,
         ty: &syn::Type,
-        name: &str,
+        wire_name: &str,
+        rust_name: &str,
         model: Option<&syn::Path>,
         file: &Option<TokenStream>,
     ) -> TokenStream {
@@ -1017,7 +1093,7 @@ impl FieldRules {
         let rules = self.data(private);
         let inherited = match model.filter(|_| file.is_none()) {
             Some(path) => {
-                quote!(#private::inherited(<#path as #private::ModelRules>::RULES, #name))
+                quote!(#private::inherited(<#path as #private::ModelRules>::RULES, #rust_name))
             }
             None => quote!(&[]),
         };
@@ -1051,7 +1127,7 @@ impl FieldRules {
             #[allow(unused_variables)]
             let (ty, absent) = (&#describe::Probe::<#ty>::new()).input(types);
             #describe::InputField {
-                name: #name,
+                name: #wire_name,
                 ty,
                 absent: #absent,
                 default: #default,

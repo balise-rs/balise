@@ -402,6 +402,8 @@ The rules of a field, in `#[input(…)]`:
 - `one_of("a", "b")`: the values a text may take;
 - `default = …`: the value when the field is absent;
 - `secret`: the value is never repeated in messages;
+- `rename = "banId"`: reads the field under that JSON key, query parameter or form part
+  instead of its Rust name;
 - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
   sizes on their own: `budgets.toml` needs nothing for them.
@@ -417,7 +419,7 @@ the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it i
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 without the rules.
 
-Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(secret)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
+Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
 Methods it writes:
 
@@ -490,6 +492,12 @@ the value when the field is absent, which makes it optional. It is not an error,
 `#[input(secret)]` · option of `#[derive(Input)]`
 
 the value is never repeated in messages or logs, written `***`. A field named `password`, `token` or `secret` is already one.
+
+### #[input(rename = "banId")]
+
+`#[input(rename = "banId")]` · option of `#[derive(Input)]`
+
+reads the field under that name in JSON, a query string or a multipart body, instead of its Rust name. Validation errors, `VAL0007` suggestions, `TestApp`, database errors on a linked model and the generated client use the renamed name; links to a model (`#[input(model = …)]`, `apply_to`, inherited rules, `fake()`) still match by the Rust field name. Names that are not Rust identifiers (`"ban-id"`, `"@type"`) are accepted. On `Input` only: `Output`, `Model` and `Enum` have no `rename`.
 
 ### #[input(max_size = "2MB")]
 
