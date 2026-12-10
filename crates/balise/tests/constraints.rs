@@ -2,7 +2,7 @@
 //! PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty
 //! (`just test-postgres`). In a test binary of its own: the models of a binary are its tables.
 
-use balise::__private::{Fields, Input};
+use balise::__private::{Fields, FromRequest, Input, Request, RequestBody};
 use balise::prelude::*;
 use balise::{__private::orm::Engine, __private::orm::test_database};
 
@@ -58,11 +58,39 @@ pub struct Order {
 
 #[derive(Model, Debug)]
 #[model(owned_through = order)]
+#[unique(order, sku)]
 pub struct Line {
     pub id: LineId,
     #[field(on_delete = cascade)]
     pub order: BelongsTo<Order>,
     pub sku: String,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+#[unique(user)]
+pub struct Profile {
+    pub id: ProfileId,
+    pub user: BelongsTo<User>,
+    pub bio: String,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
+#[unique(user, shop)]
+pub struct Favorite {
+    pub id: FavoriteId,
+    pub user: BelongsTo<User>,
+    pub shop: BelongsTo<Shop>,
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+#[unique(shop, label)]
+pub struct Tag {
+    pub id: TagId,
+    pub shop: BelongsTo<Shop>,
+    pub label: String,
 }
 
 #[derive(Input, Debug)]
@@ -134,6 +162,39 @@ fn order(user: UserId, shop: ShopId, reference: &str, quantity: u32) -> NewOrder
     }
 }
 
+/// The fields a response names, sorted: the keys of `"fields":{…}`, read without a parser.
+fn field_names(error: Error) -> Vec<String> {
+    let body = String::from_utf8(error.into_response("r", true).body).unwrap();
+    let Some((_, rest)) = body.split_once(r#""fields":{"#) else {
+        return Vec::new();
+    };
+    let (mut depth, mut key, mut names) = (1, String::new(), Vec::new());
+    let mut in_string = false;
+    for c in rest.chars() {
+        match c {
+            '"' if in_string => {
+                in_string = false;
+                let text = std::mem::take(&mut key);
+                if depth == 1 {
+                    names.push(text);
+                }
+            }
+            '"' => in_string = true,
+            _ if in_string => key.push(c),
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    names.sort();
+    names
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn violations_name_the_field() {
     let _one = ONE.lock().await;
@@ -175,8 +236,10 @@ async fn violations_name_the_field() {
             .unwrap_err();
         assert_eq!(
             error.message(),
-            "A `Order` with this `user` and `reference` already exists"
+            "A `Order` with this `reference` already exists"
         );
+        // The owner is set by the application, no form has it: only `reference` is named.
+        assert_eq!(field_names(error), ["reference"], "{engine:?}");
         // Another owner's key is another key.
         Order::create(db, order(data.bob, data.shop, "A-1", 3))
             .await
@@ -415,5 +478,295 @@ async fn a_cause_does_not_quote_the_value_of_a_data_exception() {
             "{}",
             error.message()
         );
+    }
+}
+
+/// The owner is set by the application and no form carries it: a key taken names the fields
+/// the client sends, the owner only when the key is nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_taken_does_not_name_the_owner() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("owner_not_named") {
+        let db = test_database(engine, &url).await.unwrap();
+        let data = fill(db).await;
+        let alice = Owner::trusted(data.alice, "the user of the test");
+
+        // The owner alone: nothing else to name.
+        Profile::create(
+            db,
+            NewProfile {
+                user: alice,
+                bio: "a".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let error = Profile::create(
+            db,
+            NewProfile {
+                user: alice,
+                bio: "b".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), "DB0027", "{engine:?}");
+        assert_eq!(
+            error.message(),
+            "A `Profile` with this `user` already exists"
+        );
+        assert_eq!(field_names(error), ["user"], "{engine:?}");
+
+        // The owner and a relation: the relation is named, the owner is not, whoever the
+        // owner is (an admin writes for another user with `Owner::trusted`).
+        for user in [data.alice, data.bob] {
+            let owner = Owner::trusted(user, "the user of the test");
+            let new = || NewFavorite {
+                user: owner,
+                shop: data.shop.into(),
+            };
+            Favorite::create(db, new()).await.unwrap();
+            let error = Favorite::create(db, new()).await.unwrap_err();
+            assert_eq!(
+                error.message(),
+                "A `Favorite` with this `shop` already exists"
+            );
+            assert_eq!(field_names(error), ["shop"], "{engine:?}");
+        }
+
+        // A model without owner names every field of its key.
+        let new = || NewTag {
+            shop: data.shop.into(),
+            label: "tea".into(),
+        };
+        Tag::create(db, new()).await.unwrap();
+        let error = Tag::create(db, new()).await.unwrap_err();
+        assert_eq!(
+            error.message(),
+            "A `Tag` with this `shop` and `label` already exists"
+        );
+        assert_eq!(field_names(error), ["label", "shop"], "{engine:?}");
+
+        // Owned through a parent: the parent is a field the client sends.
+        let order = Order::create(db, order(data.alice, data.shop, "A-1", 1))
+            .await
+            .unwrap();
+        let new = || NewLine {
+            order: order.id.into(),
+            sku: "tea".into(),
+        };
+        Line::create(db, new()).await.unwrap();
+        let error = Line::create(db, new()).await.unwrap_err();
+        assert_eq!(
+            error.message(),
+            "A `Line` with this `order` and `sku` already exists"
+        );
+        assert_eq!(field_names(error), ["order", "sku"], "{engine:?}");
+    }
+}
+
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Listing {
+    pub id: ListingId,
+    #[field(unique)]
+    pub url: String,
+    #[field(check = "length(title) > 0", constraint = "listings_title_not_empty")]
+    pub title: String,
+    pub shop: BelongsTo<Shop>,
+}
+
+#[derive(Input, Debug)]
+#[input(model = Listing)]
+pub struct CreateListing {
+    pub url: String,
+    pub title: String,
+    pub shop: ShopId,
+}
+
+/// Linked to a model, as the inputs of a nested field are.
+#[derive(Input, Debug)]
+#[input(model = Shop)]
+pub struct CreateProperty {
+    pub name: String,
+    pub listing: Option<CreateListing>,
+    pub listings: Vec<CreateListing>,
+}
+
+/// Not linked: nothing says which model its fields are written to.
+#[derive(Input, Debug)]
+pub struct LooseListing {
+    pub url: String,
+    pub title: String,
+    pub shop: ShopId,
+}
+
+#[derive(Input, Debug)]
+pub struct CreateLoose {
+    pub name: String,
+    pub listing: LooseListing,
+}
+
+/// Two levels down: `property.listing.url`.
+#[derive(Input, Debug)]
+pub struct CreateDeep {
+    pub property: CreateProperty,
+}
+
+/// A list: the index of the row is not known.
+#[derive(Input, Debug)]
+pub struct CreateBatch {
+    pub listings: Vec<CreateListing>,
+}
+
+/// Two inputs of the same model at the same depth: which one is not known.
+#[derive(Input, Debug)]
+pub struct CreateTwo {
+    pub first: CreateListing,
+    pub second: Option<CreateListing>,
+}
+
+/// The request a client sends: the input is read, so that the response knows its shape.
+async fn read<T: Input + Send>(json: &str) -> Request {
+    let mut request = Request {
+        request_id: "r".into(),
+        body: RequestBody::from_bytes(json.as_bytes().to_vec(), 1 << 20),
+        ..Request::default()
+    };
+    request
+        .headers
+        .push(("content-type".into(), "application/json".into()));
+    Body::<T>::from_request(&mut request).await.ok().unwrap();
+    request
+}
+
+fn answered(error: Error, request: &Request) -> Vec<String> {
+    let body = String::from_utf8(error.respond(request).body).unwrap();
+    field_names_of(&body)
+}
+
+fn field_names_of(body: &str) -> Vec<String> {
+    let Some((_, rest)) = body.split_once(r#""fields":{"#) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let (mut depth, mut key, mut in_string) = (1, String::new(), false);
+    for c in rest.chars() {
+        match c {
+            '"' if in_string => {
+                in_string = false;
+                let text = std::mem::take(&mut key);
+                if depth == 1 {
+                    names.push(text);
+                }
+            }
+            '"' => in_string = true,
+            _ if in_string => key.push(c),
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    names.sort();
+    names
+}
+
+/// A database error on the row of a nested input is named from the field that holds it, as
+/// a validation error is: `listing.url`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_violation_on_a_nested_input_is_named_from_its_field() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("nested_paths") {
+        let db = test_database(engine, &url).await.unwrap();
+        let data = fill(db).await;
+        let shop = data.shop;
+        let new = |url: &str, title: &str, shop: ShopId| NewListing {
+            url: url.into(),
+            title: title.into(),
+            shop: shop.into(),
+        };
+        Listing::create(db, new("https://a.example.com", "A", shop))
+            .await
+            .unwrap();
+        let property =
+            |input: &str| format!(r#"{{"name":"Corner","listing":{input},"listings":[{input}]}}"#);
+        let body = property(&format!(
+            r#"{{"url":"https://a.example.com","title":"A","shop":"{shop}"}}"#
+        ));
+        let request = read::<CreateProperty>(&body).await;
+
+        // A unique key, a check and a foreign key, each by the row of the nested input.
+        let error = Listing::create(db, new("https://a.example.com", "B", shop))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0027", "{engine:?}");
+        assert_eq!(answered(error, &request), ["listing.url"], "{engine:?}");
+        let error = Listing::create(db, new("https://b.example.com", "", shop))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0030", "{engine:?}");
+        assert_eq!(answered(error, &request), ["listing.title"], "{engine:?}");
+        let missing: ShopId = Id::new();
+        let error = Listing::create(db, new("https://c.example.com", "C", missing))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0028", "{engine:?}");
+        assert_eq!(answered(error, &request), ["listing.shop"], "{engine:?}");
+
+        // The model of the request's own input is the top level: no prefix.
+        let error = Shop::create(db, NewShop { name: "X".into() })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0030", "{engine:?}");
+        assert_eq!(answered(error, &request), ["name"], "{engine:?}");
+
+        let deep = format!(r#"{{"property":{body}}}"#);
+        let deep = read::<CreateDeep>(&deep).await;
+        let error = Listing::create(db, new("https://a.example.com", "B", shop))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            answered(error, &deep),
+            ["property.listing.url"],
+            "{engine:?}"
+        );
+        let error = Shop::create(db, NewShop { name: "X".into() })
+            .await
+            .unwrap_err();
+        assert_eq!(answered(error, &deep), ["property.name"], "{engine:?}");
+
+        // An input not linked to a model, and a row that is not in the request's input.
+        let loose = read::<CreateLoose>(&format!(
+            r#"{{"name":"x","listing":{{"url":"u","title":"t","shop":"{shop}"}}}}"#
+        ))
+        .await;
+        let error = Listing::create(db, new("https://a.example.com", "B", shop))
+            .await
+            .unwrap_err();
+        assert_eq!(answered(error, &loose), ["url"], "{engine:?}");
+        let one = r#"{"url":"u","title":"t","shop":""#.to_string() + &shop.to_string() + r#""}"#;
+        for body in [
+            format!(r#"{{"listings":[{one}]}}"#),
+            format!(r#"{{"first":{one},"second":{one}}}"#),
+        ] {
+            let request = match body.starts_with(r#"{"l"#) {
+                true => read::<CreateBatch>(&body).await,
+                false => read::<CreateTwo>(&body).await,
+            };
+            let error = Listing::create(db, new("https://a.example.com", "B", shop))
+                .await
+                .unwrap_err();
+            assert_eq!(answered(error, &request), ["url"], "{engine:?}");
+        }
+        let error = Order::create(db, order(data.alice, shop, "A-1", 1))
+            .await
+            .and(Order::create(db, order(data.alice, shop, "A-1", 1)).await)
+            .unwrap_err();
+        assert_eq!(answered(error, &request), ["reference"], "{engine:?}");
     }
 }

@@ -381,3 +381,76 @@ fn a_linked_input_refuses_a_text_with_the_message_of_the_rule() {
         assert!(input.contact.ends_with("@example.net"), "{}", input.contact);
     }
 }
+
+/// A listing whose `url` is unique, and whose `code` and `slot` are unique together.
+#[derive(Model, Debug)]
+#[model(public)]
+#[unique(code, slot)]
+pub struct Listing {
+    pub id: ListingId,
+    #[field(url, unique)]
+    pub url: String,
+    pub code: String,
+    pub slot: u32,
+    pub note: String,
+}
+
+#[derive(Input, Debug)]
+#[input(model = Listing)]
+pub struct CreateListing {
+    pub url: String,
+    pub code: String,
+    pub slot: u32,
+    pub note: String,
+}
+
+#[derive(Input, Debug)]
+pub struct CreateProperty {
+    pub title: String,
+    pub listing: Option<CreateListing>,
+}
+
+/// The same fields on an input with no model: it cannot know which are unique.
+#[derive(Input, Debug)]
+pub struct Unlinked {
+    pub url: String,
+}
+
+#[test]
+fn the_fake_inputs_of_a_model_with_a_unique_key_never_collide() {
+    // Whatever the seed, 1,500 fakes (twice the 675 URLs an unnumbered draw has) are distinct.
+    for seed in [1, 2, 3, 42, 987_654_321] {
+        fake::reseed(seed);
+        let mut urls = std::collections::HashSet::new();
+        let mut keys = std::collections::HashSet::new();
+        for i in 0..1_500 {
+            let property = CreateProperty::fake();
+            let listing = property.listing.expect("an optional input is filled");
+            assert!(
+                urls.insert(listing.url.clone()),
+                "seed {seed}: {}",
+                listing.url
+            );
+            assert!(
+                keys.insert((listing.code.clone(), listing.slot)),
+                "seed {seed}"
+            );
+            // A row of the model draws from the same counter.
+            if i % 100 == 0 {
+                let row = fake::with(<Listing as balise::__private::orm::FakeModel>::fake_row);
+                assert!(urls.insert(row.url.clone()), "seed {seed}: {}", row.url);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_input_without_a_model_does_not_number_its_fakes() {
+    fake::reseed(7);
+    let urls: std::collections::HashSet<String> =
+        (0..3_000).map(|_| Unlinked::fake().url).collect();
+    assert!(
+        urls.len() < 3_000,
+        "an unnumbered URL has 675 values at most"
+    );
+}

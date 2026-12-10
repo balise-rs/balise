@@ -9,11 +9,13 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 
 Look up what you are about to use; never guess a name:
 
-- `balise explain api`: Balise's API, each name with what it is for, by section, and the
-  names of other frameworks; `balise explain api http` (`app`, `data`, `rules`, `query`,
-  `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>`
-  only the entries that mention the word. Read the list once before writing code that uses
-  Balise, and a section before using its names.
+- `balise explain api`: Balise's API, each name with what it is for, by section;
+  `balise explain api http` (`files`, `app`, `tasks`, `data`, `rules`, `query`, `write`,
+  `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
+  entries that mention the word. `balise explain api frameworks` lists the names of other
+  frameworks (Axum, serde, sqlx…) that Balise does not have, with what to write instead.
+  Read the list once before writing code that uses Balise, and a section before using its
+  names.
 - `balise search <name>`: a name of Balise's API with its doc, or what to write instead of a
   name from another framework (`Json`, `Router`, `tokio`); or a word (`page`, `file`).
 - `balise introspect`: the map of the project: each route with its input, status and output,
@@ -27,12 +29,12 @@ under the same names: use the tools when you have them.
 ## Working loop
 
 1. After each coherent change, run `balise check` instead of `cargo check`: it also runs the
-   project's lints{{#if front}}, and TypeScript on the front end{{/if}}, and gives each problem its code, where to fix
-   it and how. When you finish a task, `balise audit` runs on its own, after `balise check`,
+   project's lints, compiles the production build too (code without `dev` or tests){{#if front}}, and
+   checks TypeScript on the front end (a warning `DEV0034` to `DEV0036` and `front end not checked` on its last line mean it did NOT run: fix that before saying the front end passes){{/if}}, and gives each problem its code, where to fix it and how. When you finish a task, `balise audit` runs on its own, after `balise check`,
    and blocks on what is left.
 2. An unclear error code, Balise's (`HTTP0003`), Rust's (`E0308`){{#if front}} or TypeScript's (`TS2339`){{/if}}:
    `balise explain <CODE>`.
-   Every setting of `balise.toml`: `balise explain config`.
+   Every setting of `balise.toml`: `balise explain config` for Balise's, `balise config check` for the app's own.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
    a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
    answers, or with why it does not (it does not build, it stopped); then call the routes you
@@ -83,7 +85,7 @@ build.rs          builds the app again when a migration changes
   src/balise/     the client of the API, generated: never edited by hand
   src/pages/      the pages, one folder per resource
   src/App.tsx     the routes of the pages
-{{/if}}balise.toml       configuration; secrets come from environment variables, never from here
+{{/if}}balise.toml       configuration, the app's own settings too; secrets come from environment variables, never from here
 budgets.toml      per-handler budgets (`queries`, `response_size`, `body_size`, `timeout`)
 clippy.toml       what application code does not use: `balise check` reports it
 .balise/          the user's decisions (`policy.toml`) and approvals: never edited by hand
@@ -112,7 +114,10 @@ says where.
   `#[patch(…)]` or `#[delete(…)]`, found on its own once its module is declared in `main.rs`.
   Paths never include the API prefix: `#[get("/orders")]` is served at `/api/orders`.
 - Parameters: `Path<T>`, `Query<T>` and `Body<T>` where `T` derives `Input`; `page: PageParams`;
-  `State<T>` for shared state; `RequestId`.
+  `State<T>` for shared state; `RequestId`; `Headers` (`headers.bearer()`, `headers.get("x-api-key")`, `headers.bearer_is(cron.token.expose())`); a struct of settings (below).
+- A value that changes between deployments or environments (a service's address, a token, a switch such as "sign-up open") is a setting, never a constant, and never `std::env::var`:
+  `#[derive(Settings)] #[settings(section = "cron")] pub struct Cron { pub token: Secret, pub render_url: String, #[setting(default = "30s")] pub render_timeout: Duration, pub notify: Option<String> }`.
+  It is a parameter of a handler, a guard, a task or a startup function: `cron: Cron`; `cron.token.expose()` is the secret's text (its `Debug` is `***`). A field without a default that is not an `Option` is required (`CFG0014`); a `Secret` is required in production only, and is never written in `balise.toml`. Values: `[cron] render_url = "…"` in `balise.toml`, `[env.prod.cron]` for one environment (`[env.test.cron]` for tests), or the variable `BALISE_CRON_RENDER_URL` (`BALISE_CRON_TOKEN`, or `BALISE_CRON_TOKEN_FILE`, for a secret). The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists them with where each is declared. A test sets one for itself, never with `std::env::set_var`: `app.setting("cron.token", "s3cret")`.
 - Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`,
   `Redirect` or a `StoredFile`, or `Result<…>` of one of these: the status comes from the type. Errors are an
   enum that derives `AppError`, each variant with
@@ -147,20 +152,28 @@ says where.
   `State<Shared<T>>` and `.read().await` or `.write().await`.
 - Logs: `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`,
   `error!`: fields first, then the message.
-- Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`.
+- Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`;
+  to wait (pacing calls, a retry), in a task: `balise::sleep(duration).await`.
+- Work to do when the app starts, such as resuming what a restart interrupted:
+  `#[balise::startup] async fn resume(db: Db) -> Result<()>`, run on every start, in every
+  instance, before the first request; write it to be safe to repeat, and claim a row before
+  working on it. An error stops the app (`RUN0013`). Tests and `balise seed` do not run it.
 - Realtime, when the user asks for it: a channel is an `async fn shop_orders` with
   `#[channel("/shops/{shop_id}/orders")]` returning `Result<Channel<E>>`, `E` the `Output` of
   its events, its error refusing the subscription; publish with `channels: Channels` and
   `channels.publish(shop_orders(shop_id), event)`, sent once the request succeeds. Clients
   send through routes. In tests, `app.subscribe(path).await`, then `.next().await`.
 - Mails, with the `"mail"` feature of the `balise` dependency, added when the user asks for
-  it: `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
+  it. Without the module (`Mailer` does not compile), add it first: `"mail"` to the features
+  of `balise` in the manifest, `[mail]` with `from = "App <no-reply@example.com>"` in
+  `balise.toml` (required in production), then `balise migrate` for its outbox table, and
+  allow the command `balise mails` in `.claude/settings.json`. Then `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
   `app.mails().await`.
 - Another service (the `"http"` feature, already in this project): `http: Http`, then
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
-  object of any keys, `{"USD": 1.08}`. Read keys from settings, never write them in the code.
+  object of any keys, `{"USD": 1.08}`. Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
   `.send().await?` and `response.status()`. In tests nothing reaches the network:
@@ -255,9 +268,11 @@ says where.
   condition, never a read then a write: `.filter(|p| p.id.eq(id)).filter(|p|
   p.stock.gte(quantity)).update(db, |p| p.stock.decrement(quantity))`, which gives how many
   rows changed; `0` is not enough, an error of `api.rs` that rolls back the request's writes.
+  Emptying an optional column on many rows is `.update(db, |m| m.read_at.clear())`.
 - A request's writes are one transaction, committed when the handler returns `Ok` and rolled
   back on an error. A task (`balise::spawn(async move |db: Db| …)`) has its own; never
-  capture the request's `db` in it.
+  capture the request's `db` in it. A task starts once its request has committed, and not at
+  all if the request fails: it reads what the request wrote, with no wait.
 - In dev, a request line ending with `; warning PERF0001` names a slow pattern of its
   queries, shown in full above it once: a query in a loop, the same rows read twice, a write
   per row, a transaction waiting without a query. Apply its fix, at its line. A `PERF0005`
@@ -353,7 +368,7 @@ says where.
   budget, `page.timeout`, covers the whole run.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
-  (`DEP0001` to `DEP0003`), follow the fix; never lower these settings yourself: it is the
+  (`DEP0001` to `DEP0003`, or `DEP0013` for a package that came with the one you added), follow the fix; never lower these settings yourself: it is the
   user's decision.
 - In a component, read and change through the hooks of `@/balise/react`, which keep what
   they read and read it again after a change of its resource:
@@ -377,8 +392,9 @@ says where.
     reads above stay as they are on the server; `live.last`, `live.status`.
 - Outside a component, `import { orders } from "@/balise";` then
   `const res = await orders.update({ params: { id }, body: { quantity: 2 } });`: `res.ok`
-  then `res.data`, or `res.error`. A call never throws for an HTTP error;
-  `orders.list({ query }, { signal })` aborts with its signal.
+  then `res.data`, or `res.error`. A call never throws;
+  `orders.list({ query }, { signal })` aborts with its signal and gives `HTTP0017` in
+  `res.error`: ignore that result, never show it.
 - An error has its `code`, its `message` and `fields`, by field: show
   `error.fields.quantity?.message` under its input.
 - Names are camelCase in TypeScript (`unitPriceCents` for `unit_price_cents`).
@@ -412,9 +428,13 @@ says where.
 - Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`,
   so a fake value never lands on a real domain. A rule that accepts only other domains, such
   as a company address, is set with `#[field(fake = …)]`.
-- An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.
+- An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`; `#[input(fake = …)]`
+  sets a field's fake value once on the struct (for an optional field left empty, or an
+  app-side check).
 - Fake values come from a seed: a failing test prints it, and `BALISE_SEED=… cargo test name`
   draws the same values again.
+  `balise audit` runs the tests with `BALISE_SEED=1`, so that two audits of the same code report
+  the same; a test whose result depends on a value sets it.
 - `balise seed dev` empties the dev database and loads the `dev` dataset again:
   `#[balise::seed] async fn dev(db: Db) -> Result<()>` in `src/seeds/dev.rs`, written with
   the factories. Keep it up to date when you add a model, so that each screen shows data.
@@ -451,7 +471,12 @@ says where.
   install scripts and known advisories. A name it does not find (`DEP0005`) or finds close
   to another (`DEP0007`) is checked on its page, never retried with a guess. Each new
   dependency is a sensitive decision, `dependency.crate.<name>` or `dependency.npm.<name>`.
-
+{{#if plain_postgres}}- A model with a `Point` or a `Polygon` needs PostGIS, which the `postgres` image of this project's
+  `compose.yaml` does not have (`DB0051`): run `balise add postgis` once, before the first
+  migration with such a field. It switches the dev database to the PostGIS image of the same
+  major version on the same volume, checks it, and puts everything back if a step fails
+  (`DEV0039`). It does not touch production, which needs PostGIS too: say so to the user.
+{{/if}}
 ## Debugging
 
 Investigate through Balise, never inside its dependencies:
@@ -480,4 +505,4 @@ Investigate through Balise, never inside its dependencies:
   with a cookie file and a sign-in first, to check a route after a change.{{#if mail}} The mails the
   request sent are shown under the body, with their links: no `balise mails` after it.{{/if}}
   `--session <name>` sends the session kept under that name and keeps what the app sets;
-- `balise config check --env prod`: the configuration, without starting the app.
+- `balise config check --env prod`: the configuration, without starting the app. A setting a module needs in production and has no default (`mail.from`, `app.url`) is an error; secrets given by the deploy (`SMTP_URL`, `DATABASE_URL`) are listed as not set here.

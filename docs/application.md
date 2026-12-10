@@ -89,11 +89,12 @@ Declare what the handler needs as parameters. Balise provides them.
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Http` | Calls another service: `http.get(url).query("base", "EUR").bearer(&key).json::<Rates>().await?`, see [Calling another service](#calling-another-service); faked in tests, never reaching the network (requires the `http` feature, which `balise new` adds) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds (requires the `auth` feature) |
+| `Headers` | The request's headers: `headers.bearer()` is the token of `Authorization: Bearer …`, `headers.get("x-api-key")` a header by its name, whatever its case, and `headers.bearer_is(&secret)` compares the token with a secret in constant time (`false` when the header is missing); see [Guards](#guards) |
 | `RequestId` | The request identifier, as it appears in logs and in the `X-Request-Id` header of every response |
  
-At most one `Body` per handler. The order of parameters does not matter: the body is always read last, so a request that another parameter rejects (a wrong path, a missing user) is answered without reading it.
+At most one `Body` per handler. The order of parameters does not matter: the services (`CurrentUser`, `Db`…) answer first, then `Path`, `Query` and `PageParams`, then the body, so a visitor without a session gets `401` whatever id or query it sends, and a request that another parameter rejects is answered without reading its body.
 
-`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer`, `Http` and `RequestId` are services, used as they are.
+`Path`, `Query` and `Body` give you the value itself: in the handler, `id: Path<OrderId>` is an `OrderId` and `input: Body<CreateOrder>` is a `CreateOrder`. Use them directly, and move their fields out: no `*id`, no `.into_inner()`, no `.clone()`. Several path parameters can be read in one tuple and destructured: `(shop_id, id): Path<(ShopId, OrderId)>`. `Db`, `State<T>`, `CurrentUser`, `Sessions`, `Mailer`, `Http`, `Headers` and `RequestId` are services, used as they are.
 
 A type Balise cannot provide as a parameter is a compile error (`CMP0006`), and so is a return type that is not a response (`CMP0007`).
  
@@ -131,21 +132,23 @@ Validation attributes:
  
 | Attribute | Applies to |
 | --- | --- |
-| `min = n`, `max = n` | numbers |
+| `min = n`, `max = n` | numbers: any integer or float literal that fits the field (`max = 100_000_000_000` on an `i64`, `min = -5` as well). The server compares exactly; the generated client compares JS numbers, exact up to 2^53 |
 | `length(min = n, max = n)` | strings (characters), lists (items); either bound alone |
 | `email`, `url` | strings |
 | `refuse(ends_with("@gmail.com"), message = "must be a work address")` | strings; texts refused with their own message |
 | `one_of("a", "b")` | strings |
 | `default = value` | any field |
+| `fake = value` | any field of an `Input` without files: the value `Input::fake()` gives the field instead of drawing one |
 | `secret` | any field: its value is never repeated in messages or logs |
+| `rename = "banId"` | any field of an `Input`: reads the field from that JSON key, query parameter or form part instead of its Rust name |
  
-`refuse` is the rule that carries its own message. Its matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case (`Gmail.COM` matches `gmail.com`) and written in ASCII: a text with an accented letter is refused when it compiles, because PostgreSQL's `lower()` would fold it where Rust and the browser do not. `message` is required and continues the field's name, as the messages of the other rules do: `contact must be a work address`. A field takes several `refuse` rules. A match is `422`, `VAL0006` on the field with that message, in the generated `rules.ts` too, so a form shows it next to the field. On a model's field, `#[field(refuse(…))]` is the same rule: inherited by a linked input, honoured by `Order::fake()` and the seed (a text it refuses is drawn again), and written as a `CHECK` of the column on PostgreSQL and SQLite, so a write that skips the input is `422`, `DB0030`. A `fake = …` the rule refuses is `CMP0046` when it is a text, `DB0050` when the factory makes its first row. A SQL `check = "…"` is the database's only: no input, no client and no factory reads it, so a rule a customer reads is a `refuse` or one of the bounds above. `length` counts the items of a `Vec`: `#[input(length(min = 1, max = 50))] lines: Vec<OrderLine>` is "from 1 to 50 lines".
+`refuse` is the rule that carries its own message. Its matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case (`Gmail.COM` matches `gmail.com`) and written in ASCII: a text with an accented letter is refused when it compiles, because PostgreSQL's `lower()` would fold it where Rust and the browser do not. `message` is required and continues the field's name, as the messages of the other rules do: `contact must be a work address`. A field takes several `refuse` rules. A match is `422`, `VAL0006` on the field with that message, in the generated `rules.ts` too, so a form shows it next to the field. On a model's field, `#[field(refuse(…))]` is the same rule: inherited by a linked input, honoured by `Order::fake()` and the seed (a text it refuses is drawn again), and written as a `CHECK` of the column on PostgreSQL and SQLite, so a write that skips the input is `422`, `DB0030`. A `fake = …` (on a model or an input) that the rule refuses is `CMP0046` when it is a text, `DB0050` when `fake()` runs. A SQL `check = "…"` is the database's only: no input, no client and no factory reads it, so a rule a customer reads is a `refuse` or one of the bounds above. `length` counts the items of a `Vec`: `#[input(length(min = 1, max = 50))] lines: Vec<OrderLine>` is "from 1 to 50 lines".
 
 If validation fails, Balise answers `422` (`VAL0001`) with a code and a message per field: missing (`VAL0004`), wrong type (`VAL0005`), rule not met (`VAL0006`) or unknown (`VAL0007`). The handler is not called.
 
-A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`.
- 
-Fields hold text (`String`), numbers, `bool`, dates, times, enums and lists of them (`Vec<T>`), another `Input` for an object (`address: Address`, `lines: Vec<OrderLine>`), `Map<T>` for an object whose keys are not known (`rates: Map<f64>` reads `{"USD": 1.08}`; its keys are text, in alphabetical order, read with `rates.get("USD")`, `.iter()`, `.keys()`; an `Output` writes it the same, and the generated client types it `Record<string, number>`), and with the `orm` module a model's id (`OrderId`). The errors of an object's fields are named from the field that holds it: `address.city`, `lines.0.sku`. On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
+A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`. To read an outside API's camelCase or non-identifier key (`#[input(rename = "banId")] ban_id: String`, `"ban-id"`, `"@type"`), declare `rename` on that field: the wire name is used for reading (body, query, multipart, `http.get(…).json()`), validation errors, `VAL0007` suggestions, database errors on a linked model, `TestApp`, and the generated TypeScript client (which quotes non-identifier keys); model links (`#[input(model = …)]`, inherited rules, `RUN0011`, `apply_to`, `fake()`) still match by the Rust field name. `rename` is per-field and on `Input` only: there is no `rename_all`, no `alias`, and no `rename` on `Output`, `Model`, or `Enum`. An empty name, a second `rename` on one field, two fields sharing a wire name, or two fields equal once camel-cased is a compile error (`CMP0008`).
+
+Fields hold text (`String`), numbers, `bool`, dates, times, enums and lists of them (`Vec<T>`), another `Input` for an object (`address: Address`, `lines: Vec<OrderLine>`), `Map<T>` for an object whose keys are not known (`rates: Map<f64>` reads `{"USD": 1.08}`; its keys are text, in alphabetical order, read with `rates.get("USD")`, `.iter()`, `.keys()`; an `Output` writes it the same, and the generated client types it `Record<string, number>`), and with the `orm` module a model's id (`OrderId`). The errors of an object's fields are named from the field that holds it: `address.city`, `lines.0.sku`. A database error on the row an object makes (`409` `DB0027`, `422` `DB0028` and `DB0030`) is named the same way, `listing.url`, and uses the wire name when a field is renamed (`listing.listingUrl`, or `listingUrl` at the root), when the input is linked to the model with `#[input(model = Listing)]` and declares the field: the handler writes nothing, `Listing::create(db, …).await?` is enough. It keeps the model's name (`url`) for the items of a list (the item is not known), for an object whose input has no `#[input(model = …)]`, and when two inputs of the same model sit at the same depth. An input of the model at the top level of the request is not prefixed. On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
 
 JSON kept as text, a webhook's payload or a value stored as text, is read with the same rules as a body by `CreateOrder::from_json_text(&text)?`, a function every `Input` has: text that is not a JSON object is `422` `VAL0008`, and a field that does not pass `422` `VAL0001`, so `?` answers both. The JSON another service answers is read by [`Http`](#calling-another-service), without the rules.
 
@@ -155,7 +158,7 @@ The same `Input` struct works for `Body` and `Query`. In a query string every va
  
 ### Dates and enums
 
-`DateTime` is an instant in UTC, `Date` a day of the calendar, `Time` a time of day: all are written in ISO 8601 in JSON, query strings, paths and logs (`2026-10-19T12:34:56Z`, `2026-10-19`, `14:30:00`). A received instant with an offset is converted to UTC. `DateTime::now()` and `Date::today()` give the current ones, and a `Duration` is added to or subtracted from a `DateTime`. Instants keep the microsecond, as databases store them.
+`DateTime` is an instant in UTC, `Date` a day of the calendar, `Time` a time of day: all are written in ISO 8601 in JSON, query strings, paths and logs (`2026-10-19T12:34:56Z`, `2026-10-19`, `14:30:00`). A received instant with an offset (`+02:00`, `-05:00`) is converted to UTC. Parse them from ISO 8601 with `.parse::<Date>()`, `.parse::<DateTime>()` or `.parse::<Time>()`, and write them as text with `.to_string()` (`date.to_string()` gives `YYYY-MM-DD`; today's date as text is `Date::today().to_string()` or `DateTime::now().date().to_string()`). `DateTime::now()` and `Date::today()` give the current ones; `DateTime::days_ago(7)` and `DateTime::days_from_now(7)` shift by whole days of 24 hours, and any `Duration` is added to or subtracted from a `DateTime`. Instants keep the microsecond, as databases store them.
 
 An enum without data derives `Enum`: each variant is written as its name in snake_case (`InProgress` is `"in_progress"`), and `to_string()` gives the same text. In an `Input`, any other value is a `VAL0005` that lists the accepted ones; in a path, a `404` (`HTTP0010`).
 
@@ -306,6 +309,7 @@ async fn logo(user: CurrentUser, id: Path<ShopId>, db: Db) -> Result<StoredFile>
 - The file is streamed from the disk with the type it was stored as, `X-Content-Type-Options: nosniff`, an `ETag` (its name, which no other file is given) and `Cache-Control: private, no-cache`: a browser that has it asks again and is answered `304`. There is no `Range` and no download name.
 - A `StoredFile` is never a field of an `Input` or an `Output` (`CMP0010`): its path stays on the server. The generated client gives the URL of the route instead, for the browser to load with the session's cookie: `<img src={shops.logo.url({ params: { id } })} />`.
 - `stored.read().await?` loads it in memory; `stored.delete().await?` removes it from the disk, one already gone being no error, before the row is updated: `shop.update(db, |s| s.logo = Some(new)).await?` after deleting the old one. A row whose file is missing from the disk is a `500` (`FILE0007`): the volume of `storage.dir` is not mounted, or the file was deleted by hand.
+- `delete()` and the rows: `shop.logo.delete().await?` and a deleted row's files are removed after the request commits, only if it succeeds. `Shop::delete`, a bulk `.delete(db)` and the `on_delete = cascade` children they take with them (at any depth) lose their `StoredFile`s with them; `set_null` children, and a file replaced or cleared by an update, keep theirs, so a route that replaces a file calls `old.delete()`. With the `orm` module the paths go to `balise_file_trash` in the request's transaction and a worker removes the files (at least once: a crash between the commit and the removal loses nothing; a removal that fails is retried, `FILE0011`); without it, the file is removed from memory after the request. `delete()` therefore returns `Ok` once the removal is scheduled, never an error of the disk; outside a request or a task it deletes at once. A `DELETE` in raw SQL (`db.execute`) is not covered.
 - A path read back from the database is checked to be one Balise stored, `<folder>/<name>.<extension>` within `storage.dir`; any other value is a `DB0018`. A factory leaves an `Option<StoredFile>` empty; `StoredFile::sample("logo.png")` writes a PNG of one pixel to `storage.dir/fakes`, that a page shows, for factories and seeds.
 ### Places and areas
 
@@ -372,10 +376,10 @@ async fn rates(http: Http) -> Result<RatesView> {
 - `.json::<T>()` reads the answer as the `Input` `T`: its types are checked, but not its rules, and a field `T` does not declare is ignored, since the service's contract is not yours to enforce. A field that is sometimes absent is an `Option<T>`. `.text()` gives the answer as a `String`.
 - `.bytes()` gives the answer as it is, a `Vec<u8>`, for what is not text: an image, a PDF; `response.bytes()` and `response.content_type()` (the type the service claims, in lower case) do the same on the `HttpResponse`. `.max_size(bytes)` replaces `http.max_response` for that call, larger or smaller, as `.timeout()` replaces `http.timeout`: a photo of a few MB, `http.get(url).max_size(8 * 1024 * 1024).bytes().await?`, while the other calls keep the setting; a larger answer is `UPS0006`. To keep it, `StoredFile::from_bytes(folder, &bytes, types)` ([files](#files)): a listing's photos are downloaded in a `balise::spawn` task, each `http.get(url).max_size(…).bytes()` then `from_bytes`, so that they stay after the listing goes offline.
 - `.json()` and `.text()` turn any status that is not a success into an error; `.send()` gives the `HttpResponse` whatever its status, to answer a `404` yourself: `let response = http.get(url).send().await?; if response.status() == 404 { … } else { response.json::<Rates>()? }`. `response.header("retry-after")` reads a header.
-- A service that fails is an error with its code, which `?` answers: `UPS0001` unreachable (`502`), `UPS0002` an error status (`502`), `UPS0005` credentials refused, `401` or `403` (`502`, never the `401` that would sign the user out), `UPS0004` an answer `T` cannot read (`502`), `UPS0006` an answer over `http.max_response` (`502`), `UPS0003` too slow (`504`), `UPS0007` a URL that cannot be called (`500`). In production the body of a `5xx` is the generic `HTTP0500` with that status, and the logs hold the code, the service's host and the cause; messages hold the host only, never the URL, whose query may hold a key. To answer with a code and a message of the app's own, map the error: `.await.map_err(|_| RatesError::Unavailable)?`, `RatesError` an `AppError` with `status = 503`.
-- Settings, the `[http]` table of `balise.toml` or `BALISE_HTTP_…`: `http.timeout` (`10s`, a whole call), `http.connect_timeout` (`5s`), `http.max_response` (`5MB`, an answer is read into memory), `http.max_redirects` (`0`; a redirect is followed up to it, and once a redirect leaves for another host, or falls from `https` to `http`, every header but `Accept` and `Content-Type` is dropped, so no key follows). A route is also bound by `limits.timeout`. A call opens a connection, with TLS by rustls and the roots of Mozilla, and no retry is made: a call that may be repeated is repeated by the route.
+- A service that fails is an error with its code, which `?` answers: `UPS0001` unreachable (`502`), `UPS0002` an error status (`502`), `UPS0009` a `3xx` that is not followed (`502`, see `http.max_redirects`), `UPS0005` credentials refused, `401` or `403` (`502`, never the `401` that would sign the user out), `UPS0004` an answer `T` cannot read (`502`), `UPS0006` an answer over `http.max_response` (`502`), `UPS0003` too slow (`504`), `UPS0007` a URL that cannot be called (`500`). In production the body of a `5xx` is the generic `HTTP0500` with that status, and the logs hold the code, the service's host and the cause; messages hold the host only, never the URL, whose query may hold a key. To answer with a code and a message of the app's own, map the error: `.await.map_err(|_| RatesError::Unavailable)?`, `RatesError` an `AppError` with `status = 503`.
+- Settings, the `[http]` table of `balise.toml` or `BALISE_HTTP_…`: `http.timeout` (`10s`, a whole call), `http.connect_timeout` (`5s`), `http.max_response` (`5MB`, an answer is read into memory), `http.max_redirects` (`0`, the default: no redirect is followed, and the `3xx` is `UPS0009`; a redirect with a `Location` is followed up to it, a `300` or `304` or a `3xx` without `Location` never, and once a redirect leaves for another host, or falls from `https` to `http`, every header but `Accept` and `Content-Type` is dropped, so no key follows). A route is also bound by `limits.timeout`. A call opens a connection, with TLS by rustls and the roots of Mozilla, and no retry is made: a call that may be repeated is repeated by the route.
 - A rate that does not change every second is kept: in `State<Shared<T>>` with the time it was read, and read again when it is older than the hour. Do not call the service for each request.
-- In a test, nothing reaches the network. `app.fake_http(url)` says what a service answers, for the URL without its query, ending with `.json(json!({ … }))`, `.text("…")`, `.bytes("image/jpeg", &bytes)` (an answer with its content type; a body over the call's limit is `UPS0006`), `.empty()`, `.timeout()` or `.unreachable()`; `.status(503)` before them sets the status, `.method("POST")` the method, `.header(name, value)` an answer's header. A newer fake of a URL replaces the older. `app.http_calls()` gives each call the app made, with `method()`, `url()`, `header(name)` and `body()`. A call no fake answers fails with `UPS0008`.
+- In a test, nothing reaches the network. `app.fake_http(url)` says what a service answers, for the URL without its query, ending with `.json(json!({ … }))`, `.text("…")`, `.bytes("image/jpeg", &bytes)` (an answer with its content type; a body over the call's limit is `UPS0006`), `.empty()`, `.timeout()` or `.unreachable()`; `.status(503)` before them sets the status, `.method("POST")` the method, `.header(name, value)` an answer's header. The newest fake that matches a call answers it: a fake without `.method(…)` replaces the older fakes of the URL, whatever their method, and one with a method replaces those of that method only. The scheme and host case and a default port (`:443`, `:80`) do not tell two URLs apart. `app.http_calls()` gives each call the app made, with `method()`, `url()`, `header(name)` and `body()`. A call no fake answers fails with `UPS0008`.
 - A task spawned by a request answers from the same fakes, and its calls are in `app.http_calls()`.
 
 ```rust
@@ -433,10 +437,61 @@ async fn admins_only(user: CurrentUser, db: Db) -> Result<()> {
 }
 ```
 
-- A guard is an `async fn` returning `Result<()>`, and takes services only: `CurrentUser`, `Db`, `Sessions`, `RequestId`. The path, the query, the body, the page and `State<T>` are each route's: a guard that takes one does not compile (`CMP0050`).
+- A guard is an `async fn` returning `Result<()>`, and takes services only: `CurrentUser`, `Db`, `Sessions`, `Headers`, `RequestId`. The path, the query, the body, the page and `State<T>` are each route's: a guard that takes one does not compile (`CMP0050`).
 - The guards of a route run before its parameters are read, the outermost module's first. No route of the module can forget it, and none of another module has it.
 - Its parameters and errors are in the description of each route it guards, as if its handler had them: `balise routes` shows `after admin::admins_only`, `balise introspect` and the client's codes list its errors.
 - A handler that needs the user too takes `user: CurrentUser` again: the session is read once a request.
+- A route that only a server may call, a cron holding a token, checks the token in a guard, once for the module, from `Headers`. The token goes in `Authorization: Bearer …`, never in the URL, which is logged, nor in the body; its value is a setting (`#[derive(Settings)]` with a `Secret`, see [Settings](#settings)), never written in the code. The values of headers are never logged, and the generated client does not send them: the caller is not the client.
+
+```rust
+// src/cron/mod.rs
+#[balise::guard]
+async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
+    match headers.bearer_is(cron.token.expose()) {
+        true => Ok(()),
+        false => Err(CronError::Unauthorized.into()),
+    }
+}
+```
+
+- `Cron` is a struct of settings, a service like `CurrentUser`: see [Settings](#settings). A test gives it the token with `app.setting("cron.token", "token")`.
+- A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
+
+## Settings
+
+A value that changes between deployments or environments (the address of a service, a token, a switch such as "sign-up is open") is a setting of the app, never a constant in the code and never `std::env::var`. A struct that derives `Settings` declares a section of `balise.toml`:
+
+```rust
+// src/cron/mod.rs
+#[derive(Settings)]
+#[settings(section = "cron")]
+pub struct Cron {
+    /// The bearer token the scheduler sends.
+    pub token: Secret,
+    /// Where the rendering service is.
+    pub render_url: String,
+    #[setting(default = "30s")]
+    pub render_timeout: Duration,
+    pub notify: Option<String>,
+}
+```
+
+```toml
+# balise.toml
+[cron]
+render_url = "http://renderer:8080"
+
+[env.test.cron]
+render_url = "http://renderer.test"
+```
+
+- A field is a `String`, a `Secret`, a `bool`, a whole number, an `f64` or a `Duration` (`"30s"`, `"500ms"`), or an `Option` of one of them. A default is a literal of the field's type: `#[setting(default = true)]`, `#[setting(default = 20)]`, `#[setting(default = "30s")]`.
+- The key of a field is `<section>.<field>`: the value is in `balise.toml` (`[cron] render_url = "…"`, or `[env.prod.cron]` for one environment, `[env.test.cron]` for tests), or in the variable `BALISE_CRON_RENDER_URL`, which wins. Balise reports a typo (`CFG0001`) and a value of the wrong form (`CFG0002`) like its own settings.
+- A field with no default that is not an `Option` is required: the app does not start without a value, in any environment (`CFG0014`), and a test environment value goes in `[env.test]`.
+- A `Secret` is never written in `balise.toml` (`CFG0005`): it comes from `BALISE_CRON_TOKEN`, or from the file `BALISE_CRON_TOKEN_FILE` names. It is required in production only (`CFG0015`); in dev and test the app starts, and a route that reads the struct answers `CFG0016` until it is set (`.env` in dev, `app.setting` in a test). Its `Debug` is `***`, it is not an `Output`, and `secret.expose()` is its text.
+- The struct is a parameter, like `CurrentUser`: of a handler (`cron: Cron`), a guard, a task or a startup function. It is not read by a `#[balise::state]` function, which takes no parameter: read it where the value is used. The derive writes `Clone` and `Debug`: do not derive them.
+- `balise config check --env prod` lists every setting, Balise's and the app's, with its value (`***` for a secret), where it comes from and where the struct is declared; a missing secret is listed as not set here, not an error.
+- A test changes a setting for itself, never with `std::env::set_var`: `app.setting("cron.token", "s3cret")`, `app.setting("signup.open", false)`. The value is checked as a file would be (`CFG0002`), a key that is not the app's fails (`CFG0017`), and another test does not see it. A settings struct read where there is no app, outside `TestApp`, answers `CFG0018`.
 
 ## Shared state
  
@@ -480,7 +535,8 @@ async fn visit(visits: State<Shared<Visits>>) -> Result<NoContent> {
 
 ## Heavy work and background tasks
  
-- CPU-heavy or blocking work (image processing, large computations, a synchronous library) goes in `balise::blocking(|| ...).await`, which keeps the server responsive and returns the closure's value. In dev, a handler or task that holds the event loop for more than 10 ms is reported (`PERF0002`).
+- CPU-heavy or blocking work (image processing, large computations, a synchronous library) goes in `balise::blocking(|| ...).await`, which keeps the server responsive and returns the closure's value. In dev, a handler or task that holds the event loop for more than 10 ms is reported (`PERF0002`); the time counted is the step's own, never the wait for a busy machine.
+- To wait (pace calls to an outside site, back off before a retry), `balise::sleep(duration).await` with a `std::time::Duration`, in a `balise::spawn` task: it holds no thread, unlike `balise::blocking(|| std::thread::sleep(…))`, which ties up one of the blocking pool for the whole wait. In a handler the wait keeps the request and its transaction open and counts against the timeout below, so keep it in a task.
 - A request has a timeout, 30 s by default (`limits.timeout`): past it, the handler is cancelled and the client gets a `503` (`HTTP0013`). Work that may take longer goes in a task. A route that must take longer raises its `timeout` in `budgets.toml`.
 - Work that continues after the response goes in `balise::spawn`. A task is an `async move` closure whose parameters are services, like a handler's, and which returns `Result<()>`:
 
@@ -492,12 +548,36 @@ balise::spawn(async move |cache: State<PriceCache>| {
 });
 ```
 
+- A task spawned by a request starts once the request has committed and answered without an error, so it reads the rows the request wrote, with no wait; a request that fails starts nothing, as for `db.after_commit`. A task spawned by a task starts once its parent returns `Ok`. A route never waits for its tasks: they start after it answers, so awaiting what a task produces ends in the request's timeout.
 - A task's logs carry the request that started it; an error or a panic is logged with the line of `spawn`. Its services are its own: with the `orm` module, `db: Db` is the task's own, with the rules of a request: its writes commit when it returns `Ok`. The request's `db`, captured, is closed once the request has answered (`DB0022`).
 - What comes from the request (the current user, the input) is not a service: capture it with `move`.
 - Work that must happen only if the request's writes are saved goes in `db.after_commit(async move { ... })`.
 - To change a row you read, lock it: `Order::owned_by(&user).get(db, id).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).
 - To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise; `useForm(…, { read: orders.get })` keeps what was typed and gives `form.conflict` on it ([data.md](data.md#two-people-editing-one-row)).
 - Do not call `tokio::spawn` or `std::thread::spawn` directly.
+
+### Work at startup
+
+Work to do when the app starts, such as resuming what a restart interrupted (a job left `pending` or `running`), goes in a startup function: an `async fn` with `#[balise::startup]`, whose parameters are services, like a task's, and which returns `Result<()>`. Declare it next to the resource it resumes.
+
+```rust
+#[balise::startup]
+async fn resume(db: Db) -> Result<()> {
+    let running = Job::query().filter(|j| j.status.eq(Status::Running)).limit(500).all(db).await?;
+    for job in running {
+        let id = job.id;
+        balise::spawn(async move |db: Db| run_job(db, id).await);
+    }
+    Ok(())
+}
+```
+
+- It runs after the migrations, the states (`State<T>` works) and, in dev, the `dev` dataset, and before the server accepts its first request: no route sees the app before its startup functions have returned.
+- It has a transaction, as a task does: its writes commit when it returns `Ok`. A task it spawns starts once it has returned `Ok`, like one spawned by a request, so it reads what the function wrote. It then runs after the server has started, and a shutdown waits for it ([Heavy work and background tasks](#heavy-work-and-background-tasks)). Spawn the slow part: the app does not serve until the function has returned.
+- It runs on every start, so after each deploy and each `balise dev` rebuild, and in every instance: write it to be safe to repeat, and claim a row (its status, changed in the same transaction) before working on it, so that two instances do not take the same one. Work cut off by a shutdown past its timeout is found again by the next start.
+- An error or a panic stops the app, with `RUN0013` and the function's line; what it wrote is rolled back and the tasks it spawned do not start. Work whose failure should not stop the app goes in the spawned task, whose errors are only logged.
+- Several functions run one after the other, ordered by file and line: do not rely on the order, and make each one independent of the others.
+- `TestApp` and `#[balise::test]` do not run them: a test calls the function with the services it has, `resume(db).await?`. `balise seed`, `migrate`, `config check` and `report` do not run them either: they do not serve.
 
 ## Logging
 
@@ -528,7 +608,7 @@ async fn a_new_order_is_pending(db: Db) -> Result<()> {
 - A test is an `async fn` with `#[balise::test]`, in the resource's `tests.rs`, declared with `#[cfg(test)] mod tests;`. It returns nothing or `Result<()>`.
 - With `db: Db`, a test has a database of its own: the schema of the project's migrations, no rows, emptied or dropped when the test ends. Tests run in parallel without seeing each other's rows.
 - Factories build valid rows of fake values, realistic for each field's name (`email`, `name`, `city`, `unit_price_cents`), within the field's rules: a test only sets what it checks. `Order::fake().create(db)` creates the rows the order refers to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a parent, `.owned_by(&user)` an owner, `.create_many(db, 20)` several rows. An optional field is filled; an optional reference or file is left empty, `StoredFile::sample("logo.png")` gives a file. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`.
-- An input has one too: `CreateOrder::fake()` is a valid value, `.set(|i| …)` changes it.
+- An input has one too: `CreateOrder::fake()` is a valid value, `.set(|i| …)` changes it, and `#[input(fake = …)]` sets a field's fake value once on the struct (for an optional field that must stay `None`, or a field with an app-side check).
 - Fake values come from a seed. A failing test prints it: `BALISE_SEED=… cargo test orders::tests::name` draws the same values again.
 - `balise test` starts the test database, then runs `cargo test` with its arguments; `cargo test` works as is on SQLite.
 - Factories exist in dev and test builds only, never in production.
@@ -567,6 +647,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - Mails are captured, never sent: `app.mails().await` gives those the test's requests sent, in order, each with `to`, `subject`, `text`, `html` and `links()`, as `balise mails` does in dev.
 - A service the app calls is faked: `app.fake_http(url).json(json!({ … }))` before the request, `app.http_calls()` after ([Calling another service](#calling-another-service)).
 - What a request starts with `balise::spawn` is done when `send()` returns, the tasks those tasks spawn included, as a mail is sent at once: the test reads what the task did right after, a `Photo` row, a stored file, with no wait to write. A task that fails is logged as ever, and what it did not do is missing. The wait is bounded, 30 s as a request is: a task still running then fails the test, with the file and line of its `spawn`. `res.raw_body()` gives a response's body as it is, for a stored file the route sent.
+- A test has nothing to wait for: `send()` returns when the tasks are done. `balise::sleep` is a real wait in tests too, so a task that sleeps makes `send()` last as long (bounded at 30 s): give the pause as a setting of the app, and a short one in the test's config.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
  
 ### Datasets

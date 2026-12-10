@@ -319,13 +319,17 @@ impl<'a> Api<'a> {
             split: BTreeSet::new(),
             routes: array(description, "routes").iter().collect(),
         };
-        // An input that may leave a field out, or holds files, is not its output; nor is a
-        // type that holds one of those.
+        // An input that may leave a field out, holds files, or renames a field is not its
+        // output; nor is a type that holds one of those.
         for n in &api.named {
-            if let (Some((_, fields)), Some(_)) = (n.input, n.output)
-                && fields
+            if let (Some((_, input_fields)), Some((_, output_fields))) = (n.input, n.output)
+                && (input_fields
                     .iter()
                     .any(|f| text(f, "absent") != Some("required") || get(f, "file").is_some())
+                    || input_fields
+                        .iter()
+                        .map(|f| text(f, "name"))
+                        .ne(output_fields.iter().map(|f| text(f, "name"))))
             {
                 api.split.insert(n.path);
             }
@@ -608,7 +612,7 @@ impl<'a> Api<'a> {
                 Role::Output => n.output.map(|(_, f)| f),
             };
             for field in fields.unwrap_or_default() {
-                let field_name = camel(text(field, "name").unwrap_or_default());
+                let field_name = property_name(&camel(text(field, "name").unwrap_or_default()));
                 let ty =
                     get(field, "type").map_or("unknown".into(), |ty| self.ts(ty, role, &mut used));
                 let optional = role == Role::Input && text(field, "absent") != Some("required");
@@ -658,8 +662,13 @@ impl<'a> Api<'a> {
                     let wire = text(field, "name").unwrap_or_default();
                     let nested = get(field, "type").and_then(|ty| self.shape_of(ty, role));
                     match nested {
-                        Some(nested) => format!("{wire}: [\"{}\", \"{nested}\"]", camel(wire)),
-                        None => format!("{wire}: [\"{}\"]", camel(wire)),
+                        Some(nested) => format!(
+                            "{}: [{}, {}]",
+                            property_name(wire),
+                            quoted(&camel(wire)),
+                            quoted(&nested)
+                        ),
+                        None => format!("{}: [{}]", property_name(wire), quoted(&camel(wire))),
                     }
                 })
                 .collect();
@@ -679,6 +688,9 @@ impl<'a> Api<'a> {
                 let mut rules = Rules {
                     kind: get(field, "type").map_or("text", |ty| self.form_kind(ty)),
                     required: text(field, "absent") == Some("required"),
+                    clearable: text(field, "absent") == Some("unchanged")
+                        && get(field, "type")
+                            .is_some_and(|ty| text(ty, "kind") == Some("optional")),
                     ..Rules::default()
                 };
                 for key in ["inherited", "rules"] {
@@ -705,7 +717,7 @@ impl<'a> Api<'a> {
             let entries: Vec<String> = self
                 .field_rules(n)
                 .into_iter()
-                .map(|(field, ts)| format!("    {field}: {{ {ts} }},"))
+                .map(|(field, ts)| format!("    {}: {{ {ts} }},", property_name(&field)))
                 .collect();
             match entries.is_empty() {
                 true => {
@@ -894,7 +906,7 @@ impl<'a> Api<'a> {
             .iter()
             .filter_map(|e| text(e, "code"))
             .collect();
-        codes.extend(["HTTP0015", "HTTP0500"]);
+        codes.extend(["HTTP0015", "HTTP0017", "HTTP0500"]);
         let codes: Vec<String> = codes.iter().map(|c| format!("\"{c}\"")).collect();
 
         let page_spec = match (get(route, "page").filter(|p| **p != Value::Null), mode) {
@@ -1037,7 +1049,7 @@ impl<'a> Api<'a> {
                     .collect();
                 Some(format!(
                     " {}: {{ maxSize: {}, types: [{}], maxCount: {} }}",
-                    camel(text(field, "name").unwrap_or_default()),
+                    property_name(&camel(text(field, "name").unwrap_or_default())),
                     number(file, "max_size"),
                     types.join(", "),
                     number(file, "max_count")
@@ -1062,6 +1074,8 @@ impl<'a> Api<'a> {
 struct Rules {
     kind: &'static str,
     required: bool,
+    /// A nullable field of a partial update: `null` clears it.
+    clearable: bool,
     min: Option<f64>,
     max: Option<f64>,
     length_min: Option<u64>,
@@ -1124,6 +1138,9 @@ impl Rules {
         if self.required {
             parts.push("required: true".to_string());
         }
+        if self.clearable {
+            parts.push("clearable: true".to_string());
+        }
         if let Some(min) = self.min {
             parts.push(format!("min: {min}"));
         }
@@ -1174,6 +1191,20 @@ fn quoted(text: &str) -> String {
     let mut out = String::new();
     balise_core::json::write_string(&mut out, text);
     out
+}
+
+/// A TypeScript property name: left bare when it is an ASCII identifier, quoted otherwise
+/// (`"ban-id"`, `"@type"`).
+fn property_name(name: &str) -> String {
+    let mut chars = name.chars();
+    let ident = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    match ident {
+        true => name.to_string(),
+        false => quoted(name),
+    }
 }
 
 fn stricter<T: Copy>(current: Option<T>, new: Option<T>, pick: fn(T, T) -> T) -> Option<T> {

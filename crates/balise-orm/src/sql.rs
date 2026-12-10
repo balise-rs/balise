@@ -5,7 +5,7 @@
 //! (`SET NOT NULL`), and what drops columns and tables, which a data step may still read.
 //! SQLite cannot alter a column: its table is rebuilt, with the columns copied.
 
-use crate::diff::Change;
+use crate::diff::{Change, is_internal};
 use crate::schema::{Engine, Index};
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
 
@@ -176,8 +176,15 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
                 }
             }
             Change::DropTable(table) => {
-                data.push(Step::Moved(table.clone()));
-                after.push(format!("DROP TABLE {};", ident(table)));
+                if is_internal(table) {
+                    after.push(format!(
+                        "{INTERNAL_DROP_NOTE}\nDROP TABLE {};",
+                        ident(table)
+                    ));
+                } else {
+                    data.push(Step::Moved(table.clone()));
+                    after.push(format!("DROP TABLE {};", ident(table)));
+                }
             }
             // A table rebuilt gets its keys again, from the new schema.
             Change::AddIndex { table, .. }
@@ -210,7 +217,9 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
     // Rebuilt before the tables are dropped, which they may have referred to.
     let drops = after
         .iter()
-        .position(|statement| statement.starts_with("DROP TABLE"))
+        .position(|statement| {
+            statement.starts_with("DROP TABLE") || statement.starts_with(INTERNAL_DROP_NOTE)
+        })
         .unwrap_or(after.len());
     let mut rebuilds = Vec::new();
     for name in &rebuilt {
@@ -448,10 +457,14 @@ fn rename_constraint(table: &str, from: &str, to: &str) -> String {
     )
 }
 
-/// A table or column name as SQL reads it: quoted only when it is a keyword of PostgreSQL or
+/// Comment placed above `DROP TABLE` for Balise's own tables.
+const INTERNAL_DROP_NOTE: &str =
+    "-- internal table of Balise; any remaining rows (such as unsent mail) are dropped";
+
 /// The prefix of the table SQLite fills when it rebuilds one: `_balise_new_orders`.
 pub(crate) const REBUILT: &str = "_balise_new_";
 
+/// A table or column name as SQL reads it: quoted only when it is a keyword of PostgreSQL or
 /// SQLite, or not plain lowercase, so that migrations stay as readable as hand-written SQL.
 pub fn ident(name: &str) -> String {
     let plain = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
@@ -993,5 +1006,69 @@ DROP TABLE purchases;
 ALTER TABLE _balise_new_purchases RENAME TO purchases;
 DROP TABLE shops;"
         );
+    }
+
+    #[test]
+    fn dropping_a_balise_table_has_a_comment_and_no_moved_step() {
+        for engine in [Engine::Postgres, Engine::Sqlite] {
+            let id = match engine {
+                Engine::Postgres => "uuid",
+                Engine::Sqlite => "BLOB",
+            };
+            let before = Snapshot {
+                engine,
+                tables: vec![table("balise_outbox", vec![column("id", id)])],
+            };
+            let after = Snapshot::empty(engine);
+            let internal = diff(&before, &after, &[]).unwrap();
+            let generated = steps(&internal.changes, &before, &after);
+            assert!(
+                !generated.iter().any(|step| matches!(step, Step::Moved(_))),
+                "{generated:?}"
+            );
+            assert_eq!(
+                render(&generated),
+                "-- internal table of Balise; any remaining rows (such as unsent mail) are dropped\nDROP TABLE balise_outbox;"
+            );
+
+            // An application table still gets its `-- before drop:` step and no internal note.
+            let app_before = Snapshot {
+                engine,
+                tables: vec![table("shops", vec![column("id", id)])],
+            };
+            let app_diff = diff(&app_before, &after, &[]).unwrap();
+            let app_steps = steps(&app_diff.changes, &app_before, &after);
+            assert!(
+                app_steps
+                    .iter()
+                    .any(|step| matches!(step, Step::Moved(name) if name == "shops")),
+                "{app_steps:?}"
+            );
+            assert_eq!(
+                render(&app_steps),
+                "-- before drop: shops\n\nDROP TABLE shops;"
+            );
+        }
+
+        // On SQLite, a table rebuild stays before the internal drop and its comment.
+        let before = Snapshot {
+            engine: Engine::Sqlite,
+            tables: vec![
+                table("shops", vec![column("id", "BLOB"), column("note", "TEXT")]),
+                table("balise_outbox", vec![column("id", "BLOB")]),
+            ],
+        };
+        let after = Snapshot {
+            engine: Engine::Sqlite,
+            tables: vec![table("shops", vec![column("id", "BLOB")])],
+        };
+        let sql = migrate(&before, &after, &[]);
+        let rename = sql
+            .find("ALTER TABLE _balise_new_shops RENAME TO shops;")
+            .unwrap();
+        let comment = sql
+            .find("-- internal table of Balise; any remaining rows (such as unsent mail) are dropped\nDROP TABLE balise_outbox;")
+            .unwrap();
+        assert!(rename < comment, "{sql}");
     }
 }

@@ -8,7 +8,7 @@ Databases: PostgreSQL and SQLite in the MVP, MySQL later.
 
 ## One database per project
 
-A project uses one database engine, set in the `[database]` table of `balise.toml` (`engine = "postgres"` or `"sqlite"`, a setting of the `orm` module, `DB0001` when missing), with the driver of that engine as a feature of the `balise` dependency (`features = ["postgres"]`, which enables the `orm` module; `DB0015` without it), and the same engine in dev, test and prod. `balise new` sets both (`--db postgres` by default, `--db sqlite`, or `--no-orm`). Running SQLite in dev and PostgreSQL in prod is a classic trap: the engines behave differently and bugs only show up in prod. With Docker, PostgreSQL in dev costs nothing.
+A project uses one database engine, set in the `[database]` table of `balise.toml` (`engine = "postgres"` or `"sqlite"`, a setting of the `orm` module, `DB0001` when missing), with the driver of that engine as a feature of the `balise` dependency (`features = ["postgres"]`, which enables the `orm` module; `DB0015` without it), and the same engine in dev, test and prod. `balise new` sets both (`--db postgres` by default, `--db sqlite`, `--db postgis`, or `--no-orm`). `--db postgis` is `postgres` with the PostGIS image in `compose.yaml` (`engine = "postgres"`, the same feature): choose it when the app stores geographic data (`Point`, `Polygon`). Running SQLite in dev and PostgreSQL in prod is a classic trap: the engines behave differently and bugs only show up in prod. With Docker, PostgreSQL in dev costs nothing.
 
 - No lowest common denominator: features that exist only in PostgreSQL (`ilike`, JSONB, arrays, full-text search) are available in a PostgreSQL project, and give a clear compile error in a SQLite project.
 - Portability is Balise's problem, not the project's: Balise generates SQL for each engine, and a project only sees its own.
@@ -179,8 +179,8 @@ The app applies the migrations when it starts, before it serves:
 
 Migrations applied at startup are safe during a rolling deploy as long as they keep the previous version working. `balise migrate` classifies every change:
 
-- **compatible**: a table, a nullable column, an index;
-- **breaking**: a drop, a rename, a new `NOT NULL`.
+- **compatible**: a table, a nullable column, an index, or dropping one of Balise's own tables (`balise_*`) when a module or the last `StoredFile` field goes (its remaining rows, such as unsent mail, are dropped, noted by a comment in the migration);
+- **breaking**: dropping an application table or column, a rename, a new `NOT NULL`.
 
 A breaking change is split over two versions (add, then remove in the next one), or frozen with `--breaking`, a [sensitive decision](agent-experience.md#sensitive-decisions), reported as "deploy with downtime". It is decided at `balise migrate freeze`: in a draft, which only reaches the dev database, a breaking change is harmless. For teams that migrate in a separate step, `database.migrations = "separate"` makes startup fail when a migration is pending ([Applying migrations](#applying-migrations)).
 
@@ -345,7 +345,7 @@ let search = Polygon::circle(here, 800.0)?;       // a point and a radius, as a 
 - **GeoJSON in and out.** An `Input` or an `Output` with a `Point` or a `Polygon` reads and writes the GeoJSON `geometry` a map library takes (`{"type":"Point","coordinates":[2.35,48.85]}`, longitude first; the API of Balise never takes two bare numbers). The generated client types them as `Point` and `Polygon`, GeoJSON objects that assign to `@types/geojson`. An invalid geometry (latitude beyond 90, a ring that is not closed, fewer than four positions) is `VAL0009`, on its field. Balise checks the shape of a geometry, not that it is simple: a polygon that crosses itself is stored as it is.
 - **One polygon type.** A `Polygon` has one or more parts, each an outer ring and its holes; it reads a GeoJSON `Polygon` or `MultiPolygon`, is stored as a `MultiPolygon`, and is written back as a `Polygon` when it has one part. `polygon.parts()` gives the rings.
 - **An index.** Each `Point` and `Polygon` column gets a `GIST` index (`houses_location_idx`), the one a spatial filter uses; there is no way to opt out, as a foreign key always has its index.
-- **The extension.** The first migration with such a column starts with `CREATE EXTENSION IF NOT EXISTS postgis;`. The plain `postgres` image of a new project does not have it: `DB0051` says to use `image: postgis/postgis:19-3.7` in `compose.yaml` (same major version, the `db` volume stays), or, on a managed server, to enable PostGIS there. `just test-postgres` in the repository uses that image.
+- **The extension.** The first migration with such a column starts with `CREATE EXTENSION IF NOT EXISTS postgis;`. A project created with `--db postgis` has it. The plain `postgres` image of the default does not: `DB0051` says to run `balise add postgis`, which switches the `db` service of `compose.yaml` to `image: postgis/postgis:19-3.7` (same major version, the `db` volume stays), checks it (`pg_isready`, the extension listed and allowed, the data still read) and puts the previous file and image back if a step fails; on a managed server, to enable PostGIS there. The command only edits the template's `postgres:19` image: another one is refused with the edit to make by hand (`DEV0038`), SQLite too (`DEV0037`). The production server needs PostGIS as well, which the command says once. `just test-postgres` in the repository reads that image from the template of `compose.yaml`, the one place that pins it.
 - **In tests.** Test databases are copies of a template built from the migrations, so they have PostGIS once the server does; PostGIS's own table `spatial_ref_sys` is neither emptied nor counted as rows of the template.
 - **Queries.** Distances are in metres, areas in m², measured on the spheroid. A spatial index serves each filter.
 
@@ -451,10 +451,12 @@ Constraint names lead back to fields, so every violation becomes a Balise error 
 
 | Violation | Response |
 | --- | --- |
-| unique | `409` `DB0027`: "A `Order` with this `user` and `reference` already exists" |
+| unique | `409` `DB0027`: "A `Order` with this `reference` already exists" (the owner is set by the application, no form carries it: it is not named, unless the key is nothing else) |
 | foreign key on insert | `422` `DB0028`: "`shop` of `Order` refers to a `Shop` that does not exist", with the field |
 | foreign key on delete | `409` `DB0029`: "The `Shop` is still referenced by rows of `orders`, through `Order.shop`" |
 | check | `422` `DB0030`: the field and the rule, with the field |
+
+The field is named as the request's input spells it: `listing.url` when the row is the one of a nested input linked to its model (`#[input(model = Listing)]`), as a validation error is; `url` for the top level, a list item, an unlinked input or an ambiguous match ([application.md](application.md#input)).
 
 The values are never repeated: a log keeps the message. The rows that still refer to a deleted one are not counted: counting a large table, at the time of an error, would cost more than it tells.
 
@@ -483,7 +485,7 @@ struct OrderLine { id: OrderLineId, order: BelongsTo<Order>, … }
 
 - **Every read of an owned model says whose rows first**: `Order::owned_by(&user)` or `Order::all_owners(reason)`, then `.get(db, id)`, `.get_many(db, ids)` or `.query()`. Both give the same type, so `let rows = if admin { Order::all_owners("admin screen") } else { Order::owned_by(&user) };` compiles. `Order::get(db, id)` or `Order::query()` alone does not compile (`CMP0033`), and the error points to it, in `cargo check` and in the editor too: the scope is chosen before a query exists, never forgotten at its end.
 - **No shortcut skips the scope.** `get`, `update` and `delete` on an owned model go through the same rule: `Order::owned_by(&user).get(db, id)` answers `404`, not `403`, for an id that belongs to someone else, so its existence is not revealed.
-- **Public models** (`#[model(public)]`) read their rows directly: `Shop::get(db, id)`, `Shop::query()`. Choosing an owner there does not compile (`CMP0034`).
+- **Public models** (`#[model(public)]`) read their rows directly: `Shop::get(db, id)`, `Shop::query()`. Choosing an owner there does not compile (`CMP0034`). `public` is about the ORM only and exposes nothing over HTTP: the route and its guards still decide who calls it. A model may also declare no owner at all (`owned_by`, `owned_through`, or `public`), which is the same as `public`, except when it has a `BelongsTo<User>` field (`CMP0029`).
 - **Everyone reads, the owner writes** (`#[model(public, owned_by = User)]`, with a field `user: BelongsTo<User>`): the rows are read directly, `Post::get(db, id)`, `Post::query()`, and changed through their owner, `Post::owned_by(&user).get(db, id).for_update()`: another user's row is a `404` there, so no route checks the owner by hand. `balise generate resource posts --public --owner` writes it.
 - **The owner field is checked by the compiler.** `owned_by = User` requires a `BelongsTo<User>` field; `owned_through = order` requires an `order: BelongsTo<Order>` field to a model that is itself owned. `owned_by = User` on a model without a `User` field fails with a message that suggests `owned_through`.
 - **Creating** an owned row: the owner field of `NewOrder` has the type `Owner<User>`, built only from an owner: `user: user.owner()`, from the handler's `CurrentUser`. No `Input` can carry it, and `user: input.user_id.into()` does not compile: mass assignment of the owner is impossible.
@@ -750,14 +752,16 @@ Each side effect is handled according to what losing it costs:
 | `channels.publish()` | after the commit, from memory | lost: realtime events are ephemeral, clients reload on reconnection |
 | `mailer.send(mail).await` | written to the `balise_outbox` table in the request's transaction, sent by a worker | kept: sent at least once |
 | `db.after_commit(async { … })` | after the commit, before the response; at the end of the request if it wrote nothing; dropped when the request fails | lost |
-| `balise::spawn(async move \|db: Db\| { … })` | at once, never deferred | lost |
+| `StoredFile::delete()`, the files of the rows deleted | their paths written to `balise_file_trash` in the request's transaction, the files removed by a worker after the commit; at once outside a request | kept: removed at least once |
+| `balise::spawn(async move \|db: Db\| { … })` | after the commit, once the request succeeded (a task: once it returns `Ok`); at once outside both; dropped when the request fails | lost |
 
 - **`balise_outbox`** is an internal table managed by Balise: it appears in the snapshot and the migrations, and the agent never edits it. The worker is woken once a request that sent mails commits, and looks every `mail.poll` (5 s) for those due. It claims a few at a time, for 10 minutes: a worker stopped while it sends leaves them to another, which sends them again. With several instances, a mail is claimed by one only (`FOR UPDATE SKIP LOCKED` on PostgreSQL; SQLite has one writer).
+- **`balise_file_trash`** is the same kind of table, for files: internal, in the snapshot and the migrations, never edited by the agent. A worker removes the files after the commit, woken by the request and every 5 s; a file it cannot remove is tried again after a minute, then twice as long up to six hours, each failure a warning (`FILE0011`), and after 10 attempts it stays in the table with its error. A file already gone is no error. In tests, `send()` removes the files of the rows its request deleted before it returns, as it settles the tasks; a delete outside a request (a test's setup, a seed) removes them at once.
 - **Mails are delivered at least once**, each with a `Message-ID` fixed when sent, the same at each attempt, so that a mail sent twice is known as one. A mail sent is deleted. One the mail server cannot take now is tried again after a minute, then twice as long each time up to six hours, `mail.max_attempts` times (10), each attempt a warning (`MAIL0002`); one it refuses for good, or past its attempts, is given up (`MAIL0003`) and stays in the table, with `failed_at` and its error.
 - `mailer.send()` returns an error only for an invalid address, and for the outbox's write: sending happens later.
 - **Without the `orm` module**, there is no outbox: `mailer.send()` sends from memory after the request, three attempts in a few seconds, and is lost on a crash. The durable integration compiles only when both `mail` and `orm` are enabled.
-- `db.after_commit` runs once the request's `db` is closed: what it writes goes through a task, `balise::spawn`.
-- **`balise::spawn`** has the same meaning everywhere. A task declares its services as parameters, like a handler (`async move |db: Db, mailer: Mailer| { … }`), and captures values with `move`. Its task gets its own `Db` and follows the rules of a request: lazy transaction, committed if the future returns `Ok`, rolled back on `Err`. A request's `Db` used in a task, while its request runs or after it ended, returns `DB0022` at its first query; `balise check` reports the closure passed to `spawn` that captures it before it runs (`CMP0051`).
+- `db.after_commit` runs once the request's `db` is closed: what it writes goes through a task, `balise::spawn`, which starts at once from there.
+- **`balise::spawn`** has the same meaning everywhere: called by a request, the task starts once the request has committed and answered without an error, so it reads the rows the request wrote; called by a task, once that task returns `Ok`; a request or a task that fails starts nothing, silently, and its writes are rolled back. A route never waits for its tasks: they start after it answers. A task declares its services as parameters, like a handler (`async move |db: Db, mailer: Mailer| { … }`), and captures values with `move`. Its task gets its own `Db` and follows the rules of a request: lazy transaction, committed if the future returns `Ok`, rolled back on `Err`. A request's `Db` used in a task, while its request runs or after it ended, returns `DB0022` at its first query; `balise check` reports the closure passed to `spawn` that captures it before it runs (`CMP0051`).
 - A durable job queue, built on the outbox, is a later module.
 
 ### Partial updates
@@ -774,7 +778,7 @@ let order = Order::owned_by(&user).get(db, id).for_update().await?;
 order.update(db, |o| input.apply_to(o)).await?;
 ```
 
-`Patch<T>` is one type for every field of a partial update: absent leaves the field unchanged, a value sets it, and `null` clears a nullable field. `null` on a field that is not nullable is a `422`. With `#[input(model = Order)]`, the derive generates `apply_to`, which sets each `Patch` field of the input to the model's field of the same name, and only them: a `Patch` field the model does not have is a compile error on that field. The TypeScript type marks each field optional.
+`Patch<T>` is one type for every field of a partial update: absent leaves the field unchanged, a value sets it, and `null` clears a nullable field. `null` on a field that is not nullable is a `422`. `useForm` sends `null` for a `Patch<Option<T>>` field that had a value and is emptied. With `#[input(model = Order)]`, the derive generates `apply_to`, which sets each `Patch` field of the input to the model's field of the same name, and only them: a `Patch` field the model does not have is a compile error on that field. The TypeScript type marks each field optional.
 
 ### Updates in business logic
 
@@ -787,7 +791,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 
 ### Concurrent writes
 
-- Atomic operations for read-modify-write go through a query, whose closure works on columns, not values: `Product::query().filter(|p| p.id.eq(id)).update(db, |p| p.stock.decrement(1))` generates `SET stock = stock - 1`, together with a constraint such as `check = "stock >= 0"`. A column is changed with `.set(value)`, `.increment(n)` or `.decrement(n)`, several with a tuple: `|p| (p.stock.decrement(1), p.note.set("on sale"))`.
+- Atomic operations for read-modify-write go through a query, whose closure works on columns, not values: `Product::query().filter(|p| p.id.eq(id)).update(db, |p| p.stock.decrement(1))` generates `SET stock = stock - 1`, together with a constraint such as `check = "stock >= 0"`. A column is changed with `.set(value)`, `.increment(n)` or `.decrement(n)`, and emptied with `.clear()` (an `Option` field only, `DB0054` otherwise, before anything is written): `.filter(|m| m.read_at.is_not_null()).update(db, |m| m.read_at.clear())` empties a column on many rows in one statement. Several changes go in a tuple: `|p| (p.stock.decrement(1), p.note.set("on sale"))`.
 - Dev instrumentation detects the "read, then write back a computed value" pattern on numeric columns and suggests the atomic form.
 - Read, check, write on one row: [Locking rows](#locking-rows). Atomic counters and row locks do not overlap: a counter computed by SQL needs no lock, a decision taken in Rust needs one.
 
@@ -801,13 +805,17 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 | `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update the row with the same unique key, `\|o\| (o.shop, o.day)` for several columns; on an owned model, the key includes the field to the owner |
 
 - A bulk update or delete without a filter needs `.unbounded(reason)`, like `.all()`; without either, it fails with `DB0026` before writing. The scope of an owned model is not a filter: emptying one user's rows says why.
-- A unique violation becomes a `409` naming the field (`DB0027`). An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`.
+- A unique violation becomes a `409` naming the fields of the key the client sends (`DB0027`), never the owner of an owned model (`owned_by`) unless the key is only that. An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`.
 - An upsert keeps the row's id and `created_at`, and writes every other column of the new row.
 - Inserts return the full row, including values set by the database (`RETURNING`).
 
 ### Deletes and cascades
 
 The foreign key declares what happens on delete: `#[field(on_delete = cascade)]` on a `BelongsTo` field, with `restrict`, `cascade` or `set_null` (on an `Option<BelongsTo<…>>`). The default is `restrict`: deleting a shop that still has orders fails with `DB0029`, which names the table and the field, instead of erasing data silently. The answer is `409`, the same on PostgreSQL and SQLite; with `cascade` the children go with it, with `set_null` their field is emptied.
+
+The `StoredFile`s of the rows deleted go with them, those of the children a cascade deletes too, at any depth, and only once the request commits: `Shop::delete`, a bulk `delete` and the cascades they cause write the paths of these files to `balise_file_trash` in the request's transaction, and a worker removes the files after the commit. A request that fails or rolls back keeps its rows and their files; a crash after the commit leaves the paths, which the next worker removes (at least once, as the mails of the outbox). Rows emptied by `set_null`, and a file replaced or cleared by an update (`shop.logo = None`), keep their files: delete them with `StoredFile::delete()`, which waits for the commit the same way. A `DELETE` written in raw SQL is not covered, and neither is a child with a file inserted by another request between the moment the paths are read and the delete.
+
+The table `balise_file_trash` and its worker exist only in an app where a model has a `StoredFile` field, and its draft migration gains the table with that model's.
 
 ## Non-optimal queries
 
@@ -876,7 +884,7 @@ let note = Note::fake().owned_by(&user).create(db).await?;
 
 - `.set(|o| …)` receives the row, as `update` does, and runs for each row of `create_many`. A reference it sets creates no parent.
 - A field rule holds for each field. A `check` that ties several fields together is met on the model: `#[field(check = "discount_cents <= unit_price_cents", fake = 0)]` says what the factory gives that field, a Rust value of the field's type, the same for every row, which meets the check whatever the other fields hold. A test that needs another value sets it with `.set` (`DB0030` otherwise). `fake` is refused on a field that already has a way to be filled: a default, a reference, a unique key, the id and the timestamps.
-- A field with a default keeps it; an optional field is filled; an optional reference is left empty, and so is an optional file, added after its row: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))` gives one; a field of a unique key is numbered, so that rows never collide.
+- A field with a default keeps it; an optional field is filled; an optional reference is left empty, and so is an optional file, added after its row: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))` gives one; a field of a unique key is numbered, so that rows never collide. An input linked with `#[input(model = Order)]` numbers those fields in its `fake()` too, from the same counter, so two `CreateOrder::fake()` in a test never collide on a unique key. An input without a model cannot know its unique fields: a test that creates two sets them with `.set`.
 - A `check = "…"` written in SQL is not read: a factory refused by one names the field, which takes a `fake = …` on the model.
 - Places and areas are drawn by `.around(center, metres)`: `Sale::fake().around(house.location, 500.0).create_many(db, 200)` places each `Point` of the rows within 500 m of the house, and each `Polygon` inside that disc, so that a seed has neighbours and a test can count them. Without it they are drawn within 10 km of 0°N 0°E (Null Island), which is no place a project means: say where. The radius is checked on a sphere with half a percent to spare, so a filter of the same radius on the database's spheroid keeps every row. A parent the factory creates has its own factory and draws in its own default; a `.set(|s| s.location = …)` or a `#[field(fake = …)]` wins over the draw. A radius that is not positive is `DB0053`.
 - `CreateOrder::fake()` builds a valid value of an `Input`, with its rules and those of its model, and `.set(|i| …)` changes it: a request body for API tests.

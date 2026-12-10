@@ -8,7 +8,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::config::load::Files;
-use crate::config::{Config, Setting};
+use crate::config::{Config, Requirement, Setting};
+use crate::error::Error;
 use crate::event::Event;
 use crate::file::FileSpec;
 use crate::handler::{Answers, HandlerFn, Method, Request, Response, ResponseFuture};
@@ -183,6 +184,20 @@ pub fn startup_tasks() -> &'static [StartupTask] {
     &STARTUP_TASKS
 }
 
+/// The requirements of an optional module for `config`, empty when it has all of them.
+#[doc(hidden)]
+pub type ConfigCheck = fn(&Config) -> Vec<Requirement>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static CONFIG_CHECKS: [ConfigCheck];
+
+/// What the optional modules built in need of the configuration.
+#[doc(hidden)]
+pub fn config_checks() -> &'static [ConfigCheck] {
+    &CONFIG_CHECKS
+}
+
 /// What an optional module does around each handler and each task: the ORM gives them a
 /// transaction, opened at their first write and committed when they succeed.
 pub struct Scope {
@@ -213,6 +228,27 @@ pub fn task_scoped(task: TaskFuture) -> TaskFuture {
     SCOPES
         .iter()
         .fold(task, |future, scope| (scope.task)(future))
+}
+
+/// Keeps the file of a row deleted, or of `StoredFile::delete`, until the transaction of the
+/// request or task commits: the ORM writes its path to `balise_file_trash` in it, and a
+/// worker removes the file after the commit. `None` when it has no transaction to write in,
+/// outside a request or a task; the core then removes the file itself.
+pub type FileTrash = fn(String) -> Pin<Box<dyn Future<Output = Option<Result<(), Error>>> + Send>>;
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static FILE_TRASHES: [FileTrash];
+
+/// Asks the optional modules built in to keep `path` for removal after the commit: whether
+/// one did, or the error of its write.
+pub async fn trash_file(path: &str) -> Option<Result<(), Error>> {
+    for trash in FILE_TRASHES.iter() {
+        if let Some(done) = trash(path.to_string()).await {
+            return Some(done);
+        }
+    }
+    None
 }
 
 /// What an optional module reads of the configuration the server runs with, when it is
@@ -445,6 +481,37 @@ macro_rules! __register_seed {
     };
 }
 
+/// A function the app runs when it starts: `#[balise::startup] async fn resume(db: Db) ->
+/// Result<()>`. Its parameters are those of a task.
+pub struct Startup {
+    pub name: &'static str,
+    pub run: fn() -> TaskFuture,
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static STARTUPS: [Startup];
+
+/// The startup functions of the app, in the order they run: by file, then line, so that the
+/// order is the same in every build.
+pub fn startups() -> Vec<&'static Startup> {
+    let mut all: Vec<&'static Startup> = STARTUPS.iter().collect();
+    all.sort_by_key(|startup| (startup.file, startup.line));
+    all
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_startup {
+    ($name:ident, $startup:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUPS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Startup = $startup;
+    };
+}
+
 /// What empties the app's data before a dataset is loaded: the ORM deletes every row.
 pub type DataReset = fn() -> TaskFuture;
 
@@ -494,6 +561,16 @@ macro_rules! __register_startup_check {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __register_config_check {
+    ($name:ident, $check:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::CONFIG_CHECKS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::ConfigCheck = $check;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __register_startup_task {
     ($name:ident, $task:expr) => {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUP_TASKS)]
@@ -509,6 +586,16 @@ macro_rules! __register_scope {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::SCOPES)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::Scope = $scope;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_file_trash {
+    ($name:ident, $trash:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::FILE_TRASHES)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::FileTrash = $trash;
     };
 }
 

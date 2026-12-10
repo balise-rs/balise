@@ -5,7 +5,7 @@ use std::sync::RwLock;
 #[cfg(feature = "orm")]
 use std::time::Duration;
 
-use balise_core::config::{Config, Environment, Kind, Setting};
+use balise_core::config::{Config, Environment, Kind, Requirement, Setting};
 use balise_core::error_codes::MAIL0004;
 use balise_core::event::{Event, Level};
 
@@ -86,26 +86,42 @@ balise_core::__register_configure!(CONFIGURE, |config| {
 });
 
 /// In production, the mail server and the sender are needed: the app does not start
-/// without them (`MAIL0004`).
-#[allow(clippy::result_large_err)] // at startup only: the size costs nothing
-pub fn check(config: &Config) -> Result<(), Event> {
+/// without them (`MAIL0004`). The server is a secret, given by the deploy.
+pub fn requirements(config: &Config) -> Vec<Requirement> {
     if config.environment != Environment::Prod {
-        return Ok(());
+        return Vec::new();
     }
-    let missing: Vec<&str> = [(SMTP_URL, "`mail.smtp_url`"), (FROM, "`mail.from`")]
-        .into_iter()
-        .filter(|(key, _)| config.module(key).is_none())
-        .map(|(_, shown)| shown)
-        .collect();
-    match missing.is_empty() {
-        true => Ok(()),
-        false => Err(Event::coded(
-            Level::Error,
-            MAIL0004,
-            &[("missing", &missing.join(" and "))],
-        )),
+    let missing = |key: &str| config.module(key).is_none();
+    let (server, sender) = (missing(SMTP_URL), missing(FROM));
+    let shown = match (server, sender) {
+        (false, false) => return Vec::new(),
+        (true, true) => "`mail.smtp_url` and `mail.from`",
+        (true, false) => "`mail.smtp_url`",
+        (false, true) => "`mail.from`",
+    };
+    let event = || Event::coded(Level::Error, MAIL0004, &[("missing", shown)]);
+    let mut needs = Vec::new();
+    if server {
+        needs.push(Requirement {
+            name: "SMTP_URL",
+            secret: true,
+            event: event(),
+        });
     }
+    if sender {
+        needs.push(Requirement {
+            name: FROM,
+            secret: false,
+            event: event(),
+        });
+    }
+    needs
 }
+
+/// What the app needs to send mails in production, by the module's name: the variables of
+/// its secrets and the settings of `balise.toml`. `balise build` lists them.
+pub const SECRETS: &[&str] = &["SMTP_URL"];
+pub const REQUIRED: &[&str] = &[FROM];
 
 /// A sender as a mail writes it: an address, or a name and an address, `Shop <a@b.fr>`.
 fn sender(text: &str) -> bool {
@@ -213,15 +229,24 @@ mod tests {
     #[test]
     fn production_needs_a_mail_server_and_a_sender() {
         let mut config = Config::defaults(Environment::Prod);
-        let error = check(&config).unwrap_err();
+        let needs = requirements(&config);
+        assert_eq!(needs.len(), 2);
+        assert_eq!((needs[0].name, needs[0].secret), ("SMTP_URL", true));
+        assert_eq!((needs[1].name, needs[1].secret), ("mail.from", false));
         assert_eq!(
-            error.message,
+            needs[1].event.message,
             "Mails cannot be sent in production: `mail.smtp_url` and `mail.from` not set"
         );
         config.set_module(SMTP_URL, "smtps://u:p@smtp.example.com:465".into());
+        let needs = requirements(&config);
+        assert_eq!(needs.len(), 1);
+        assert_eq!(
+            needs[0].event.message,
+            "Mails cannot be sent in production: `mail.from` not set"
+        );
         config.set_module(FROM, "Shop <no-reply@example.com>".into());
-        assert!(check(&config).is_ok());
-        assert!(check(&Config::defaults(Environment::Dev)).is_ok());
+        assert!(requirements(&config).is_empty());
+        assert!(requirements(&Config::defaults(Environment::Dev)).is_empty());
     }
 
     #[test]

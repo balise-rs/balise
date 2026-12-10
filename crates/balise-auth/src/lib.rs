@@ -34,7 +34,7 @@ pub use session::{SessionUser, test_session};
 pub use settings::password_at_sign_up;
 pub use tokens::Purpose;
 #[doc(hidden)]
-pub use tokens::{check_links, invalid_link, link, redeem};
+pub use tokens::{invalid_link, link, link_requirements, redeem};
 pub use user::normalize;
 #[doc(hidden)]
 pub use user::{AuthUser, authenticate};

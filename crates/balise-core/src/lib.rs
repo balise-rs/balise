@@ -37,6 +37,7 @@ pub mod response;
 pub mod router;
 #[cfg(feature = "dev")]
 pub mod sessions;
+pub mod settings;
 pub mod shape;
 pub mod state;
 pub mod task;

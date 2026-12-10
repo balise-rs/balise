@@ -17,6 +17,8 @@ mod output;
 mod route;
 mod row;
 mod run;
+mod settings;
+mod startup;
 mod state;
 mod test;
 
@@ -91,7 +93,10 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   case);
 /// - `one_of("a", "b")`: the values a text may take;
 /// - `default = …`: the value when the field is absent;
-/// - `secret`: the value is never repeated in messages;
+/// - `fake = …`: the value `Input::fake()` gives the field, instead of drawing one;
+/// - `secret`: the value is never repeated in messages or logs;
+/// - `rename = "banId"`: reads the field under that JSON key, query parameter or form part
+///   instead of its Rust name;
 /// - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
 ///   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
 ///   sizes on their own: `budgets.toml` needs nothing for them.
@@ -144,9 +149,24 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `#[input(default = …)]`: the value when the field is absent, which makes it optional. It
 ///   is not an error, so there is no code.
 ///   Search words: default value.
+/// - `#[input(fake = …)]`: the value `Input::fake()` gives the field, instead of drawing one:
+///   for an optional field that must stay `None`, or a field whose app-side check accepts only
+///   certain values (such as a closed polygon or a formatted parcel id). A Rust expression of
+///   the field's type, evaluated each time `fake()` runs; unlike `Model`, it may be combined
+///   with `default = …`. Not allowed on an `Input` with files. A `fake = …` that a `refuse`
+///   rule refuses is a compile error (`CMP0046`) when written as a text, or `DB0050` when
+///   `fake()` runs.
+///   Search words: fake value, factory value, faker, seed value, optional none.
 /// - `#[input(secret)]`: the value is never repeated in messages or logs, written `***`. A
 ///   field named `password`, `token` or `secret` is already one.
 ///   Search words: password, hide.
+/// - `#[input(rename = "banId")]`: reads the field under that name in JSON, a query string or
+///   a multipart body, instead of its Rust name. Validation errors, `VAL0007` suggestions,
+///   `TestApp`, database errors on a linked model and the generated client use the renamed
+///   name; links to a model (`#[input(model = …)]`, `apply_to`, inherited rules, `fake()`)
+///   still match by the Rust field name. Names that are not Rust identifiers (`"ban-id"`,
+///   `"@type"`) are accepted. On `Input` only: `Output`, `Model` and `Enum` have no `rename`.
+///   Search words: camelCase, JSON key, wire name, external API, webhook, field name.
 /// - `#[input(max_size = "2MB")]`: on a `File` field, the largest file; a larger one is
 ///   `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client
 ///   rejects a file that is too large before sending it.
@@ -173,11 +193,13 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422`
 ///   `VAL0001` listing each one; `?` answers it.
 /// - `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
-///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
-///   and test builds only.
+///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. A field with `#[input(fake = …)]`
+///   gets that value instead of a drawn one. An input with files has none. Dev and test builds
+///   only.
 ///   Emails and URLs use the reserved domains `example.com`, `example.org` or
-///   `example.net`, so a fake value never lands on a real domain. A test that needs another
-///   domain, such as a company address, sets it with `.set(|i| …)`.
+///   `example.net`, so a fake value never lands on a real domain. A field that needs another
+///   domain, such as a company address, can be set once with `#[input(fake = …)]` or per test
+///   with `.set(|i| …)`.
 /// - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
 ///   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
 /// - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
@@ -232,6 +254,45 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
     derive(item, output::expand)
+}
+
+/// `#[derive(Settings)]`: a struct whose fields are settings of the app, in a section of
+/// `balise.toml`. The struct is read as a parameter of a handler, a guard, a task or a startup
+/// function: `cron: Cron`.
+///
+/// ```ignore
+/// #[derive(Settings)]
+/// #[settings(section = "cron")]
+/// pub struct Cron {
+///     /// The bearer token the scheduler sends.
+///     pub token: Secret,
+///     /// Where the rendering service is.
+///     pub render_url: String,
+///     #[setting(default = "30s")]
+///     pub render_timeout: Duration,
+///     pub notify: Option<String>,
+/// }
+/// ```
+///
+/// A field is a `String`, a `Secret`, a `bool`, a whole number, an `f64` or a `Duration`. A field
+/// with no default that is not an `Option` is required: the app does not start without a value
+/// (`CFG0014`), and a `Secret` is only required in production (`CFG0015`). The value is in
+/// `balise.toml` (`[cron] render_url = "…"`, or `[env.prod.cron]`), or in the variable
+/// `BALISE_CRON_RENDER_URL`; a `Secret` only in its variable, or the file of `BALISE_CRON_TOKEN_FILE`.
+/// The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists every
+/// setting. A test changes one for itself: `app.setting("cron.token", "s3cret")`.
+#[doc(alias(
+    "config",
+    "configuration",
+    "env",
+    "environment_variable",
+    "secret",
+    "setting",
+    "var"
+))]
+#[proc_macro_derive(Settings, attributes(settings, setting))]
+pub fn derive_settings(item: TokenStream) -> TokenStream {
+    derive(item, settings::expand)
 }
 
 /// `#[derive(Enum)]`: an enum without data, read and written as text: each variant is its
@@ -305,6 +366,10 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///
 /// On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
 /// give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
+/// `public` is about the ORM only: rows are read directly (`Shop::get(db, id)`,
+/// `Shop::query()`) without `.owned_by(…)`; it exposes nothing over HTTP, where the route and
+/// its guards still decide who calls it. A model may declare none of the three, which is the
+/// same as `public`, except when it has a `BelongsTo<User>` field (`CMP0029`).
 /// `owned_through = order` is for a row whose parent is owned (`order: BelongsTo<Order>`): it
 /// has its parent's owner, and `OrderLine::owned_by(&user)` reads it. Loading a relation to
 /// an owned model says whose rows: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one
@@ -356,7 +421,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   values, blacklist, domain, webmail, reserved, banned words.
 /// - `#[field(unique)]`: no two rows hold the same value; for several fields,
 ///   `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the
-///   field.
+///   field (the owner of an owned model excepted).
 ///   Search words: unique key, duplicate.
 /// - `#[field(default = …)]`: a Rust value of the field's type, written into the migration
 ///   (`DEFAULT`). The field is not in `NewOrder`: set it with `.with_<field>(…)`.
@@ -366,8 +431,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   accepts only certain values. Fake emails and URLs use the reserved domains
 ///   `example.com`, `example.org` or `example.net`, so a fake value never lands on a real
 ///   domain; a rule that accepts only other domains, such as a company address, is set with
-///   `#[field(fake = …)]`. Inputs have no `fake` option: a test sets a value with
-///   `.set(|i| …)`.
+///   `#[field(fake = …)]`. On an `Input`, the same option is `#[input(fake = …)]`.
 ///   Search words: factory value, fake value, faker, seed value.
 /// - `#[field(on_delete = restrict | cascade | set_null)]`: on a `BelongsTo`, what happens to
 ///   this row when its parent is deleted; `restrict`, the default, refuses it with `409`,
@@ -537,6 +601,36 @@ pub fn auth_user(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn guard(attr: TokenStream, item: TokenStream) -> TokenStream {
     attribute(attr, item, guard::expand)
+}
+
+/// `#[balise::startup]`: an `async fn` the app runs when it starts, after the migrations and
+/// the states, before its first request. Its parameters are services, as a task's; it
+/// returns `Result<()>`, and an error stops the app (`RUN0013`). It runs on every start, in
+/// every instance:
+///
+/// ```ignore
+/// #[balise::startup]
+/// async fn resume(db: Db) -> Result<()> {
+///     for job in Job::all_owners("system").filter(|j| j.status.is_in([Running, Pending])).list(db).await? {
+///         let id = job.id;
+///         balise::spawn(async move |db: Db| run(db, id).await);
+///     }
+///     Ok(())
+/// }
+/// ```
+#[doc(alias(
+    "boot",
+    "on_start",
+    "init",
+    "initialize",
+    "resume",
+    "recover",
+    "restart",
+    "hook"
+))]
+#[proc_macro_attribute]
+pub fn startup(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, startup::expand)
 }
 
 /// `#[balise::state]`: a function that creates one value of shared state at startup, read

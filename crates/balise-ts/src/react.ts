@@ -105,10 +105,10 @@ export function BaliseProvider({ children }: { children: ReactNode }): ReactNode
   return createElement(QueryClientProvider, { client }, children);
 }
 
-/** A read again after an API that did not answer or failed, once; never after a refusal. */
+/** A read again after an API that did not answer or failed, once; never after a refusal or an abort. */
 function retry(failures: number, error: unknown): boolean {
-  const status = (error as ApiError).status;
-  return failures < 1 && (status === 0 || status >= 500);
+  const { status, code } = error as ApiError;
+  return code !== "HTTP0017" && failures < 1 && (status === 0 || status >= 500);
 }
 
 /**
@@ -304,6 +304,7 @@ function call(route: AnyRoute, args: unknown, signal?: AbortSignal): Promise<Res
  * read is no longer wanted, a search typed further for one.
  */
 async function read(route: AnyRoute, args: unknown, signal?: AbortSignal): Promise<unknown> {
+  // An aborted read throws `HTTP0017`, which TanStack Query drops: the read was cancelled.
   const res = await call(route, args, signal);
   if (!res.ok) throw res.error;
   return res.data;
@@ -518,7 +519,8 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     if (Object.keys(broken).length > 0) return;
     setRefused({});
     setConflicted(false);
-    const args = options?.params === undefined ? { body: current } : { params: options.params, body: current };
+    const sent = withClears(current, base.current, body?.shape ?? undefined);
+    const args = options?.params === undefined ? { body: sent } : { params: options.params, body: sent };
     mutation.mutate(args as never);
   };
 
@@ -569,6 +571,31 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     setValue: setValue as FormResult<R>["setValue"],
     reset,
   };
+}
+
+/**
+ * `values` with `null` for each nullable field of a partial update (`clearable`) that had a
+ * value in `first` and is now empty: absent would leave it as it is. Through the inputs
+ * and the lists of inputs the fields hold.
+ */
+function withClears(values: unknown, first: unknown, shape: string | undefined): unknown {
+  if (shape === undefined || values === null || typeof values !== "object" || isFileValue(values)) return values;
+  if (Array.isArray(values)) {
+    const before = Array.isArray(first) ? first : [];
+    return values.map((item, i) => withClears(item, before[i], shape));
+  }
+  const all = rules as Record<string, Record<string, FieldRules>>;
+  const before = (first !== null && typeof first === "object" ? first : {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...(values as Record<string, unknown>) };
+  for (const [name, rule] of Object.entries(all[shape] ?? {})) {
+    if (out[name] === undefined && rule.clearable === true && before[name] !== undefined && before[name] !== null) out[name] = null;
+    else if (out[name] !== undefined && rule.of !== undefined) out[name] = withClears(out[name], before[name], rule.of);
+  }
+  return out;
+}
+
+function isFileValue(value: object): boolean {
+  return typeof File !== "undefined" && value instanceof File;
 }
 
 /**

@@ -129,7 +129,7 @@ balise_core::__register_setting!(
     Setting {
         key: MAX_REDIRECTS,
         kind: Kind::Safe,
-        expected: "a number of redirects from 0 to 10",
+        expected: "a number of redirects from 0 to 10; 0, the default, follows none",
         also: &[],
         apply: |config, raw| match raw.integer() {
             Some(n @ 0..=10) => {

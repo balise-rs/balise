@@ -3,7 +3,9 @@
 //! it. Errors come first, then warnings, then one summary line.
 //!
 //! It compiles in its own `target/check` folder, so that it never waits for the build of
-//! `balise dev`.
+//! `balise dev`: first the project with `dev` and its tests, then the production build, with
+//! neither (code under `cfg(not(any(test, feature = "dev")))` compiles only there). Cargo
+//! keeps each set of features apart in the folder, so one pass never rebuilds the other's.
 
 mod diagnostic;
 pub mod draft;
@@ -51,6 +53,16 @@ impl Checked {
 
     pub fn warnings(&self) -> usize {
         self.count(Severity::Warning)
+    }
+
+    /// The diagnostic that says TypeScript did not run on the front end, if it did not.
+    pub fn front_unchecked(&self) -> Option<&Diagnostic> {
+        const CODES: [&str; 6] = [
+            "DEV0034", "DEV0035", "DEV0036", "DEP0001", "DEP0002", "DEP0003",
+        ];
+        self.diagnostics
+            .iter()
+            .find(|d| CODES.contains(&d.code.as_str()))
     }
 
     fn count(&self, severity: Severity) -> usize {
@@ -149,6 +161,11 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         &target,
         &["clippy", "--all-targets", "--features", "dev"],
     )?;
+    // The production build, as `balise build` compiles it: its errors were never seen by the
+    // first pass. Only without errors: the first pass reports what both share.
+    if diagnostics.iter().all(|d| d.severity != Severity::Error) {
+        diagnostics.extend(cargo(root, &target, &["clippy"])?);
+    }
     diagnostics.extend(source::undeclared_modules(root));
     diagnostics.extend(source::static_muts(root));
     diagnostics.extend(source::seeds_in_production(root));
@@ -292,14 +309,12 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         diagnostics.extend(front::protections(root));
         if builds {
             let declarations = balise_ts::declarations(&description);
-            let (found, not_run) = front::typescript(root, &declarations, &calls, typescript);
-            diagnostics.extend(found);
-            notes.extend(not_run);
+            diagnostics.extend(front::typescript(root, &declarations, &calls, typescript));
         }
     }
     if ci {
         diagnostics.extend(formatting(root)?);
-        // Only what the release build adds: the rest was just reported.
+        // Only what the release profile adds: the rest was just reported.
         if diagnostics.iter().all(|d| d.severity != Severity::Error) {
             diagnostics.extend(cargo(root, &target, &["build", "--release"])?);
         }

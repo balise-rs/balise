@@ -53,6 +53,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise trace <request_id>` | what happened to a request in dev: its route, parameters, limits and events |
 | `balise generate resource <name>` | generate a resource to fill in; models and routes later |
 | `balise add npm\|crate <package>` | add a dependency once checked: its name against the most used ones, the newest version 7 days old, no install script, no known advisory; installed in the dev container ([web.md](web.md#dependency-security)) |
+| `balise add postgis` | switch the dev database of a PostgreSQL project to the PostGIS image that `Point` and `Polygon` need, check it, and restore the previous state if a step fails ([data.md](data.md)) |
 | `balise migrate …` | regenerate the draft, `freeze` it, apply migrations; never interactive ([data.md](data.md#draft-migrations)) |
 | `balise config check --env <env>` | validate configuration without starting the app |
 | `balise mcp` | MCP server for agents (stdio) |
@@ -66,7 +67,7 @@ The questions, in order:
 1. modules: all (`orm`, `auth`, `mail`, and those to come), none, or one by one;
 2. database: PostgreSQL or SQLite, when `orm` is chosen;
 3. front end: React, or none;
-4. how users sign in, with `auth` and `mail`: by email or by username (without `mail`, by username);
+4. how users sign in, with `auth` and `mail`: by email or by username (by username, the `mail` module is left out; without `mail`, by username);
 5. the example resource: yes by default;
 6. the policy for sensitive decisions: `autonomous`, `strict` or `full-auto`, each explained in one line ([Sensitive decisions](#sensitive-decisions)).
 
@@ -76,8 +77,8 @@ A summary is confirmed, then `balise new` prints the equivalent command with fla
 | --- | --- |
 | `--front <framework>` or `--no-front` | required, exactly one of the two; `react` today, Vue and Svelte later |
 | `--no-orm`, `--no-auth`, `--no-mail` | every module by default; `--minimal` refuses them all; `auth` needs `orm`, which `--no-orm` leaves out with it |
-| `--auth email\|username` | `email` with the `mail` module, `username` without; `email` is an error with `--no-mail` |
-| `--db postgres\|sqlite` | `postgres` by default; an error with `--no-orm` |
+| `--auth email\|username` | `email` with the `mail` module, `username` without; `--auth username` leaves `mail` out; `email` is an error with `--no-mail` |
+| `--db postgres\|sqlite\|postgis` | `postgres` by default; `postgis` is PostgreSQL with the PostGIS image, required for `Point` and `Polygon`; an error with `--no-orm` |
 | `--no-example` | the example resource by default |
 
 **The policy is never chosen by a flag.** It says what the agent may decide alone, so an agent must not choose it at creation. In a terminal, the question is asked; otherwise the policy is `strict`, and `balise new` ends by asking the agent to have the user choose, in their terminal: `balise policy preset autonomous`.
@@ -89,7 +90,7 @@ Created shop/ (Balise 0.4.2)
 
 Defaults applied:
   modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail
-  database  postgres        change it: --db sqlite, or --no-orm
+  database  postgres        change it: --db sqlite or --db postgis (geographic data), or --no-orm
   sign-in   email           change it: --auth username
   example   orders          remove it later: balise remove resource orders
 
@@ -180,7 +181,7 @@ Guided recipes, such as "add a CRUD resource" or "fix all audit warnings", which
 ## Docs for models
 
 - **`AGENTS.md`**, generated in every project: conventions, commands, the working loop, the API in brief, the rule to debug through Balise and never inside dependencies, and the project's enabled modules. Short enough to stay in context. It names only what exists in the project's version: a test requires every command for agents and every rule of `clippy.toml` ([Hooks](#hooks)).
-- **`balise explain api`** (the `explain` tool with `api`): the public API of the project's version in five sections, `http` (routes, what they read and answer, errors, pages, files), `app` (state, tasks, time, sessions, mails, logs), `data` (models, the database, relations, owners), `query` and `test`. Without a section, each name with the first sentence of its doc, a type with the names of its methods, then the names agents bring from other frameworks; `balise explain api <section>` prints one section whole, each name and method with its signature, how it is reached and its doc; `all` the whole. Each name's section is declared in the facade by the `// Section: <name>.` line above it: the index refuses a name without one, and a test keeps the list and each section under 20 KB, the size of a tool's answer, splitting a section that grows past it. Read the list once before writing code; `search` then checks one name. It comes from the index embedded in the CLI, so it always matches the project's version, with no file in the project to keep up to date.
+- **`balise explain api`** (the `explain` tool with `api`): the public API of the project's version in seven sections, `http` (routes, what they read and answer, errors, pages), `files` (`File`, `StoredFile`), `app` (state, time, sessions, mails, logs), `tasks` (`spawn`, `blocking`, `sleep`, `Shared`, startup functions), `data` (models, the database, relations, owners), `query` and `test`, and `frameworks`. Without a section, each name with the first sentence of its doc, a type with the names of its methods; `balise explain api <section>` prints one section whole, each name and method with its signature, how it is reached and its doc; `balise explain api frameworks` the names agents bring from other frameworks, with what to write instead, a section of its own so that the list stays under the limit below; `all` the whole. Each name's section is declared in the facade by the `// Section: <name>.` line above it: the index refuses a name without one, and a test keeps the list and each section under 20 KB, the size of a tool's answer, splitting a section that grows past it. Read the list once before writing code; `search` then checks one name. It comes from the index embedded in the CLI, so it always matches the project's version, with no file in the project to keep up to date.
 - **`llms.txt`**, at the root of Balise's repository, for a model that reads about Balise outside a project: the same API, the settings, the error codes on one line each, and the commands. A test renders it from the same index, so it cannot drift from the source.
 - **Error explanations**: read from the error registry by `balise explain` and MCP ([errors-and-logs.md](errors-and-logs.md#codes)).
 
@@ -277,7 +278,7 @@ Each finding is a `PERF` event with its location and expected fix ([errors-and-l
 
 ### Audit report
 
-**The scenarios are the tests.** They already call the routes with consistent data and the right signed-in user; no other description of a scenario is written. `balise audit` runs them with `cargo test --features dev`: the instrumentation of dev watches each request (N+1, duplicates, writes in a loop, `EXPLAIN`, a transaction held open), and each test writes what its requests did in a journal of the run, `.balise/dev/audit/`: its route, its queries, the size of its response, its time, its findings with their line, and how each test ended. A project with few tests gets a thin audit, and the report says so: it lists the routes no test calls.
+**The scenarios are the tests.** They already call the routes with consistent data and the right signed-in user; no other description of a scenario is written. `balise audit` runs them with `cargo test --features dev`: the instrumentation of dev watches each request (N+1, duplicates, writes in a loop, `EXPLAIN`, a transaction held open), and each test writes what its requests did in a journal of the run, `.balise/dev/audit/`: its route, its queries, the size of its response, its time, its findings with their line, and how each test ended. A project with few tests gets a thin audit, and the report says so: it lists the routes no test calls. The tests draw their fake values from the seed `1` (`BALISE_SEED=1`), so that two audits of the same code report the same; `BALISE_SEED=… balise audit` draws others, and a test that depends on a value sets it (`.set(|o| o.quantity = 3)`), as it does for `cargo test`.
 
 The report, in the terminal, as JSON (`--json`) and through the `audit` MCP tool:
 

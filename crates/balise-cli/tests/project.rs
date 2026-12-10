@@ -1,6 +1,8 @@
 //! The commands that read a project, answered by its dev build: `routes`, `why`,
 //! `introspect`, `config check`; and `explain config`, `policy set`, which need no build.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -107,7 +109,7 @@ fn new_project(test: &str, options: &[&str]) -> PathBuf {
         // SAFETY: set once, before any test of this file runs cargo.
         unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
     });
-    let cwd = std::env::temp_dir().join("balise-project-tests").join(test);
+    let cwd = support::temp("balise-project-tests").join(test);
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let name = format!("app_{test}");
@@ -196,7 +198,11 @@ fn routes_and_why_answer_as_the_app_routes() {
 #[test]
 fn config_check_is_the_apps() {
     let root = project("config");
-    std::fs::write(root.join("balise.toml"), "[env.prod]\nport = 4000\n").unwrap();
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[env.prod]\nport = 4000\n",
+    )
+    .unwrap();
     let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
     assert_eq!(code, 0, "{out}");
     // Each value, and where it comes from.
@@ -216,6 +222,36 @@ fn config_check_is_the_apps() {
         out.ends_with("✗ 1 error in the configuration for dev"),
         "{out}"
     );
+}
+
+/// The mail module's requirements are the startup's: the sender is an error, the server, a
+/// secret the deploy gives, is listed.
+#[test]
+fn config_check_asks_what_the_modules_need_in_production() {
+    let root = new_project("config_mail", &["--no-example", "--db", "sqlite"]);
+    welcome(&root, "\"mail\"");
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("MAIL0004") && out.contains("`mail.from`"),
+        "{out}"
+    );
+    assert!(!out.contains("Secrets not set here"), "{out}");
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[mail]\nfrom = \"Shop <no-reply@example.com>\"\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Secrets not set here, to give the app when it runs: SMTP_URL"),
+        "{out}"
+    );
+    // In dev, mails are captured: nothing is needed.
+    let (out, code) = balise(&root, &["config", "check"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("Secrets not set here"), "{out}");
 }
 
 #[test]
@@ -306,6 +342,87 @@ fn with_models(root: &Path, engine: &str, models: &str) {
         format!("use balise::prelude::*;\n\n#[derive(Model)]\npub struct Shop {{\n    pub id: ShopId,\n{models}}}\n"),
     )
     .unwrap();
+}
+
+/// The table of the files of deleted rows exists with the first model that holds a
+/// `StoredFile`, in the draft with its table, and a frozen migration is named after the app's.
+#[test]
+fn a_model_with_a_file_brings_the_table_of_deleted_files() {
+    let root = new_project("migrate-files", &["--no-example"]);
+    with_models(&root, "postgres", "    pub name: String,\n");
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(!sql.contains("balise_file_trash"), "{sql}");
+
+    with_models(
+        &root,
+        "postgres",
+        "    pub name: String,\n    pub logo: Option<StoredFile>,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("  create table `balise_file_trash`\n  create table `shops`\n"),
+        "{out}"
+    );
+    let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        sql.contains("CREATE TABLE balise_file_trash (") && sql.contains("CREATE TABLE shops ("),
+        "{sql}"
+    );
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("Frozen: migrations/0001_create_shops/up.sql\n"),
+        "{out}"
+    );
+}
+
+/// Removing a module after a first freeze drops its internal table without a breaking change
+/// or approval: the draft notes that remaining rows are dropped and freezes as-is.
+#[test]
+fn removing_a_module_drops_its_table_without_a_breaking_change() {
+    let root = new_project("drop-mail", &["--no-example", "--db", "sqlite"]);
+    with_models(&root, "sqlite", "    pub name: String,\n");
+    let manifest_path = root.join("Cargo.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+    assert!(manifest.contains("features = [\""), "{manifest}");
+    std::fs::write(
+        &manifest_path,
+        manifest.replacen("features = [\"", "features = [\"mail\", \"", 1),
+    )
+    .unwrap();
+
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    let first = std::fs::read_to_string(root.join("migrations/0001_create_shops/up.sql")).unwrap();
+    assert!(first.contains("CREATE TABLE balise_outbox ("), "{first}");
+
+    // Remove the `mail` module: `balise_outbox` is dropped as a compatible change.
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("  drop table `balise_outbox`\n"), "{out}");
+    assert!(!out.contains("breaking"), "{out}");
+
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains(
+            "-- internal table of Balise; any remaining rows (such as unsent mail) are dropped\nDROP TABLE balise_outbox;\n"
+        ),
+        "{draft}"
+    );
+    assert!(!draft.contains("-- before drop:"), "{draft}");
+
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    let second = "migrations/0002_drop_balise_outbox/up.sql";
+    assert!(out.starts_with(&format!("Frozen: {second}\n")), "{out}");
+    assert!(!out.contains("sensitive decision"), "{out}");
+    assert!(!out.contains("approve"), "{out}");
+    let frozen = std::fs::read_to_string(root.join(second)).unwrap();
+    assert!(!frozen.contains("-- breaking:"), "{frozen}");
 }
 
 #[test]
@@ -824,9 +941,9 @@ fn a_generated_resource_works_and_leaves_with_its_removal() {
     // TypeScript runs with the front end's packages, installed only where the suite has them.
     let last = out.lines().last().unwrap_or_default();
     assert!(
-        last.strip_suffix(" · front end not checked")
-            .unwrap_or(last)
-            == "✓ 0 errors · 0 warnings",
+        last == "✓ 0 errors · 0 warnings"
+            || (last == "✓ 0 errors · 1 warning · front end not checked"
+                && out.contains("DEV0034")),
         "{out}"
     );
     formatted(&root);
@@ -1067,6 +1184,74 @@ fn a_test_fakes_the_service_a_route_calls() {
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
 }
 
+/// A guard that checks the bearer token of a request, and a test that sends it.
+#[test]
+fn a_guard_checks_the_token_of_a_cron() {
+    let root = new_project("cron", &["--no-example", "--minimal", "--no-orm"]);
+    std::fs::create_dir_all(root.join("src/cron")).unwrap();
+    std::fs::write(
+        root.join("src/cron/mod.rs"),
+        include_str!("fixtures/cron_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/cron/tests.rs"),
+        include_str!("fixtures/cron_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod cron;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+    // The app's own setting is listed by `config check`, with where it is declared; its
+    // secret is given by the deploy: listed, not an error.
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("cron.token") && out.contains("declared at src/cron/mod.rs:"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Secrets not set here") && out.contains("BALISE_CRON_TOKEN"),
+        "{out}"
+    );
+    // `describe` / `introspect --json` lists required production secrets (and not `Option<Secret>`),
+    // even when the variable is set in the caller's environment.
+    let (out, code) = balise(&root, &["introspect", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#), "{out}");
+    assert!(!out.contains("BALISE_CRON_BACKUP_TOKEN"), "{out}");
+    let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+    let described = std::process::Command::new(target.join("debug/app_cron"))
+        .arg("describe")
+        .current_dir(&root)
+        .env("BALISE_CRON_TOKEN", "from-env")
+        .output()
+        .unwrap();
+    assert!(described.status.success(), "{described:?}");
+    let stdout = String::from_utf8_lossy(&described.stdout);
+    assert!(
+        stdout.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("BALISE_CRON_BACKUP_TOKEN"), "{stdout}");
+    // A secret is never written in `balise.toml`, and a typo is suggested.
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    std::fs::write(
+        root.join("balise.toml"),
+        format!("{toml}\n[cron]\ntoken = \"x\"\ntokn = \"y\"\n"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("CFG0005") && out.contains("CFG0001") && out.contains("cron.token"),
+        "{out}"
+    );
+    assert!(!out.contains("\"x\""), "{out}");
+}
+
 /// A photo downloaded with `Http` and kept as a `StoredFile`, in a request and in a task: a
 /// test serves the bytes, and what a request spawned is done when it returns.
 #[test]
@@ -1085,6 +1270,29 @@ fn a_test_serves_the_photos_a_task_downloads() {
     .unwrap();
     let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
     std::fs::write(root.join("src/main.rs"), format!("mod photos;\n{main}")).unwrap();
+    let (out, code) = balise(&root, &["test"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+}
+
+/// A task spawned by a request that writes starts once the request has committed, and only
+/// if it succeeded.
+#[test]
+fn a_task_starts_once_its_request_has_committed() {
+    let root = new_project("jobs", &["--db", "sqlite"]);
+    std::fs::create_dir_all(root.join("src/jobs")).unwrap();
+    std::fs::write(
+        root.join("src/jobs/mod.rs"),
+        include_str!("fixtures/jobs_mod.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/jobs/tests.rs"),
+        include_str!("fixtures/jobs_tests.rs"),
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    std::fs::write(root.join("src/main.rs"), format!("mod jobs;\n{main}")).unwrap();
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
@@ -1319,7 +1527,7 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     // TypeScript runs once the packages of the front end are installed.
     assert!(
         out.ends_with("✓ 0 errors · 0 warnings")
-            || out.ends_with("✓ 0 errors · 0 warnings · front end not checked"),
+            || out.ends_with("✓ 0 errors · 1 warning · front end not checked"),
         "{out}"
     );
     formatted(&root);
@@ -1644,10 +1852,12 @@ fn a_react_front_end_builds() {
     );
     assert!(
         out.contains(
-            "note: TypeScript was not run on the front end: its packages are not installed"
-        ),
+            "TypeScript was not run on the front end: its packages are not installed yet (not linked in `node_modules`:"
+        ) && out.contains("DEV0034")
+            && out.ends_with(" · front end not checked"),
         "{out}"
     );
+
     // The packages of the template install under its protections: none too recent, none
     // with a script.
     let frontend = root.join("frontend");
@@ -2056,12 +2266,27 @@ fn the_whole_api_is_explained_with_signatures() {
     assert!(out.starts_with("# Balise "), "{out}");
     assert!(out.contains("\n## query: "), "{out}");
     assert!(out.contains("\n- query::Column: eq, ne, "), "{out}");
-    assert!(out.contains("\n## Names from other frameworks\n"), "{out}");
+    // The names from other frameworks are read apart, `explain api frameworks`: the list
+    // only says so.
+    assert!(out.contains("\n## frameworks: "), "{out}");
+    assert!(!out.contains("Names from other frameworks"), "{out}");
     assert!(
         out.len() < MOST,
         "the list of `explain api` is {} bytes",
         out.len()
     );
+    let (mappings, code) = balise(Path::new("."), &["explain", "api", "frameworks"], false);
+    assert_eq!(code, 0, "{mappings}");
+    assert!(mappings.starts_with("# Balise "), "{mappings}");
+    assert!(
+        mappings.contains("\n## Names from other frameworks\n"),
+        "{mappings}"
+    );
+    assert!(
+        mappings.contains("\n- `Json` (Axum and Actix Web): "),
+        "{mappings}"
+    );
+    assert!(!mappings.contains("\n## query: "), "{mappings}");
     for (section, _) in balise_cli::API_SECTIONS {
         let (out, code) = balise(Path::new("."), &["explain", "api", section], false);
         assert_eq!(code, 0, "{out}");
@@ -2095,7 +2320,7 @@ fn the_whole_api_is_explained_with_signatures() {
 
 #[test]
 fn policy_set_changes_one_type_in_a_terminal_only() {
-    let cwd = std::env::temp_dir().join("balise-project-tests/policy");
+    let cwd = support::temp("balise-project-tests").join("policy");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(cwd.join(".balise")).unwrap();
     std::fs::write(cwd.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
@@ -2438,11 +2663,8 @@ fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 /// the escape hatches of the code, and at scale, an N+1 the few rows of a test hide; then,
 /// once fixed, what changed. The end-of-task hook blocks on a warning of the audit.
 ///
-/// KNOWN FLAKY (#45): this test fails now and then under load (once `PERF0003` came back where
-/// none was expected), whatever the change. When it fails, run it alone before looking for the
-/// cause in your change:
-/// `cargo test -p balise-cli --test project the_audit_reports_what_the_tests_did`.
-/// If it passes alone, it is this flake: add its failure output to #45.
+/// The audit's tests draw the same fake values each run (`BALISE_SEED=1`), and the test sets
+/// what its findings depend on: three quantities that differ, or the loop would be a duplicate.
 #[test]
 fn the_audit_reports_what_the_tests_did() {
     let root = new_project("audit", &["--db", "sqlite"]);
@@ -2587,7 +2809,7 @@ mod tests {{
     assert!(!items(scale, "tables").is_empty(), "{out}");
 
     // A loop the tests reach: the hook blocks on it, after a clean `balise check`.
-    let three = "        Order::fake().create_many(db, 3).await?;\n";
+    let three = "        for quantity in 1..=3 {\n            Order::fake().set(|o| o.quantity = quantity).create(db).await?;\n        }\n";
     let text = route(n_plus_one).replace("        Order::fake().create(db).await?;\n", three);
     std::fs::write(root.join("src/recent/mod.rs"), text).unwrap();
     let (out, code) = balise(&root, &["audit", "--hook"], false);
@@ -2776,10 +2998,12 @@ fn the_cli_links_every_crate_that_registers_settings() {
                 let path = entry.unwrap().path();
                 match path.extension().and_then(|e| e.to_str()) {
                     _ if path.is_dir() => sources.push(path),
+                    // The derive writes the registration into the app, which the CLI does not read.
                     Some("rs")
-                        if std::fs::read_to_string(&path)
-                            .unwrap()
-                            .contains("__register_setting!(") =>
+                        if dir.file_name().is_some_and(|name| name != "balise-macros")
+                            && std::fs::read_to_string(&path)
+                                .unwrap()
+                                .contains("__register_setting!(") =>
                     {
                         registering.push(dir.file_name().unwrap().to_string_lossy().to_string());
                     }

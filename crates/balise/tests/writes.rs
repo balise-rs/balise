@@ -29,6 +29,7 @@ pub struct Product {
     pub name: String,
     pub stock: i64,
     pub note: Option<String>,
+    pub archived_at: Option<DateTime>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -94,6 +95,29 @@ async fn failing(db: Db) -> Result<ProductView> {
     Err(ProductError::OutOfStock.into())
 }
 
+/// What the task of `/products/spawned` read: `0` not yet, `1` the row, `2` nothing.
+static SPAWNED_READ: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Creates a row, spawns a task that looks for it once, and keeps its transaction open a while
+/// before answering: the task must wait for the commit to see the row.
+#[post("/products/spawned")]
+async fn spawned(db: Db) -> Result<NoContent> {
+    Product::create(db, new_product("Spawned", 1)).await?;
+    balise::spawn(async move |db: Db| {
+        let found = Product::query()
+            .filter(|p| p.name.eq("Spawned"))
+            .exists(db)
+            .await?;
+        SPAWNED_READ.store(
+            if found { 1 } else { 2 },
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        Ok(())
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    Ok(NoContent)
+}
+
 #[post("/products/{id}/sell")]
 async fn sell(id: Path<ProductId>, db: Db) -> Result<ProductView> {
     let product = Product::get(db, id).for_update().await?;
@@ -109,6 +133,7 @@ fn new_product(name: &str, stock: i64) -> NewProduct {
         name: name.to_string(),
         stock,
         note: None,
+        archived_at: None,
     }
 }
 
@@ -373,6 +398,34 @@ async fn bulk_writes_compute_in_sql() {
         assert_eq!((read.stock, read.note.as_deref()), (3, Some("on sale")));
         assert!(read.updated_at > products[0].updated_at);
 
+        // `clear()` empties optional columns of every matching row, in one statement.
+        let mut stale = new_product("Old", 1);
+        stale.note = Some("old".to_string());
+        stale.archived_at = Some(DateTime::now());
+        let stale = Product::create(db, stale).await.unwrap();
+        let cleared = Product::query()
+            .filter(|p| p.archived_at.is_not_null())
+            .update(db, |p| (p.note.clear(), p.archived_at.clear()))
+            .await
+            .unwrap();
+        assert_eq!(cleared, 1);
+        let read = Product::get(db, stale.id).await.unwrap();
+        assert_eq!((read.note, read.archived_at), (None, None));
+        assert!(read.updated_at > stale.updated_at);
+        assert_eq!(
+            Product::get(db, tea).await.unwrap().note.as_deref(),
+            Some("on sale")
+        );
+
+        // A field that is not an `Option` cannot be cleared: refused before any write.
+        let error = Product::query()
+            .filter(|p| p.id.eq(tea))
+            .update(db, |p| p.name.clear())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0054");
+        assert_eq!(Product::get(db, tea).await.unwrap().name, "Tea");
+
         let error = Product::query()
             .update(db, |p| p.stock.increment(1))
             .await
@@ -387,7 +440,7 @@ async fn bulk_writes_compute_in_sql() {
             .update(db, |p| p.stock.increment(10))
             .await
             .unwrap();
-        assert_eq!(all, 2);
+        assert_eq!(all, 3);
 
         // Owned rows: the scope applies to bulk writes too.
         let users = User::create_many(
@@ -565,5 +618,30 @@ async fn a_request_commits_when_its_handler_succeeds() {
             .await
             .unwrap();
         assert!(made);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_spawned_by_a_request_reads_what_the_request_wrote() {
+    use std::sync::atomic::Ordering;
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("spawned") {
+        test_database(engine, &url).await.unwrap();
+        let address = start().await;
+        SPAWNED_READ.store(0, Ordering::SeqCst);
+
+        let response = request(address, "POST", "/products/spawned").await;
+        assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+        for _ in 0..200 {
+            if SPAWNED_READ.load(Ordering::SeqCst) != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            SPAWNED_READ.load(Ordering::SeqCst),
+            1,
+            "{engine:?}: the task read before the commit (0: it never ran)"
+        );
     }
 }

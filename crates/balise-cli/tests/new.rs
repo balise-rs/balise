@@ -1,5 +1,7 @@
 //! `balise new`, as an agent and as a person run it; the project it creates compiles.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -60,7 +62,7 @@ fn workspace() -> PathBuf {
 
 /// A fresh folder to create projects in.
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("balise-new-tests").join(name);
+    let dir = support::temp("balise-new-tests").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -152,7 +154,7 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     assert!(asked.is_empty(), "no question: {asked}");
     for expected in [
         "Created shop/",
-        "Defaults applied:\n  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail\n  database  postgres        change it: --db sqlite, or --no-orm\n  sign-in   email           change it: --auth username\n  example   orders          remove it later",
+        "Defaults applied:\n  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail\n  database  postgres        change it: --db sqlite or --db postgis (geographic data), or --no-orm\n  sign-in   email           change it: --auth username\n  example   orders          remove it later",
         "rm -r shop && balise new shop --no-front --db postgres",
         "Policy: strict",
         "balise policy preset autonomous",
@@ -217,7 +219,11 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
     assert!(model.contains("pub username: String"), "{model}");
     let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
     assert!(draft.contains("CREATE TABLE users ("), "{draft}");
-    assert!(draft.contains("CREATE TABLE balise_outbox ("), "{draft}");
+    assert!(!draft.contains("balise_outbox"), "{draft}");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(!manifest.contains("\"mail\""), "{manifest}");
+    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(!config.contains("[mail]"), "{config}");
     assert!(root.join(".git").exists());
     let commits = Command::new("git")
         .args(["rev-list", "--all", "--count"])
@@ -231,6 +237,36 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
     );
     let policy = std::fs::read_to_string(root.join(".balise/policy.toml")).unwrap();
     assert!(policy.contains("Preset: autonomous"));
+}
+
+#[test]
+fn by_username_leaves_the_mail_module_out() {
+    let cwd = folder("username");
+    let workspace = workspace();
+    let args = [
+        "new",
+        "shop",
+        "--no-front",
+        "--auth",
+        "username",
+        "--balise-path",
+        workspace.to_str().unwrap(),
+    ];
+    let (out, code, _) = balise(&cwd, &args, false, "", &EVERYTHING);
+    assert_eq!(code, 0, "{out}");
+    let root = cwd.join("shop");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(
+        manifest.contains("features = [\"postgres\", \"auth\", \"http\"]"),
+        "{manifest}"
+    );
+    let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(!config.contains("[mail]"), "{config}");
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert!(!settings.contains("balise mails"), "{settings}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(!draft.contains("balise_outbox"), "{draft}");
+    assert!(!out.contains("--no-mail"), "{out}");
 }
 
 #[test]
@@ -273,7 +309,7 @@ fn generated_projects_compile() {
     for (name, extra) in [
         ("full", &[][..]),
         ("bare", &["--no-example"][..]),
-        ("names", &["--no-mail", "--db", "sqlite"][..]),
+        ("names", &["--auth", "username", "--db", "sqlite"][..]),
         ("minimal", &["--minimal"][..]),
     ] {
         let mut args = vec!["new", name, "--no-front", "--balise-path", path];
@@ -294,4 +330,82 @@ fn generated_projects_compile() {
             assert!(status.success(), "{command} {args:?} in {name}");
         }
     }
+}
+
+#[test]
+fn postgis_is_postgres_with_the_postgis_image() {
+    let cwd = folder("postgis");
+    let (out, code, _) = balise(
+        &cwd,
+        &["new", "geo", "--no-front", "--db", "postgis"],
+        false,
+        "",
+        &EVERYTHING,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("--db postgis"), "{out}");
+    assert!(!out.contains("--db postgres"), "{out}");
+    let read = |file: &str| std::fs::read_to_string(cwd.join("geo").join(file)).unwrap();
+    let manifest = read("Cargo.toml");
+    assert!(manifest.contains("\"postgres\""), "{manifest}");
+    assert!(!manifest.contains("postgis"), "{manifest}");
+    assert!(read("balise.toml").contains("engine = \"postgres\""));
+    let compose = read("compose.yaml");
+    assert!(
+        compose.contains("image: postgis/postgis:19-3.7"),
+        "{compose}"
+    );
+    assert!(compose.contains("DATABASE_URL=postgres://"), "{compose}");
+
+    let (out, code, _) = balise(
+        &cwd,
+        &["new", "none", "--no-front", "--db", "postgis", "--no-orm"],
+        false,
+        "",
+        &EVERYTHING,
+    );
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("CLI0005"), "{out}");
+}
+
+#[test]
+fn a_person_can_choose_postgis() {
+    let cwd = folder("person_postgis");
+    // Modules: all; database: the third, PostGIS; front end: none; sign-in: email.
+    let (out, code, asked) = balise(
+        &cwd,
+        &["new", "geo"],
+        true,
+        "\n3\n2\n\n\n\n\n\n",
+        &EVERYTHING,
+    );
+    assert_eq!(code, 0, "{out}\n{asked}");
+    assert!(
+        asked.contains(
+            "postgis      PostgreSQL with PostGIS: required to store geographic data (`Point`, `Polygon`)"
+        ),
+        "{asked}"
+    );
+    assert!(out.contains("--db postgis"), "{out}");
+}
+
+#[test]
+fn the_postgis_image_is_pinned_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let template = read("template/compose.yaml.tpl");
+    let image = template
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("image: postgis/postgis:"))
+        .expect("the template has a PostGIS image");
+    // Pinned by digest in the template; the documents name the tag.
+    let image = format!("postgis/postgis:{}", image.split('@').next().unwrap());
+    for (file, text) in [
+        ("DB0051", read("../balise-core/src/error_codes/db.rs")),
+        ("environments.md", read("../../docs/environments.md")),
+        ("data.md", read("../../docs/data.md")),
+    ] {
+        assert!(text.contains(&image), "{file} does not name `{image}`");
+    }
+    assert!(!read("../../justfile").contains("postgis/postgis:"));
 }

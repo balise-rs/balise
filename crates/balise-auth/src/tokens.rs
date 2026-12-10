@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use balise_core::config::Requirement;
 use balise_core::error::Error;
 use balise_core::error_codes::{AUTH0005, AUTH0006};
 use balise_core::event::{Event, Level};
@@ -146,14 +147,18 @@ pub fn invalid_link() -> Error {
     Error::coded(400, AUTH0005, &[])
 }
 
-/// At startup, when users sign in by email: in production, the links of mails need
-/// `app.url` (`AUTH0006`). `#[auth::user]` registers it for a user model with an email.
+/// When users sign in by email: in production, the links of mails need `app.url`
+/// (`AUTH0006`), a setting of `balise.toml`. `#[auth::user]` registers it for a user model
+/// with an email, for the startup and `config check`.
 #[doc(hidden)]
-#[allow(clippy::result_large_err)] // at startup only: the size costs nothing
-pub fn check_links(config: &balise_core::config::Config) -> Result<(), Event> {
+pub fn link_requirements(config: &balise_core::config::Config) -> Vec<Requirement> {
     match crate::settings::app_url(config) {
-        Some(_) => Ok(()),
-        None => Err(Event::coded(Level::Error, AUTH0006, &[])),
+        Some(_) => Vec::new(),
+        None => vec![Requirement {
+            name: "app.url",
+            secret: false,
+            event: Event::coded(Level::Error, AUTH0006, &[]),
+        }],
     }
 }
 

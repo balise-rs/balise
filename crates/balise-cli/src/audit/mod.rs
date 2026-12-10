@@ -179,6 +179,7 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
     let _ = std::fs::create_dir_all(root.join(DIR));
     let _ = std::fs::remove_file(root.join(&file));
     let scale = scale.map(|rows| rows.to_string()).unwrap_or_default();
+    let seed = seed_from(std::env::var(SEED).ok());
     let args = ["test", "--features", "dev", "--no-fail-fast"];
     let postgres = project::uses_postgres(root);
     let output = match !postgres && context.machine.installed("cargo") {
@@ -187,6 +188,7 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
                 .args(args)
                 .env(AUDIT, &file)
                 .env(AUDIT_SCALE, &scale)
+                .env(SEED, &seed)
                 .current_dir(root)
                 .stdin(Stdio::null())
                 .output()
@@ -213,10 +215,10 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
             }
             let running = compose.running(context.machine)?;
             let script = format!(
-                r#"exec env {AUDIT}="$1" {AUDIT_SCALE}="$2" cargo test --features dev --no-fail-fast"#
+                r#"exec env {AUDIT}="$1" {AUDIT_SCALE}="$2" {SEED}="$3" cargo test --features dev --no-fail-fast"#
             );
             compose
-                .output_in(running, &script, &[&file, &scale])?
+                .output_in(running, &script, &[&file, &scale, &seed])?
                 .map_err(|stderr| (String::new(), stderr))
         }
     };
@@ -236,6 +238,17 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
         ));
     }
     Ok(run)
+}
+
+/// The seed of the fake values the tests draw.
+const SEED: &str = "BALISE_SEED";
+
+/// The seed of the fake values of an audit: the caller's, or `1`. An audit compares runs, so
+/// its tests draw the same values each time: what it reports changes with the code only.
+fn seed_from(given: Option<String>) -> String {
+    given
+        .filter(|seed| seed.trim().parse::<u64>().is_ok())
+        .unwrap_or_else(|| "1".to_string())
 }
 
 /// How many tests cargo ran, passed or failed, from its lines
@@ -383,13 +396,20 @@ pub fn handlers(routes: &Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputRules, RULES, RouteRules, ran, read_rules, write_rules};
+    use super::{InputRules, RULES, RouteRules, ran, read_rules, seed_from, write_rules};
 
     #[test]
     fn the_tests_cargo_ran_are_counted_from_its_results() {
         let stdout = "running 14 tests\n\ntest result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s\n\n   Doc-tests shop\n\ntest result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
         assert_eq!(ran(stdout), 14);
         assert_eq!(ran(""), 0);
+    }
+
+    #[test]
+    fn an_audit_draws_the_same_fake_values_unless_a_seed_is_given() {
+        assert_eq!(seed_from(None), "1");
+        assert_eq!(seed_from(Some("425538289".into())), "425538289");
+        assert_eq!(seed_from(Some("not a number".into())), "1");
     }
 
     #[test]

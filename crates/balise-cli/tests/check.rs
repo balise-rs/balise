@@ -1,6 +1,8 @@
 //! `balise check` on generated projects: a clean one passes, and the mistakes Balise knows
 //! come out with their codes, where the fix goes.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -76,7 +78,7 @@ fn project_with(test: &str, options: &[&str]) -> PathBuf {
         // SAFETY: set once, before any test of this file runs cargo.
         unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
     });
-    let cwd = std::env::temp_dir().join("balise-check-tests").join(test);
+    let cwd = support::temp("balise-check-tests").join(test);
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     // One name per project: in a shared target folder, cargo tells packages by their name.
@@ -120,6 +122,58 @@ fn found(root: &Path) -> Vec<(String, usize)> {
 #[test]
 fn a_new_project_passes() {
     let root = project_with("clean", &[]);
+    let (out, code) = balise(&root, &["check"], &RUST);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+}
+
+#[test]
+fn the_production_build_is_compiled() {
+    let root = project("production");
+    // E0515, in code that neither `dev` nor the tests compile.
+    add(
+        &root,
+        r#"#[cfg(not(any(test, feature = "dev")))]
+pub fn leak() -> &'static str {
+    let owned = String::new();
+    &owned
+}
+
+#[cfg(any(test, feature = "dev"))]
+pub fn leak() -> &'static str {
+    ""
+}
+
+#[allow(dead_code)]
+fn used() -> &'static str {
+    leak()
+}
+"#,
+    );
+    let (out, code) = balise(&root, &["check", "--json"], &RUST);
+    assert_eq!(code, 1, "{out}");
+    let value = balise_core::json::parse(out.as_bytes()).unwrap();
+    let checked = balise_cli::check::Checked::from_value(&value).unwrap();
+    let errors: Vec<_> = checked
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E0515")
+        .collect();
+    assert_eq!(errors.len(), 1, "{out}");
+    assert_eq!(errors[0].line, 4);
+}
+
+#[test]
+fn code_only_dev_compiles_does_not_fail_the_production_build() {
+    let root = project("dev_only");
+    add(
+        &root,
+        r#"#[cfg(feature = "dev")]
+#[allow(dead_code)]
+pub fn only_in_dev() -> u32 {
+    1
+}
+"#,
+    );
     let (out, code) = balise(&root, &["check"], &RUST);
     assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
 }

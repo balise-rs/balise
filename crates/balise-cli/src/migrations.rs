@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use balise_core::error_codes::{DB0006, DB0009, DEV0010};
 use balise_core::json::{self, Value};
-use balise_orm::diff::{Change, Decision, diff};
+use balise_orm::diff::{Change, Decision, diff, is_internal};
 use balise_orm::migration;
 use balise_orm::snapshot::Snapshot;
 use balise_orm::sql::{self, Step};
@@ -278,7 +278,23 @@ pub fn freeze(
 ) -> Result<String, Failure> {
     let draft = rewrite.text.as_deref().expect("a draft to freeze");
     let kept = migration::parse(draft);
-    let slug = match rewrite.changes.as_slice() {
+    // Named after the app's own changes: the tables of Balise's modules, such as the ORM's
+    // `balise_file_trash`, come and go with modules and say nothing of this one.
+    let own: Vec<&Change> = rewrite
+        .changes
+        .iter()
+        .filter(|change| match change {
+            Change::CreateTable(table) => !is_internal(&table.name),
+            Change::DropTable(table) => !is_internal(table),
+            _ => true,
+        })
+        .collect();
+    let named = if own.is_empty() {
+        rewrite.changes.iter().collect()
+    } else {
+        own
+    };
+    let slug = match named.as_slice() {
         [] => "sql".to_string(),
         [one] => one.slug(),
         [first, ..] => format!("{}_and_more", first.slug()),

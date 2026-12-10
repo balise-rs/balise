@@ -75,6 +75,39 @@ async fn me(user: by_email::CurrentUser) -> Result<Me> {
     })
 }
 
+// The same answer whatever the place of `CurrentUser` in the signature.
+#[get("/users/things/{id}")]
+async fn thing_user_last(id: Path<u32>, user: by_email::CurrentUser) -> Result<Me> {
+    Ok(Me {
+        id: format!("{id} {}", user.id),
+    })
+}
+
+#[get("/users/others/{id}")]
+async fn thing_user_first(user: by_email::CurrentUser, id: Path<u32>) -> Result<Me> {
+    Ok(Me {
+        id: format!("{id} {}", user.id),
+    })
+}
+
+#[get("/users/filtered")]
+async fn filtered(filters: Query<SignIn>, user: by_email::CurrentUser) -> Result<Me> {
+    Ok(Me {
+        id: format!("{} {}", filters.identifier, user.id),
+    })
+}
+
+#[post("/users/things/{id}")]
+async fn thing_update(
+    id: Path<u32>,
+    input: Body<SignIn>,
+    user: by_email::CurrentUser,
+) -> Result<Me> {
+    Ok(Me {
+        id: format!("{id} {} {}", input.identifier, user.id),
+    })
+}
+
 #[post("/members/sign-in")]
 async fn member_sign_in(db: Db, sessions: Sessions, body: Body<SignIn>) -> Result<NoContent> {
     let member = Member::authenticate(db, &body.identifier, &body.password).await?;
@@ -242,6 +275,56 @@ async fn a_user_signs_in_by_email_once_confirmed() {
             call(&app, "GET", "/members/me", &cookie, "").await.status,
             401
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_visitor_is_refused_before_the_path_the_query_or_the_body_is_read() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("order") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server(Config::defaults(Environment::Test));
+        new_user(db, "ann@example.com", "correct horse", true).await;
+
+        // No session: `401` whatever the id, the query or the body, and wherever the user is
+        // in the signature.
+        for path in [
+            "/users/things/abc",
+            "/users/things/7",
+            "/users/others/abc",
+            "/users/others/7",
+            "/users/filtered",
+        ] {
+            let response = call(&app, "GET", path, "", "").await;
+            assert_eq!(response.status, 401, "{engine:?} {path}");
+            assert!(error_of(&response).contains("AUTH0004"), "{path}");
+        }
+        let response = call(&app, "POST", "/users/things/abc", "", "{not json").await;
+        assert_eq!(response.status, 401, "{engine:?}");
+        assert!(error_of(&response).contains("AUTH0004"));
+
+        // A session: the path, the query and the body answer in their turn.
+        let signed_in = sign_in_as(
+            &app,
+            "/users/sign-in",
+            "",
+            "ann@example.com",
+            "correct horse",
+        )
+        .await;
+        let cookie = cookies_of(&signed_in, "");
+        for path in ["/users/things/abc", "/users/others/abc"] {
+            let response = call(&app, "GET", path, &cookie, "").await;
+            assert_eq!(response.status, 404, "{engine:?} {path}");
+            assert!(error_of(&response).contains("HTTP0010"), "{path}");
+        }
+        let response = call(&app, "GET", "/users/things/7", &cookie, "").await;
+        assert_eq!(response.status, 200, "{engine:?}");
+        let response = call(&app, "GET", "/users/filtered", &cookie, "").await;
+        assert_eq!(response.status, 422, "{engine:?}");
+        let response = call(&app, "POST", "/users/things/7", &cookie, "{not json").await;
+        assert_eq!(response.status, 400, "{engine:?}");
+        assert!(error_of(&response).contains("VAL0002"));
     }
 }
 

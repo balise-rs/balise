@@ -16,6 +16,7 @@ mod seeds;
 mod shutdown;
 mod sse;
 mod start;
+mod startup;
 mod subscriptions;
 mod tasks;
 #[cfg(feature = "test")]
@@ -23,7 +24,8 @@ mod testing;
 
 pub use shutdown::signal;
 pub use start::start;
-pub use tasks::{Shared, SharedRead, SharedWrite, blocking, spawn};
+pub use startup::{run as run_startups, run_all as run_all_startups};
+pub use tasks::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
 #[cfg(feature = "test")]
 pub use testing::{run_test, settled, subscribe_test, test_server};
 
@@ -87,6 +89,17 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
     if let Err(event) = registry::check_linked_inputs() {
         fail(event);
     }
+    if let Err(event) = balise_core::settings::check() {
+        fail(event);
+    }
+    // What the modules need of the configuration, which `config check` reports as well.
+    if let Some(need) = registry::config_checks()
+        .iter()
+        .flat_map(|check| check(&config))
+        .next()
+    {
+        fail(need.event);
+    }
     for check in registry::startup_checks() {
         if let Err(event) = check() {
             fail(event);
@@ -115,11 +128,15 @@ pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
                 fail(event);
             }
         }
-        if let Err(event) = state::create(&state::STATES, registry::routes()).await {
+        if let Err(event) = state::create(&state::STATES, registry::routes(), &config).await {
             fail(event);
         }
         #[cfg(feature = "dev")]
         seeds::new_database().await;
+        // After the migrations, the states and the dev data, before the first request.
+        if let Err(event) = startup::run_all().await {
+            fail(event);
+        }
         let store = count_findings(&config);
         match bind(&config.address()).await {
             Ok(listener) => serve(listener, server, shutdown::signal()).await,

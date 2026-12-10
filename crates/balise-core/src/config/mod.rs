@@ -57,6 +57,20 @@ pub struct Config {
     pub modules: Vec<(&'static str, String)>,
 }
 
+/// What a module needs of the configuration to start in production, by setting: what the
+/// startup refuses without it, and `config check` reports. Plumbing between the modules and
+/// the app's binary.
+#[doc(hidden)]
+pub struct Requirement {
+    /// Where it is given: `mail.from`, or for a secret its variable, `SMTP_URL`.
+    pub name: &'static str,
+    /// A secret is given by the deploy, which `config check` does not see: missing, it is
+    /// listed there, not an error. The startup refuses it all the same.
+    pub secret: bool,
+    /// The error the startup raises without it.
+    pub event: crate::event::Event,
+}
+
 /// What `balise build` makes, both with Docker: the production image, or the binary alone,
 /// for a machine that runs it without Docker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

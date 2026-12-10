@@ -80,14 +80,14 @@ fn run(args: Args) -> Result<(), String> {
     let mut record = |name: &str, seconds: f64| record(&mut results, name, seconds);
 
     cargo(project, &["clean"])?;
-    record("cold_check", cargo(project, CHECK)?);
+    record("cold_check", check(project)?);
     record("cold_build", cargo(project, BUILD)?);
 
     record(
         "body_edit_check",
         median(args.runs, |i| {
             body.apply(&format!("let _bench = {i};"))?;
-            cargo(project, CHECK)
+            check(project)
         })?,
     );
     record(
@@ -101,14 +101,14 @@ fn run(args: Args) -> Result<(), String> {
         "field_edit_check",
         median(args.runs, |i| {
             field.apply(&format!("pub bench_field_{i}: u32,"))?;
-            cargo(project, CHECK)
+            check(project)
         })?,
     );
     record(
         "model_edit_check",
         median(args.runs, |i| {
             model.apply(&model_field(i))?;
-            cargo(project, CHECK)
+            check(project)
         })?,
     );
     body.restore()?;
@@ -191,17 +191,26 @@ pub fn median(
     Ok(durations[durations.len() / 2])
 }
 
-/// What `balise check` compiles, in its own `target/check`.
-const CHECK: &[&str] = &[
-    "clippy",
-    "--all-targets",
-    "--features",
-    "dev",
-    "--target-dir",
-    "target/check",
+/// What `balise check` compiles, in its own `target/check`: the project with `dev` and its
+/// tests, then the production build, with neither.
+const CHECK: &[&[&str]] = &[
+    &[
+        "clippy",
+        "--all-targets",
+        "--features",
+        "dev",
+        "--target-dir",
+        "target/check",
+    ],
+    &["clippy", "--target-dir", "target/check"],
 ];
 /// What `balise dev` builds at each change.
 const BUILD: &[&str] = &["build", "--features", "dev"];
+
+/// Runs the compilations of `balise check` and returns their duration in seconds.
+fn check(project: &Path) -> Result<f64, String> {
+    CHECK.iter().map(|args| cargo(project, args)).sum()
+}
 
 /// Runs a cargo command on the project and returns its duration in seconds.
 fn cargo(project: &Path, args: &[&str]) -> Result<f64, String> {

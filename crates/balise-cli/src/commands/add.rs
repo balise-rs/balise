@@ -7,7 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use balise_core::error_codes::{
-    CLI0003, CLI0004, DEP0005, DEP0006, DEP0007, DEP0008, DEP0009, DEP0011, DEP0012,
+    CLI0003, CLI0004, DEP0001, DEP0005, DEP0006, DEP0007, DEP0008, DEP0009, DEP0011, DEP0012,
+    DEP0013,
 };
 use balise_core::json::{Number, Value};
 
@@ -19,8 +20,8 @@ use crate::{Command, Context, Failure, Report, pnpm, project};
 
 pub const COMMAND: Command = Command {
     name: "add",
-    summary: "Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one.",
-    arguments: "npm|crate <package>[@version]",
+    summary: "Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.",
+    arguments: "npm|crate <package>[@version] | postgis",
     options: &[
         Opt::flag(
             "--dev",
@@ -39,11 +40,14 @@ pub const COMMAND: Command = Command {
     tool: Some(&[
         Arg::one_of(
             "kind",
-            &["npm", "crate"],
+            &["npm", "crate", "postgis"],
             true,
-            "an npm package or a Rust crate",
+            "an npm package, a Rust crate, or `postgis`: the dev database of a PostgreSQL project switched to PostGIS",
         ),
-        Arg::required("package", "its name, and a version if needed: `chart.js@4`"),
+        Arg::optional(
+            "package",
+            "its name, and a version if needed: `chart.js@4`; not for `postgis`",
+        ),
     ]),
     exclusive: &[],
     writes: true,
@@ -53,13 +57,28 @@ pub const COMMAND: Command = Command {
 const EXAMPLE: &str = "balise add npm zod";
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
+    if parsed.positionals.first().map(String::as_str) == Some("postgis") {
+        if let Some(extra) = parsed.positionals.get(1) {
+            return Err(Failure::usage(
+                CLI0004,
+                &[
+                    ("value", extra),
+                    ("option", "balise add postgis"),
+                    ("expected", "no package: `balise add postgis` takes none"),
+                ],
+                &[],
+            ));
+        }
+        let root = project::require(&context.cwd, "add")?;
+        return crate::postgis::run(context, &root);
+    }
     let (ecosystem, package) = match parsed.positionals.as_slice() {
         [ecosystem, package] => (ecosystem_of(ecosystem)?, package.as_str()),
         [ecosystem] => {
             ecosystem_of(ecosystem)?;
             return Err(missing("the package"));
         }
-        [] => return Err(missing("`npm` or `crate`, then the package")),
+        [] => return Err(missing("`npm`, `crate` or `postgis`, then the package")),
         [_, _, extra, ..] => {
             return Err(Failure::usage(
                 CLI0004,
@@ -117,8 +136,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let Some(releases) = registry::releases(machine, &root, ecosystem, name)? else {
         return Err(not_found(name));
     };
-    let today = registry::today();
-    let release = match registry::pick(&releases, asked, today) {
+    let now = registry::now();
+    let release = match registry::pick(&releases, asked, now) {
         Ok(release) => release,
         Err(NotPicked::NoSuch) => {
             return Err(not_found(
@@ -132,7 +151,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 &[("name", name), ("asked", &asked)],
                 &[
                     ("newest", &format!("`{}`", newest.version)),
-                    ("age", &registry::age(newest.published, today)),
+                    ("age", &registry::age(newest.published, now)),
                     ("ecosystem", eco),
                     ("name", name),
                 ],
@@ -205,12 +224,13 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         ecosystem,
         name,
         release,
-        today,
+        now,
         close.filter(|_| parsed.has("--exact-name")),
         &came,
         &advised,
         &added,
         crate::decisions::who(&root, "dependency"),
+        crate::decisions::approvals(&root),
         Painter(context.color),
     ))
 }
@@ -226,7 +246,7 @@ fn ecosystem_of(text: &str) -> Result<Ecosystem, Failure> {
                 ("option", "balise add"),
                 (
                     "expected",
-                    "`npm` for the front end, or `crate` for the Rust code, then the package",
+                    "`npm` for the front end, or `crate` for the Rust code, then the package; or `postgis`",
                 ),
             ],
             &[],
@@ -356,6 +376,18 @@ fn add_npm(
     if let Err(said) = installer.run(context, root, "frontend", "pnpm", &args)? {
         kept.put_back();
         return Err(match pnpm::refusal(&said) {
+            // Too recent, but not the package asked for: one that came with it.
+            Some(refusal) if refusal.code == DEP0001 && !refusal.names.contains(&spec) => {
+                Failure::problem(
+                    DEP0013,
+                    &[
+                        ("packages", &refusal.packages),
+                        ("name", name),
+                        ("version", version),
+                    ],
+                    &[("name", name), ("version", version)],
+                )
+            }
             Some(refusal) => {
                 Failure::problem(refusal.code, &[("packages", &refusal.packages)], &[])
             }
@@ -414,7 +446,7 @@ fn add_crate(
         }
     }
     // What came with it, too recent, goes back to the newest version old enough.
-    let today = registry::today();
+    let now = registry::now();
     let mut pinned = Vec::new();
     let mut not_pinned = Vec::new();
     for (dependency, locked) in cargo_locked(root)
@@ -429,12 +461,12 @@ fn add_crate(
         let Some(release) = releases.iter().find(|r| r.version == locked) else {
             continue;
         };
-        if today - release.published >= registry::RELEASE_AGE_DAYS {
+        if now - release.published >= registry::RELEASE_AGE {
             continue;
         }
         let major = major_of(&locked);
         let package = format!("{dependency}@{locked}");
-        match registry::pick(&releases, Some(&major), today) {
+        match registry::pick(&releases, Some(&major), now) {
             Ok(older) => match cargo(&["update", "-p", &package, "--precise", &older.version])? {
                 Ok(_) => pinned.push(format!("`{dependency}` {locked} → {}", older.version)),
                 Err(_) => not_pinned.push(format!("`{package}`")),
@@ -560,12 +592,13 @@ fn report(
     ecosystem: Ecosystem,
     name: &str,
     release: &Release,
-    today: i64,
+    now: i64,
     confirmed_close: Option<&str>,
     came: &[(String, String)],
     advised: &[(String, Vec<String>)],
     added: &Added,
     decided_by: &str,
+    approvals: Vec<crate::decisions::Approval>,
     p: Painter,
 ) -> Report {
     let ok = |line: String| format!("  {} {line}", p.success("✓"));
@@ -576,7 +609,7 @@ fn report(
     )];
     lines.push(ok(format!(
         "published {} (7 days at least)",
-        registry::age(release.published, today)
+        registry::age(release.published, now)
     )));
     lines.push(match confirmed_close {
         Some(popular) => warn(format!(
@@ -630,11 +663,16 @@ fn report(
     lines.push(String::new());
     // A sensitive decision, pending until it is approved, as `.balise/policy.toml` says.
     let id = format!("dependency.{}.{name}", ecosystem.name());
-    lines.push(match decided_by {
-        "agent" => format!(
+    let approved = approvals.iter().find(|approval| approval.id == id);
+    lines.push(match (approved, decided_by) {
+        (Some(approval), _) => format!(
+            "note: `{id}` is already approved ({}, {})",
+            approval.author, approval.date
+        ),
+        (None, "agent") => format!(
             "note: a new dependency is a sensitive decision, pending: decide it with `balise approve {id} --reason \"…\"`, saying why it is worth trusting."
         ),
-        _ => format!(
+        (None, _) => format!(
             "note: a new dependency is a sensitive decision, pending until the user approves `{id}` with `balise approve` in their terminal: tell them what you added, and why."
         ),
     });
@@ -646,7 +684,9 @@ fn report(
         ("version".into(), text(&release.version)),
         (
             "age_days".into(),
-            Value::Number(Number::Integer(today - release.published)),
+            Value::Number(Number::Integer(
+                (now - release.published).div_euclid(86_400),
+            )),
         ),
         ("file".into(), text(added.file)),
         (

@@ -139,9 +139,22 @@ fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
     let rules = balise_ts::input_rules(&description());
     let update = rules.iter().find(|r| r.input == "UpdateOrder").unwrap();
     let fields: Vec<&str> = update.fields.iter().map(|(f, _)| f.as_str()).collect();
-    assert_eq!(fields, ["quantity", "note", "updatedAt"]);
+    assert_eq!(
+        fields,
+        ["quantity", "note", "shipping", "lines", "updatedAt"]
+    );
     assert!(
         update.fields[0].1.contains("max: 100"),
+        "{:?}",
+        update.fields
+    );
+    assert!(
+        update.fields[1].1.contains("clearable: true"),
+        "{:?}",
+        update.fields
+    );
+    assert!(
+        !update.fields[0].1.contains("clearable"),
         "{:?}",
         update.fields
     );
@@ -153,10 +166,264 @@ fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
             .map(|(_, inputs)| inputs.clone())
             .unwrap()
     };
-    assert_eq!(inputs("orders::update"), ["UpdateOrder"]);
+    assert_eq!(
+        inputs("orders::update"),
+        ["LineNote", "Shipping", "UpdateOrder"]
+    );
     assert_eq!(inputs("orders::delete"), Vec::<String>::new());
     assert_eq!(
         inputs("shops::create"),
         ["AddressInput", "CreateShop", "LineInput"]
+    );
+}
+
+/// A service the route takes, `Headers` for one, is the server's: the client neither sends
+/// it nor changes for it.
+#[test]
+fn a_headers_service_is_not_in_the_client() {
+    let mut described = description();
+    let mut changed = 0;
+    if let Value::Object(fields) = &mut described {
+        for (_, value) in fields.iter_mut() {
+            if let Value::Array(routes) = value {
+                for route in routes.iter_mut() {
+                    let Value::Object(route) = route else {
+                        continue;
+                    };
+                    for (key, params) in route.iter_mut() {
+                        if let (true, Value::Array(params)) = (key == "params", params) {
+                            params.push(Value::Object(vec![
+                                ("in".into(), Value::String("service".into())),
+                                ("name".into(), Value::String("Headers".into())),
+                            ]));
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(changed > 0, "the description has routes");
+    let files = |description: &Value| -> Vec<(String, String)> {
+        generate(description, Some(Framework::React))
+            .unwrap()
+            .into_iter()
+            .map(|file| (file.name.to_string(), file.text))
+            .collect()
+    };
+    assert_eq!(files(&description()), files(&described));
+}
+
+/// Renamed fields that are not TypeScript identifiers (`ban-id`, `@type`) are quoted in
+/// interfaces, shapes, rules and file limits, while identifier names (`banId`) stay bare;
+/// a struct that derives both `Input` and `Output` and renames an input field splits into
+/// two types.
+#[test]
+fn renamed_fields_are_quoted_when_not_identifiers() {
+    let description = json::parse(
+        br#"{
+            "base": "/api",
+            "types": [
+                {
+                    "path": "demo::api::External",
+                    "name": "External",
+                    "location": "src/api.rs:1",
+                    "input": {
+                        "model": null,
+                        "fields": [
+                            {
+                                "name": "banId",
+                                "type": { "kind": "text" },
+                                "absent": "required",
+                                "rules": { "length": { "min": 1 } },
+                                "inherited": {}
+                            },
+                            {
+                                "name": "ban-id",
+                                "type": { "kind": "text" },
+                                "absent": "required",
+                                "rules": { "length": { "min": 2 } },
+                                "inherited": {}
+                            },
+                            {
+                                "name": "@type",
+                                "type": { "kind": "optional", "of": { "kind": "text" } },
+                                "absent": "null",
+                                "rules": {},
+                                "inherited": {}
+                            }
+                        ]
+                    }
+                },
+                {
+                    "path": "demo::api::Upload",
+                    "name": "Upload",
+                    "location": "src/api.rs:10",
+                    "input": {
+                        "model": null,
+                        "fields": [
+                            {
+                                "name": "avatar-file",
+                                "type": { "kind": "file" },
+                                "absent": "required",
+                                "rules": {},
+                                "inherited": {},
+                                "file": {
+                                    "max_size": 1024,
+                                    "types": ["image/png"],
+                                    "max_count": 1
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "path": "demo::api::Dual",
+                    "name": "Dual",
+                    "location": "src/api.rs:20",
+                    "input": {
+                        "model": null,
+                        "fields": [
+                            {
+                                "name": "ban-id",
+                                "type": { "kind": "text" },
+                                "absent": "required",
+                                "rules": {},
+                                "inherited": {}
+                            }
+                        ]
+                    },
+                    "output": {
+                        "from": null,
+                        "fields": [
+                            {
+                                "name": "ban_id",
+                                "type": { "kind": "text" }
+                            }
+                        ]
+                    }
+                }
+            ],
+            "routes": [
+                {
+                    "method": "POST",
+                    "path": "/api/external",
+                    "handler": "api::send",
+                    "location": "src/api.rs:30",
+                    "params": [
+                        {
+                            "in": "body",
+                            "multipart": false,
+                            "type": { "kind": "named", "path": "demo::api::External" }
+                        }
+                    ],
+                    "responses": [{ "status": 204, "type": null }],
+                    "errors": [],
+                    "body_size": 1048576,
+                    "timeout_ms": 30000
+                },
+                {
+                    "method": "POST",
+                    "path": "/api/upload",
+                    "handler": "api::upload",
+                    "location": "src/api.rs:40",
+                    "params": [
+                        {
+                            "in": "body",
+                            "multipart": true,
+                            "type": { "kind": "named", "path": "demo::api::Upload" }
+                        }
+                    ],
+                    "responses": [{ "status": 204, "type": null }],
+                    "errors": [],
+                    "body_size": 1048576,
+                    "timeout_ms": 30000
+                }
+            ]
+        }"#,
+    )
+    .unwrap();
+
+    let files = generate(&description, None).unwrap();
+    let file = |name: &str| files.iter().find(|f| f.name == name).unwrap().text.as_str();
+
+    let types = file("types.ts");
+    assert!(types.contains("  banId: string;\n"), "{types}");
+    assert!(types.contains("  \"ban-id\": string;\n"), "{types}");
+    assert!(types.contains("  \"@type\"?: string | null;\n"), "{types}");
+    assert!(
+        types.contains("export interface Dual {\n  banId: string;\n}"),
+        "{types}"
+    );
+    assert!(
+        types.contains("export interface DualInput {\n  \"ban-id\": string;\n}"),
+        "{types}"
+    );
+
+    let shapes = file("shapes.ts");
+    assert!(
+        shapes.contains(
+            "External: { banId: [\"banId\"], \"ban-id\": [\"ban-id\"], \"@type\": [\"@type\"] }"
+        ),
+        "{shapes}"
+    );
+    assert!(
+        shapes.contains("Upload: { \"avatar-file\": [\"avatar-file\"] }"),
+        "{shapes}"
+    );
+
+    let rules = file("rules.ts");
+    assert!(rules.contains("    banId: {"), "{rules}");
+    assert!(rules.contains("    \"ban-id\": {"), "{rules}");
+    assert!(rules.contains("    \"@type\": {"), "{rules}");
+
+    let routes = file("routes.ts");
+    assert!(
+        routes.contains("files: { \"avatar-file\": { maxSize: 1024"),
+        "{routes}"
+    );
+
+    // Run the generated client in Node to confirm the emitted TypeScript parses and runs.
+    let dir = std::env::temp_dir().join("balise-ts-rename-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for generated in &files {
+        std::fs::write(dir.join(generated.name), &generated.text).unwrap();
+    }
+    let test_script = dir.join("check.ts");
+    std::fs::write(
+        &test_script,
+        r#"
+import assert from "node:assert/strict";
+import { app, configure, validate } from "./index.ts";
+
+let sentBody = "";
+configure({
+  fetch: async (_url, init) => {
+    sentBody = String(init?.body ?? "");
+    return new Response(null, { status: 204 });
+  },
+});
+
+const res = await app.send({ body: { banId: "b1", "ban-id": "h1", "@type": "Place" } });
+assert.equal(res.ok, true);
+assert.deepEqual(JSON.parse(sentBody), { banId: "b1", "ban-id": "h1", "@type": "Place" });
+
+const errs = validate("External", { banId: "", "ban-id": "x" });
+assert.equal(errs["banId"]?.code, "VAL0006");
+assert.equal(errs["ban-id"]?.code, "VAL0006");
+"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("node").arg(&test_script).output() else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }

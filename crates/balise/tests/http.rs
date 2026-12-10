@@ -169,6 +169,17 @@ async fn a_service_that_fails_is_a_502_with_its_code_in_dev_and_a_generic_body_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_that_is_not_followed_is_a_502_that_names_the_setting_in_dev() {
+    let redirect = "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n";
+    let port = service(redirect).await;
+    let response = request(start(true).await, "GET", &format!("/rates/{port}"), "").await;
+    assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+    assert!(response.contains(r#""code":"UPS0009""#), "{response}");
+    assert!(response.contains("answered 302"), "{response}");
+    assert!(response.contains("http.max_redirects"), "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_does_not_fit_is_a_502_that_lists_what_is_wrong() {
     let body: &'static str =
         Box::leak(json(r#"{"base":"EUR","rates":{"USD":"high"}}"#).into_boxed_str());

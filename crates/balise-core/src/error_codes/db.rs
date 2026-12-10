@@ -129,8 +129,10 @@ the draft keeps what was written.
         explanation: r#"
 Migrations are applied when the new version starts, while the previous one may still answer
 requests. A compatible change keeps the previous version working: a new table, a new column
-that may be empty. A breaking change does not: a drop, a rename, a new required column, a
-narrower type or `CHECK`. The previous version would fail on what it no longer finds.
+that may be empty, or dropping one of Balise's own tables (`balise_*`) when its module or
+feature is removed. A breaking change does not: dropping an application table or column, a
+rename, a new required column, a narrower type or `CHECK`. The previous version would fail on
+what it no longer finds.
 
 Two ways out:
 
@@ -434,7 +436,15 @@ When it is, the reason says so, and the audit lists it:
         explanation: r#"
 A unique key, `#[field(unique)]` or `#[unique(…)]` on the model, keeps two rows from having
 the same values: the database refused this write, answered `409`. The value is not repeated
-in the message, which a log keeps.
+in the message, which a log keeps. On an owned model, the owner is part of the key but is not
+named, since the application sets it and no form carries it: the error names the fields the
+client sends (only the owner, when the key is nothing else).
+
+In a request whose input holds another input, the field is named from the field that holds
+it, as a validation error is (`listing.url`), when that input is linked to the model with
+`#[input(model = …)]` and declares the field. The name stays the model's (`url`) for the
+items of a list, for an input without `#[input(model = …)]`, and when two inputs of the same
+model sit at the same depth, since the response cannot tell which one the write came from.
 
     #[derive(Model)]
     #[unique(user, reference)]
@@ -452,6 +462,12 @@ To insert a row or update the one with the same key, in one statement:
         explanation: r#"
 A `BelongsTo<T>` field holds the id of a row of `T`, and the database checks that the row
 exists: a write with an id of no row is refused, answered `422` with the field named.
+
+In a request whose input holds another input, the field is named from the field that holds
+it, as a validation error is (`listing.url`), when that input is linked to the model with
+`#[input(model = …)]` and declares the field. The name stays the model's (`url`) for the
+items of a list, for an input without `#[input(model = …)]`, and when two inputs of the same
+model sit at the same depth, since the response cannot tell which one the write came from.
 
 An id read from a request may be of a row deleted since, or of another kind of row: reading
 it first gives a `404` that names it.
@@ -482,6 +498,12 @@ What happens to the rows that refer to a deleted one is declared on their field:
 The rules declared on a model's field are constraints of its column too: `min`, `max`,
 `length`, `refuse` and `check = "…"` become a `CHECK` of the database, which refused this
 write, answered `422` with the field named.
+
+In a request whose input holds another input, the field is named from the field that holds
+it, as a validation error is (`listing.url`), when that input is linked to the model with
+`#[input(model = …)]` and declares the field. The name stays the model's (`url`) for the
+items of a list, for an input without `#[input(model = …)]`, and when two inputs of the same
+model sit at the same depth, since the response cannot tell which one the write came from.
 
 What reaches a client, and what does not:
 
@@ -792,31 +814,37 @@ code under its lock, which reads it as it is, does not.
         message: "`{field}` of `{model}` has a `fake` that its own rule refuses: {rule} (`{field}` {message})",
         fix: "Change `fake = …` on `{field}` of `{model}` to a value the `refuse` rule lets through, or drop the `fake`: the factory then draws a value that meets the rule.",
         explanation: r#"
-A model gives a factory the value of a field with `#[field(fake = …)]`. A `refuse` rule on
-the same field says which texts the field never holds, so a `fake` that matches it would make
-every row of the factory and of the seed break the rule:
+A model or an input gives `fake()` the value of a field with `#[field(fake = …)]` or
+`#[input(fake = …)]`. A `refuse` rule on the same field (or inherited from a linked model)
+says which texts the field never holds, so a `fake` that matches it would make every fake
+value break the rule:
 
     #[field(refuse(ends_with("@gmail.com"), message = "must be a work address"), fake = "ana@gmail.com")]
     contact: String,
 
-A `fake` written as a text is checked when the model compiles; another expression is checked
-the first time the factory makes a row, which stops with this error. Without `fake`, the
-factory draws a value that meets the rule.
+A `fake` written as a text is checked when the struct compiles; another expression is checked
+the first time `fake()` runs, which stops with this error. Without `fake`, `fake()` draws a
+value that meets the rule.
 "#,
     }
     DB0051 {
         title: "PostGIS is not available",
         message: "The database cannot create the `postgis` extension that `Point` and `Polygon` fields need: {cause}",
-        fix: "Use a PostgreSQL server with PostGIS: in dev, `image: postgis/postgis:19-3.7` in place of `postgres:19` in `compose.yaml` (the same major version keeps the `db` volume); on a managed server, enable PostGIS in its console or have an administrator run `CREATE EXTENSION postgis;` in the database.",
+        fix: "In dev, run `balise add postgis`: it switches the `db` service of `compose.yaml` to `image: postgis/postgis:19-3.7` (the same major version, so the `db` volume stays), checks it, and puts everything back if a step fails; a new project gets that image with `balise new --db postgis`. On a managed server, enable PostGIS in its console, or have an administrator run `CREATE EXTENSION postgis;` in the database.",
         explanation: r#"
 A model with a `Point` or a `Polygon` field is stored in a PostGIS `geography` column, so its
 first migration creates the extension: `CREATE EXTENSION IF NOT EXISTS postgis;`. The server
 refused, for one of two reasons:
 
 - it does not have PostGIS installed (`extension "postgis" is not available`): the plain
-  `postgres` image does not, and new projects use it: a project that adds its first geographic
-  field changes the `db` service of `compose.yaml` to the PostGIS image, which has the same
-  major version and keeps the data of the `db` volume:
+  `postgres` image does not, and `balise new` uses it unless it is given `--db postgis`: a
+  project that adds its first geographic field runs `balise add postgis`, which changes the
+  `db` service of `compose.yaml` to the PostGIS image, checks that it works (`pg_isready`,
+  the extension listed and allowed, the data still read), and puts the previous file and image
+  back if a step fails (`DEV0039`). The image has the same major version and keeps the data
+  of the `db` volume; the command refuses a `db` image that is not the template's (`DEV0038`,
+  with the edit to make by hand), and SQLite (`DEV0037`). A project that knows from the start
+  that it stores places is created with `--db postgis`, which writes this image:
 
       db:
         image: postgis/postgis:19-3.7
@@ -854,6 +882,21 @@ rows: within `metres` of `center`, a `Point`. A radius that is zero, negative, i
 a number leaves nothing to draw in. Without `.around`, the factories draw within 10 km of 0°N
 0°E (Null Island), for rows to be near one another in a test or a seed; a test that needs
 rows far apart gives each factory its own center.
+"#,
+    }
+    DB0054 {
+        title: "Clearing a field that is not optional",
+        message: "`.clear()` empties `{field}` of `{model}`, which is not an `Option`: no row was written",
+        fix: "Declare the field `Option<T>` and migrate (`balise migrate`) to allow an empty value, or set a value: `.set(value)`.",
+        explanation: r#"
+In a bulk update, `.clear()` sets a column to NULL for every row the query matches:
+
+    Message::query().filter(|m| m.read_at.is_not_null()).update(db, |m| m.read_at.clear()).await?;
+
+Only the column of an `Option` field can be empty. `.clear()` on another field is refused
+before any SQL is sent, so nothing is written; a database would refuse it too, with no way
+to tell which field was meant. Make the field optional, `pub read_at: Option<DateTime>`, then
+migrate, or give the field a value with `.set(value)` instead.
 "#,
     }
 }

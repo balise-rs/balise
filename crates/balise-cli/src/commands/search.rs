@@ -456,15 +456,17 @@ mod tests {
                 .starts_with("#[input(length(min = …, max = …))] · option"),
             "{line}"
         );
-        // The option, then the methods that share its name.
+        // The options, then the methods that share their name.
         let (_, text) = search("fake");
         let option = text.find("#[field(fake = …)] · option").expect(&text);
+        let input_option = text.find("#[input(fake = …)] · option").expect(&text);
         assert!(
-            option < text.find("Model::fake · method").expect(&text),
+            option < text.find("Model::fake · method").expect(&text)
+                && input_option < text.find("Model::fake · method").expect(&text),
             "{text}"
         );
         assert!(
-            text.contains("example.com") && text.contains("Inputs have no `fake` option"),
+            text.contains("example.com") && text.contains("#[input(fake = …)]"),
             "{text}"
         );
         for (query, expected) in [
@@ -610,7 +612,9 @@ mod tests {
         assert!(text.contains("HttpRequest::bearer"), "{text}");
         assert!(text.contains(" auth · "), "{text}");
         let (_, text) = search("Bearer");
-        assert!(text.starts_with("HttpRequest::bearer · method"), "{text}");
+        // Sending a token and reading one: both methods are `bearer`.
+        assert!(text.contains("HttpRequest::bearer · method"), "{text}");
+        assert!(text.contains("Headers::bearer · method"), "{text}");
         for query in ["api key", "http client"] {
             let (_, text) = search(query);
             assert!(text.contains("\n1. Http · "), "{query}: {text}");
@@ -647,6 +651,33 @@ mod tests {
         // The derive keeps its name, with the options it reads.
         let (_, text) = search("Input");
         assert!(text.contains("`balise search <option>`"), "{text}");
+    }
+
+    #[test]
+    fn dates_document_parsing_formatting_and_days_from_now() {
+        let (result, text) = search("Date");
+        assert_eq!(result, "found");
+        assert!(text.contains(".parse::<Date>()"), "{text}");
+        assert!(text.contains("to_string()"), "{text}");
+
+        let (result, text) = search("DateTime");
+        assert_eq!(result, "found");
+        assert!(text.contains(".parse::<DateTime>()"), "{text}");
+        assert!(text.contains("days_from_now"), "{text}");
+
+        let (result, text) = search("days_from_now");
+        assert_eq!(result, "found");
+        assert!(
+            text.starts_with("DateTime::days_from_now · method"),
+            "{text}"
+        );
+
+        for query in ["parse", "format", "to_string", "ISO 8601"] {
+            let (_, text) = search(query);
+            assert!(text.contains("Date ·"), "{query}: {text}");
+            assert!(text.contains("DateTime ·"), "{query}: {text}");
+            assert!(text.contains("Time ·"), "{query}: {text}");
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ use std::panic::Location;
 use std::pin::Pin;
 
 use balise_core::error::Error;
-use balise_core::error_codes::{DB0026, DB0042, DB0052};
+use balise_core::error_codes::{DB0026, DB0042, DB0052, DB0054};
 use balise_core::geo::{Point, Polygon};
 use balise_core::page::{NumberedPage, Page, PageParams, invalid_cursor, other_mode};
 use balise_core::shape::{Shaped, Stored};
@@ -41,7 +41,7 @@ use crate::write::{Assignments, Locked, assignments, columns};
 pub struct Column<M, V> {
     pub(crate) name: &'static str,
     pub(crate) index: usize,
-    nullable: bool,
+    pub(crate) nullable: bool,
     model: PhantomData<fn() -> (M, V)>,
 }
 
@@ -1509,6 +1509,16 @@ impl<M: Model, B> Query<M, B> {
         let changes = change(&M::columns()).changes();
         async move {
             self.everything_said("update", at)?;
+            if let Some(set) = changes.iter().find(|set| set.clears_required()) {
+                return Err(located(
+                    Error::coded(
+                        500,
+                        DB0054,
+                        &[("model", M::RUST_NAME), ("field", set.column)],
+                    ),
+                    at,
+                ));
+            }
             let mut sql = Sql::of::<M>(db.engine());
             let sets = assignments::<M>(&mut sql, changes);
             let filter = self.where_clause(&mut sql, None);
@@ -1519,7 +1529,7 @@ impl<M: Model, B> Query<M, B> {
 
     /// Deletes every row the query matches. How many rows were deleted. A row still
     /// referenced by others is refused, `409` (`DB0029`), unless their `#[field(on_delete = …)]`
-    /// is `cascade` or `set_null`.
+    /// is `cascade` or `set_null`. Their files go after the commit.
     #[doc(alias("delete_all", "bulk_delete", "destroy_all", "remove"))]
     #[track_caller]
     pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
@@ -1529,8 +1539,7 @@ impl<M: Model, B> Query<M, B> {
             self.everything_said("delete", at)?;
             let mut sql = Sql::of::<M>(db.engine());
             let filter = self.where_clause(&mut sql, None);
-            sql.text = format!("DELETE FROM {}{filter}", ident(M::TABLE));
-            db.run(&sql.text, &sql.params, at).await
+            crate::files::delete_rows(db, M::TABLE, filter, sql.params, at).await
         }
     }
 

@@ -9,7 +9,7 @@ export const rules = {
   },
   CreateOrder: {
     quantity: { kind: "number", min: 1, max: 100 },
-    unitPriceCents: { kind: "number", required: true, min: 1 },
+    unitPriceCents: { kind: "number", required: true, min: 1, max: 100000000000 },
     note: { kind: "text", length: { max: 500 } },
     contact: { kind: "text", required: true, length: { max: 254 }, email: true, refuse: [{ by: "endsWith", values: ["@gmail.com", "@Yahoo.fr"], message: "must be a \"work\" address" }] },
   },
@@ -25,15 +25,25 @@ export const rules = {
     sku: { kind: "text", required: true, length: { min: 1 } },
     quantity: { kind: "number", required: true, min: 1 },
   },
+  LineNote: {
+    sku: { kind: "text", required: true },
+    comment: { kind: "text", clearable: true },
+  },
   OrderFilters: {
     status: { kind: "text" },
+  },
+  Shipping: {
+    carrier: { kind: "text" },
+    phone: { kind: "text", clearable: true },
   },
   ShopFilters: {
     city: { kind: "text", required: true },
   },
   UpdateOrder: {
     quantity: { kind: "number", min: 1, max: 100 },
-    note: { kind: "text", length: { max: 500 } },
+    note: { kind: "text", clearable: true, length: { max: 500 } },
+    shipping: { kind: "object", of: "Shipping" },
+    lines: { kind: "list", of: "LineNote" },
     updatedAt: { kind: "text", required: true },
   },
   UploadLogo: {

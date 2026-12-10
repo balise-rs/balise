@@ -52,13 +52,13 @@ pub const COMMAND: Command = Command {
             "--auth",
             "sign-in",
             crate::template::SIGN_INS,
-            "what users sign in with (default: email with the mail module, username without)",
+            "what users sign in with (default: email with the mail module, username without; username leaves the mail module out)",
         ),
         Opt::value(
             "--db",
             "database",
-            &["postgres", "sqlite"],
-            "the database (default: postgres)",
+            &["postgres", "sqlite", "postgis"],
+            "the database (default: postgres; postgis: PostgreSQL with PostGIS, required to store geographic data, `Point` and `Polygon`)",
         ),
         Opt::flag("--no-example", "without the example resource"),
         Opt::value(
@@ -79,8 +79,10 @@ pub const COMMAND: Command = Command {
 struct Plan {
     name: String,
     front: Option<String>,
-    /// `postgres` or `sqlite`, with the `orm` module.
+    /// The engine, `postgres` or `sqlite`, with the `orm` module.
     database: Option<String>,
+    /// `--db postgis`: the engine is `postgres`, and the dev database is the PostGIS image.
+    postgis: bool,
     /// With the `auth` module, what users sign in with: `email` or `username`.
     auth: Option<String>,
     /// With the `mail` module.
@@ -182,6 +184,7 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
     let modules = modules(parsed, context, &mut defaults)?;
 
     // The database comes with the `orm` module.
+    let mut postgis = parsed.value("--db") == Some("postgis");
     let database = match (parsed.value("--db"), modules.orm) {
         (Some(_), false) => {
             let flag = ["--no-orm", "--minimal"]
@@ -194,21 +197,27 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
                 &[],
             ));
         }
+        (Some("postgis"), true) => Some("postgres".to_string()),
         (Some(db), true) => Some(db.to_string()),
         (None, false) => None,
         (None, true) if context.interactive => {
             let options = [
                 ("postgres", "PostgreSQL, run by `balise dev` in a container"),
                 ("sqlite", "SQLite: a file next to the app, nothing to run"),
+                (
+                    "postgis",
+                    "PostgreSQL with PostGIS: required to store geographic data (`Point`, `Polygon`)",
+                ),
             ];
             let i = ask::choose(context, "Database?", &options, 0);
-            Some(options[i].0.to_string())
+            postgis = options[i].0 == "postgis";
+            Some(if postgis { "postgres" } else { options[i].0 }.to_string())
         }
         (None, true) => {
             defaults.push((
                 "database",
                 "postgres".to_string(),
-                "change it: --db sqlite, or --no-orm".to_string(),
+                "change it: --db sqlite or --db postgis (geographic data), or --no-orm".to_string(),
             ));
             Some("postgres".to_string())
         }
@@ -242,6 +251,7 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
     };
 
     // By email, sign-up and password resets send mails: without the module, by username.
+    // By username, nothing sends mail: the module is left out, added when a first mail is sent.
     let auth = match (modules.auth, parsed.value("--auth")) {
         (false, _) => None,
         (true, Some(way)) => Some(way.to_string()),
@@ -252,7 +262,10 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
                     "email",
                     "their email, confirmed by a mail; a forgotten password is reset by mail",
                 ),
-                ("username", "a username and a password, without mail"),
+                (
+                    "username",
+                    "a username and a password, without mail (the mail module is left out)",
+                ),
             ];
             let i = ask::choose(context, "How do users sign in?", &options, 0);
             Some(options[i].0.to_string())
@@ -303,12 +316,14 @@ fn decide(parsed: &Parsed, context: &mut Context) -> Result<Plan, Failure> {
         false => "strict".to_string(),
     };
 
+    let mail = modules.mail && auth.as_deref() != Some("username");
     Ok(Plan {
         name,
         front,
         database,
+        postgis,
         auth,
-        mail: modules.mail,
+        mail,
         example,
         policy,
         balise_path: parsed.value("--balise-path").map(str::to_string),
@@ -370,6 +385,14 @@ fn modules(
         auth: true,
         mail: true,
     };
+    // By username, nothing sends mail: `--auth username` leaves the module out.
+    if parsed.value("--auth") == Some("username") {
+        return Ok(Modules {
+            orm: true,
+            auth: true,
+            mail: false,
+        });
+    }
     // `--db` and `--auth` say the modules they need: the others come with them.
     let said = parsed.value("--db").is_some() || parsed.value("--auth").is_some();
     if !context.interactive || said {
@@ -488,6 +511,7 @@ fn write_files(root: &Path, plan: &Plan, source: &Source) -> Result<(), Failure>
         checkout: source.checkout.as_deref(),
         example: plan.example,
         database: plan.database.as_deref(),
+        postgis: plan.postgis,
         front: plan.front.as_deref(),
         auth: plan.auth.as_deref(),
         mail: plan.mail,
@@ -588,7 +612,14 @@ fn summary(plan: &Plan, p: Painter) -> String {
         Some(("Project", plan.name.as_str())),
         Some(("Modules", modules.as_str())),
         Some(("Front end", plan.front.as_deref().unwrap_or("none"))),
-        Some(("Database", plan.database.as_deref().unwrap_or("none"))),
+        Some((
+            "Database",
+            if plan.postgis {
+                "postgis"
+            } else {
+                plan.database.as_deref().unwrap_or("none")
+            },
+        )),
         sign_in,
         Some(("Example", if plan.example { "orders" } else { "none" })),
         Some(("Policy", plan.policy.as_str())),
@@ -608,6 +639,7 @@ fn equivalent_command(plan: &Plan) -> String {
         None => command.push_str(" --no-front"),
     }
     match (&plan.database, plan.mail) {
+        (Some(_), _) if plan.postgis => command.push_str(" --db postgis"),
         (Some(db), _) => command.push_str(&format!(" --db {db}")),
         (None, true) => command.push_str(" --no-orm"),
         (None, false) => command.push_str(" --minimal"),
@@ -615,11 +647,12 @@ fn equivalent_command(plan: &Plan) -> String {
     if plan.database.is_some() && plan.auth.is_none() {
         command.push_str(" --no-auth");
     }
-    if !plan.mail && plan.database.is_some() {
+    let by_username = plan.auth.as_deref() == Some("username");
+    if !plan.mail && plan.database.is_some() && !by_username {
         command.push_str(" --no-mail");
     }
-    // By username without mail, which signs in by email.
-    if plan.auth.as_deref() == Some("username") && plan.mail {
+    // `--auth username` also leaves the mail module out.
+    if by_username {
         command.push_str(" --auth username");
     }
     // Without the database, there is no example to leave out.

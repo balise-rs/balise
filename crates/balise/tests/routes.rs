@@ -53,6 +53,43 @@ async fn create(input: Body<Note>) -> Text {
     Text { text: note }
 }
 
+/// A service that refuses every request, as `CurrentUser` does without a session.
+struct Refuses;
+
+impl balise::__private::FromRequest for Refuses {
+    async fn from_request(
+        _request: &mut balise::__private::Request,
+    ) -> Result<Self, balise_core::error::Error> {
+        Err(balise_core::error::Error::coded(
+            401,
+            balise_core::error_codes::AUTH0004,
+            &[],
+        ))
+    }
+}
+
+#[get("/refused/{shop_id}/{id}")]
+async fn refused(
+    (shop_id, id): Path<(String, u32)>,
+    _refuses: Refuses,
+    filters: Query<Note>,
+) -> Text {
+    Text {
+        text: format!("{shop_id} {id} {}", filters.note),
+    }
+}
+
+/// Two paths in two parameters: each reads the next value, in the order of the signature.
+#[get("/pairs/{first}/{second}")]
+async fn pairs(first: Path<String>, request_id: RequestId, second: Path<u32>) -> Text {
+    Text {
+        text: format!(
+            "{first} {second} {}",
+            request_id.as_str().starts_with("req_")
+        ),
+    }
+}
+
 async fn request(address: std::net::SocketAddr, raw_head: &str, body: &str) -> String {
     let mut stream = TcpStream::connect(address).await.unwrap();
     let raw = format!(
@@ -91,7 +128,9 @@ fn attributes_register_their_routes() {
             "routes::create",
             "routes::get",
             "routes::get_in_shop",
-            "routes::list"
+            "routes::list",
+            "routes::pairs",
+            "routes::refused"
         ]
     );
 }
@@ -112,6 +151,26 @@ async fn path_values_arrive_unwrapped_and_typed() {
     let response = request(address, "GET /api/orders/abc HTTP/1.1", "").await;
     assert!(response.starts_with("HTTP/1.1 404"), "{response}");
     assert!(response.contains(r#""code":"HTTP0010""#), "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_refuses_before_the_path_and_the_query_are_read() {
+    let address = start().await;
+
+    // A malformed id and a missing query field: the service's `401` comes first.
+    let response = request(address, "GET /api/refused/shop/abc HTTP/1.1", "").await;
+    assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+    assert!(response.contains(r#""code":"AUTH0004""#), "{response}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_path_values_keep_their_order_whatever_runs_between() {
+    let address = start().await;
+
+    let response = request(address, "GET /api/pairs/a/7 HTTP/1.1", "").await;
+    assert!(response.ends_with(r#"{"text":"a 7 true"}"#), "{response}");
+    let response = request(address, "GET /api/pairs/a/b HTTP/1.1", "").await;
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

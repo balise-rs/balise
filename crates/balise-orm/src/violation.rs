@@ -17,6 +17,7 @@ use balise_core::shape::Stored;
 #[cfg(feature = "sqlite")]
 use crate::database::Link;
 use crate::db::located;
+use crate::model::Ownership;
 use crate::schema::{Engine, Table, tables};
 use crate::sql::named_check;
 #[cfg(feature = "sqlite")]
@@ -255,19 +256,35 @@ pub(crate) fn error(
                     })
                     .map(|index| (t, index))
             })?;
-            let fields: Vec<String> = index
+            // The owner is set by the application, and no form carries it: the error names
+            // the fields the client sends, unless the key is the owner alone.
+            let owner_field = match owner.ownership {
+                Ownership::OwnedBy { field, .. } => Some(field),
+                _ => None,
+            };
+            let mut shown: Vec<&str> = index
                 .columns
                 .iter()
-                .map(|column| format!("`{}`", field_of(owner, column)))
+                .map(|column| field_of(owner, column))
+                .filter(|field| Some(*field) != owner_field)
                 .collect();
+            if shown.is_empty() {
+                shown = index
+                    .columns
+                    .iter()
+                    .map(|column| field_of(owner, column))
+                    .collect();
+            }
+            let fields: Vec<String> = shown.iter().map(|field| format!("`{field}`")).collect();
             let args = [("model", owner.model), ("fields", &fields.join(" and "))];
             // Each field of the key, as a form shows it next to its input.
-            let errors = index
-                .columns
+            let errors = shown
                 .iter()
-                .map(|column| FieldError::coded(field_of(owner, column), DB0027, &args))
+                .map(|field| FieldError::coded(field, DB0027, &args))
                 .collect();
-            Error::coded(409, DB0027, &args).with_fields(errors)
+            Error::coded(409, DB0027, &args)
+                .with_fields(errors)
+                .with_model(owner.model)
         }
         Violation::Check { constraint } => {
             let (owner, column) = schema.iter().find_map(|t| {
@@ -291,6 +308,7 @@ pub(crate) fn error(
                 ],
             )
             .with_fields(vec![FieldError::rule(column.field, &rule)])
+            .with_model(owner.model)
         }
         Violation::ForeignKey {
             constraint: Some(constraint),
@@ -318,6 +336,7 @@ pub(crate) fn error(
                     ],
                 )
                 .with_fields(vec![FieldError::rule(column.field, &rule)])
+                .with_model(child.model)
             } else {
                 Error::coded(
                     409,

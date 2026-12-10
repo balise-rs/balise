@@ -109,8 +109,10 @@ async fn state_is_shared_and_tasks_run_after_the_response() {
         color: false,
         sink: Sink::Memory(lines.clone()),
     });
-    state::create(&state::STATES, routes()).await.unwrap();
     let config = Config::default();
+    state::create(&state::STATES, routes(), &config)
+        .await
+        .unwrap();
     let server = Server::new(
         Router::build(routes(), &config.api_base()).unwrap(),
         &config,

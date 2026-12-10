@@ -70,6 +70,45 @@ What a handler returns when it can fail: `Result<OrderView>`.
 The body, read into an `Input`: JSON, or `multipart/form-data` when it has `File` fields.
 It is read after every other parameter, so a request they reject is never read.
 
+### Headers
+
+`pub struct Headers` · in the prelude
+
+The headers of the request, read by a guard or a handler: `headers.get("x-job")`, and
+`headers.bearer()` for the token of `Authorization`. The values are never logged: `Debug`
+shows the names only.
+
+```
+#[balise::guard]
+async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
+    match headers.bearer_is(cron.token.expose()) {
+        true => Ok(()),
+        false => Err(CronError::Unauthorized.into()),
+    }
+}
+```
+
+### Headers::get
+
+`pub fn get(&self, name: &str) -> Option<&str>` · method of `Headers`
+
+The first value of a header, whatever the case of `name`: `headers.get("X-Job")`.
+
+### Headers::bearer
+
+`pub fn bearer(&self) -> Option<&str>` · method of `Headers`
+
+The token of `Authorization: Bearer <token>`: `None` when the header is absent, uses
+another scheme, or has an empty token.
+
+### Headers::bearer_is
+
+`pub fn bearer_is(&self, secret: &str) -> bool` · method of `Headers`
+
+Whether the bearer token is `secret`, compared in constant time, so that the time
+taken does not tell how much of a guess is right. A missing token is `false`, and so is
+an empty `secret`.
+
 ### Path
 
 `pub struct Path<T>` · in the prelude
@@ -91,112 +130,6 @@ The request's identifier, as it appears in logs: `req_7f3a2c`.
 ### RequestId::as_str
 
 `pub fn as_str(&self) -> &str` · method of `RequestId`
-
-### File
-
-`pub struct File` · in the prelude
-
-A file received by a `File` field, already on disk. It is deleted at the end of the
-request unless it is stored with `File::store`.
-
-A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
-not of the field's types `415` (`FILE0002`), before the handler runs.
-
-### File::name
-
-`pub fn name(&self) -> &str` · method of `File`
-
-The name the client gave it, as information only: it is never used for a path.
-
-### File::content_type
-
-`pub fn content_type(&self) -> &'static str` · method of `File`
-
-The declared type its content matched, never the type the client claimed.
-
-### File::size
-
-`pub fn size(&self) -> u64` · method of `File`
-
-Its size in bytes.
-
-### File::store
-
-`pub async fn store(mut self, folder: &str) -> Result<StoredFile, Error>` · method of `File`
-
-Moves it into `storage.dir/<folder>`, under a name Balise generates:
-`input.photo.store("shops/logos").await?`.
-
-### File::read
-
-`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `File`
-
-Its content, loaded in memory: for files read once, such as an import. Prefer
-`File::store` for files kept.
-
-### StoredFile
-
-`pub struct StoredFile` · in the prelude
-
-A file moved into storage by `File::store`: a column of a model, `pub logo:
-Option<StoredFile>`, which holds its path within `storage.dir`. A route that returns it
-sends the file, behind the route's guards; it is never a field of an `Output`, since its
-path stays on the server.
-
-```
-#[get("/shops/{id}/logo")]
-async fn logo(db: Db, id: Path<ShopId>) -> Result<StoredFile> {
-    let shop = Shop::get(db, id).await?;
-    shop.logo.ok_or_else(|| ShopError::NoLogo.into())
-}
-```
-
-### StoredFile::path
-
-`pub fn path(&self) -> &str` · method of `StoredFile`
-
-Its path within `storage.dir`: `shops/logos/3f9c….png`.
-
-### StoredFile::content_type
-
-`pub fn content_type(&self) -> &'static str` · method of `StoredFile`
-
-The type it was stored as, from the extension Balise gave it: `image/png`.
-
-### StoredFile::sample
-
-`pub fn sample(name: &str) -> StoredFile` · method of `StoredFile`
-
-A stored file of the type its extension names, for factories and seeds, which leave
-an `Option<StoredFile>` empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`.
-A `.png` is an image of one pixel, which a page shows. Dev and test builds only.
-
-### StoredFile::from_bytes
-
-`pub async fn from_bytes(folder: &str, bytes: &[u8], types: &[&str]) -> Result<StoredFile, Error>` · method of `StoredFile`
-
-Keeps `bytes` the app holds, a file downloaded with `Http`, in `folder` of
-`storage.dir`: the same `StoredFile` as `File::store`. `types` are the accepted
-types, checked against the content as `types(…)` of a `File` field is:
-`&["image/jpeg", "image/png", "image/webp"]`. Another content is `FILE0009`.
-
-```
-let photo = StoredFile::from_bytes("photos", &bytes, &["image/jpeg"]).await?;
-```
-
-### StoredFile::read
-
-`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `StoredFile`
-
-Its content, loaded in memory: `shop.logo.read().await?`. A route that sends it
-returns the `StoredFile` instead, which streams it.
-
-### StoredFile::delete
-
-`pub async fn delete(&self) -> Result<(), Error>` · method of `StoredFile`
-
-Deletes it from `storage.dir`; one already gone is no error. The row that holds
-it is updated after: `shop.logo = None`, or the new file.
 
 ### Patch
 
@@ -468,7 +401,10 @@ The rules of a field, in `#[input(…)]`:
   case);
 - `one_of("a", "b")`: the values a text may take;
 - `default = …`: the value when the field is absent;
-- `secret`: the value is never repeated in messages;
+- `fake = …`: the value `Input::fake()` gives the field, instead of drawing one;
+- `secret`: the value is never repeated in messages or logs;
+- `rename = "banId"`: reads the field under that JSON key, query parameter or form part
+  instead of its Rust name;
 - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
   sizes on their own: `budgets.toml` needs nothing for them.
@@ -484,7 +420,7 @@ the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it i
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 without the rules.
 
-Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(secret)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
+Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(fake)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
 Methods it writes:
 
@@ -493,11 +429,13 @@ Methods it writes:
   Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422`
   `VAL0001` listing each one; `?` answers it.
 - `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
-  for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
-  and test builds only.
+  for tests and seeds: `CreateOrder::fake().set(|i| …)`. A field with `#[input(fake = …)]`
+  gets that value instead of a drawn one. An input with files has none. Dev and test builds
+  only.
   Emails and URLs use the reserved domains `example.com`, `example.org` or
-  `example.net`, so a fake value never lands on a real domain. A test that needs another
-  domain, such as a company address, sets it with `.set(|i| …)`.
+  `example.net`, so a fake value never lands on a real domain. A field that needs another
+  domain, such as a company address, can be set once with `#[input(fake = …)]` or per test
+  with `.set(|i| …)`.
 - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
 - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
@@ -552,11 +490,23 @@ the values a text may take. Any other is `422`, `VAL0006`. For a fixed set the a
 
 the value when the field is absent, which makes it optional. It is not an error, so there is no code.
 
+### #[input(fake = …)]
+
+`#[input(fake = …)]` · option of `#[derive(Input)]`
+
+the value `Input::fake()` gives the field, instead of drawing one: for an optional field that must stay `None`, or a field whose app-side check accepts only certain values (such as a closed polygon or a formatted parcel id). A Rust expression of the field's type, evaluated each time `fake()` runs; unlike `Model`, it may be combined with `default = …`. Not allowed on an `Input` with files. A `fake = …` that a `refuse` rule refuses is a compile error (`CMP0046`) when written as a text, or `DB0050` when `fake()` runs.
+
 ### #[input(secret)]
 
 `#[input(secret)]` · option of `#[derive(Input)]`
 
 the value is never repeated in messages or logs, written `***`. A field named `password`, `token` or `secret` is already one.
+
+### #[input(rename = "banId")]
+
+`#[input(rename = "banId")]` · option of `#[derive(Input)]`
+
+reads the field under that name in JSON, a query string or a multipart body, instead of its Rust name. Validation errors, `VAL0007` suggestions, `TestApp`, database errors on a linked model and the generated client use the renamed name; links to a model (`#[input(model = …)]`, `apply_to`, inherited rules, `fake()`) still match by the Rust field name. Names that are not Rust identifiers (`"ban-id"`, `"@type"`) are accepted. On `Input` only: `Output`, `Model` and `Enum` have no `rename`.
 
 ### #[input(max_size = "2MB")]
 
@@ -598,7 +548,7 @@ reads JSON text as the struct, with its rules, as a request's body is: `CreateOr
 
 `pub fn fake() -> Input` · method of `Input`
 
-a valid value of fake values, realistic for each field's name, for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A test that needs another domain, such as a company address, sets it with `.set(|i| …)`.
+a valid value of fake values, realistic for each field's name, for tests and seeds: `CreateOrder::fake().set(|i| …)`. A field with `#[input(fake = …)]` gets that value instead of a drawn one. An input with files has none. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A field that needs another domain, such as a company address, can be set once with `#[input(fake = …)]` or per test with `.set(|i| …)`.
 
 ### Input::set
 
@@ -702,6 +652,113 @@ OrderEvent { … })`.
 One instance of a channel, to publish on: `shop_orders(shop_id)`, the function of the same
 name as the channel's handler, which `#[channel]` writes.
 
+### File
+
+`pub struct File` · in the prelude
+
+A file received by a `File` field, already on disk. It is deleted at the end of the
+request unless it is stored with `File::store`.
+
+A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
+not of the field's types `415` (`FILE0002`), before the handler runs.
+
+### File::name
+
+`pub fn name(&self) -> &str` · method of `File`
+
+The name the client gave it, as information only: it is never used for a path.
+
+### File::content_type
+
+`pub fn content_type(&self) -> &'static str` · method of `File`
+
+The declared type its content matched, never the type the client claimed.
+
+### File::size
+
+`pub fn size(&self) -> u64` · method of `File`
+
+Its size in bytes.
+
+### File::store
+
+`pub async fn store(mut self, folder: &str) -> Result<StoredFile, Error>` · method of `File`
+
+Moves it into `storage.dir/<folder>`, under a name Balise generates:
+`input.photo.store("shops/logos").await?`.
+
+### File::read
+
+`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `File`
+
+Its content, loaded in memory: for files read once, such as an import. Prefer
+`File::store` for files kept.
+
+### StoredFile
+
+`pub struct StoredFile` · in the prelude
+
+A file moved into storage by `File::store`: a column of a model, `pub logo:
+Option<StoredFile>`, which holds its path within `storage.dir`. A route that returns it
+sends the file, behind the route's guards; it is never a field of an `Output`, since its
+path stays on the server.
+
+```
+#[get("/shops/{id}/logo")]
+async fn logo(db: Db, id: Path<ShopId>) -> Result<StoredFile> {
+    let shop = Shop::get(db, id).await?;
+    shop.logo.ok_or_else(|| ShopError::NoLogo.into())
+}
+```
+
+### StoredFile::path
+
+`pub fn path(&self) -> &str` · method of `StoredFile`
+
+Its path within `storage.dir`: `shops/logos/3f9c….png`.
+
+### StoredFile::content_type
+
+`pub fn content_type(&self) -> &'static str` · method of `StoredFile`
+
+The type it was stored as, from the extension Balise gave it: `image/png`.
+
+### StoredFile::sample
+
+`pub fn sample(name: &str) -> StoredFile` · method of `StoredFile`
+
+A stored file of the type its extension names, for factories and seeds, which leave
+an `Option<StoredFile>` empty: `.set(|s| s.logo = Some(StoredFile::sample("logo.png")))`.
+A `.png` is an image of one pixel, which a page shows. Dev and test builds only.
+
+### StoredFile::from_bytes
+
+`pub async fn from_bytes(folder: &str, bytes: &[u8], types: &[&str]) -> Result<StoredFile, Error>` · method of `StoredFile`
+
+Keeps `bytes` the app holds, a file downloaded with `Http`, in `folder` of
+`storage.dir`: the same `StoredFile` as `File::store`. `types` are the accepted
+types, checked against the content as `types(…)` of a `File` field is:
+`&["image/jpeg", "image/png", "image/webp"]`. Another content is `FILE0009`.
+
+```
+let photo = StoredFile::from_bytes("photos", &bytes, &["image/jpeg"]).await?;
+```
+
+### StoredFile::read
+
+`pub async fn read(&self) -> Result<Vec<u8>, Error>` · method of `StoredFile`
+
+Its content, loaded in memory: `shop.logo.read().await?`. A route that sends it
+returns the `StoredFile` instead, which streams it.
+
+### StoredFile::delete
+
+`pub async fn delete(&self) -> Result<(), Error>` · method of `StoredFile`
+
+Deletes it once the request commits, only if it succeeds; at once outside a
+request. One already gone is no error; a removal that fails is logged and tried
+again (`FILE0011`). Update the row that holds it: `shop.logo = None`.
+
 ### Sessions
 
 `pub struct Sessions` · in the prelude
@@ -755,6 +812,10 @@ used like a `&PriceCache`.
 
 A day of the calendar, without a time or a time zone: `2026-10-19` in JSON.
 
+Parse from ISO 8601 with `"2026-10-19".parse::<Date>()`, and write as `YYYY-MM-DD` with
+`date.to_string()`. Today's date as text is `Date::today().to_string()` (or
+`DateTime::now().date().to_string()`).
+
 ### Date::today
 
 `pub fn today() -> Date` · method of `Date`
@@ -766,15 +827,21 @@ Today, in UTC.
 `pub struct DateTime` · in the prelude
 
 An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
-one; a received value with an offset (`+02:00`) is converted to UTC.
+one; a received value with an offset (`+02:00`, `-05:00`) is converted to UTC.
+
+Parse from ISO 8601 with `"2026-10-19T12:34:56Z".parse::<DateTime>()` (`Z` or a numeric
+offset such as `+02:00` or `-05:00`, converted to UTC), and write in UTC with
+`.to_string()`. Today's date as text is `DateTime::now().date().to_string()`.
 
 A `Duration`, `std::time::Duration`, in the prelude, moves it; `DateTime::days_ago(7)`
-is the start of the last seven days, for a filter or a factory's `created_at`:
+is seven days before now and `DateTime::days_from_now(7)` seven days after, for a filter
+or a factory's timestamps:
 
 ```
 let expires_at = DateTime::now() + Duration::from_secs(3600);
 let week = Order::owned_by(&user).query().filter(|o| o.created_at.gte(DateTime::days_ago(7)));
 let old = Order::fake().set(|o| o.created_at = DateTime::days_ago(30));
+let due = Order::fake().set(|o| o.due_at = DateTime::days_from_now(7));
 ```
 
 Kept to the microsecond, as databases store it.
@@ -791,6 +858,12 @@ The current instant.
 
 The instant `days` days of 24 hours before now: `DateTime::days_ago(7)`.
 
+### DateTime::days_from_now
+
+`pub fn days_from_now(days: u32) -> DateTime` · method of `DateTime`
+
+The instant `days` days of 24 hours after now: `DateTime::days_from_now(7)`.
+
 ### DateTime::date
 
 `pub fn date(&self) -> Date` · method of `DateTime`
@@ -804,75 +877,14 @@ Its day, in UTC.
 A time of day, without a date or a time zone: `14:30:00` in JSON. Kept to the
 microsecond, as databases store it.
 
+Parse from ISO 8601 with `"14:30:00".parse::<Time>()` (`"14:30"` and fractional seconds
+such as `"14:30:00.5"` are accepted), and write as `HH:MM:SS` with `time.to_string()`.
+
 ### Time::new
 
 `pub fn new(hour: u8, minute: u8, second: u8) -> Option<Time>` · method of `Time`
 
 The time `hour:minute:second`, or `None` out of range.
-
-### Shared
-
-`pub struct Shared<T>` · in the prelude
-
-Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
-`State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
-it is held does not break the requests that follow.
-
-### Shared::new
-
-`pub fn new(value: T) -> Shared<T>` · method of `Shared`
-
-### Shared::read
-
-`pub async fn read(&self) -> SharedRead<'_, T>` · method of `Shared`
-
-Reads the value; several readers at once, never while it is written.
-
-### Shared::write
-
-`pub async fn write(&self) -> SharedWrite<'_, T>` · method of `Shared`
-
-Changes the value; one writer at a time. Keep the guard for the change only.
-
-### SharedRead
-
-`pub struct SharedRead<'a, T>` · `use balise::SharedRead;`
-
-A read of a `Shared` value, used like a `&T`.
-
-### SharedWrite
-
-`pub struct SharedWrite<'a, T>` · `use balise::SharedWrite;`
-
-A write to a `Shared` value, used like a `&mut T`.
-
-### blocking
-
-`pub async fn blocking<F, T>(work: F) -> T where F: FnOnce() -> T + Send + 'static, T: Send + 'static` · `use balise::blocking;`
-
-Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
-Logs from inside keep the request they belong to.
-
-### spawn
-
-`pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
-
-Starts a background task: an `async move` closure whose parameters are services, and whose
-body returns a `Result`, so that `?` works in it.
-
-```
-let product_id = product.id;
-balise::spawn(async move |prices: State<PriceCache>| {
-    prices.refresh(product_id).await?;
-    balise::log::info!(product_id = product_id, "Prices refreshed");
-    Ok(())
-});
-```
-
-Values from the handler are captured with `move`; services come as parameters, and a task
-that needs none has none: `balise::spawn(async move || { … Ok(()) })`. It runs to the end
-even after the request that started it has answered, and a shutdown waits for it. Its logs
-carry that request's ID. An error or a panic is logged with the line of this call.
 
 ### Http
 
@@ -900,15 +912,17 @@ async fn rates(http: Http) -> Result<Json<Rates>> {
 
 The answer is read as an `Input`: its types, not its rules, and the fields it does not
 declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
-`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`) or `504` (`UPS0003`), so `?` answers it; in
-production the body is the generic one and the code is in the logs. A call has
+`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
+it; in production the body is the generic one and the code is in the logs. A call has
 `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
+A redirect is not followed unless `http.max_redirects` says so (0 by default).
 
 ### Http::get
 
 `pub fn get(&self, url: &str) -> HttpRequest` · method of `Http`
 
-A `GET` of `url`: `https://api.example.com/v1/rates`.
+A `GET` of `url`: `https://api.example.com/v1/rates`. Redirects are followed only with
+`http.max_redirects`, 0 by default.
 
 ### Http::post
 
@@ -1038,7 +1052,7 @@ A header of the answer, by name, whatever its case: `response.header("retry-afte
 
 The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
 does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
-`403`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+`403`, `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
 
 ### HttpResponse::text
 
@@ -1119,12 +1133,177 @@ that fails sends nothing.
 Sends `mail` once the request or task succeeds. Refused only for an address that is
 not one, `MAIL0001`; what the mail server answers comes later, in the logs.
 
+### Secret
+
+`pub struct Secret` · in the prelude
+
+A setting that must stay secret: a token, a password. It is given by a variable or a file,
+never written in `balise.toml`, and neither `Debug` nor logs show it.
+
+```
+#[derive(Settings)]
+#[settings(section = "cron")]
+pub struct Cron {
+    pub token: Secret,
+}
+// headers.bearer_is(cron.token.expose())
+```
+
+### Secret::expose
+
+`pub fn expose(&self) -> &str` · method of `Secret`
+
+The value, for the one place that needs it: a comparison, a header sent.
+
+### #[derive(Settings)]
+
+derive, in the prelude
+
+`#[derive(Settings)]`: a struct whose fields are settings of the app, in a section of
+`balise.toml`. The struct is read as a parameter of a handler, a guard, a task or a startup
+function: `cron: Cron`.
+
+```
+#[derive(Settings)]
+#[settings(section = "cron")]
+pub struct Cron {
+    /// The bearer token the scheduler sends.
+    pub token: Secret,
+    /// Where the rendering service is.
+    pub render_url: String,
+    #[setting(default = "30s")]
+    pub render_timeout: Duration,
+    pub notify: Option<String>,
+}
+```
+
+A field is a `String`, a `Secret`, a `bool`, a whole number, an `f64` or a `Duration`. A field
+with no default that is not an `Option` is required: the app does not start without a value
+(`CFG0014`), and a `Secret` is only required in production (`CFG0015`). The value is in
+`balise.toml` (`[cron] render_url = "…"`, or `[env.prod.cron]`), or in the variable
+`BALISE_CRON_RENDER_URL`; a `Secret` only in its variable, or the file of `BALISE_CRON_TOKEN_FILE`.
+The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists every
+setting. A test changes one for itself: `app.setting("cron.token", "s3cret")`.
+
+### Shared
+
+`pub struct Shared<T>` · in the prelude
+
+Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
+`State<Shared<Counter>>`. The lock waits without blocking the server, and a panic while
+it is held does not break the requests that follow.
+
+### Shared::new
+
+`pub fn new(value: T) -> Shared<T>` · method of `Shared`
+
+### Shared::read
+
+`pub async fn read(&self) -> SharedRead<'_, T>` · method of `Shared`
+
+Reads the value; several readers at once, never while it is written.
+
+### Shared::write
+
+`pub async fn write(&self) -> SharedWrite<'_, T>` · method of `Shared`
+
+Changes the value; one writer at a time. Keep the guard for the change only.
+
+### SharedRead
+
+`pub struct SharedRead<'a, T>` · `use balise::SharedRead;`
+
+A read of a `Shared` value, used like a `&T`.
+
+### SharedWrite
+
+`pub struct SharedWrite<'a, T>` · `use balise::SharedWrite;`
+
+A write to a `Shared` value, used like a `&mut T`.
+
+### blocking
+
+`pub async fn blocking<F, T>(work: F) -> T where F: FnOnce() -> T + Send + 'static, T: Send + 'static` · `use balise::blocking;`
+
+Runs CPU-heavy or blocking work on a pool made for it, so the server keeps answering.
+Logs from inside keep the request they belong to.
+
+### sleep
+
+`pub async fn sleep(duration: Duration)` · `use balise::sleep;`
+
+Pauses a task.
+
+Waits for `duration` without holding a thread, then continues.
+
+```
+balise::spawn(async move |http: Http| {
+    for url in urls {
+        http.get(url).text().await?;
+        balise::sleep(Duration::from_secs(3)).await;
+    }
+    Ok(())
+});
+```
+
+Pace calls to an outside site, or wait before a retry, in a `balise::spawn` task. In a
+handler, the wait keeps the request and its transaction open and counts against
+`limits.timeout`. It is a real wait, in tests too: `send()` already waits for the tasks a
+request spawned, so a test has nothing else to wait for. Never wait with
+`balise::blocking(|| std::thread::sleep(…))`, which holds a thread of the pool.
+
+### spawn
+
+`pub fn spawn<Params>(task: impl Task<Params>)` · `use balise::spawn;`
+
+Starts a background task: an `async move` closure whose parameters are services, and whose
+body returns a `Result`, so that `?` works in it.
+
+```
+let product_id = product.id;
+balise::spawn(async move |prices: State<PriceCache>| {
+    prices.refresh(product_id).await?;
+    balise::log::info!(product_id = product_id, "Prices refreshed");
+    Ok(())
+});
+```
+
+Values from the handler are captured with `move`; services come as parameters, and a task
+that needs none has none: `balise::spawn(async move || { … Ok(()) })`. Called by a request,
+it starts once the request has committed and answered without an error, so it reads what
+the request wrote; called by a task, once that task returns `Ok`. A request or a task that
+fails starts nothing, and a route never waits for its tasks: they start after it answers.
+It then runs to the end even after the request that started it has answered, and a
+shutdown waits for it. Its logs carry that request's ID. An error or a panic is logged
+with the line of this call.
+
+### #[startup]
+
+attribute, `use balise::startup;`
+
+`#[balise::startup]`: an `async fn` the app runs when it starts, after the migrations and
+the states, before its first request. Its parameters are services, as a task's; it
+returns `Result<()>`, and an error stops the app (`RUN0013`). It runs on every start, in
+every instance:
+
+```
+#[balise::startup]
+async fn resume(db: Db) -> Result<()> {
+    for job in Job::all_owners("system").filter(|j| j.status.is_in([Running, Pending])).list(db).await? {
+        let id = job.id;
+        balise::spawn(async move |db: Db| run(db, id).await);
+    }
+    Ok(())
+}
+```
+
 ### Point
 
 `pub struct Point` · in the prelude
 
 A place on Earth in WGS84: latitude and longitude in degrees. Stored as a PostGIS
-`geography(Point,4326)` with a spatial index; read and written as GeoJSON.
+`geography(Point,4326)` with a spatial index; read and written as GeoJSON. The dev database
+needs the PostGIS image: `balise add postgis` switches it.
 
 ```
 let here = Point::lat_lon(48.8566, 2.3522)?;
@@ -1296,6 +1475,10 @@ one query each: `.with(|o| o.shop)` on a query or a `get`, then `order.shop.load
 
 On the struct: `#[model(table = "…")]` and `#[model(prefix = "…")]` when its name does not
 give them, and who owns its rows: `owned_by = User`, `owned_through = <field>` or `public`.
+`public` is about the ORM only: rows are read directly (`Shop::get(db, id)`,
+`Shop::query()`) without `.owned_by(…)`; it exposes nothing over HTTP, where the route and
+its guards still decide who calls it. A model may declare none of the three, which is the
+same as `public`, except when it has a `BelongsTo<User>` field (`CMP0029`).
 `owned_through = order` is for a row whose parent is owned (`order: BelongsTo<Order>`): it
 has its parent's owner, and `OrderLine::owned_by(&user)` reads it. Loading a relation to
 an owned model says whose rows: `.with(|s| s.orders.owned_by(&user).limit(20))`, to one
@@ -1371,7 +1554,7 @@ the field is a text in the form of a URL. Checked by the app only, as `email` is
 
 `#[field(unique)]` · option of `#[derive(Model)]`
 
-no two rows hold the same value; for several fields, `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the field.
+no two rows hold the same value; for several fields, `#[unique(shop, reference)]` on the model. A duplicate is `409`, `DB0027`, naming the field (the owner of an owned model excepted).
 
 ### #[field(default = …)]
 
@@ -1383,7 +1566,7 @@ a Rust value of the field's type, written into the migration (`DEFAULT`). The fi
 
 `#[field(fake = …)]` · option of `#[derive(Model)]`
 
-the value `Model::fake()` gives the field, when the generated one does not meet its rules: a `check` that ties several fields together, or a rule that accepts only certain values. Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain; a rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`. Inputs have no `fake` option: a test sets a value with `.set(|i| …)`.
+the value `Model::fake()` gives the field, when the generated one does not meet its rules: a `check` that ties several fields together, or a rule that accepts only certain values. Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain; a rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`. On an `Input`, the same option is `#[input(fake = …)]`.
 
 ### #[field(on_delete = restrict | cascade | set_null)]
 
@@ -1488,7 +1671,7 @@ async fn get(id: Path<ShopId>, db: Db) -> Result<ShopView> {
 `pub fn transaction<T, F, Fut>(self, work: F) -> impl Future<Output = Result<T, Error>> + Send where F: FnOnce(Db) -> Fut + Send, Fut: Future<Output = Result<T, Error>> + Send, T: Send` · method of `Db`
 
 Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
-otherwise. For a test or a startup function; handlers and tasks have one already, and
+otherwise. For a test; handlers, tasks and `#[balise::startup]` functions have one already, and
 inside them it is a savepoint: an error rolls back what `work` wrote, and only that.
 
 ```
@@ -1666,7 +1849,7 @@ by email, the user a link was sent to, locked for an update, once: its token is 
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -1762,6 +1945,12 @@ Starting with `text`, with its case.
 `pub fn set(&self, value: impl crate::query::Comparable<V>) -> Set<M>` · method of `query::Column`
 
 Sets the column to `value` in every row a bulk update writes.
+
+### query::Column::clear
+
+`pub fn clear(&self) -> Set<M>` · method of `query::Column`
+
+Empties an `Option` field in a bulk update: `m.read_at.clear()`.
 
 ### query::Column::increment
 
@@ -2006,7 +2195,7 @@ if taken == 0 {
 
 Deletes every row the query matches. How many rows were deleted. A row still
 referenced by others is refused, `409` (`DB0029`), unless their `#[field(on_delete = …)]`
-is `cascade` or `set_null`.
+is `cascade` or `set_null`. Their files go after the commit.
 
 ### query::Query::with_distance
 
@@ -2266,7 +2455,7 @@ write: `row.unchanged_since(input.updated_at)?;` then `row.update(db, …)`.
 `pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send` · method of `query::Locked`
 
 Deletes the row. A row still referenced by others is refused, `409` (`DB0029`), unless
-their `#[field(on_delete = …)]` is `cascade` or `set_null`.
+their `#[field(on_delete = …)]` is `cascade` or `set_null`. Their files go after the commit.
 
 ### query::NewRow::into_model
 
@@ -2356,6 +2545,19 @@ Writes `count` rows, each with its own fake values, in one insert.
 Its links, `https://…` and `http://…`, in its text then its HTML, each once: what the
 user would follow.
 
+### test::TestApp::setting
+
+`pub fn setting(&self, key: &str, value: impl std::fmt::Display)` · method of `test::TestApp`
+
+Changes a setting of the app, declared with `#[derive(Settings)]`, for this test only:
+`<section>.<field>`, its value written as in `balise.toml`. It is checked as a file would
+be, and a wrong key or value fails the test.
+
+```
+app.setting("cron.token", "s3cret");
+app.setting("signup.open", false);
+```
+
 ### test::TestApp::get
 
 `pub fn get(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
@@ -2414,8 +2616,8 @@ app.fake_http("https://api.frankfurter.dev/v1/latest").status(503).empty();
 app.fake_http("https://api.frankfurter.dev/v1/latest").timeout();
 ```
 
-The newest fake of a URL replaces the older one, so a test changes what a service
-says. A call no fake answers fails the test: `UPS0008`.
+The newest fake that matches a call answers it, so a test changes what a service says:
+a fake without `.method(…)` replaces the older fakes of the URL, whatever their method. A call no fake answers fails the test: `UPS0008`.
 
 ### test::TestApp::http_calls
 
@@ -2509,6 +2711,14 @@ Adds to the query string: `.query("status=paid&per_page=5")`.
 ### test::TestRequest::header
 
 `pub fn header(mut self, name: &str, value: &str) -> Self` · method of `test::TestRequest`
+
+Sends a header: `.header("x-api-key", "k")`.
+
+### test::TestRequest::bearer
+
+`pub fn bearer(self, token: &str) -> Self` · method of `test::TestRequest`
+
+Sends `Authorization: Bearer <token>`, as a server cron does.
 
 ### test::TestRequest::body
 
@@ -2728,7 +2938,7 @@ None of these exists in Balise; write what follows instead.
 - `web` (Actix Web): `web::Json`, `web::Path`, `web::Data`: take `Body<T>`, `Path<T>` or `State<T>`, from `balise::prelude::*`.
 - `Json` (Axum and Actix Web): Take a request's body as `Body<T>`, where `T` derives `Input`; return a struct that derives `Output`. Balise reads and writes the JSON. `Json<T>` is a field of a model stored as a JSON document.
 - `Form`, `Multipart` (Axum and Actix Web): A form or an upload is a `Body<T>` whose `T` derives `Input`; a file is a `File` field, read from `multipart/form-data`.
-- `HttpRequest` (Actix Web), `Request`, `HeaderMap` (Axum and the `http` crate), `TypedHeader` (Axum): A handler reads a request through its typed parameters: `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `page: PageParams`.
+- `HttpRequest` (Actix Web), `Request`, `HeaderMap` (Axum and the `http` crate), `TypedHeader` (Axum): A handler reads a request through its typed parameters: `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `headers: Headers`, `page: PageParams`.
 - `into_inner()`, `.0` (Axum and Actix Web): Balise gives `Path<T>`, `Query<T>` and `Body<T>` unwrapped: write `id: Path<u32>` and use `id` itself, without `.0`, `.into_inner()` or a `Path(id)` pattern.
 - `IntoResponse` (Axum), `Response`, `StatusCode` (Axum and the `http` crate), `HttpResponse`, `Responder` (Actix Web), `http` (the `http` crate), `json!` (serde_json): Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent` or `Redirect`, or a `Result` of one of these: the status comes from the type, an error's from its `#[derive(AppError)]` declaration.
 - `Extension` (Axum), `Data` (Actix Web), `lazy_static!`, `once_cell`: Shared state is a `#[balise::state]` function, read by a handler with `State<T>`; when it changes, return `Shared<T>` and read it with `State<Shared<T>>`.
@@ -2745,14 +2955,14 @@ None of these exists in Balise; write what follows instead.
 - `migrate!` (SQLx), `embed_migrations!` (Diesel), `refinery`: Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.
 - `chrono`, `NaiveDateTime`, `NaiveDate`, `Utc` (chrono), `time`, `OffsetDateTime` (the time crate): Use `DateTime`, an instant in UTC (`DateTime::now()`), and `Date`, a day of the calendar: both in the prelude, written in ISO 8601.
-- `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, and `DateTime::now() - Duration::from_hours(2)` any instant before.
+- `hours()`, `days()`, `minutes()` (chrono's `Duration`): A `Duration` is `std::time::Duration`, in the prelude: `Duration::from_hours(2)`, `Duration::from_mins(30)`, `Duration::from_secs(10)`; `DateTime::days_ago(7)` is seven days before now, `DateTime::days_from_now(7)` seven days after, and `DateTime::now() - Duration::from_hours(2)` any instant before.
 - `NamedFile` (Actix Web), `ServeDir`, `ServeFile` (tower-http), `FileResponse` (Starlette), `send_file()` (Flask): A handler returns a stored file as `Result<StoredFile>`, read from a `StoredFile` field of its model: Balise streams it from `storage.dir` with the type it was stored as, and the browser may keep it. Never read `storage.dir` or store the bytes in a column.
-- `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate.
+- `geo` (the geo crate), `geo_types` (the geo-types crate), `geojson` (the geojson crate), `postgis` (the postgis crate), `Geometry` (geo-types and GeoAlchemy), `MultiPolygon` (geo-types): A place is a `Point` (`Point::lat_lon(48.85, 2.35)?`), an area a `Polygon` (`Polygon::from_geojson(&text)?`, one or several parts): fields of a model on PostgreSQL with PostGIS, read and written as GeoJSON; queries filter with `s.location.within(here, 1_000.0)`, `s.location.inside(&zone)`, `p.outline.intersects(&zone)` and read the distance with `.with_distance(…)`. No geometry crate. The dev database needs the PostGIS image (`DB0051`): `balise add postgis` switches it, checks it and puts everything back if a step fails.
 - `strum`, `#[derive(EnumString)]` (strum): An enum without data derives `Enum`: each variant is written as its name in snake_case, in JSON, a query string, a path and the database.
 
 ## Configuration
 
-Settings of `balise.toml`, at the top for every environment or in `[env.dev]`, `[env.test]`, `[env.prod]`. Each one can also come from its variable, which wins.
+Settings of `balise.toml`, at the top for every environment or in `[env.dev]`, `[env.test]`, `[env.prod]`. Each one can also come from its variable, which wins. The app's own settings (`#[derive(Settings)]`) are listed, with where each is declared, by `balise config check`.
 
 host = "0.0.0.0"
   an IP address or a host name, such as `0.0.0.0`; variable BALISE_HOST
@@ -2821,7 +3031,7 @@ database.url = (not set)
 http.connect_timeout = "5s"
   a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_CONNECT_TIMEOUT
 http.max_redirects = 0
-  a number of redirects from 0 to 10; variable BALISE_HTTP_MAX_REDIRECTS
+  a number of redirects from 0 to 10; 0, the default, follows none; variable BALISE_HTTP_MAX_REDIRECTS
 http.max_response = "5MB"
   a size such as `512KB` or `5MB`; variable BALISE_HTTP_MAX_RESPONSE
 http.timeout = "10s"
@@ -2863,6 +3073,12 @@ session.lifetime = "30d"
 - `CFG0010` Invalid budget
 - `CFG0011` Body budget below the declared files
 - `CFG0012` Default page size above the maximum
+- `CFG0013` Settings of the app declared wrongly
+- `CFG0014` Required setting missing
+- `CFG0015` Required secret missing
+- `CFG0016` Secret not set
+- `CFG0017` Not a setting of the app
+- `CFG0018` Settings read outside the app
 - `CLI0001` Unknown command
 - `CLI0002` Unknown option
 - `CLI0003` Missing argument
@@ -2948,6 +3164,7 @@ session.lifetime = "30d"
 - `CMP0056` An integer and an `f64` in one calculation
 - `CMP0057` A field that is not a place
 - `CMP0058` A field that is not an area
+- `CMP0059` A startup function Balise cannot run
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -2997,6 +3214,7 @@ session.lifetime = "30d"
 - `DB0051` PostGIS is not available
 - `DB0052` A cursor cannot follow a distance
 - `DB0053` A reference point the factory cannot draw around
+- `DB0054` Clearing a field that is not optional
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` Install script refused by pnpm
@@ -3009,6 +3227,7 @@ session.lifetime = "30d"
 - `DEP0010` A registry that does not answer
 - `DEP0011` Nothing to install with
 - `DEP0012` A dependency that could not be added
+- `DEP0013` A package that came with the one added is too recent
 - `DEV0001` The app stopped
 - `DEV0002` The build failed
 - `DEV0003` Cannot build the app
@@ -3042,6 +3261,13 @@ session.lifetime = "30d"
 - `DEV0031` No field or control matches an action
 - `DEV0032` Several fields or controls match an action
 - `DEV0033` An action cannot be done on what it found
+- `DEV0034` TypeScript was not run: the front end's packages are not installed or not linked
+- `DEV0035` TypeScript was not run: nothing to run it with
+- `DEV0036` TypeScript was not run: its packages did not install or `tsc` failed
+- `DEV0037` PostGIS needs a PostgreSQL project
+- `DEV0038` The db image is not the one of the template
+- `DEV0039` The database could not be switched to PostGIS
+- `DEV0040` A container is still being stopped
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -3053,6 +3279,7 @@ session.lifetime = "30d"
 - `FILE0008` Cannot read file
 - `FILE0009` Bytes are not an accepted type
 - `FILE0010` Unknown file type
+- `FILE0011` File not removed yet
 - `HTTP0001` Port already in use
 - `HTTP0002` Connection error from the client
 - `HTTP0003` No route
@@ -3069,6 +3296,7 @@ session.lifetime = "30d"
 - `HTTP0014` Reserved path
 - `HTTP0015` No answer from the API
 - `HTTP0016` The front end's dev server does not answer
+- `HTTP0017` Call aborted
 - `HTTP0500` Internal error
 - `MAIL0001` Not an email address
 - `MAIL0002` A mail not sent yet
@@ -3103,6 +3331,7 @@ session.lifetime = "30d"
 - `RUN0010` A model field cannot be stored
 - `RUN0011` An input loosens a rule of its model
 - `RUN0012` A number too large for JavaScript
+- `RUN0013` A startup function failed
 - `SEC0001` A cross-site request refused
 - `UPS0001` Service unreachable
 - `UPS0002` Service answered an error
@@ -3112,6 +3341,7 @@ session.lifetime = "30d"
 - `UPS0006` Answer too large
 - `UPS0007` Invalid service URL
 - `UPS0008` No fake for this call
+- `UPS0009` Service answered a redirect
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type
@@ -3137,7 +3367,7 @@ session.lifetime = "30d"
 - `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
 - `balise generate resource <name>`: Generate a resource to fill in, `balise generate resource shops`: its routes, inputs and outputs, model and tests, its rows in the dev dataset, and its pages in the front end.
-- `balise add npm|crate <package>[@version]`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one.
+- `balise add npm|crate <package>[@version] | postgis`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.
 - `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
@@ -3151,7 +3381,7 @@ session.lifetime = "30d"
 - `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.
-- `balise explain <CODE> | api [section] [--grep <word>]`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.
+- `balise explain <CODE> | api [section] [--grep <word>]`: Explain an error code, Balise's (`HTTP0003`), Rust's (`E0308`) or TypeScript's (`TS2322`): why it happens and how to fix it. `balise explain api` prints Balise's whole API, `balise explain api frameworks` the names of other frameworks Balise does not have and what to write instead, `balise explain config` every setting, `balise explain budgets` the budgets of routes. `balise explain api data --grep owned` reads only the entries of a section that mention a word.
 - `balise approve [<id>]`: Approve the sensitive decisions pending (a budget raised, a breaking migration, a finding accepted, an escape hatch, a new dependency): without an id, list them; the user approves in a terminal, an agent with `--agent --reason` when the policy lets it.
 - `balise approvals`: List the sensitive decisions taken, with who took them, when and why: `--by agent` to review the agent's.
 - `balise policy preset <preset> | set <type> human|agent`: Choose who takes sensitive decisions: `balise policy preset autonomous|strict|full-auto`, or one type at a time with `balise policy set <type> human|agent`. Needs a terminal.

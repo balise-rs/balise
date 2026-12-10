@@ -254,11 +254,7 @@ pub(crate) fn hook_decisions(checked: &Checked, root: &Path) -> Option<String> {
 /// only after TypeScript ran once.
 pub(crate) fn hook_typescript(checked: &Checked, root: &Path) -> Option<String> {
     let path = root.join(".balise/dev/typescript-said");
-    let Some(note) = checked
-        .notes
-        .iter()
-        .find(|note| note.starts_with("TypeScript was not run"))
-    else {
+    let Some(skipped) = checked.front_unchecked() else {
         let _ = std::fs::remove_file(&path);
         return None;
     };
@@ -268,7 +264,8 @@ pub(crate) fn hook_typescript(checked: &Checked, root: &Path) -> Option<String> 
     let _ = std::fs::create_dir_all(root.join(".balise/dev"));
     let _ = std::fs::write(&path, "");
     Some(format!(
-        "{note}.\nStart the app, `balise dev start` (the `dev` tool), then run `balise check` again: it type-checks the pages, and keeps doing so once the app is stopped."
+        "{} ({}).\nStart the app, `balise dev start` (the `dev` tool), then run `balise check` again: it type-checks the pages, and keeps doing so once the app is stopped.",
+        skipped.message, skipped.code
     ))
 }
 
@@ -315,11 +312,7 @@ fn report(checked: &Checked, note: Option<&str>, ci: bool, p: Painter) -> Report
     }
     let mut summary = render::summary(checked.errors(), checked.warnings(), checked.known, ci, p);
     // Its last line counts what was checked: a front end TypeScript did not run on is not.
-    if checked
-        .notes
-        .iter()
-        .any(|note| note.starts_with("TypeScript was not run"))
-    {
+    if checked.front_unchecked().is_some() {
         summary.push_str(" · front end not checked");
     }
     parts.push(summary);
@@ -338,12 +331,21 @@ fn report(checked: &Checked, note: Option<&str>, ci: bool, p: Painter) -> Report
 mod tests {
     use super::*;
 
-    fn checked(notes: &[&str]) -> Checked {
+    fn checked(skipped: bool) -> Checked {
+        let diagnostics = match skipped {
+            true => vec![Diagnostic::coded(
+                check::Severity::Warning,
+                balise_core::error_codes::DEV0034,
+                &[("cause", "its packages are not installed yet")],
+                &[],
+            )],
+            false => Vec::new(),
+        };
         Checked {
-            diagnostics: Vec::new(),
+            diagnostics,
             candidates: Vec::new(),
             waiting: Vec::new(),
-            notes: notes.iter().map(|note| note.to_string()).collect(),
+            notes: Vec::new(),
             known: 0,
             unsized_models: Vec::new(),
         }
@@ -354,30 +356,31 @@ mod tests {
         let root = std::env::temp_dir().join("balise-hook-typescript");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let not_run = checked(&[
-            "TypeScript was not run on the front end: its packages are not installed yet",
-        ]);
+        let not_run = checked(true);
         let said = hook_typescript(&not_run, &root).unwrap();
         assert!(
-            said.contains("`balise dev start` (the `dev` tool)"),
+            said.contains("`balise dev start` (the `dev` tool)") && said.contains("DEV0034"),
             "{said}"
         );
         assert_eq!(hook_typescript(&not_run, &root), None);
         // Once it ran, a next time it cannot is said again.
-        assert_eq!(hook_typescript(&checked(&[]), &root), None);
+        assert_eq!(hook_typescript(&checked(false), &root), None);
         assert!(hook_typescript(&not_run, &root).is_some());
     }
 
-    /// `✓ 0 errors` is not said of a front end TypeScript did not run on.
+    /// `✓ 0 errors` is not said of a front end TypeScript did not run on: it is a warning
+    /// with its code, and the last line says so.
     #[test]
     fn the_last_line_says_the_front_end_was_not_checked() {
-        let not_run = checked(&["TypeScript was not run on the front end: Node is missing"]);
+        let not_run = checked(true);
+        assert!(!not_run.failed(false) && not_run.failed(true));
         let text = report(&not_run, None, false, Painter(false)).text;
+        assert!(text.contains("DEV0034"), "{text}");
         assert!(
-            text.ends_with("✓ 0 errors · 0 warnings · front end not checked"),
+            text.ends_with("✓ 0 errors · 1 warning · front end not checked"),
             "{text}"
         );
-        let text = report(&checked(&[]), None, false, Painter(false)).text;
+        let text = report(&checked(false), None, false, Painter(false)).text;
         assert!(text.ends_with("✓ 0 errors · 0 warnings"), "{text}");
     }
 }

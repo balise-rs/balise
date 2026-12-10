@@ -24,7 +24,10 @@ publish version remote="public":
 test-postgres *args:
     #!/usr/bin/env bash
     set -u
-    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 postgis/postgis:19-3.7 \
+    # The PostGIS image of `balise new --db postgis`: one pin, in the template
+    image=$(sed -n 's/^ *image: \(postgis\/postgis:[^ ]*\)$/\1/p' crates/balise-cli/template/compose.yaml.tpl)
+    test -n "$image" || { echo "no PostGIS image in compose.yaml.tpl" >&2; exit 1; }
+    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 "$image" \
         -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
         -c shared_preload_libraries=pg_stat_statements > /dev/null
     until docker exec balise-test-postgres pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; do sleep 0.5; done
@@ -41,6 +44,12 @@ test-frontend *args:
 # `balise build` on a new project, and the image it builds run. Needs Docker and the network
 test-build *args:
     TEST_BALISE_DOCKER=1 cargo test -p balise-cli --test build -- {{args}}
+
+# `balise add postgis` on a real dev database: the data stays, a failed check is undone, and
+# the PostgreSQL and PostGIS images of the template are on the same Debian release. Needs
+# Docker and the network
+test-postgis *args:
+    TEST_BALISE_DOCKER=1 cargo test -p balise-cli --test postgis_docker -- {{args}}
 
 # `balise page` on a new project in `balise dev`, its pages rendered in the headless browser.
 # Needs Docker and the network

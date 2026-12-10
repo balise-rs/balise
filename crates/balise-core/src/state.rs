@@ -11,6 +11,7 @@ use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
+use crate::config::Config;
 use crate::error::Error;
 use crate::error_codes::{RUN0003, RUN0004, RUN0005};
 use crate::event::{Event, Level};
@@ -140,6 +141,11 @@ pub fn scoped() -> Option<Store> {
     }
 }
 
+/// The states the code running reads: its test's, or the app's.
+pub(crate) fn current() -> Option<Store> {
+    scoped().or_else(|| STORE.get().cloned())
+}
+
 /// Runs `work` with the states of a test.
 #[cfg(feature = "runtime")]
 pub fn with_store<F: Future>(store: Store, work: F) -> impl Future<Output = F::Output> {
@@ -149,16 +155,26 @@ pub fn with_store<F: Future>(store: Store, work: F) -> impl Future<Output = F::O
 /// Creates every declared state, then checks that each route finds the states it reads.
 /// Called once at startup.
 #[allow(clippy::result_large_err)] // startup only: the size costs nothing
-pub async fn create(inits: &'static [StateInit], routes: &'static [Route]) -> Result<(), Event> {
-    let store = build(inits, routes).await?;
+pub async fn create(
+    inits: &'static [StateInit],
+    routes: &'static [Route],
+    config: &Config,
+) -> Result<(), Event> {
+    let store = build(inits, routes, config).await?;
     let _ = STORE.set(store);
     Ok(())
 }
 
 /// Every declared state, created and checked: the app's, or a test's.
 #[allow(clippy::result_large_err)] // startup only: the size costs nothing
-pub async fn build(inits: &'static [StateInit], routes: &'static [Route]) -> Result<Store, Event> {
-    let mut store: HashMap<TypeId, StateValue> = HashMap::new();
+pub async fn build(
+    inits: &'static [StateInit],
+    routes: &'static [Route],
+    config: &Config,
+) -> Result<Store, Event> {
+    // The settings of the app are read like states, and a test has its own.
+    let mut store: HashMap<TypeId, StateValue> =
+        crate::settings::values(config).into_iter().collect();
     let mut declared: Vec<(StateKey, &StateInit)> = Vec::new();
     for init in inits {
         let key = (init.key)();
@@ -300,7 +316,11 @@ mod tests {
 
     #[allow(clippy::result_large_err)] // startup only, as in `create`
     fn start(inits: Vec<StateInit>) -> Result<(), Event> {
-        block_on(create(Box::leak(inits.into_boxed_slice()), &ROUTES))
+        block_on(create(
+            Box::leak(inits.into_boxed_slice()),
+            &ROUTES,
+            &Config::default(),
+        ))
     }
 
     #[test]

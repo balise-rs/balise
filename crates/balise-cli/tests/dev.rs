@@ -2,6 +2,8 @@
 //! last version running while the code does not compile, and stops the app with itself.
 //! `balise dev` in Docker: what it checks before starting the container.
 
+mod support;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -157,7 +159,7 @@ fn balise(cwd: &Path, args: &[&str], machine: &Quiet) -> (String, u8) {
 
 /// A new project without the example, in a fresh folder named after the test.
 fn project(test: &str) -> PathBuf {
-    let cwd = std::env::temp_dir().join("balise-dev-tests").join(test);
+    let cwd = support::temp("balise-dev-tests").join(test);
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let workspace = workspace();

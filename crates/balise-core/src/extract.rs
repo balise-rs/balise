@@ -12,7 +12,7 @@ use crate::error_codes::{
     ErrorCode, HTTP0010, VAL0001, VAL0002, VAL0003, VAL0004, VAL0005, VAL0006, VAL0007, VAL0009,
 };
 use crate::handler::{FromRequest, Request};
-use crate::input::{Fields, Input};
+use crate::input::{Fields, Input, InputLink};
 use crate::json;
 
 /// A field that did not pass, with the code of its cause: `quantity`, `VAL0006`,
@@ -214,6 +214,7 @@ impl<T: Input + Send> FromRequest for Query<T> {
         if request.limits.page.is_some() {
             pairs.retain(|(key, _)| !crate::page::KEYS.contains(&key.as_str()));
         }
+        request.cache.insert(Links(T::links));
         let value = T::from_fields(Fields::from_query(pairs))
             .map(Query)
             .map_err(validation_failed);
@@ -227,10 +228,25 @@ impl<T: Input + Send> FromRequest for Body<T> {
     }
 }
 
+/// The links of the request's input, kept for the response: a database error on a nested
+/// input is named from the field that holds it.
+#[derive(Clone, Copy)]
+pub(crate) struct Links(fn(&str, &mut Vec<InputLink>));
+
+impl Links {
+    pub(crate) fn of(request: &Request) -> Option<Vec<InputLink>> {
+        let Links(links) = request.cache.get::<Links>()?;
+        let mut out = Vec::new();
+        links("", &mut out);
+        Some(out)
+    }
+}
+
 const JSON: &str = "application/json";
 
 /// Reads the body as JSON, or as multipart when the `Input` has files.
 async fn read_body<T: Input>(request: &mut Request) -> Result<T, Error> {
+    request.cache.insert(Links(T::links));
     let content_type = request.header("content-type").map(str::to_string);
     let essence = content_type
         .as_deref()
@@ -318,9 +334,145 @@ impl FromRequest for RequestId {
     }
 }
 
+/// The headers of the request, read by a guard or a handler: `headers.get("x-job")`, and
+/// `headers.bearer()` for the token of `Authorization`. The values are never logged: `Debug`
+/// shows the names only.
+///
+/// ```ignore
+/// #[balise::guard]
+/// async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
+///     match headers.bearer_is(cron.token.expose()) {
+///         true => Ok(()),
+///         false => Err(CronError::Unauthorized.into()),
+///     }
+/// }
+/// ```
+#[doc(alias(
+    "header",
+    "request_header",
+    "authorization",
+    "cron",
+    "webhook",
+    "secret"
+))]
+#[derive(Clone, PartialEq, Eq)]
+pub struct Headers(Vec<(String, String)>);
+
+impl Headers {
+    /// The first value of a header, whatever the case of `name`: `headers.get("X-Job")`.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The token of `Authorization: Bearer <token>`: `None` when the header is absent, uses
+    /// another scheme, or has an empty token.
+    pub fn bearer(&self) -> Option<&str> {
+        let value = self.get("authorization")?;
+        let (scheme, token) = value.split_once(' ')?;
+        let token = token.trim();
+        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+    }
+
+    /// Whether the bearer token is `secret`, compared in constant time, so that the time
+    /// taken does not tell how much of a guess is right. A missing token is `false`, and so is
+    /// an empty `secret`.
+    pub fn bearer_is(&self, secret: &str) -> bool {
+        match self.bearer() {
+            Some(token) => {
+                !secret.is_empty() && constant_time_eq(token.as_bytes(), secret.as_bytes())
+            }
+            None => false,
+        }
+    }
+}
+
+/// Compares two byte strings without stopping at the first difference. The lengths are folded
+/// into the result and the longer string is walked in full, so a wrong length takes as long
+/// as a wrong byte.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names = f.debug_list();
+        for (name, _) in &self.0 {
+            names.entry(&format_args!("{name}"));
+        }
+        names.finish()
+    }
+}
+
+impl FromRequest for Headers {
+    fn from_request(request: &mut Request) -> impl Future<Output = Result<Self, Error>> + Send {
+        let headers = Headers(request.headers.clone());
+        async move { Ok(headers) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn headers(pairs: &[(&str, &str)]) -> Headers {
+        Headers(
+            pairs
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_header_is_read_whatever_the_case_of_its_name() {
+        let h = headers(&[("x-api-key", "k1"), ("x-api-key", "k2")]);
+        assert_eq!(h.get("X-Api-Key"), Some("k1"));
+        assert_eq!(h.get("x-other"), None);
+    }
+
+    #[test]
+    fn the_bearer_token_is_read_from_authorization() {
+        let bearer = |value: &str| {
+            headers(&[("authorization", value)])
+                .bearer()
+                .map(String::from)
+        };
+        assert_eq!(bearer("Bearer abc").as_deref(), Some("abc"));
+        assert_eq!(bearer("bearer abc").as_deref(), Some("abc"));
+        assert_eq!(bearer("Basic abc"), None);
+        assert_eq!(bearer("Bearer "), None);
+        assert_eq!(bearer("Bearer"), None);
+        assert_eq!(headers(&[]).bearer(), None);
+    }
+
+    #[test]
+    fn bearer_is_compares_the_whole_token() {
+        let h = headers(&[("authorization", "Bearer s3cret")]);
+        assert!(h.bearer_is("s3cret"));
+        assert!(!h.bearer_is("s3cre"));
+        assert!(!h.bearer_is("s3cret!"));
+        assert!(!h.bearer_is("S3cret"));
+        assert!(!h.bearer_is(""));
+        assert!(!headers(&[]).bearer_is("s3cret"));
+        assert!(!headers(&[("authorization", "Basic s3cret")]).bearer_is("s3cret"));
+    }
+
+    #[test]
+    fn debug_shows_the_names_and_never_the_values() {
+        let h = headers(&[("authorization", "Bearer s3cret"), ("x-api-key", "k")]);
+        let shown = format!("{h:?}");
+        assert!(shown.contains("authorization") && shown.contains("x-api-key"));
+        assert!(!shown.contains("s3cret"));
+    }
 
     fn request(params: &[(&str, &str)]) -> Request {
         Request {

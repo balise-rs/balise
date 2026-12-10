@@ -1,7 +1,7 @@
 //! Balise, a Rust web framework designed for AI coding agents.
 //!
 //! Each public name is under a `// Section: <name>.` line, its section of
-//! `balise explain api`: `http`, `app`, `data`, `query` or `test`. The index of the API
+//! `balise explain api`: `http`, `files`, `app`, `tasks`, `data`, `query` or `test`. The index of the API
 //! refuses a name without one.
 
 // Section: http.
@@ -14,7 +14,7 @@ pub mod prelude {
     pub use balise_auth::Sessions;
     pub use balise_core::document::Json;
     pub use balise_core::error::{Error, Result};
-    pub use balise_core::extract::{Body, Path, Query, RequestId};
+    pub use balise_core::extract::{Body, Headers, Path, Query, RequestId};
     pub use balise_core::file::{File, StoredFile};
     pub use balise_core::geo::{Point, Polygon};
     pub use balise_core::index::IndexBy as _;
@@ -22,6 +22,7 @@ pub mod prelude {
     pub use balise_core::map::Map;
     pub use balise_core::page::{NumberedPage, Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
+    pub use balise_core::settings::Secret;
     pub use balise_core::state::State;
     pub use balise_core::time::{Date, DateTime, Time};
     pub use balise_engine::Shared;
@@ -29,7 +30,7 @@ pub mod prelude {
     #[cfg(feature = "http")]
     pub use balise_http::{Http, HttpRequest, HttpResponse};
     pub use balise_macros::{
-        AppError, Enum, Input, Output, channel, delete, get, patch, post, put,
+        AppError, Enum, Input, Output, Settings, channel, delete, get, patch, post, put,
     };
     #[cfg(feature = "orm")]
     pub use balise_macros::{Model, Row};
@@ -51,8 +52,7 @@ pub mod prelude {
 // Section: http. Routes, what they read and answer, their errors, pages and files.
 pub use balise_core::document::Json;
 pub use balise_core::error::{Error, Result};
-pub use balise_core::extract::{Body, Path, Query, RequestId};
-pub use balise_core::file::{File, StoredFile};
+pub use balise_core::extract::{Body, Headers, Path, Query, RequestId};
 pub use balise_core::input::Patch;
 pub use balise_core::map::Map;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
@@ -61,18 +61,28 @@ pub use balise_macros::guard;
 pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
 pub use balise_realtime::{Channel, Channels, Topic};
 
-// Section: app. What runs around the routes: state, tasks, time, sessions, mails, calls to
-// other services.
+// Section: files. Files received by a route, kept in storage and sent back.
+pub use balise_core::file::{File, StoredFile};
+
+// Section: app. What runs around the routes: state, time, sessions, mails, calls to other
+// services.
 #[cfg(feature = "auth")]
 pub use balise_auth::Sessions;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
-pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, spawn};
 #[cfg(feature = "http")]
 pub use balise_http::{Http, HttpRequest, HttpResponse};
 pub use balise_macros::{seed, state};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
+
+// Section: settings. The app's own settings and secrets, read from `balise.toml` and variables.
+pub use balise_core::settings::Secret;
+pub use balise_macros::Settings;
+
+// Section: tasks. Background tasks, startup functions, blocking work.
+pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
+pub use balise_macros::startup;
 
 // Section: data. Models, the database, relations and owners.
 pub use balise_core::geo::{Point, Polygon};
@@ -110,9 +120,10 @@ pub mod query {
     pub use balise_orm::{
         Bounded, Calc, Calculable, Column, Comparable, Condition, First, ForUpdate, Get, GetMany,
         GetPage, HasOwners, IsBounded, Load, Mix, Mixed, One, Operand, Ordered, PageIds, Params,
-        Public, Query, RawUnscoped, Read, Row, Rows, Sort, Summable, Through, ToMany, ToOne,
-        Unbounded, Whole,
+        Public, Query, RawUnscoped, Read, Row, Rows, Sort, Summable, Unbounded, Whole,
     };
+    // Section: data. The relations a query loads, in the same module: `balise::query::ToMany`.
+    pub use balise_orm::{Through, ToMany, ToOne};
     // Section: geo. The filters and sorts of `Point` and `Polygon` columns, in the same module.
     pub use balise_orm::{Areal, Distance, Measured, Measuring, Placed};
     // Section: write. The writes of rows, in the same module: `balise::query::Locked`.
@@ -423,8 +434,10 @@ pub mod __private {
         __dev as dev, __fakes as fakes, __migrations as migrations, __run_test as run_test,
     };
     pub use balise_core::__register_state;
+    pub use balise_core::body::RequestBody;
     pub use balise_core::config::Files;
     pub use balise_core::config::{Asset, Migration};
+    pub use balise_core::config::{Config, Kind, Setting};
     #[cfg(feature = "dev")]
     pub use balise_core::describe;
     pub use balise_core::enums::{self, Enum};
@@ -438,8 +451,9 @@ pub mod __private {
         ResponseFuture, UnknownAnswers, extract, guarded, respond,
     };
     pub use balise_core::input::{
-        FieldRules, Fields, FileField, Input, InputField, InputValue, Match, ModelRules, Problem,
-        Rule, apply_patch, inherited, read_text, rules,
+        FieldLinks, FieldRules, Fields, FileField, Input, InputField, InputLink, InputValue,
+        LinkProbe, Match, ModelRules, NoFieldLinks, Problem, Rule, apply_patch, inherited,
+        join_path, read_text, rules,
     };
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};
@@ -449,15 +463,18 @@ pub mod __private {
     #[cfg(not(feature = "orm"))]
     pub use balise_core::output::{RelationField, RelationId};
     pub use balise_core::page::PageDeclared;
-    pub use balise_core::registry::Seed;
     pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
+    pub use balise_core::registry::{Seed, Startup};
+    pub use balise_core::settings;
     pub use balise_core::shape::{Shape, Shaped, Stored};
-    pub use balise_core::state::{StateFuture, StateInit, StateKey, erase};
+    pub use balise_core::state::{StateFuture, StateInit, StateKey, StateValue, erase};
+    pub use balise_core::task::FromTask;
     pub use balise_core::task::task_future;
     pub use balise_core::time::DateTime;
     pub use balise_core::{
-        __register_app_code, __register_guard, __register_linked_input, __register_route,
-        __register_seed, __register_startup_task,
+        __register_app_code, __register_app_settings, __register_config_check, __register_guard,
+        __register_linked_input, __register_route, __register_seed, __register_setting,
+        __register_startup, __register_startup_task,
     };
     #[cfg(feature = "dev")]
     pub use balise_core::{
@@ -480,7 +497,9 @@ pub mod __private {
     pub mod auth {
         #[cfg(feature = "dev")]
         pub use balise_auth::dev_sign_in;
-        pub use balise_auth::{AuthUser, authenticate, check_links, invalid_link, link, redeem};
+        pub use balise_auth::{
+            AuthUser, authenticate, invalid_link, link, link_requirements, redeem,
+        };
     }
 
     /// What `#[derive(Model)]` writes names.

@@ -147,7 +147,7 @@ pub type HandlerFn = fn(Request) -> ResponseFuture;
 #[diagnostic::on_unimplemented(
     message = "CMP0006: `{Self}` cannot be a handler parameter",
     label = "Balise cannot provide this parameter",
-    note = "fix: Use `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, or a service such as `Db` or `CurrentUser`.",
+    note = "fix: Use `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `Headers`, or a service such as `Db` or `CurrentUser`.",
     note = "more: balise explain CMP0006"
 )]
 pub trait FromRequest: Sized {

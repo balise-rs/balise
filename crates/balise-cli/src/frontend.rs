@@ -11,6 +11,36 @@ pub const SRC: &str = "frontend/src";
 /// Its pages: each file of this folder, by resource.
 pub const PAGES: &str = "frontend/src/pages";
 
+/// The packages `frontend/package.json` (in `dir`) depends on that `node_modules` does not
+/// have linked: a package is there when `node_modules/<name>/package.json` can be read,
+/// through a symbolic link too.
+pub fn missing_packages(dir: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read(dir.join("package.json")) else {
+        return Vec::new();
+    };
+    let Ok(package) = balise_core::json::parse(&text) else {
+        return Vec::new();
+    };
+    let mut missing = Vec::new();
+    for list in ["dependencies", "devDependencies"] {
+        if let Some(balise_core::json::Value::Object(fields)) = crate::value::get(&package, list) {
+            for (name, _) in fields {
+                if !dir
+                    .join("node_modules")
+                    .join(name)
+                    .join("package.json")
+                    .is_file()
+                    && !missing.contains(name)
+                {
+                    missing.push(name.clone());
+                }
+            }
+        }
+    }
+    missing.sort();
+    missing
+}
+
 const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "js", "jsx", "mjs", "vue", "svelte"];
 
 /// The files of the front end's source, sorted, without the generated client.

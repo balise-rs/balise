@@ -56,7 +56,7 @@ A route attribute takes the path as a string literal, and goes on a function:
     CMP0006 {
         title: "Not a handler parameter",
         message: "`{type}` cannot be a handler parameter",
-        fix: "Use `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, or a service such as `Db` or `CurrentUser`.",
+        fix: "Use `Path<T>`, `Query<T>`, `Body<T>`, `RequestId`, `Headers`, or a service such as `Db` or `CurrentUser`.",
         explanation: r#"
 Every handler parameter is provided by Balise, which must know how to build it from the
 request. The parameters it knows are listed in the parameters table of the documentation:
@@ -87,10 +87,13 @@ are the ones listed in the documentation, and nothing else:
 
 - on an `Input`: `#[input(model = Order)]` and `#[input(allow_unknown_fields)]`;
 - on an `Input` field: `min`, `max`, `length(min = …, max = …)`, `email`, `url`,
-  `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …` and `secret`;
+  `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …`, `fake = …`,
+  `secret` and `rename = "…"`;
 - on an `Output`: `#[output(from = Order)]`;
 - on a field of an `Output` with `from`: `#[output(from = |order| order.photo.is_some())]`, a
-  value computed from the row.
+  value computed from the row;
+- on a `Settings` struct: `#[settings(section = "cron")]`, and on a field `#[setting(default = …)]`,
+  a literal of the field's type (`"30s"` for a `Duration`); a `Secret` and an `Option` have none.
 
 The message names what is wrong and the fix gives the right form.
 "#,
@@ -735,7 +738,7 @@ is refused when it compiles, before a request finds it out:
     pub page: u32,
 
 A rule and a default are compared when they are written as literals. So are a `refuse` rule
-and a text that is the field's default, a value of its `one_of`, or its `fake` on a model:
+and a text that is the field's default, a value of its `one_of`, or its `fake`:
 
     #[field(refuse(ends_with("@gmail.com"), message = "must be a work address"), fake = "a@gmail.com")]
 "#,
@@ -818,7 +821,7 @@ password)`, and `CurrentUser`, the parameter of a handler for the signed-in user
 A guard is an `async fn` with `#[balise::guard]`, in a module of routes: it runs before
 every route and channel of this module and of the modules under it, as if each handler
 took its parameters, and its error refuses the request before the handler runs. It returns
-`Result<()>`, and takes services only, such as `CurrentUser` and `Db`: the path, the query
+`Result<()>`, and takes services only, such as `CurrentUser`, `Db` and `Headers`: the path, the query
 and the body belong to each route.
 
     // src/admin/mod.rs
@@ -960,6 +963,17 @@ type `Polygon`, or `Option<Polygon>`, where a row without an area is left out:
     // parcels[0].value is in m²
 
 A field of another type has no area to measure.
+"#,
+    }
+    CMP0059 {
+        title: "A startup function Balise cannot run",
+        message: "This startup function cannot run: {reason}",
+        fix: "Write it as `#[balise::startup] async fn resume(db: Db) -> Result<()>`, with the services it needs as parameters.",
+        explanation: r#"
+`#[balise::startup]` goes on an `async fn` with no generics that returns `Result<()>`; its
+parameters are services, as a task's: `State<T>`, `Db` with the `orm` module, `Mailer`. The
+app runs it when it starts, after the migrations and the states, and before the first
+request; an error stops the app (`RUN0013`).
 "#,
     }
 }

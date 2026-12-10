@@ -22,7 +22,7 @@ pub struct Item {
     pub members: Vec<String>,
     /// Words people use for it: `upload` for `File`.
     pub aliases: Vec<String>,
-    /// Its section of `balise explain api`: `http`, `app`, `data`, `rules`, `query`, `write`, `test`.
+    /// Its section of `balise explain api`: `http`, `files`, `app`, `settings`, `tasks`, `data`, `rules`, `query`, `write`, `test`.
     pub section: String,
 }
 
@@ -32,16 +32,28 @@ pub struct Item {
 pub const SECTIONS: &[(&str, &str)] = &[
     (
         "http",
-        "routes, what they read and answer, their errors, pages and files",
+        "routes, what they read and answer, their errors, pages",
+    ),
+    (
+        "files",
+        "files received by a route, stored and sent back: `File`, `StoredFile`",
     ),
     (
         "app",
-        "what runs around the routes: state, tasks, time, sessions, mails, logs",
+        "around the routes: state, time, sessions, mails, calls to services, logs",
+    ),
+    (
+        "settings",
+        "the app's own settings and secrets: `#[derive(Settings)]`, `Secret`",
+    ),
+    (
+        "tasks",
+        "background tasks, startup functions, blocking work",
     ),
     ("data", "models, the database, relations and owners"),
     (
         "rules",
-        "the options of `#[input(…)]` and `#[field(…)]`: rules, files, defaults, constraints",
+        "the options of `#[input]` and `#[field]`: rules, files, defaults, constraints",
     ),
     (
         "query",
@@ -59,7 +71,14 @@ pub const SECTIONS: &[(&str, &str)] = &[
         "test",
         "the tests: `#[balise::test]`, `TestApp`, factories, assertions",
     ),
+    (
+        FRAMEWORKS,
+        "names from other frameworks that Balise does not have, and what to write instead",
+    ),
 ];
+
+/// The section that holds no names of Balise: the names agents bring from other frameworks.
+pub const FRAMEWORKS: &str = "frameworks";
 
 impl Item {
     /// As code writes it: `#[get]`, `#[derive(Input)]`, `run!`, `Body`.
@@ -156,6 +175,20 @@ fn strings(entry: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names agents bring from other frameworks, each with what to write instead: the
+/// section `frameworks`, headings at `level`.
+pub fn frameworks(level: usize) -> String {
+    let heading = "#".repeat(level);
+    let mut traps = format!(
+        "{heading} Names from other frameworks\n\nNone of these exists in Balise; write what follows instead.\n\n"
+    );
+    // Names with the same answer together: `axum` (Axum), `rocket` (Rocket): …
+    for (instead, names) in crate::traps::grouped() {
+        traps.push_str(&format!("- {names}: {instead}\n"));
+    }
+    traps
+}
+
 /// The whole API in Markdown, headings at `level`: each name with how it is reached, its
 /// Whether `name` is a type or a function of Balise's API: `Json`, `Body`.
 pub fn exists(name: &str) -> bool {
@@ -178,14 +211,7 @@ pub fn reference(items: &[Item], level: usize) -> String {
         }
         out.push(block);
     }
-    let mut traps = format!(
-        "{heading} Names from other frameworks\n\nNone of these exists in Balise; write what follows instead.\n\n"
-    );
-    // Names with the same answer together: `axum` (Axum), `rocket` (Rocket): …
-    for (instead, names) in crate::traps::grouped() {
-        traps.push_str(&format!("- {names}: {instead}\n"));
-    }
-    out.push(traps);
+    out.push(frameworks(level));
     out.join("\n")
 }
 
@@ -195,10 +221,13 @@ pub fn reference(items: &[Item], level: usize) -> String {
 #[cfg(test)]
 pub fn names_in(text: &str) -> (usize, Vec<String>) {
     let items = items(INDEX);
-    // Rust's own names, the `T` of the examples, and the models of the examples with what
+    // Rust's own names, the `T` of the examples, the `Cron` of the settings example, and the models of the examples with what
     // `#[derive(Model)]` writes for them, their views and inputs.
     let known = [
         "Vec",
+        "String",
+        "Clone",
+        "Debug",
         "Option",
         "Duration",
         "Duration::from_secs",
@@ -207,6 +236,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "Ok",
         "Some",
         "T",
+        "Cron",
         "Order",
         "OrderId",
         "NewOrder",

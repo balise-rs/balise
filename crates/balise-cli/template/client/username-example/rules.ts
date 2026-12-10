@@ -22,7 +22,7 @@ export const rules = {
   },
   UpdateOrder: {
     quantity: { kind: "number", min: 1, max: 100 },
-    note: { kind: "text", length: { max: 500 } },
+    note: { kind: "text", clearable: true, length: { max: 500 } },
     updatedAt: { kind: "text", required: true },
   },
 } satisfies Record<string, Record<string, FieldRules>>;

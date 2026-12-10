@@ -79,12 +79,16 @@ For good, in `balise.toml`, under `[env.dev]` so that production keeps its own:
     DEV0007 {
         title: "Docker failed",
         message: "`docker compose {command}` failed: {cause}",
-        fix: "Read Docker's output above. `compose.yaml` and `Dockerfile` come from `balise new`: compare them with a new project's if they were changed.",
+        fix: "The cause is the end of Docker's own message: fix what it says. If it names the image build or the network, check that `compose.yaml` and `Dockerfile` are those of `balise new`, and compare them with a new project's if they were changed.",
         explanation: r#"
 `balise dev` runs `docker compose` with the project's `compose.yaml`, which builds the
 `Dockerfile`'s image (Rust, and the Balise CLI of the project's version) and starts the
 container. Building the image the first time downloads Rust and compiles the CLI: it needs
 the network.
+
+Docker's own output is shown as it comes, and its last lines (20 lines or 4 KB at most) end
+the message, on one line separated by ` | `: where nobody reads the terminal, an agent
+through the MCP server for instance, the message is all there is.
 "#,
     }
     DEV0008 {
@@ -430,6 +434,105 @@ is a file field (`--fill` does not fill files), is a checkbox or a radio (its va
 Create button is while a form is being sent.
 
 The action stopped the run, with the page as it was.
+"#,
+    }
+    DEV0034 {
+        title: "TypeScript was not run: the front end's packages are not installed or not linked",
+        message: "TypeScript was not run on the front end: {cause}",
+        fix: "Run `balise dev start`, which installs the packages (`pnpm install` in the dev container, or with the pnpm of this machine); `balise check` type-checks the front end from then on. If a package stays missing, check what is in the way, then run `pnpm install` in `frontend/` and read what it says: a `node_modules` that is a symbolic link should be a real folder (pnpm may fail with `ERR_PNPM_STORE_DIR_RESOLVE_OPERATION_LOCK`). `balise add npm <package>` links them again too. Until then, treat the front end as not checked.",
+        explanation: r#"
+`balise check` runs `tsc --noEmit` in `frontend/`, which reads the types of the packages
+`frontend/package.json` names. When one is missing from `frontend/node_modules`, or the
+packages were installed before `package.json` or `pnpm-lock.yaml` last changed, TypeScript
+is not run: it would report the missing package instead of the real errors. The summary says
+`front end not checked`, and `--ci` fails on this warning.
+
+It happens in a fresh worktree, when `node_modules` is a symbolic link (pnpm can refuse
+to install through it), and after a `git pull` or `git stash` that brings back a dependency.
+`balise check` never installs packages on the machine: `balise dev` does, and relinks the
+ones that are missing when it starts.
+"#,
+    }
+    DEV0035 {
+        title: "TypeScript was not run: nothing to run it with",
+        message: "TypeScript was not run on the front end: {cause}",
+        fix: "Install Docker and run `balise dev start`, which builds the image of the dev container (`balise check` then runs TypeScript in a temporary container), or install pnpm on this machine. Until then, treat the front end as not checked.",
+        explanation: r#"
+`balise check` runs TypeScript with the dev container when it runs, else in a temporary
+container of its image once built, else with the pnpm of this machine. None of them can run
+here: pnpm is not installed and the image is not built, or pnpm did not start. The front end
+is not checked, the summary says so, and `--ci` fails on this warning.
+"#,
+    }
+    DEV0036 {
+        title: "TypeScript was not run: its packages did not install or `tsc` failed",
+        message: "TypeScript was not run on the front end: {cause}",
+        fix: "Run `pnpm install` in `frontend/` and read what it says: a version that does not exist, a lockfile that does not follow `package.json`, no network. Fix `frontend/package.json` or the lockfile, then run `balise check` again. Until then, treat the front end as not checked.",
+        explanation: r#"
+`balise check` installs the front end's packages in a temporary container with `pnpm install
+--frozen-lockfile`, then runs `tsc --noEmit`. Either the install failed (the lines pnpm
+wrote are in the message), or `tsc` failed without reporting an error it could read. The
+front end is not checked, the summary says so, and `--ci` fails on this warning.
+"#,
+    }
+    DEV0037 {
+        title: "PostGIS needs a PostgreSQL project",
+        message: "`balise add postgis` switches the dev database of a project on PostgreSQL, and {cause}",
+        fix: "PostGIS belongs to PostgreSQL: start a new project with `balise new --db postgis`, or move this one to PostgreSQL (the `postgres` feature of `balise` in `Cargo.toml`, a `db` service in `compose.yaml`), then run `balise add postgis`. On SQLite, keep a place as two `f64` fields.",
+        explanation: r#"
+`balise add postgis` replaces the image of the `db` service of `compose.yaml`, the dev
+database that only a project on PostgreSQL has. A project on SQLite has no such service, and
+SQLite has no equivalent of PostGIS (a model with a `Point` or a `Polygon` stops its startup,
+`RUN0010`). A project without the `orm` module has no database at all.
+"#,
+    }
+    DEV0038 {
+        title: "The db image is not the one of the template",
+        message: "`balise add postgis` changes the `db` service of `compose.yaml` only when it has the image of a new project, `postgres:{major}`: {found}",
+        fix: "Make the edit by hand in `compose.yaml`: {edit}. Then recreate the database with `docker compose up --detach --force-recreate db`: its data stays in the `db` volume.",
+        explanation: r#"
+`balise add postgis` is the one command that edits `compose.yaml` for the user, and it does so
+only on the image it wrote itself: `image: postgres:<major>` in the `db` service. Another
+image (a variant such as `-alpine`, another registry, a major version that is not the
+template's) may carry choices Balise cannot see, and the PostGIS image of the template was
+checked against the PostgreSQL image of the same major version only: the same Debian release,
+so the collations of the data stay the same. The message shows the edit to make by hand.
+
+A PostGIS image needs the same major version as the data in the `db` volume, which one major
+version of PostgreSQL cannot read from another. A project already on `postgis/postgis` is not
+refused: the command says there is nothing to change.
+"#,
+    }
+    DEV0039 {
+        title: "The database could not be switched to PostGIS",
+        message: "`balise add postgis` stopped at the step `{step}`: {cause}. {restored}",
+        fix: "Fix what the cause says (Docker, the disk, a user that cannot create extensions), then run `balise add postgis` again. If the message says the previous state was not restored, put the `image:` of the `db` service in `compose.yaml` back to what it was and run `docker compose up --detach --force-recreate db`.",
+        explanation: r#"
+The command changes `compose.yaml`, recreates `db` on the same volume, then checks the
+result in this order: `recreate` (the new container starts and is healthy), `pg_isready`,
+`available` (`postgis` is listed in `pg_available_extensions`), `create` (`CREATE EXTENSION
+IF NOT EXISTS postgis` works for the dev user, in a transaction that is rolled back) and
+`data` (`balise_migrations` still reads, when it exists). When a step fails, it puts the
+previous `compose.yaml` back and recreates `db` on the previous image, so the project is as it
+was, and says so. If that restore fails too, the message says which file or container is not
+as before. The data of the `db` volume is never removed.
+"#,
+    }
+    DEV0040 {
+        title: "A container is still being stopped",
+        message: "The `{service}` container is still being removed, after 30 s",
+        fix: "A `balise dev stop` or a `docker compose down` of this folder has not returned: wait for it, or run `balise dev stop` again, then run the command again.",
+        explanation: r#"
+`balise test`, `balise audit` and the commands that ask the app start the dev database, and
+`balise page` the headless browser, with `docker compose up`. When a stop of the same
+folder is still removing the container, `up` fails with an error of Docker's that says
+nothing about waiting. Balise looks at the container for 30 s instead, and starts it once
+it is gone.
+
+This error means that the removal lasts longer than that: the stop is stuck, or Docker is
+busy. `docker compose ps --all` shows the container in the state `removing`; `docker compose
+down` in the folder ends it, and `docker rm --force` on the container when Docker does not
+answer.
 "#,
     }
 }

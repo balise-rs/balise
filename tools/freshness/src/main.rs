@@ -232,30 +232,31 @@ fn pinned() -> Vec<Pinned> {
         "cargo-hack",
     );
 
-    // Images: the database of a new project and of the tests, the headless browser.
+    // Images: the database of a new project, with or without PostGIS, the headless browser.
     let compose = read("crates/balise-cli/template/compose.yaml.tpl");
     add(
         "PostgreSQL of a new project",
         "crates/balise-cli/template/compose.yaml.tpl",
-        between(&compose, "image: postgres:", "\n"),
+        image_tag(&compose, "image: postgres:"),
         Pin::Major,
         Source::Image("library/postgres"),
         "postgres",
     );
-    // The tests' image is PostGIS's, tagged `<postgres>-<postgis>`: `19-3.7`.
-    let tests = between(&read("justfile"), " postgis/postgis:", " ").unwrap_or_default();
+    // The PostGIS image of `--db postgis`, which `just test-postgres` reads too, is tagged
+    // `<postgres>-<postgis>`: `19-3.7`.
+    let tests = image_tag(&compose, "image: postgis/postgis:").unwrap_or_default();
     let (postgres, postgis) = tests.split_once('-').unwrap_or(("", ""));
     add(
-        "PostgreSQL of the tests",
-        "justfile",
+        "PostgreSQL of PostGIS",
+        "crates/balise-cli/template/compose.yaml.tpl",
         Some(postgres.to_string()).filter(|v| !v.is_empty()),
         Pin::Major,
         Source::Image("library/postgres"),
         "postgres",
     );
     add(
-        "PostGIS of the tests",
-        "justfile",
+        "PostGIS of a new project",
+        "crates/balise-cli/template/compose.yaml.tpl",
         Some(postgis.to_string()).filter(|v| !v.is_empty()),
         Pin::Exact,
         Source::PostgisImage,
@@ -549,6 +550,13 @@ fn quoted_after(text: &str, marker: &str) -> Option<String> {
 }
 
 /// The text between `start` and the next `end`, trimmed.
+/// The tag after `prefix` in a line of an image, without its digest: `19-3.7` of
+/// `image: postgis/postgis:19-3.7@sha256:…`.
+fn image_tag(text: &str, prefix: &str) -> Option<String> {
+    let line = between(text, prefix, "\n")?;
+    Some(line.split('@').next().unwrap_or("").to_string())
+}
+
 fn between(text: &str, start: &str, end: &str) -> Option<String> {
     let from = text.find(start)? + start.len();
     let rest = &text[from..];

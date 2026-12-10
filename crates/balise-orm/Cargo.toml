@@ -20,7 +20,7 @@ dev = ["balise-core/dev"]
 fake = ["balise-core/fake"]
 
 [dependencies]
-balise-core.workspace = true
+balise-core = { workspace = true, features = ["runtime"] }
 linkme.workspace = true
 uuid.workspace = true
 bytes = { workspace = true, optional = true }
