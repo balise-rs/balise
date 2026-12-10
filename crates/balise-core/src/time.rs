@@ -13,15 +13,21 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 /// An instant, in UTC: `2026-10-19T12:34:56Z` in JSON. `DateTime::now()` gives the current
-/// one; a received value with an offset (`+02:00`) is converted to UTC.
+/// one; a received value with an offset (`+02:00`, `-05:00`) is converted to UTC.
+///
+/// Parse from ISO 8601 with `"2026-10-19T12:34:56Z".parse::<DateTime>()` (`Z` or a numeric
+/// offset such as `+02:00` or `-05:00`, converted to UTC), and write in UTC with
+/// `.to_string()`. Today's date as text is `DateTime::now().date().to_string()`.
 ///
 /// A `Duration`, `std::time::Duration`, in the prelude, moves it; `DateTime::days_ago(7)`
-/// is the start of the last seven days, for a filter or a factory's `created_at`:
+/// is seven days before now and `DateTime::days_from_now(7)` seven days after, for a filter
+/// or a factory's timestamps:
 ///
 /// ```ignore
 /// let expires_at = DateTime::now() + Duration::from_secs(3600);
 /// let week = Order::owned_by(&user).query().filter(|o| o.created_at.gte(DateTime::days_ago(7)));
 /// let old = Order::fake().set(|o| o.created_at = DateTime::days_ago(30));
+/// let due = Order::fake().set(|o| o.due_at = DateTime::days_from_now(7));
 /// ```
 ///
 /// Kept to the microsecond, as databases store it.
@@ -36,7 +42,11 @@ use jiff::{SignedDuration, Timestamp};
     "Duration",
     "days",
     "hours",
-    "ago"
+    "ago",
+    "parse",
+    "format",
+    "to_string",
+    "ISO 8601"
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DateTime(Timestamp);
@@ -50,6 +60,11 @@ impl DateTime {
     /// The instant `days` days of 24 hours before now: `DateTime::days_ago(7)`.
     pub fn days_ago(days: u32) -> DateTime {
         DateTime::now() - Duration::from_secs(u64::from(days) * 86_400)
+    }
+
+    /// The instant `days` days of 24 hours after now: `DateTime::days_from_now(7)`.
+    pub fn days_from_now(days: u32) -> DateTime {
+        DateTime::now() + Duration::from_secs(u64::from(days) * 86_400)
     }
 
     /// Its day, in UTC.
@@ -121,7 +136,20 @@ impl Sub<Duration> for DateTime {
 }
 
 /// A day of the calendar, without a time or a time zone: `2026-10-19` in JSON.
-#[doc(alias("day", "calendar", "birthday", "naivedate"))]
+///
+/// Parse from ISO 8601 with `"2026-10-19".parse::<Date>()`, and write as `YYYY-MM-DD` with
+/// `date.to_string()`. Today's date as text is `Date::today().to_string()` (or
+/// `DateTime::now().date().to_string()`).
+#[doc(alias(
+    "day",
+    "calendar",
+    "birthday",
+    "naivedate",
+    "parse",
+    "format",
+    "to_string",
+    "ISO 8601"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Date(jiff::civil::Date);
 
@@ -167,7 +195,20 @@ impl FromStr for Date {
 
 /// A time of day, without a date or a time zone: `14:30:00` in JSON. Kept to the
 /// microsecond, as databases store it.
-#[doc(alias("time_of_day", "hour", "clock", "naivetime", "opening_hours"))]
+///
+/// Parse from ISO 8601 with `"14:30:00".parse::<Time>()` (`"14:30"` and fractional seconds
+/// such as `"14:30:00.5"` are accepted), and write as `HH:MM:SS` with `time.to_string()`.
+#[doc(alias(
+    "time_of_day",
+    "hour",
+    "clock",
+    "naivetime",
+    "opening_hours",
+    "parse",
+    "format",
+    "to_string",
+    "ISO 8601"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Time(jiff::civil::Time);
 
@@ -313,6 +354,33 @@ mod tests {
         let week = DateTime::days_ago(7);
         let span = before.as_micros() - week.as_micros();
         assert!((7 * 86_400_000_000 - 1_000_000..=7 * 86_400_000_000).contains(&span));
+    }
+
+    #[test]
+    fn days_from_now_is_days_of_24_hours_after_now() {
+        let before = DateTime::now();
+        let week = DateTime::days_from_now(7);
+        let span = week.as_micros() - before.as_micros();
+        assert!((7 * 86_400_000_000..=7 * 86_400_000_000 + 1_000_000).contains(&span));
+    }
+
+    #[test]
+    fn dates_and_datetimes_round_trip_through_text() {
+        let day: Date = "2026-10-19".parse().unwrap();
+        assert_eq!(day.to_string(), "2026-10-19");
+        assert_eq!(day.to_string().parse::<Date>().unwrap(), day);
+
+        let utc: DateTime = "2026-10-19T12:34:56Z".parse().unwrap();
+        assert_eq!(utc.to_string(), "2026-10-19T12:34:56Z");
+        assert_eq!(utc.to_string().parse::<DateTime>().unwrap(), utc);
+
+        let offset: DateTime = "2026-10-19T07:34:56-05:00".parse().unwrap();
+        assert_eq!(offset, utc);
+        assert_eq!(offset.to_string(), "2026-10-19T12:34:56Z");
+
+        let today = DateTime::now().date().to_string();
+        assert_eq!(today.len(), 10);
+        assert_eq!(today.parse::<Date>().unwrap(), Date::today());
     }
 
     #[test]
