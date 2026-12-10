@@ -93,7 +93,8 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   case);
 /// - `one_of("a", "b")`: the values a text may take;
 /// - `default = …`: the value when the field is absent;
-/// - `secret`: the value is never repeated in messages;
+/// - `fake = …`: the value `Input::fake()` gives the field, instead of drawing one;
+/// - `secret`: the value is never repeated in messages or logs;
 /// - `rename = "banId"`: reads the field under that JSON key, query parameter or form part
 ///   instead of its Rust name;
 /// - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
@@ -148,6 +149,14 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `#[input(default = …)]`: the value when the field is absent, which makes it optional. It
 ///   is not an error, so there is no code.
 ///   Search words: default value.
+/// - `#[input(fake = …)]`: the value `Input::fake()` gives the field, instead of drawing one:
+///   for an optional field that must stay `None`, or a field whose app-side check accepts only
+///   certain values (such as a closed polygon or a formatted parcel id). A Rust expression of
+///   the field's type, evaluated each time `fake()` runs; unlike `Model`, it may be combined
+///   with `default = …`. Not allowed on an `Input` with files. A `fake = …` that a `refuse`
+///   rule refuses is a compile error (`CMP0046`) when written as a text, or `DB0050` when
+///   `fake()` runs.
+///   Search words: fake value, factory value, faker, seed value, optional none.
 /// - `#[input(secret)]`: the value is never repeated in messages or logs, written `***`. A
 ///   field named `password`, `token` or `secret` is already one.
 ///   Search words: password, hide.
@@ -184,11 +193,13 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   Text that is not a JSON object is a `422` `VAL0008`, a field that does not pass a `422`
 ///   `VAL0001` listing each one; `?` answers it.
 /// - `Input::fake() -> Input`: a valid value of fake values, realistic for each field's name,
-///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. An input with files has none. Dev
-///   and test builds only.
+///   for tests and seeds: `CreateOrder::fake().set(|i| …)`. A field with `#[input(fake = …)]`
+///   gets that value instead of a drawn one. An input with files has none. Dev and test builds
+///   only.
 ///   Emails and URLs use the reserved domains `example.com`, `example.org` or
-///   `example.net`, so a fake value never lands on a real domain. A test that needs another
-///   domain, such as a company address, sets it with `.set(|i| …)`.
+///   `example.net`, so a fake value never lands on a real domain. A field that needs another
+///   domain, such as a company address, can be set once with `#[input(fake = …)]` or per test
+///   with `.set(|i| …)`.
 /// - `Input::set(self, set: impl FnOnce(&mut Input)) -> Input`: sets fields over the values of
 ///   `fake()`: `.set(|i| i.quantity = 3)`. Dev and test builds only.
 /// - `Input::apply_to(&self, row: &mut Model)`: with `#[input(model = Order)]` and `Patch`
@@ -420,8 +431,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   accepts only certain values. Fake emails and URLs use the reserved domains
 ///   `example.com`, `example.org` or `example.net`, so a fake value never lands on a real
 ///   domain; a rule that accepts only other domains, such as a company address, is set with
-///   `#[field(fake = …)]`. Inputs have no `fake` option: a test sets a value with
-///   `.set(|i| …)`.
+///   `#[field(fake = …)]`. On an `Input`, the same option is `#[input(fake = …)]`.
 ///   Search words: factory value, fake value, faker, seed value.
 /// - `#[field(on_delete = restrict | cascade | set_null)]`: on a `BelongsTo`, what happens to
 ///   this row when its parent is deleted; `restrict`, the default, refuses it with `409`,

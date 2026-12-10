@@ -814,16 +814,17 @@ code under its lock, which reads it as it is, does not.
         message: "`{field}` of `{model}` has a `fake` that its own rule refuses: {rule} (`{field}` {message})",
         fix: "Change `fake = …` on `{field}` of `{model}` to a value the `refuse` rule lets through, or drop the `fake`: the factory then draws a value that meets the rule.",
         explanation: r#"
-A model gives a factory the value of a field with `#[field(fake = …)]`. A `refuse` rule on
-the same field says which texts the field never holds, so a `fake` that matches it would make
-every row of the factory and of the seed break the rule:
+A model or an input gives `fake()` the value of a field with `#[field(fake = …)]` or
+`#[input(fake = …)]`. A `refuse` rule on the same field (or inherited from a linked model)
+says which texts the field never holds, so a `fake` that matches it would make every fake
+value break the rule:
 
     #[field(refuse(ends_with("@gmail.com"), message = "must be a work address"), fake = "ana@gmail.com")]
     contact: String,
 
-A `fake` written as a text is checked when the model compiles; another expression is checked
-the first time the factory makes a row, which stops with this error. Without `fake`, the
-factory draws a value that meets the rule.
+A `fake` written as a text is checked when the struct compiles; another expression is checked
+the first time `fake()` runs, which stops with this error. Without `fake`, `fake()` draws a
+value that meets the rule.
 "#,
     }
     DB0051 {

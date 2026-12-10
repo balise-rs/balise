@@ -87,8 +87,8 @@ are the ones listed in the documentation, and nothing else:
 
 - on an `Input`: `#[input(model = Order)]` and `#[input(allow_unknown_fields)]`;
 - on an `Input` field: `min`, `max`, `length(min = …, max = …)`, `email`, `url`,
-  `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …`, `secret` and
-  `rename = "…"`;
+  `refuse(ends_with("…"), message = "…")`, `one_of("a", "b")`, `default = …`, `fake = …`,
+  `secret` and `rename = "…"`;
 - on an `Output`: `#[output(from = Order)]`;
 - on a field of an `Output` with `from`: `#[output(from = |order| order.photo.is_some())]`, a
   value computed from the row;
@@ -738,7 +738,7 @@ is refused when it compiles, before a request finds it out:
     pub page: u32,
 
 A rule and a default are compared when they are written as literals. So are a `refuse` rule
-and a text that is the field's default, a value of its `one_of`, or its `fake` on a model:
+and a text that is the field's default, a value of its `one_of`, or its `fake`:
 
     #[field(refuse(ends_with("@gmail.com"), message = "must be a work address"), fake = "a@gmail.com")]
 "#,
