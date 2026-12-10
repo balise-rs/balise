@@ -179,8 +179,8 @@ The app applies the migrations when it starts, before it serves:
 
 Migrations applied at startup are safe during a rolling deploy as long as they keep the previous version working. `balise migrate` classifies every change:
 
-- **compatible**: a table, a nullable column, an index;
-- **breaking**: a drop, a rename, a new `NOT NULL`.
+- **compatible**: a table, a nullable column, an index, or dropping one of Balise's own tables (`balise_*`) when a module or the last `StoredFile` field goes (its remaining rows, such as unsent mail, are dropped, noted by a comment in the migration);
+- **breaking**: dropping an application table or column, a rename, a new `NOT NULL`.
 
 A breaking change is split over two versions (add, then remove in the next one), or frozen with `--breaking`, a [sensitive decision](agent-experience.md#sensitive-decisions), reported as "deploy with downtime". It is decided at `balise migrate freeze`: in a draft, which only reaches the dev database, a breaking change is harmless. For teams that migrate in a separate step, `database.migrations = "separate"` makes startup fail when a migration is pending ([Applying migrations](#applying-migrations)).
 
