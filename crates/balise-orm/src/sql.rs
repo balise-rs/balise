@@ -461,10 +461,10 @@ fn rename_constraint(table: &str, from: &str, to: &str) -> String {
 const INTERNAL_DROP_NOTE: &str =
     "-- internal table of Balise; any remaining rows (such as unsent mail) are dropped";
 
-/// A table or column name as SQL reads it: quoted only when it is a keyword of PostgreSQL or
 /// The prefix of the table SQLite fills when it rebuilds one: `_balise_new_orders`.
 pub(crate) const REBUILT: &str = "_balise_new_";
 
+/// A table or column name as SQL reads it: quoted only when it is a keyword of PostgreSQL or
 /// SQLite, or not plain lowercase, so that migrations stay as readable as hand-written SQL.
 pub fn ident(name: &str) -> String {
     let plain = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
