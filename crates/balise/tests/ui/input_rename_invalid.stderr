@@ -1,0 +1,39 @@
+error: CMP0008: Invalid `Input` declaration: `rename` needs a non-empty name: `rename = "banId"`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/input_rename_invalid.rs:5:22
+  |
+5 |     #[input(rename = "")]
+  |                      ^^
+
+error: CMP0008: Invalid `Input` declaration: `rename` is declared twice
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_rename_invalid.rs:11:31
+   |
+11 |     #[input(rename = "banId", rename = "ban_id")]
+   |                               ^^^^^^
+
+error: CMP0008: Invalid `Input` declaration: two fields read the JSON key `banId`: `first` and `second`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_rename_invalid.rs:19:22
+   |
+19 |     #[input(rename = "banId")]
+   |                      ^^^^^^^
+
+error: CMP0008: Invalid `Input` declaration: two fields read the JSON key `ban_id`: `ban_id` and `other`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_rename_invalid.rs:26:22
+   |
+26 |     #[input(rename = "ban_id")]
+   |                      ^^^^^^^^
+
+error: CMP0008: Invalid `Input` declaration: two fields become the same client name `banId`: `ban_id` and `banId`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_rename_invalid.rs:33:22
+   |
+33 |     #[input(rename = "banId")]
+   |                      ^^^^^^^

@@ -108,9 +108,10 @@ impl Error {
         self
     }
 
-    /// Names each field from the field of the request's input that holds the model's input:
-    /// `url` of `Listing` is `listing.url` when `listing` is an input linked to `Listing`
-    /// that declares `url`. The input itself, two inputs at the same depth, an input with
+    /// Names each field from the field of the request's input that holds the model's input,
+    /// using the wire name when a field is renamed: `url` of `Listing` is `listing.url` (or
+    /// `listing.listingUrl` when renamed, `listingUrl` at the root) when `listing` is an input
+    /// linked to `Listing` that declares `url`. Two inputs at the same depth, an input with
     /// no link and the items of a list leave the name as it is.
     fn nest_fields(&mut self, request: &Request) {
         let Some(model) = self.0.model else { return };
@@ -119,7 +120,7 @@ impl Error {
         };
         for error in &mut self.0.fields {
             let found = |link: &&crate::input::InputLink| {
-                link.model == model && link.fields.contains(&error.field.as_str())
+                link.model == model && link.fields.iter().any(|&(field, _)| field == error.field)
             };
             let depth = |link: &crate::input::InputLink| match link.path.is_empty() {
                 true => 0,
@@ -134,9 +135,10 @@ impl Error {
                 .filter(|l| depth(l) == depth(first))
                 .collect();
             if let [only] = nearest[..]
-                && !only.path.is_empty()
+                && let Some(&(_, wire)) =
+                    only.fields.iter().find(|&&(field, _)| field == error.field)
             {
-                error.field = crate::input::join_path(&only.path, &error.field);
+                error.field = crate::input::join_path(&only.path, wire);
             }
         }
     }

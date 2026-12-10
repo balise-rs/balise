@@ -94,6 +94,8 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `one_of("a", "b")`: the values a text may take;
 /// - `default = …`: the value when the field is absent;
 /// - `secret`: the value is never repeated in messages;
+/// - `rename = "banId"`: reads the field under that JSON key, query parameter or form part
+///   instead of its Rust name;
 /// - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
 ///   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
 ///   sizes on their own: `budgets.toml` needs nothing for them.
@@ -149,6 +151,13 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `#[input(secret)]`: the value is never repeated in messages or logs, written `***`. A
 ///   field named `password`, `token` or `secret` is already one.
 ///   Search words: password, hide.
+/// - `#[input(rename = "banId")]`: reads the field under that name in JSON, a query string or
+///   a multipart body, instead of its Rust name. Validation errors, `VAL0007` suggestions,
+///   `TestApp`, database errors on a linked model and the generated client use the renamed
+///   name; links to a model (`#[input(model = …)]`, `apply_to`, inherited rules, `fake()`)
+///   still match by the Rust field name. Names that are not Rust identifiers (`"ban-id"`,
+///   `"@type"`) are accepted. On `Input` only: `Output`, `Model` and `Enum` have no `rename`.
+///   Search words: camelCase, JSON key, wire name, external API, webhook, field name.
 /// - `#[input(max_size = "2MB")]`: on a `File` field, the largest file; a larger one is
 ///   `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client
 ///   rejects a file that is too large before sending it.

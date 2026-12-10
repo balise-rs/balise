@@ -49,8 +49,8 @@ pub struct InputLink {
     /// The path of the field that holds it: `listing`, `` for the input itself.
     pub path: String,
     pub model: &'static str,
-    /// The names of its fields.
-    pub fields: &'static [&'static str],
+    /// Its fields as `(model field, wire name)`: `("ban_id", "banId")`.
+    pub fields: &'static [(&'static str, &'static str)],
 }
 
 /// Reads the links of a field's type when it can be one, and none otherwise, so that a type
