@@ -2,6 +2,54 @@
 
 What changed in each version of Balise, newest first, written for the people who build with it and for their agents. A section says what is new, what to change in a project, the new error codes and what is known not to work yet. Read the section of the version you move to; `balise explain <CODE>` explains any error code, and `balise explain api` prints the API of your project's version.
 
+## 0.1.0-beta.2
+
+### What's new
+
+**Database, geography and files**
+- `Point` and `Polygon` columns backed by PostGIS, with GeoJSON serialization, generated client types, spatial filters, distance and area queries, and factories that draw around a reference point (`CMP0057`, `CMP0058`, `DB0051` to `DB0053`, `VAL0009`).
+- `balise new --db postgis` creates a PostgreSQL project on the PostGIS image, and `balise add postgis` switches an existing PostgreSQL project's dev database to PostGIS, checks it, and rolls back if a step fails (`DEV0037` to `DEV0039`).
+- `Http` can download bytes directly into a `StoredFile`, validating accepted file types (`FILE0009`, `FILE0010`), and deleting a row removes its stored files after the transaction commits, cascades included (`FILE0011`).
+- Bulk updates can set an optional column to `NULL` with `.clear()` (`DB0054` on a required field).
+- Removing a module after the first frozen migration now drops its tables without being refused as a breaking change.
+- Unique and database constraint errors report nested input paths (`listing.url`) and no longer name an owner field that a form does not carry.
+- `min` and `max` bounds wider than `i32` (such as on `i64` fields) compile and preserve their literal text in column `CHECK` constraints.
+
+**Application, tasks and configuration**
+- `#[derive(Settings)]` and `Secret` let an app declare and read its own settings and secrets from `balise.toml` and environment variables (`CFG0013` to `CFG0018`); `balise build` lists the app's own secrets in the `docker run` command it prints.
+- `#[balise::startup]` runs async startup functions with access to services such as `Db` before the server begins serving (`CMP0059`, `RUN0013`).
+- `balise::sleep` provides an async sleep for background tasks and tests, and tasks spawned during a request start only after the request commits.
+- `Headers` service lets a guard or handler read request headers and compare bearer tokens in constant time.
+- `DateTime::days_from_now`, plus documentation for parsing and formatting `Date` and `DateTime` as text.
+- `balise config check --env prod` runs every enabled module's production configuration checks.
+
+**Web, inputs and front end**
+- `#[input(rename = "...")]` reads an `Input` field from a different JSON key, query parameter or form part, and `#[input(fake = ...)]` sets a field's value in `Input::fake()`.
+- Services (`CurrentUser`, `Db`…) run before `Path`, `Query` and `PageParams`, so unauthenticated requests answer `401` even with a malformed id or query.
+- `useForm` sends `null` when a nullable `Patch` field is cleared, including inside nested inputs and lists.
+- A generated client call aborted by an `AbortSignal` returns `HTTP0017` instead of rejecting, so client calls never throw.
+- A redirect that `Http` does not follow returns `UPS0009`.
+
+**Testing and CLI**
+- `balise check` compiles the production build as well, and reports a warning (`DEV0034` to `DEV0036`) when TypeScript could not run instead of silently reporting 0 errors.
+- `balise new --auth username` no longer enables the `mail` module.
+- `balise add` counts npm package age in seconds as pnpm does, names a too-recent transitive package (`DEP0013`), and reports when a dependency is already approved.
+- `balise test` and other commands that start the dev database wait up to 30 s for a `balise dev stop` that is still removing it (`DEV0040` past that), and `DEV0007` ends with the last lines of Docker's own output.
+- `PERF0002` measures thread CPU time instead of wall-clock time so machine load does not trigger false reports, and `balise audit` runs tests with `BALISE_SEED=1`.
+- In tests, `fake()` numbers unique-key fields on model-linked inputs to avoid collisions, and a later `fake_http` on the same URL replaces an earlier one.
+
+### Changed in the public API
+
+Nothing was removed from the public API. All new types, attributes and methods are additions (`balise explain api` now groups them under `http`, `files`, `app`, `settings`, `tasks`, `data`, `query`, `geo`, `write` and `test`).
+
+Two behavioral changes may affect existing code or tests:
+- Handlers check service parameters (`CurrentUser`, `Headers`, `Db`…) before parsing `Path`, `Query` and `PageParams`, so unauthenticated requests with invalid path/query arguments now return `401` rather than `400`/`422`.
+- Aborting a generated TypeScript client call resolves with `{ ok: false, error: { code: "HTTP0017", ... } }` instead of rejecting the promise.
+
+### New error codes
+
+28 codes are new, none was removed or renamed. By family: `DEV` 7 (`DEV0034`–`DEV0040`), `CFG` 6 (`CFG0013`–`CFG0018`), `DB` 4 (`DB0051`–`DB0054`), `CMP` 3 (`CMP0057`–`CMP0059`), `FILE` 3 (`FILE0009`–`FILE0011`), `DEP` 1 (`DEP0013`), `HTTP` 1 (`HTTP0017`), `RUN` 1 (`RUN0013`), `UPS` 1 (`UPS0009`) and `VAL` 1 (`VAL0009`).
+
 ## 0.1.0-beta.1
 
 This version ends the first implementation. Every crate the facade and the CLI depend on is now published, so the optional modules (`orm`, `auth`, `mail`, `http`) can be installed from crates.io for the first time. Balise is still a pre-release: its API can change between versions, and each change is written here.
@@ -19,8 +67,6 @@ Install the launcher with `cargo install balise --version '>=0.1.0-alpha'` (with
 - A model's `#[field(fake = ...)]` gives a factory a value that meets a check over several fields.
 - Values that PostgreSQL quotes in the cause of a data exception are replaced by `"***"`.
 - Files can be stored and served.
-- `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that `Point` and `Polygon` need, checks it, and puts the previous `compose.yaml` and image back if a step fails (`DEV0037` to `DEV0039`).
-- `balise test` and the other commands that start the dev database wait, 30 s at most, for a `balise dev stop` that is still removing it (`DEV0040` past that), and `DEV0007` ends with the last lines of Docker's own output.
 
 **Web and front end**
 - The routes and types of the app generate a TypeScript client and a React template, with forms whose validation runs in the browser and on the server from the same `Input`.

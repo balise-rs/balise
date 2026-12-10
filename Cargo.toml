@@ -22,7 +22,7 @@ opt-level = 2
 opt-level = 2
 
 [workspace.package]
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/balise-rs/balise"
@@ -33,16 +33,16 @@ categories = ["web-programming::http-server", "development-tools"]
 publish = false
 
 [workspace.dependencies]
-balise-core = { path = "crates/balise-core", version = "=0.1.0-beta.1" }
-balise-macros = { path = "crates/balise-macros", version = "=0.1.0-beta.1" }
-balise-engine = { path = "crates/balise-engine", version = "=0.1.0-beta.1" }
-balise-realtime = { path = "crates/balise-realtime", version = "=0.1.0-beta.1" }
-balise-ts = { path = "crates/balise-ts", version = "=0.1.0-beta.1" }
-balise-orm = { path = "crates/balise-orm", version = "=0.1.0-beta.1" }
-balise-auth = { path = "crates/balise-auth", version = "=0.1.0-beta.1" }
-balise-mail = { path = "crates/balise-mail", version = "=0.1.0-beta.1" }
-balise-http = { path = "crates/balise-http", version = "=0.1.0-beta.1" }
-balise-settings = { path = "crates/balise-settings", version = "=0.1.0-beta.1" }
+balise-core = { path = "crates/balise-core", version = "=0.1.0-beta.2" }
+balise-macros = { path = "crates/balise-macros", version = "=0.1.0-beta.2" }
+balise-engine = { path = "crates/balise-engine", version = "=0.1.0-beta.2" }
+balise-realtime = { path = "crates/balise-realtime", version = "=0.1.0-beta.2" }
+balise-ts = { path = "crates/balise-ts", version = "=0.1.0-beta.2" }
+balise-orm = { path = "crates/balise-orm", version = "=0.1.0-beta.2" }
+balise-auth = { path = "crates/balise-auth", version = "=0.1.0-beta.2" }
+balise-mail = { path = "crates/balise-mail", version = "=0.1.0-beta.2" }
+balise-http = { path = "crates/balise-http", version = "=0.1.0-beta.2" }
+balise-settings = { path = "crates/balise-settings", version = "=0.1.0-beta.2" }
 
 # Delegated: never exposed by the facade.
 bytes = "1.12"
