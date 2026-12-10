@@ -16,7 +16,8 @@ use balise_core::json::{Number, Value};
 use crate::commands::check;
 use crate::style::Painter;
 use crate::tools::DOCKER;
-use crate::{Command, Context, Failure, Report, project};
+use crate::value::array;
+use crate::{Command, Context, Failure, Report, app, project};
 
 pub const COMMAND: Command = Command {
     name: "build",
@@ -67,6 +68,7 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
             exit: 1,
         });
     }
+    let secrets = secrets(context, &root)?;
     let output = config.build_output;
     if context.interactive {
         let _ = writeln!(
@@ -132,7 +134,7 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
     let built = Built {
         made,
         port: config.port,
-        secrets: secrets(&root),
+        secrets,
         required: required(&root),
         migrate_apart: config.module(balise_orm::MIGRATIONS) == Some("separate"),
     };
@@ -287,16 +289,22 @@ fn image_size(root: &Path, image: &str) -> Option<u64> {
     String::from_utf8_lossy(&output.stdout).trim().parse().ok()
 }
 
-/// The secrets the app reads from its environment in production, by the modules it has.
-fn secrets(root: &Path) -> Vec<&'static str> {
-    let mut secrets = Vec::new();
-    if project::uses_postgres(root) {
-        secrets.push("DATABASE_URL");
-    }
-    if project::has_feature(root, "mail") {
-        secrets.extend(balise_settings::mail::SECRETS);
-    }
-    secrets
+/// The secrets the app reads from its environment in production: those of its modules and
+/// its own `#[derive(Settings)]` secrets, asked of the dev binary `check` just built.
+fn secrets(context: &mut Context, root: &Path) -> Result<Vec<String>, Failure> {
+    let answer = app::ask(context, root, "build", &["describe"])?;
+    Ok(secrets_from(&answer.json("build")?))
+}
+
+/// The secrets listed in the app's `describe` answer.
+fn secrets_from(description: &Value) -> Vec<String> {
+    array(description, "secrets")
+        .iter()
+        .filter_map(|value| match value {
+            Value::String(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The settings of `balise.toml` the app refuses to start without in production, by the
@@ -313,7 +321,7 @@ fn required(root: &Path) -> Vec<&'static str> {
 struct Built {
     made: Made,
     port: u16,
-    secrets: Vec<&'static str>,
+    secrets: Vec<String>,
     /// Settings with no default in production, to write in `balise.toml`: `mail.from`.
     required: Vec<&'static str>,
     /// `database.migrations = "separate"`: a step of the deploy runs `migrate` first.
@@ -499,17 +507,27 @@ mod tests {
                 storage: "shop-storage".into(),
             },
             port: 3000,
-            secrets: vec!["DATABASE_URL", "SMTP_URL"],
+            secrets: vec![
+                "DATABASE_URL".into(),
+                "SMTP_URL".into(),
+                "BALISE_CRON_TOKEN".into(),
+            ],
             required: vec!["mail.from"],
             migrate_apart: true,
         };
         assert_eq!(
             image.render(Painter(false)),
             "✓ Built `shop:latest` and `shop:3f2a1c9`, 11.5 MB: the binary alone, static, run by a user without rights.\n  \
-             Run it: docker run --rm -p 3000:3000 -e DATABASE_URL -e SMTP_URL -v shop-storage:/app/storage shop:latest\n  \
-             Migrate first, at each deploy: docker run --rm -e DATABASE_URL -e SMTP_URL shop:latest migrate\n  \
-             Secrets, from the environment: DATABASE_URL, SMTP_URL.\n  \
+             Run it: docker run --rm -p 3000:3000 -e DATABASE_URL -e SMTP_URL -e BALISE_CRON_TOKEN -v shop-storage:/app/storage shop:latest\n  \
+             Migrate first, at each deploy: docker run --rm -e DATABASE_URL -e SMTP_URL -e BALISE_CRON_TOKEN shop:latest migrate\n  \
+             Secrets, from the environment: DATABASE_URL, SMTP_URL, BALISE_CRON_TOKEN.\n  \
              Settings with no default, to set in balise.toml: mail.from."
+        );
+        let mut image_json = String::new();
+        balise_core::json::write_value(&mut image_json, &image.to_value());
+        assert!(
+            image_json.contains(r#""secrets":["DATABASE_URL","SMTP_URL","BALISE_CRON_TOKEN"]"#),
+            "{image_json}"
         );
         let binary = Built {
             made: Made::Binary {
@@ -532,6 +550,36 @@ mod tests {
         let mut json = String::new();
         balise_core::json::write_value(&mut json, &binary.to_value());
         assert!(json.contains(r#""output":"binary""#), "{json}");
+    }
+
+    #[test]
+    fn secrets_are_read_from_the_apps_description() {
+        let empty = Value::Object(vec![]);
+        assert!(secrets_from(&empty).is_empty());
+
+        let none = Value::Object(vec![("secrets".into(), Value::Array(Vec::new()))]);
+        assert!(secrets_from(&none).is_empty());
+
+        let modules = Value::Object(vec![(
+            "secrets".into(),
+            Value::Array(vec![
+                Value::String("DATABASE_URL".into()),
+                Value::String("SMTP_URL".into()),
+            ]),
+        )]);
+        assert_eq!(secrets_from(&modules), vec!["DATABASE_URL", "SMTP_URL"]);
+
+        let with_app = Value::Object(vec![(
+            "secrets".into(),
+            Value::Array(vec![
+                Value::String("DATABASE_URL".into()),
+                Value::String("BALISE_CRON_TOKEN".into()),
+            ]),
+        )]);
+        assert_eq!(
+            secrets_from(&with_app),
+            vec!["DATABASE_URL", "BALISE_CRON_TOKEN"]
+        );
     }
 
     #[test]

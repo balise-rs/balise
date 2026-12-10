@@ -1216,6 +1216,26 @@ fn a_guard_checks_the_token_of_a_cron() {
         out.contains("Secrets not set here") && out.contains("BALISE_CRON_TOKEN"),
         "{out}"
     );
+    // `describe` / `introspect --json` lists required production secrets (and not `Option<Secret>`),
+    // even when the variable is set in the caller's environment.
+    let (out, code) = balise(&root, &["introspect", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#), "{out}");
+    assert!(!out.contains("BALISE_CRON_BACKUP_TOKEN"), "{out}");
+    let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+    let described = std::process::Command::new(target.join("debug/app_cron"))
+        .arg("describe")
+        .current_dir(&root)
+        .env("BALISE_CRON_TOKEN", "from-env")
+        .output()
+        .unwrap();
+    assert!(described.status.success(), "{described:?}");
+    let stdout = String::from_utf8_lossy(&described.stdout);
+    assert!(
+        stdout.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("BALISE_CRON_BACKUP_TOKEN"), "{stdout}");
     // A secret is never written in `balise.toml`, and a typo is suggested.
     let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     std::fs::write(

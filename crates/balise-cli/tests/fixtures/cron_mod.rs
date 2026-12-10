@@ -22,6 +22,8 @@ pub enum CronError {
 pub struct Cron {
     /// The token the scheduler sends in `Authorization: Bearer …`.
     pub token: Secret,
+    /// Optional secondary token, not required in production.
+    pub backup_token: Option<Secret>,
 }
 
 #[balise::guard]

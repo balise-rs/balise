@@ -90,6 +90,7 @@ fn the_production_image_holds_the_app_and_its_front_end() {
     let (out, code) = balise(&root, &["build"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.starts_with("✓ Built `built:latest`"), "{out}");
+    assert!(!out.contains("Secrets, from the environment:"), "{out}");
     assert!(!root.join("target/balise/built").exists());
 
     let port = free_port();

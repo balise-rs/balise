@@ -70,13 +70,38 @@ pub fn description(files: Files, build: Environment, variables: &[(String, Strin
             Err(event) => return failed(&event),
         }
     }
+    let secrets = secrets(&files).into_iter().map(text).collect();
     print(&Value::Object(vec![
         ("base".into(), text(router.base())),
         ("routes".into(), Value::Array(routes)),
         ("types".into(), types.to_value()),
         ("modules".into(), Value::Array(modules)),
+        ("secrets".into(), Value::Array(secrets)),
     ]));
     0
+}
+
+/// The secrets the app reads from its environment in production: those of its modules first,
+/// then the app's own (`BALISE_*`), sorted.
+fn secrets(files: &Files) -> Vec<&'static str> {
+    let config = load::load(
+        files,
+        Environment::Prod,
+        Environment::Prod,
+        &[],
+        Mode::Start,
+    )
+    .map(|loaded| loaded.config)
+    .unwrap_or_else(|_| Config::defaults(Environment::Prod));
+    let mut secrets: Vec<&'static str> = registry::config_checks()
+        .iter()
+        .flat_map(|check| check(&config))
+        .filter(|need| need.secret)
+        .map(|need| need.name)
+        .collect();
+    secrets.sort_by_key(|name| (name.starts_with("BALISE_"), *name));
+    secrets.dedup();
+    secrets
 }
 
 /// A command of an optional module (`schema`), with the configuration of the app.
