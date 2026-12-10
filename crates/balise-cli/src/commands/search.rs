@@ -456,15 +456,17 @@ mod tests {
                 .starts_with("#[input(length(min = …, max = …))] · option"),
             "{line}"
         );
-        // The option, then the methods that share its name.
+        // The options, then the methods that share their name.
         let (_, text) = search("fake");
         let option = text.find("#[field(fake = …)] · option").expect(&text);
+        let input_option = text.find("#[input(fake = …)] · option").expect(&text);
         assert!(
-            option < text.find("Model::fake · method").expect(&text),
+            option < text.find("Model::fake · method").expect(&text)
+                && input_option < text.find("Model::fake · method").expect(&text),
             "{text}"
         );
         assert!(
-            text.contains("example.com") && text.contains("Inputs have no `fake` option"),
+            text.contains("example.com") && text.contains("#[input(fake = …)]"),
             "{text}"
         );
         for (query, expected) in [

@@ -428,7 +428,9 @@ says where.
 - Fake emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`,
   so a fake value never lands on a real domain. A rule that accepts only other domains, such
   as a company address, is set with `#[field(fake = …)]`.
-- An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`.
+- An input has one too: `CreateOrder::fake().set(|i| i.quantity = 3)`; `#[input(fake = …)]`
+  sets a field's fake value once on the struct (for an optional field left empty, or an
+  app-side check).
 - Fake values come from a seed: a failing test prints it, and `BALISE_SEED=… cargo test name`
   draws the same values again.
   `balise audit` runs the tests with `BALISE_SEED=1`, so that two audits of the same code report

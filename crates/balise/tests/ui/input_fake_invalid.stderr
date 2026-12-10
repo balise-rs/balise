@@ -1,0 +1,31 @@
+error: CMP0008: Invalid `Input` declaration: `fake` is declared twice
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/input_fake_invalid.rs:5:23
+  |
+5 |     #[input(fake = 1, fake = 2)]
+  |                       ^^^^
+
+error: CMP0017: Invalid file field `photo`: `fake` does not apply to files
+         fix: Declare a file as `#[input(max_size = "5MB", types("image/png", "image/jpeg"))] photo: File`, with `max_count = …` for a `Vec<File>`.
+         more: balise explain CMP0017
+  --> tests/ui/input_fake_invalid.rs:11:51
+   |
+11 |     #[input(max_size = "1MB", types("image/png"), fake = None)]
+   |                                                   ^^^^
+
+error: CMP0008: Invalid `Input` declaration: an `Input` with files has no `fake()`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_fake_invalid.rs:19:13
+   |
+19 |     #[input(fake = 1)]
+   |             ^^^^
+
+error: CMP0046: `contact` can hold no value: its `fake` is refused by a `refuse` rule
+         fix: Change the rule, the default or the `fake`, so that a value meets all of them.
+         more: balise explain CMP0046
+  --> tests/ui/input_fake_invalid.rs:27:16
+   |
+27 |         fake = "ana@GMAIL.com"
+   |                ^^^^^^^^^^^^^^^

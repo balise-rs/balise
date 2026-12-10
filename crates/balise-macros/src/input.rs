@@ -14,7 +14,7 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, Lit, LitInt, LitStr};
 
 use crate::error;
 
-const FIELD_ATTRIBUTES: &str = "`min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `one_of(\"a\", \"b\")`, `default = …`, `secret`, `rename = \"…\"`, and for files `max_size = …`, `types(…)`, `max_count = …`";
+const FIELD_ATTRIBUTES: &str = "`min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `one_of(\"a\", \"b\")`, `default = …`, `fake = …`, `secret`, `rename = \"…\"`, and for files `max_size = …`, `types(…)`, `max_count = …`";
 const STRUCT_ATTRIBUTES: &str = "`model = …`, `allow_unknown_fields`";
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -58,6 +58,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut seen_wire: Vec<(String, String)> = Vec::new();
     let mut seen_camel: Vec<(String, String)> = Vec::new();
     let mut files = Vec::new();
+    let mut fake_span: Option<Span> = None;
     let mut patches = Vec::new();
     let mut own_rules = Vec::new();
     let mut fakes = Vec::new();
@@ -144,26 +145,50 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 },
                 None => quote!(&[]),
             };
-            let unique = match model.as_ref().filter(|_| !is_file) {
-                Some(path) => quote!(<#path as #private::ModelRules>::UNIQUE.contains(&#rust_name)),
-                None => quote!(false),
-            };
-            let one_of = rules
-                .one_of
-                .as_ref()
-                .map(|(_, values)| values.clone())
-                .unwrap_or_default();
-            fakes.push(quote_spanned! {ty.span()=>
-                #ident: (&#private::fake::Field::<#ty>::new()).make(faker, &#private::fake::Hint {
-                    owner: #input_name,
-                    field: #rust_name,
-                    rules: #data,
-                    inherited: #inherited,
-                    one_of: &[#(#one_of),*],
-                    unique: #unique,
-                    sql_type: ::core::option::Option::None,
-                })
-            });
+            if let Some((ident_fake, expr)) = &rules.fake {
+                fake_span.get_or_insert(ident_fake.span());
+                let own_refused = (!rules.refuse.is_empty()).then(|| {
+                    quote! {
+                        #private::fake::unrefused(#input_name, #rust_name, #data, &__balise_value);
+                    }
+                });
+                let inherited_refused = model.as_ref().filter(|_| !is_file).map(|_| {
+                    quote! {
+                        #private::fake::unrefused(#input_name, #rust_name, #inherited, &__balise_value);
+                    }
+                });
+                fakes.push(quote_spanned! {expr.span()=>
+                    #ident: {
+                        let __balise_value: #ty = #expr;
+                        #own_refused
+                        #inherited_refused
+                        __balise_value
+                    }
+                });
+            } else {
+                let unique = match model.as_ref().filter(|_| !is_file) {
+                    Some(path) => {
+                        quote!(<#path as #private::ModelRules>::UNIQUE.contains(&#rust_name))
+                    }
+                    None => quote!(false),
+                };
+                let one_of = rules
+                    .one_of
+                    .as_ref()
+                    .map(|(_, values)| values.clone())
+                    .unwrap_or_default();
+                fakes.push(quote_spanned! {ty.span()=>
+                    #ident: (&#private::fake::Field::<#ty>::new()).make(faker, &#private::fake::Hint {
+                        owner: #input_name,
+                        field: #rust_name,
+                        rules: #data,
+                        inherited: #inherited,
+                        one_of: &[#(#one_of),*],
+                        unique: #unique,
+                        sql_type: ::core::option::Option::None,
+                    })
+                });
+            }
         }
         // The model's rules first, then the input's own, which add to them.
         if let Some(path) = model.as_ref().filter(|_| !is_file) {
@@ -201,6 +226,16 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         idents.push(ident);
         wire_names.push(wire_name);
         rust_names.push(rust_name);
+    }
+
+    if !files.is_empty()
+        && let Some(span) = fake_span
+    {
+        return Err(invalid(
+            span,
+            "Input",
+            "an `Input` with files has no `fake()`",
+        ));
     }
 
     // `#[input(model = …)]` links the input to its model: it inherits the model's rules,
@@ -309,11 +344,12 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // A valid value of fake data: what an API test sends. An input with files has none.
     let fake = files.is_empty().then(|| {
         let doc = format!(
-            "A valid `{name}` of fake values, realistic for each field's name, for tests and seeds: `{name}::fake().set(|i| …)`. Dev and test builds only. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A test that needs another domain, such as a company address, sets it with `.set(|i| …)`. A field that belongs to a unique key of the model the input is linked to (`#[input(model = …)]`) is numbered, so that two fakes never collide; an input without a model cannot know its unique fields, and a test that creates two of them sets those values with `.set(|i| …)`."
+            "A valid `{name}` of fake values, realistic for each field's name, for tests and seeds: `{name}::fake().set(|i| …)`. Dev and test builds only. A field with `#[input(fake = …)]` gets that value instead of a drawn one. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A field that needs another domain, such as a company address, can be set once with `#[input(fake = …)]` or per test with `.set(|i| …)`. A field that belongs to a unique key of the model the input is linked to (`#[input(model = …)]`) is numbered, so that two fakes never collide; an input without a model cannot know its unique fields, and a test that creates two of them sets those values with `.set(|i| …)`."
         );
         quote! {
             #private::fakes! {
                 impl #private::fake::Fake for #name {
+                    #[allow(unused_variables)]
                     fn fake(faker: &mut #private::fake::Faker, _: &#private::fake::Hint) -> #name {
                         #[allow(unused_imports)]
                         use #private::fake::{FakeField as _, NoFake as _};
@@ -550,6 +586,7 @@ pub(crate) struct FieldRules {
     pub(crate) refuse: Vec<Refusal>,
     one_of: Option<(Ident, Vec<LitStr>)>,
     default: Option<Expr>,
+    fake: Option<(Ident, Expr)>,
     secret: bool,
     rename: Option<(Ident, LitStr)>,
     max_size: Option<(Ident, LitStr)>,
@@ -644,12 +681,50 @@ impl FieldRules {
                             return Err(twice());
                         }
                     }
+                    "fake" => {
+                        let value = match meta.value()?.parse()? {
+                            Expr::Lit(mut lit) => {
+                                lit.lit = float_if(lit.lit, float);
+                                Expr::Lit(lit)
+                            }
+                            value => value,
+                        };
+                        if rules.fake.replace((ident.clone(), value)).is_some() {
+                            return Err(twice());
+                        }
+                    }
                     _ => return Err(unknown(&meta, "Input", FIELD_ATTRIBUTES)),
                 }
                 Ok(())
             })?;
         }
         rules.met(rules.default.as_ref(), field)?;
+        // A `fake` written as a text is compared with the field's `refuse` rules here; another
+        // expression is checked when `fake()` runs.
+        if let Some((
+            _,
+            Expr::Lit(syn::ExprLit {
+                lit: Lit::Str(text),
+                ..
+            }),
+        )) = &rules.fake
+            && rules.refuse.iter().any(|r| r.matches(&text.value()))
+        {
+            let field_name = field
+                .ident
+                .as_ref()
+                .map(|i| i.unraw().to_string())
+                .unwrap_or_default();
+            return Err(error(
+                text.span(),
+                CMP0046,
+                &[
+                    ("field", field_name.as_str()),
+                    ("reason", "its `fake` is refused by a `refuse` rule"),
+                ],
+                &[],
+            ));
+        }
         Ok(rules)
     }
 
@@ -1010,6 +1085,7 @@ impl FieldRules {
             self.url.as_ref(),
             self.refuse.first().map(|r| &r.ident),
             self.one_of.as_ref().map(|(i, _)| i),
+            self.fake.as_ref().map(|(i, _)| i),
         ];
         if let Some(ident) = rules.into_iter().flatten().next() {
             let reason = format!("`{ident}` does not apply to files");
