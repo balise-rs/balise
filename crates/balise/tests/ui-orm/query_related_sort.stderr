@@ -1,0 +1,51 @@
+error[E0277]: CMP0053: the values of a column of `bool` have no order to take the smallest or the largest of
+  --> tests/ui-orm/query_related_sort.rs:37:49
+   |
+37 |     let _ = Shop::query().order_by(|s| s.orders.min(|o| o.paid).asc());
+   |                                                 ^^^ not a column of numbers, text, or dates
+   |
+   = help: the trait `Ordered` is not implemented for `bool`
+   = note: fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`, or to sort by it: `.order_by(|s| s.orders.max(|o| o.created_at).desc())`.
+   = note: more: balise explain CMP0053
+   = help: the following other types implement trait `Ordered`:
+             Date
+             Option<T>
+             String
+             Time
+             balise::DateTime
+             f64
+             i16
+             i32
+           and $N others
+note: required by a bound in `Related::<F, T, S>::min`
+  --> $WORKSPACE/crates/balise-orm/src/relation.rs
+   |
+   | impl<F: Model, T: Model, S> Related<F, T, S> {
+...
+   |     pub fn min<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme
+   |                   ^^^^^^^ required by this bound in `Related::<F, T, S>::min`
+
+error[E0277]: CMP0039: the rows of `Voucher` belong to their owners: say whose before reading them through a relation
+  --> tests/ui-orm/query_related_sort.rs:42:51
+   |
+42 |     let _ = Shop::query().order_by(|s| s.vouchers.min(|v| v.expires_at).asc());
+   |                                                   ^^^ whose rows?
+   |
+   = help: the trait `balise_orm::relation::ScopeChosen<Voucher>` is not implemented for `balise::__private::orm::Unscoped`
+   = note: fix: Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. To sort by them: `.order_by(|s| s.orders.owned_by(owner).min(|o| o.created_at).asc())`. Or `.all_owners("reason")` for an admin screen or a job.
+   = note: more: balise explain CMP0039
+help: the trait `balise_orm::relation::ScopeChosen<T>` is implemented for `balise_orm::relation::Scoped`
+  --> $WORKSPACE/crates/balise-orm/src/relation.rs
+   |
+   | impl<T> ScopeChosen<T> for Scoped {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `balise::__private::orm::Via<Shop>` to implement `balise_orm::relation::ScopeChosen<Voucher>`
+note: required by a bound in `Related::<F, T, S>::min`
+  --> $WORKSPACE/crates/balise-orm/src/relation.rs
+   |
+   | impl<F: Model, T: Model, S> Related<F, T, S> {
+...
+   |     pub fn min<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme
+   |     where
+   |         S: ScopeChosen<T>,
+   |            ^^^^^^^^^^^^^^ required by this bound in `Related::<F, T, S>::min`

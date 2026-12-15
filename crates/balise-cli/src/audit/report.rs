@@ -919,7 +919,7 @@ impl Audit {
                     .map(|reach| format!(", {reach}"))
                     .unwrap_or_default();
                 let bound = match escape.page_bounded {
-                    true => ", bounded by a page's ids",
+                    true => ", bounded by a page's or a bounded list's ids",
                     false => "",
                 };
                 lines.push(format!(

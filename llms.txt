@@ -1849,7 +1849,7 @@ by email, the user a link was sent to, locked for an update, once: its token is 
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Extreme`, `balise::query::Related`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -2382,6 +2382,52 @@ The row only if it is `owner`'s: one of another owner answers `404`, as
 
 The row whoever owns it, deliberately: the reason says why, and the audit lists it.
 The guards of the route that runs it decide who reads it, not the database.
+
+### query::Extreme::asc
+
+`pub fn asc(self) -> Sort` · method of `query::Extreme`
+
+Smallest first: `.order_by(|p| p.visits.min(|v| v.starts_at).asc())`. A row without a
+value comes last.
+
+### query::Extreme::desc
+
+`pub fn desc(self) -> Sort` · method of `query::Extreme`
+
+Largest first. A row without a value comes last.
+
+### query::Related::filter
+
+`pub fn filter(&self, condition: impl FnOnce(&T::Columns) -> Condition) -> Related<F, T, S>` · method of `query::Related`
+
+Only the rows that match: `p.visits.filter(|v| v.starts_at.gte(now))`. With several
+calls, those that match all.
+
+### query::Related::owned_by
+
+`pub fn owned_by(&self, owner: impl Into<Owner<<T as Owned>::Owner>>) -> Related<F, T, Scoped> where T: HasOwners` · method of `query::Related`
+
+The rows of `owner` only.
+
+### query::Related::all_owners
+
+`pub fn all_owners(&self, reason: &'static str) -> Related<F, T, Scoped> where T: HasOwners` · method of `query::Related`
+
+Every owner's rows, deliberately: the reason says why, and the audit lists it.
+
+### query::Related::min
+
+`pub fn min<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme where S: ScopeChosen<T>` · method of `query::Related`
+
+The smallest value of a column among these rows: `.min(|v| v.starts_at).asc()`. The
+rows of `F` without any have no value, and come last.
+
+### query::Related::max
+
+`pub fn max<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme where S: ScopeChosen<T>` · method of `query::Related`
+
+The largest value of a column among these rows: `.max(|v| v.created_at).desc()`. The
+rows of `F` without any have no value, and come last.
 
 ### query::Distance::asc
 

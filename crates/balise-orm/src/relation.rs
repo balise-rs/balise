@@ -28,7 +28,10 @@ use crate::db::{Access, Db, located};
 use crate::id::{Id, load_bits};
 use crate::model::{Model, Owned};
 use crate::owner::Owner;
-use crate::query::{Bounded, Column, Expr, HasOwners, Query, Sort, Sql, Unbounded, read_row};
+use crate::query::{
+    Bounded, Column, Condition, Expr, HasOwners, Ordered, Query, Sort, Sql, Subquery, Unbounded,
+    read_row,
+};
 use crate::sql::ident;
 use crate::write::columns;
 
@@ -234,9 +237,9 @@ pub struct Via<P>(PhantomData<fn() -> P>);
 
 /// A relation to `T` whose scope is chosen, or needs none.
 #[diagnostic::on_unimplemented(
-    message = "CMP0039: the rows of `{T}` belong to their owners: say whose before loading them through a relation",
+    message = "CMP0039: the rows of `{T}` belong to their owners: say whose before reading them through a relation",
     label = "whose rows?",
-    note = "fix: Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
+    note = "fix: Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. To sort by them: `.order_by(|s| s.orders.owned_by(owner).min(|o| o.created_at).asc())`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
     note = "more: balise explain CMP0039"
 )]
 pub trait ScopeChosen<T> {}
@@ -267,6 +270,137 @@ pub trait Parent<P>: Model {
     /// `Free` when the field is the one the model is owned through.
     type Scope;
     fn key() -> Column<Self, Id<P>>;
+}
+
+/// The rows of `T` that refer to a row of `F`, as the closure of `.order_by(…)` receives them:
+/// `|p| p.visits`. Orders the rows of `F` by the smallest or the largest value of a column of
+/// theirs, among those a filter keeps. Its type parameters are Balise's, never written: the
+/// third says whether the rows of `T` need a scope.
+pub struct Related<F, T, S> {
+    /// The column of `T` that refers to `F`: read when the key is built, since a model
+    /// related to itself would otherwise build its columns forever.
+    key: fn() -> Column<T, Id<F>>,
+    /// What the rows of `T` must match: the filters, and the scope of their owner.
+    filter: Vec<Expr>,
+    scope: Option<Expr>,
+    state: PhantomData<fn() -> S>,
+}
+
+impl<F, T, S> Clone for Related<F, T, S> {
+    fn clone(&self) -> Related<F, T, S> {
+        Related {
+            key: self.key,
+            filter: self.filter.clone(),
+            scope: self.scope.clone(),
+            state: PhantomData,
+        }
+    }
+}
+
+impl<F: Model, T: Model, S> Related<F, T, S> {
+    #[doc(hidden)]
+    pub fn new(key: fn() -> Column<T, Id<F>>) -> Related<F, T, S> {
+        Related {
+            key,
+            filter: Vec::new(),
+            scope: None,
+            state: PhantomData,
+        }
+    }
+
+    /// Only the rows that match: `p.visits.filter(|v| v.starts_at.gte(now))`. With several
+    /// calls, those that match all.
+    #[doc(alias("where", "filter_by"))]
+    pub fn filter(&self, condition: impl FnOnce(&T::Columns) -> Condition) -> Related<F, T, S> {
+        let mut related = self.clone();
+        related.filter.push(condition(&T::columns()).0);
+        related
+    }
+
+    /// The rows of `owner` only.
+    pub fn owned_by(&self, owner: impl Into<Owner<<T as Owned>::Owner>>) -> Related<F, T, Scoped>
+    where
+        T: HasOwners,
+    {
+        let mut related = self.with_state();
+        related.scope = Some(T::owner_filter(owner.into().id().store()).0);
+        related
+    }
+
+    /// Every owner's rows, deliberately: the reason says why, and the audit lists it.
+    pub fn all_owners(&self, reason: &'static str) -> Related<F, T, Scoped>
+    where
+        T: HasOwners,
+    {
+        let _ = reason;
+        let mut related = self.with_state();
+        related.scope = None;
+        related
+    }
+
+    fn with_state<S2>(&self) -> Related<F, T, S2> {
+        Related {
+            key: self.key,
+            filter: self.filter.clone(),
+            scope: self.scope.clone(),
+            state: PhantomData,
+        }
+    }
+
+    /// The smallest value of a column among these rows: `.min(|v| v.starts_at).asc()`. The
+    /// rows of `F` without any have no value, and come last.
+    #[doc(alias("lowest", "earliest", "next"))]
+    pub fn min<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme
+    where
+        S: ScopeChosen<T>,
+    {
+        self.extreme("MIN", column(&T::columns()).name)
+    }
+
+    /// The largest value of a column among these rows: `.max(|v| v.created_at).desc()`. The
+    /// rows of `F` without any have no value, and come last.
+    #[doc(alias("highest", "latest", "last"))]
+    pub fn max<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme
+    where
+        S: ScopeChosen<T>,
+    {
+        self.extreme("MAX", column(&T::columns()).name)
+    }
+
+    fn extreme(&self, aggregate: &'static str, value: &'static str) -> Extreme {
+        let mut filter = self.filter.clone();
+        filter.extend(self.scope.clone());
+        Extreme(Subquery {
+            aggregate,
+            table: T::TABLE,
+            key: (self.key)().name,
+            value,
+            parent: F::TABLE,
+            parent_id: F::COLUMNS[0],
+            filter: match filter.len() {
+                0 => None,
+                _ => Some(Expr::All(filter)),
+            },
+            casts: T::CASTS,
+        })
+    }
+}
+
+/// The smallest or the largest value of the related rows of a row, to order the rows by:
+/// `.asc()` or `.desc()`.
+pub struct Extreme(Subquery);
+
+impl Extreme {
+    /// Smallest first: `.order_by(|p| p.visits.min(|v| v.starts_at).asc())`. A row without a
+    /// value comes last.
+    pub fn asc(self) -> Sort {
+        Sort::of_related(self.0, false)
+    }
+
+    /// Largest first. A row without a value comes last.
+    pub fn desc(self) -> Sort {
+        Sort::of_related(self.0, true)
+    }
 }
 
 /// A relation the closure of `.with()` gives: `|o| o.shop`, `|s| s.orders.limit(20)`.
@@ -454,6 +588,12 @@ impl<F: Model, T: Model, B, S> ToMany<F, T, B, S> {
         }
     }
 
+    /// The column of `T` that refers to `F`.
+    #[doc(hidden)]
+    pub fn foreign_key(&self) -> Column<T, Id<F>> {
+        self.key
+    }
+
     /// Through the one field of `T` that refers to `F`.
     #[doc(hidden)]
     pub fn by_parent(slot: fn(&mut F) -> &mut HasMany<T>) -> ToMany<F, T, B, S>
@@ -618,13 +758,32 @@ fn children_sql<T: Model>(
         };
         order.push(format!("{} {direction}", ident(T::COLUMNS[0])));
     }
+    let mut outer: Vec<String> = Vec::new();
+    // A value of other rows is correlated with the table: outside the ranked rows, where
+    // the table is out of scope, it is read from a column of them.
+    let mut related = String::new();
+    for (i, sort) in sorts.iter().enumerate() {
+        let subquery = match limit {
+            Some(_) => sort.related_sql(&mut sql),
+            None => None,
+        };
+        match subquery {
+            Some(subquery) => {
+                related.push_str(&format!(", {subquery} AS balise_sort_{i}"));
+                outer.push(sort.ordered(format!("balise_sort_{i}")));
+            }
+            None => outer.push(order[i].clone()),
+        }
+    }
+    outer.extend(order[sorts.len()..].iter().cloned());
     let order = order.join(", ");
+    let outer = outer.join(", ");
     let table = ident(T::TABLE);
     let columns = columns::<T>(db.engine());
     sql.text = match limit {
         None => format!("SELECT {columns} FROM {table} WHERE {filter} ORDER BY {order}"),
         Some(n) => format!(
-            "SELECT {columns} FROM (SELECT {columns}, row_number() OVER (PARTITION BY {} ORDER BY {order}) AS balise_rank FROM {table} WHERE {filter}) AS balise_ranked WHERE balise_rank <= {n} ORDER BY {order}",
+            "SELECT {columns} FROM (SELECT {columns}, row_number() OVER (PARTITION BY {} ORDER BY {order}) AS balise_rank{related} FROM {table} WHERE {filter}) AS balise_ranked WHERE balise_rank <= {n} ORDER BY {outer}",
             ident(key)
         ),
     };

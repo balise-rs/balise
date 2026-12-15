@@ -323,7 +323,7 @@ fn accept_ids(accepted: &[Accepted]) -> Vec<(String, &Accepted)> {
 
 /// The escape hatches that are decisions, each with its id, `support::every_order.all_owners`:
 /// its function and its type; `#2` for a second one in the same function. An `unbounded` on
-/// a query filtered on a page's ids is none: the page bounds it, and the audit still lists it.
+/// a query filtered on a page's ids, or the ids of a list bounded by `.limit(n)`, is none: they bound it, and the audit still lists it.
 fn escape_ids(root: &Path) -> Vec<(String, String, crate::audit::escapes::Escape)> {
     let mut ids: Vec<(String, String, crate::audit::escapes::Escape)> = Vec::new();
     for escape in crate::audit::escapes::find(root) {

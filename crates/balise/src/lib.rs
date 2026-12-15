@@ -124,6 +124,8 @@ pub mod query {
     };
     // Section: data. The relations a query loads, in the same module: `balise::query::ToMany`.
     pub use balise_orm::{Through, ToMany, ToOne};
+    // Section: query. The relation of a sort, `.order_by(|p| p.visits.min(…).asc())`.
+    pub use balise_orm::{Extreme, Related};
     // Section: geo. The filters and sorts of `Point` and `Polygon` columns, in the same module.
     pub use balise_orm::{Areal, Distance, Measured, Measuring, Placed};
     // Section: write. The writes of rows, in the same module: `balise::query::Locked`.
@@ -510,8 +512,8 @@ pub mod __private {
         pub use balise_orm::{
             __register_filler, __register_model, BelongsTo, Column, Condition, Db, FieldInfo, Free,
             HasMany, HasOwners, Id, IndexInfo, Locked, Model, ModelInfo, NewRow, Owned, Owner,
-            Ownership, Parent, Public, Read, Relation, Row, Stamped, ToMany, ToOne, Unbounded,
-            Unscoped, Via, field, owned, row_column,
+            Ownership, Parent, Public, Read, Related, Relation, Row, Stamped, ToMany, ToOne,
+            Unbounded, Unscoped, Via, field, owned, row_column,
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         pub use balise_orm::{Engine, test_database};

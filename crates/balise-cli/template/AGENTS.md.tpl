@@ -197,7 +197,10 @@ says where.
   `<img src={shops.logo.url({ params: { id } })} />`{{/if}}{{#if orm}}. Replacing it, `old.delete().await?`.
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
   `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
-  `.order_by(|s| s.created_at.desc())`, ending with `.page(db, page)` for a list (a
+  `.order_by(|s| s.created_at.desc())` (by a value of another table, never in Rust after reading
+  the rows: `.order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc())`,
+  a `HasMany` of the model, `.owned_by(owner)` first when its rows have owners; the rows without
+  one come last, and a cursor pages it), ending with `.page(db, page)` for a list (a
   `Page<T>` with `next_cursor` and `prev_cursor`, turned into a page of views with
   `.map(f)`; `.with_total()` after it counts the list), `.page_numbered(db, page)` for a
   screen with page numbers (a `NumberedPage<T>`), `.one(db)`, `.first(db)` (an `Option`),
@@ -228,7 +231,8 @@ says where.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
   `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and
-  `take(user.id)` in `.map(…)`. That `.unbounded` is no decision for the user: the page
+  `take(user.id)` in `.map(…)`. `users` is a page, or a list read with `.limit(n)`: a `Vec` has
+  `.ids()` too. That `.unbounded` is no decision for the user: the page or the list
   bounds it. Do not swap it for a `.with(…limit(n))` that truncates what you count.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`;
   `balise check` reads it against the models. On a table whose rows have an owner, it says
@@ -463,7 +467,7 @@ says where.
   gives it to the user, tell them what you changed and why, and ask them to run
   `balise approve`. A decision of the user is no reason to stop or to work around it: make
   the change it needs, finish the task, and leave the decision pending. An `.unbounded`
-  on a filter of `is_in(page.ids())` is none: `balise check` does not list it. `balise approvals`
+  on a filter of `is_in(page.ids())`, a page's or a bounded list's, is none: `balise check` does not list it. `balise approvals`
   lists the decisions taken.
 - Add a dependency only with `balise add crate <name>`{{#if front}} or `balise add npm <package>`{{/if}}, never with
   `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is
