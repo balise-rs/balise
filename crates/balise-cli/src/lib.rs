@@ -89,6 +89,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::why::COMMAND,
     &commands::logs::COMMAND,
     &commands::mails::COMMAND,
+    &commands::jobs::COMMAND,
     &commands::page::COMMAND,
     &commands::call::COMMAND,
     &commands::trace::COMMAND,

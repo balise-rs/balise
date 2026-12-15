@@ -36,6 +36,7 @@ balise-orm        ORM                       feature `orm`
 balise-auth       authentication            feature `auth`
 balise-mail       sending mail              feature `mail`
 balise-http       calling other services    feature `http`
+balise-jobs       durable background jobs   feature `jobs`, needs `orm`
 balise-settings   settings of the modules    read by the CLI, which links it
 balise-cli        the `balise` binary       separate, installed on the host
 ```
@@ -200,7 +201,7 @@ On `SIGTERM`, or Ctrl-C:
  
 1. `/ready` starts failing, so load balancers stop sending traffic.
 2. The server stops accepting connections; open connections close once their request in progress is answered. A connection upgraded to another protocol is not waited for. Subscriptions to channels are closed at once, with `RT0004`: they never end by themselves ([web.md](web.md#realtime)).
-3. Requests in progress and background tasks (`balise::spawn`) finish, for `shutdown.timeout` at most (10 s by default). What is left then is cut and reported (`RUN0008`).
+3. Requests in progress and background tasks (`balise::spawn`, and the jobs a worker is running, which stops taking new ones) finish, for `shutdown.timeout` at most (10 s by default). What is left then is cut and reported (`RUN0008`).
 4. The pool closes and the process exits with `0`.
 
 The orchestrator must wait longer than `shutdown.timeout` before it kills the process. `balise dev` gives the generated `compose.yaml` a `stop_grace_period` of `shutdown.timeout` plus 5 s, read from `balise.toml` at each start and written in `.env` for `docker compose` by hand, since Docker's default (10 s) leaves no margin; Kubernetes waits 30 s by default.

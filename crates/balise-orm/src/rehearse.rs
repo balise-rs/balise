@@ -106,7 +106,7 @@ pub async fn rehearse(config: &Config, files: &Files) -> Result<Rehearsal, Event
 
 /// `rehearse-draft`, a command of a dev build for `balise migrate freeze`: [`rehearse`], on a
 /// runtime of its own.
-pub fn command(config: &Config, files: &Files) -> Result<Value, Event> {
+pub fn command(config: &Config, files: &Files, _: &[String]) -> Result<Value, Event> {
     crate::bridge::install();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

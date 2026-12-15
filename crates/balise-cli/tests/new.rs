@@ -172,7 +172,7 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     assert!(manifest.contains("name = \"shop\""));
     assert!(
         manifest.contains(
-            "balise = { features = [\"postgres\", \"auth\", \"mail\", \"http\"], path = "
+            "balise = { features = [\"postgres\", \"auth\", \"mail\", \"jobs\", \"http\"], path = "
         ),
         "{manifest}"
     );
@@ -257,7 +257,7 @@ fn by_username_leaves_the_mail_module_out() {
     let root = cwd.join("shop");
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(
-        manifest.contains("features = [\"postgres\", \"auth\", \"http\"]"),
+        manifest.contains("features = [\"postgres\", \"auth\", \"jobs\", \"http\"]"),
         "{manifest}"
     );
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();

@@ -319,6 +319,44 @@ impl TestApp {
             .collect()
     }
 
+    /// The job queue of the app: `app.jobs().run().await` runs what is queued, `pending()` and
+    /// `failed()` read what is left.
+    ///
+    /// A request that queues a job (`jobs.enqueue(…)`) already runs it, and the jobs it
+    /// queues, when `send()` returns, as a task it spawned: read their effects right after.
+    /// What waits (`enqueue_in`, a job that failed and waits to be retried) is left to `run()`.
+    ///
+    /// ```ignore
+    /// app.post("/listings").body(NewListing::fake()).send().await.assert_status(201);
+    /// app.jobs().run().await; // delayed jobs and retries, without waiting
+    /// assert!(app.jobs().failed().await.is_empty());
+    /// ```
+    #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+    #[doc(alias("queue", "worker", "background", "sidekiq"))]
+    pub fn jobs(&self) -> TestJobs<'_> {
+        TestJobs { app: self }
+    }
+
+    /// The database of the test.
+    #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+    fn database(&self) -> balise_orm::Db {
+        self.db
+            .expect("`app.jobs()` needs the test's database: ask for `db: Db` or `app: TestApp`")
+    }
+
+    /// Runs `work` as a request of this app would run: its states, mails, fake services and
+    /// database.
+    #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+    async fn within<T>(&self, work: impl Future<Output = T>) -> T {
+        let work = balise_engine::settled(work);
+        let work = balise_core::state::with_store(self.states(), work);
+        #[cfg(feature = "mail")]
+        let work = balise_mail::testing::capturing(self.mails.clone(), work);
+        #[cfg(feature = "http")]
+        let work = balise_http::testing::scoped(self.http.clone(), work);
+        balise_orm::testing::on_database(self.database(), work).await
+    }
+
     /// Declares what a service the app calls answers; the test never reaches the network.
     /// The URL is without its query, and the fake ends with what the service answers:
     ///
@@ -511,6 +549,20 @@ impl TestRequest<'_> {
         let answer = balise_engine::answer_measured(app.server.clone(), call, false);
         // What the request spawned is done when it returns.
         let answer = balise_engine::settled(answer);
+        // The jobs it queued, and those they queue, that are due now, are done too.
+        #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+        let answer = {
+            let database = app.db;
+            async move {
+                let answered = answer.await;
+                if let Some(db) = database {
+                    balise_engine::settled(balise_jobs::testing::run_due(db))
+                        .await
+                        .unwrap_or_else(|error| panic!("{}", error.event().render_text(false)));
+                }
+                answered
+            }
+        };
         let answer = balise_core::state::with_store(app.states(), answer);
         #[cfg(feature = "mail")]
         let answer = balise_mail::testing::capturing(app.mails.clone(), answer);
@@ -1161,4 +1213,83 @@ mod mail_tests {
             ["https://app.test/reset?token=abc", "http://app.test/help"]
         );
     }
+}
+
+/// The job queue of a test's app: `app.jobs()`.
+#[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+pub struct TestJobs<'a> {
+    app: &'a TestApp,
+}
+
+#[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+impl TestJobs<'_> {
+    /// Runs everything in the queue, without waiting: delayed jobs now, and a job that
+    /// failed again at once, until it succeeds or has used its attempts and is given up.
+    /// The jobs they queue run too, and the tasks they spawn are waited for. Fails the test
+    /// when a job takes more than 30 s.
+    pub async fn run(&self) {
+        let db = self.app.database();
+        let ran = self.app.within(balise_jobs::testing::run_all(db)).await;
+        if let Err(error) = ran {
+            panic!("{}", error.event().render_text(false));
+        }
+    }
+
+    /// The jobs still queued, those waiting for a retry included, in the order they were
+    /// queued.
+    pub async fn pending(&self) -> Vec<TestJob> {
+        self.read(balise_jobs::testing::pending(self.app.database()))
+            .await
+    }
+
+    /// The jobs given up after their last attempt, the latest first.
+    pub async fn failed(&self) -> Vec<TestJob> {
+        self.read(balise_jobs::testing::failed(self.app.database()))
+            .await
+    }
+
+    /// Ends the leases of the jobs being run, as if the workers that held them had died: the
+    /// jobs are taken again by the next `run()`.
+    pub async fn expire_leases(&self) {
+        let db = self.app.database();
+        let done = self
+            .app
+            .within(balise_jobs::testing::expire_leases(db))
+            .await;
+        if let Err(error) = done {
+            panic!("{}", error.event().render_text(false));
+        }
+    }
+
+    async fn read(
+        &self,
+        read: impl Future<Output = Result<Vec<balise_jobs::testing::QueuedJob>, Error>>,
+    ) -> Vec<TestJob> {
+        match self.app.within(read).await {
+            Ok(jobs) => jobs
+                .into_iter()
+                .map(|job| TestJob {
+                    job: job.job,
+                    payload: job.payload,
+                    attempts: job.attempts,
+                    error: job.error,
+                })
+                .collect(),
+            Err(error) => panic!("{}", error.event().render_text(false)),
+        }
+    }
+}
+
+/// A job in the queue of a test: `app.jobs().pending().await`.
+#[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestJob {
+    /// The module path of its function: `app::listings::read_listing`.
+    pub job: String,
+    /// Its payload, as JSON.
+    pub payload: String,
+    /// The attempts made so far.
+    pub attempts: u32,
+    /// What the last attempt failed with; for a job given up, why.
+    pub error: Option<String>,
 }

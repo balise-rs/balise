@@ -1,0 +1,93 @@
+error: CMP0060: This job cannot be declared: it must be an `async fn`: `async fn read_listing(args: ReadListing, db: Db) -> Result<()>`
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
+         more: balise explain CMP0060
+ --> tests/ui/job_invalid.rs:7:1
+  |
+7 | fn not_async(args: Payload) -> balise::Result<()> {
+  | ^^
+
+error: CMP0060: This job cannot be declared: its first parameter is the payload, a struct that derives `JobArgs` (a unit struct when it needs nothing): `args: ReadListing`
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
+         more: balise explain CMP0060
+  --> tests/ui/job_invalid.rs:12:10
+   |
+12 | async fn no_payload() -> balise::Result<()> {
+   |          ^^^^^^^^^^
+
+error: CMP0060: This job cannot be declared: it must return a `Result<()>`, so that `?` works in it
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
+         more: balise explain CMP0060
+  --> tests/ui/job_invalid.rs:17:10
+   |
+17 | async fn returns_nothing(args: Payload) {}
+   |          ^^^^^^^^^^^^^^^
+
+error: CMP0060: This job cannot be declared: it cannot have generics
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
+         more: balise explain CMP0060
+  --> tests/ui/job_invalid.rs:20:17
+   |
+20 | async fn generic<T>(args: Payload) -> balise::Result<()> {
+   |                 ^
+
+error: CMP0060: This job cannot be declared: `attempts` is a number from 1 to 100
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
+         more: balise explain CMP0060
+  --> tests/ui/job_invalid.rs:24:26
+   |
+24 | #[balise::job(attempts = 0)]
+   |                          ^
+
+error: CMP0060: This job cannot be declared: `timeout` is a duration in text, such as `"30s"`, `"2m"` or `"1h"`
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
+         more: balise explain CMP0060
+  --> tests/ui/job_invalid.rs:29:25
+   |
+29 | #[balise::job(timeout = "soon")]
+   |                         ^^^^^^
+
+error: CMP0060: This job cannot be declared: the options are `attempts`, `backoff`, `timeout` and `schedule`
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
+         more: balise explain CMP0060
+  --> tests/ui/job_invalid.rs:34:15
+   |
+34 | #[balise::job(retries = 3)]
+   |               ^^^^^^^
+
+warning: unused variable: `args`
+ --> tests/ui/job_invalid.rs:7:14
+  |
+7 | fn not_async(args: Payload) -> balise::Result<()> {
+  |              ^^^^ help: if this is intentional, prefix it with an underscore: `_args`
+  |
+  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `args`
+  --> tests/ui/job_invalid.rs:17:26
+   |
+17 | async fn returns_nothing(args: Payload) {}
+   |                          ^^^^ help: if this is intentional, prefix it with an underscore: `_args`
+
+warning: unused variable: `args`
+  --> tests/ui/job_invalid.rs:20:21
+   |
+20 | async fn generic<T>(args: Payload) -> balise::Result<()> {
+   |                     ^^^^ help: if this is intentional, prefix it with an underscore: `_args`
+
+warning: unused variable: `args`
+  --> tests/ui/job_invalid.rs:25:22
+   |
+25 | async fn no_attempts(args: Payload) -> balise::Result<()> {
+   |                      ^^^^ help: if this is intentional, prefix it with an underscore: `_args`
+
+warning: unused variable: `args`
+  --> tests/ui/job_invalid.rs:30:23
+   |
+30 | async fn bad_duration(args: Payload) -> balise::Result<()> {
+   |                       ^^^^ help: if this is intentional, prefix it with an underscore: `_args`
+
+warning: unused variable: `args`
+  --> tests/ui/job_invalid.rs:35:25
+   |
+35 | async fn unknown_option(args: Payload) -> balise::Result<()> {
+   |                         ^^^^ help: if this is intentional, prefix it with an underscore: `_args`

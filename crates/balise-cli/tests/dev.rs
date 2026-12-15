@@ -572,7 +572,7 @@ createServer((req, res) => {
     .unwrap();
     wait(Duration::from_secs(120), "draft migration", &logs, || {
         logs.text()
-            .contains("Draft migration rewritten: create table `shops`")
+            .contains("Draft migration rewritten: create table `balise_job_schedules`, create table `balise_jobs`, create table `shops`")
     });
     // The app's events go to the journal of `balise logs`.
     let quiet = Quiet {
@@ -586,7 +586,7 @@ createServer((req, res) => {
         || {
             balise(&root, &["logs"], &quiet)
                 .0
-                .contains("Applying the draft migration")
+                .contains("Bringing the database to the draft migration: create table `shops`")
         },
     );
     let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();

@@ -1,0 +1,67 @@
+error: CMP0062: This job schedule cannot be used: `0 3 * *` has 4 fields, and a schedule has five, minute hour day-of-month month day-of-week, such as `0 3 * * *`
+         fix: Write the schedule as five fields, minute hour day-of-month month day-of-week: `#[balise::job(schedule = "0 3 * * *")]` runs every day at 03:00 in `jobs.timezone` (`UTC` by default).
+         more: balise explain CMP0062
+ --> tests/ui/job_schedule_invalid.rs:6:26
+  |
+6 | #[balise::job(schedule = "0 3 * *")]
+  |                          ^^^^^^^^^
+
+error: CMP0062: This job schedule cannot be used: 61 is out of range for the minute, which goes from 0 to 59
+         fix: Write the schedule as five fields, minute hour day-of-month month day-of-week: `#[balise::job(schedule = "0 3 * * *")]` runs every day at 03:00 in `jobs.timezone` (`UTC` by default).
+         more: balise explain CMP0062
+  --> tests/ui/job_schedule_invalid.rs:11:26
+   |
+11 | #[balise::job(schedule = "61 3 * * *")]
+   |                          ^^^^^^^^^^^^
+
+error: CMP0062: This job schedule cannot be used: `@daily` has 1 fields, and a schedule has five, minute hour day-of-month month day-of-week, such as `0 3 * * *` (the shortcuts such as `@daily` are not supported: write `0 0 * * *`)
+         fix: Write the schedule as five fields, minute hour day-of-month month day-of-week: `#[balise::job(schedule = "0 3 * * *")]` runs every day at 03:00 in `jobs.timezone` (`UTC` by default).
+         more: balise explain CMP0062
+  --> tests/ui/job_schedule_invalid.rs:16:26
+   |
+16 | #[balise::job(schedule = "@daily")]
+   |                          ^^^^^^^^
+
+error: CMP0062: This job schedule cannot be used: `0 0 30 2 *` never runs: no month in it has the day of the month it names
+         fix: Write the schedule as five fields, minute hour day-of-month month day-of-week: `#[balise::job(schedule = "0 3 * * *")]` runs every day at 03:00 in `jobs.timezone` (`UTC` by default).
+         more: balise explain CMP0062
+  --> tests/ui/job_schedule_invalid.rs:21:26
+   |
+21 | #[balise::job(schedule = "0 0 30 2 *")]
+   |                          ^^^^^^^^^^^^
+
+error: CMP0062: This job schedule cannot be used: it is written in text: `schedule = "0 3 * * *"`
+         fix: Write the schedule as five fields, minute hour day-of-month month day-of-week: `#[balise::job(schedule = "0 3 * * *")]` runs every day at 03:00 in `jobs.timezone` (`UTC` by default).
+         more: balise explain CMP0062
+  --> tests/ui/job_schedule_invalid.rs:26:26
+   |
+26 | #[balise::job(schedule = 3)]
+   |                          ^
+
+error: use of deprecated associated constant `Payload::__BALISE_JOB_PAYLOAD`: CMP0060: a job with a `schedule` takes no payload, only services. fix: remove this parameter, or remove `schedule` to queue the job with `jobs.enqueue`. more: balise explain CMP0060
+  --> tests/ui/job_schedule_invalid.rs:32:32
+   |
+32 | async fn with_a_payload(_args: Payload, _db: Db) -> balise::Result<()> {
+   |                                ^^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/ui/job_schedule_invalid.rs:32:32
+   |
+32 | async fn with_a_payload(_args: Payload, _db: Db) -> balise::Result<()> {
+   |                                ^^^^^^^
+
+error[E0277]: CMP0016: this cannot be spawned as a task
+  --> tests/ui/job_schedule_invalid.rs:31:1
+   |
+31 | #[balise::job(schedule = "0 3 * * *")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a task
+   |
+   = help: the trait `balise_core::task::Task<_>` is not implemented for closure `{closure@$DIR/tests/ui/job_schedule_invalid.rs:31:1: 31:39}`
+   = note: fix: Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules) and whose body ends with `Ok(())`; capture other values with `move`.
+   = note: more: balise explain CMP0016
+note: required by a bound in `balise::__private::task_future`
+  --> $WORKSPACE/crates/balise-core/src/task.rs
+   |
+   | pub fn task_future<Params>(task: impl Task<Params>) -> TaskFuture {
+   |                                       ^^^^^^^^^^^^ required by this bound in `task_future`
+   = note: this error originates in the attribute macro `balise::job` (in Nightly builds, run with -Z macro-backtrace for more info)

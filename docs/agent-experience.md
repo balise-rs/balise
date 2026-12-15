@@ -145,6 +145,7 @@ The tools are the commands for agents, under the same names, with their argument
 | `routes`, `why`, `trace`, `config` (`config check`) | no | yes |
 | `logs` (recent events, filterable by code, level and period) | no | yes |
 | `mails` (emails captured in dev, with their links) | no | yes |
+| `jobs` (the job queue of the dev database; `retry` puts a job given up back) | yes (`retry`) | yes |
 | `approvals` (the decisions taken) | no | yes |
 | `audit` | no | yes |
 | `fix` | yes | yes |
@@ -162,6 +163,7 @@ Each tool is served by what it really needs, so the agent keeps its tools when t
 | `introspect` | the project's dev build; the map of the last build that succeeded, kept in `.balise/dev/` | yes, with a `stale_since` field and a line saying the code does not compile |
 | `logs`, `trace` | the dev journal, a file in the project | yes, with what the app logged while it ran |
 | `mails` | the dev journal, a file in the project | yes, with what the app sent while it ran |
+| `jobs` | the project's dev build, which reads the dev database | no: `DEV0009` says to run `check` |
 
 The index of `search` is embedded in the CLI: since the launcher runs the CLI of the project's Balise version, the index is always that version's, with nothing to download.
 

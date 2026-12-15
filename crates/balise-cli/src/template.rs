@@ -231,6 +231,8 @@ fn draft(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         users.as_deref(),
         choices.auth.map(|_| "auth"),
         choices.mail.then_some("mail"),
+        // Durable jobs: with any database.
+        Some("jobs"),
     ];
     let mut models = Snapshot::empty(engine);
     for part in parts.into_iter().flatten() {
@@ -574,7 +576,14 @@ mod tests {
 
         let none = files(None, false);
         assert!(!none.iter().any(|(path, _)| path.starts_with("src/users/")));
-        assert!(!none.iter().any(|(path, _)| path.starts_with("migrations/")));
+        // A database brings the tables of the jobs, and nothing else.
+        let draft = file(&none, "migrations/draft/up.sql").unwrap();
+        assert!(draft.contains("CREATE TABLE balise_jobs ("), "{draft}");
+        assert!(
+            draft.contains("CREATE TABLE balise_job_schedules ("),
+            "{draft}"
+        );
+        assert_eq!(draft.matches("CREATE TABLE").count(), 2, "{draft}");
         assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
     }
 

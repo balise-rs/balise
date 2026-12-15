@@ -1,0 +1,25 @@
+[package]
+name = "balise-jobs"
+description = "Durable background jobs for Balise: a queue in the database, retries with backoff, and a worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[features]
+# The description of `Jobs` for the tools of the dev build, and `balise jobs`.
+dev = ["balise-core/dev", "balise-orm/dev"]
+
+[dependencies]
+balise-core = { workspace = true, features = ["runtime"] }
+balise-engine.workspace = true
+balise-orm.workspace = true
+balise-settings.workspace = true
+tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
+uuid.workspace = true
+
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }

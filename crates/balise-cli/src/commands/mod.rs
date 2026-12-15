@@ -13,6 +13,7 @@ pub mod explain;
 pub mod fix;
 pub mod generate;
 pub mod introspect;
+pub mod jobs;
 pub mod logs;
 pub mod mails;
 pub mod migrate;
