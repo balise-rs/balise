@@ -476,3 +476,93 @@ async fn what_goes_with_a_bounded_list_is_read_by_its_ids() {
         assert_eq!(page.ids().len(), 3);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relation_is_loaded_in_the_order_of_a_related_value() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("loaded") {
+        let db = test_database(engine, &url).await.unwrap();
+        // Two categories with children, each child with children of its own: the children
+        // of a category are read by their own smallest child.
+        let (books, music): (CategoryId, CategoryId) = (Id::new(), Id::new());
+        let kids = [
+            // (id, name, parent, a grandchild's name)
+            (Id::new(), "Fiction", books, Some("Zine")),
+            (Id::new(), "Atlas", books, Some("Map")),
+            (Id::new(), "Plain", books, None),
+            (Id::new(), "Jazz", music, Some("Bebop")),
+        ];
+        for (id, name) in [(books, "Books"), (music, "Music")] {
+            db.execute(
+                "INSERT INTO categories (id, name) VALUES ($1, $2)",
+                (id, name.to_string()),
+            )
+            .await
+            .unwrap();
+        }
+        for (id, name, parent, grandchild) in kids {
+            let id: CategoryId = id;
+            db.execute(
+                "INSERT INTO categories (id, name, parent_id) VALUES ($1, $2, $3)",
+                (id, name.to_string(), Some(parent)),
+            )
+            .await
+            .unwrap();
+            if let Some(grandchild) = grandchild {
+                db.execute(
+                    "INSERT INTO categories (id, name, parent_id) VALUES ($1, $2, $3)",
+                    (CategoryId::new(), grandchild.to_string(), Some(id)),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let names_of = |category: &Category| -> Vec<String> {
+            category
+                .children
+                .loaded()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        fn by_first_child(c: &CategoryColumns) -> balise::query::Sort {
+            c.children.min(|child| child.name).asc()
+        }
+        for limit in [None, Some(2), Some(5)] {
+            let read = |id: CategoryId| async move {
+                let get = Category::get(db, id);
+                match limit {
+                    None => {
+                        get.with(|c| {
+                            c.children
+                                .order_by(by_first_child)
+                                .unbounded("the children of one category")
+                        })
+                        .await
+                    }
+                    Some(n) => {
+                        get.with(|c| c.children.order_by(by_first_child).limit(n))
+                            .await
+                    }
+                }
+                .unwrap()
+            };
+            let all = ["Atlas", "Fiction", "Plain"].map(String::from).to_vec();
+            let expected = match limit {
+                Some(2) => all[..2].to_vec(),
+                _ => all,
+            };
+            // Atlas (Map) comes before Fiction (Zine); Plain has none, so last.
+            assert_eq!(
+                names_of(&read(books).await),
+                expected,
+                "{engine:?} {limit:?}"
+            );
+            assert_eq!(
+                names_of(&read(music).await),
+                ["Jazz"],
+                "{engine:?} {limit:?}"
+            );
+        }
+    }
+}

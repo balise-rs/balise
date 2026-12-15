@@ -411,8 +411,13 @@ impl Sort {
         }
     }
 
+    /// The value of other rows this sort is by, as a scalar subquery, if it is by one.
+    pub(crate) fn related_sql(&self, sql: &mut Sql) -> Option<String> {
+        self.related.as_ref().map(|subquery| subquery.sql(sql))
+    }
+
     /// `key` in this sort's direction.
-    fn ordered(&self, key: String) -> String {
+    pub(crate) fn ordered(&self, key: String) -> String {
         let direction = match self.descending != self.reversed {
             true => "DESC",
             false => "ASC",

@@ -758,13 +758,32 @@ fn children_sql<T: Model>(
         };
         order.push(format!("{} {direction}", ident(T::COLUMNS[0])));
     }
+    let mut outer: Vec<String> = Vec::new();
+    // A value of other rows is correlated with the table: outside the ranked rows, where
+    // the table is out of scope, it is read from a column of them.
+    let mut related = String::new();
+    for (i, sort) in sorts.iter().enumerate() {
+        let subquery = match limit {
+            Some(_) => sort.related_sql(&mut sql),
+            None => None,
+        };
+        match subquery {
+            Some(subquery) => {
+                related.push_str(&format!(", {subquery} AS balise_sort_{i}"));
+                outer.push(sort.ordered(format!("balise_sort_{i}")));
+            }
+            None => outer.push(order[i].clone()),
+        }
+    }
+    outer.extend(order[sorts.len()..].iter().cloned());
     let order = order.join(", ");
+    let outer = outer.join(", ");
     let table = ident(T::TABLE);
     let columns = columns::<T>(db.engine());
     sql.text = match limit {
         None => format!("SELECT {columns} FROM {table} WHERE {filter} ORDER BY {order}"),
         Some(n) => format!(
-            "SELECT {columns} FROM (SELECT {columns}, row_number() OVER (PARTITION BY {} ORDER BY {order}) AS balise_rank FROM {table} WHERE {filter}) AS balise_ranked WHERE balise_rank <= {n} ORDER BY {order}",
+            "SELECT {columns} FROM (SELECT {columns}, row_number() OVER (PARTITION BY {} ORDER BY {order}) AS balise_rank{related} FROM {table} WHERE {filter}) AS balise_ranked WHERE balise_rank <= {n} ORDER BY {outer}",
             ident(key)
         ),
     };

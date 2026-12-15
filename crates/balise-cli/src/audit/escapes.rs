@@ -28,7 +28,8 @@ pub struct Escape {
     /// `admin::staff_only``, `behind no guard`, `outside a route handler`.
     pub reach: Option<String>,
     /// For an `unbounded`: its query filters on `is_in(page.ids())`, or the ids of a list a
-    /// `.limit(n)` bounded, so it reads at most the rows that go with one page or one bounded list. It is listed, but is no decision for the user.
+    /// `.limit(n)` bounded, so it reads at most the rows that go with one page or one bounded
+    /// list. It is listed, but is no decision for the user.
     pub page_bounded: bool,
 }
 
@@ -123,8 +124,9 @@ impl Reader<'_> {
     }
 
     /// Whether the query of an `.unbounded(…)` filters on `is_in(<page>.ids())`: a page of
-    /// rows, or a list read with `.limit(n)`, bounds the rows that go with it. Read from the source: `.ids()` without an
-    /// argument is `PageIds::ids`, and a list of ids from a client is a field or a variable.
+    /// rows, or a list read with `.limit(n)`, bounds the rows that go with it. Read from the
+    /// source: `.ids()` without an argument is `PageIds::ids`, and a list of ids from a client
+    /// is a field or a variable.
     fn on_page_ids(&self, receiver: &Expr) -> bool {
         let mut current = receiver;
         while let Expr::MethodCall(call) = current {
