@@ -47,6 +47,7 @@ dependencies = [
  "balise-core",
  "balise-engine",
  "balise-http",
+ "balise-jobs",
  "balise-macros",
  "balise-mail",
  "balise-orm",
@@ -124,6 +125,18 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "webpki-roots",
+]
+
+[[package]]
+name = "balise-jobs"
+version = "0.1.0-beta.2"
+dependencies = [
+ "balise-core",
+ "balise-engine",
+ "balise-orm",
+ "balise-settings",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

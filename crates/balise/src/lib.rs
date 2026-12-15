@@ -29,6 +29,10 @@ pub mod prelude {
     // What moves a `DateTime`: `DateTime::now() + Duration::from_hours(1)`, `from_mins`, `from_secs`.
     #[cfg(feature = "http")]
     pub use balise_http::{Http, HttpRequest, HttpResponse};
+    #[cfg(feature = "jobs")]
+    pub use balise_jobs::{FailedJob, Jobs};
+    #[cfg(feature = "jobs")]
+    pub use balise_macros::JobArgs;
     pub use balise_macros::{
         AppError, Enum, Input, Output, Settings, channel, delete, get, patch, post, put,
     };
@@ -82,7 +86,11 @@ pub use balise_macros::Settings;
 
 // Section: tasks. Background tasks, startup functions, blocking work.
 pub use balise_engine::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
+#[cfg(feature = "jobs")]
+pub use balise_jobs::{FailedJob, Jobs};
 pub use balise_macros::startup;
+#[cfg(feature = "jobs")]
+pub use balise_macros::{JobArgs, job};
 
 // Section: data. Models, the database, relations and owners.
 pub use balise_core::geo::{Point, Polygon};
@@ -153,6 +161,12 @@ pub mod test {
         TestApp, TestError, TestEvent, TestField, TestFile, TestRequest, TestResponse,
         TestSubscription,
     };
+    #[cfg(all(
+        feature = "test",
+        feature = "jobs",
+        any(feature = "postgres", feature = "sqlite")
+    ))]
+    pub use crate::testing::{TestJob, TestJobs};
     #[cfg(all(feature = "test", feature = "http"))]
     pub use balise_http::testing::{FakeHttp, HttpCall};
 }
@@ -458,6 +472,9 @@ pub mod __private {
         LinkProbe, Match, ModelRules, NoFieldLinks, Problem, Rule, apply_patch, inherited,
         join_path, read_text, rules,
     };
+    pub use balise_core::job::{
+        JobArgs, JobField, JobOf, Reading as JobReading, write as job_write,
+    };
     pub use balise_core::json::{Number, Value, write_string};
     pub use balise_core::log::{LogValue, app as log_app};
     pub use balise_core::output::{
@@ -467,7 +484,7 @@ pub mod __private {
     pub use balise_core::output::{RelationField, RelationId};
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
-    pub use balise_core::registry::{Seed, Startup};
+    pub use balise_core::registry::{Job, Seed, Startup};
     pub use balise_core::settings;
     pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, StateValue, erase};
@@ -476,8 +493,8 @@ pub mod __private {
     pub use balise_core::time::DateTime;
     pub use balise_core::{
         __register_app_code, __register_app_settings, __register_config_check, __register_guard,
-        __register_linked_input, __register_route, __register_seed, __register_setting,
-        __register_startup, __register_startup_task,
+        __register_job, __register_linked_input, __register_route, __register_seed,
+        __register_setting, __register_startup, __register_startup_task,
     };
     #[cfg(feature = "dev")]
     pub use balise_core::{

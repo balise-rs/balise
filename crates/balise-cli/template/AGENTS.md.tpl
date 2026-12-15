@@ -154,7 +154,24 @@ says where.
   `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`;
   to wait (pacing calls, a retry), in a task: `balise::sleep(duration).await`.
-- Work to do when the app starts, such as resuming what a restart interrupted:
+{{#if orm}}- Spawn or job: if losing the work on a restart matters (it must happen, be retried when a
+  service is down, or wait), use a job; use `balise::spawn` for best-effort work that is fine to
+  lose. A job is `#[balise::job] async fn read_listing(args: ReadListing, db: Db, http: Http) ->
+  Result<()>`, its payload a struct with `#[derive(JobArgs)]` (text, numbers, ids, dates, enums,
+  `Option`, `Vec`; a unit struct for none), one job per payload type. Queue it from a handler or
+  another job with `jobs: Jobs`: `jobs.enqueue(ReadListing { listing })` (also `enqueue_in(payload,
+  duration)` and `enqueue_at(payload, when)`), awaited, written in the request's transaction, so a
+  failed request queues nothing, and run once it commits, after a restart too. An `Err`, a panic or a
+  time out rolls back the attempt's writes and runs it again, 5 times with waits that double from
+  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")]`, or the `[jobs]` settings);
+  then it is given up (`JOB0003`) and kept with its error. What it writes to the database is done
+  once; what it does to an outside service may be done twice, so make that safe to repeat. Split
+  long work into jobs, each enqueueing the next: a step that failed restarts alone. Do not rename a
+  job's function while jobs are queued. `jobs.failed()` and `jobs.retry(&id)` serve a "Retry"
+  button in a route of the app. In tests, `send()` has run the jobs it queued; `app.jobs().run().await`
+  runs the delayed ones and the retries without waiting, `.pending()` and `.failed()` read what is
+  left. Call a job's function directly to test its body.
+{{/if}}- Work to do when the app starts, such as resuming what a restart interrupted:
   `#[balise::startup] async fn resume(db: Db) -> Result<()>`, run on every start, in every
   instance, before the first request; write it to be safe to repeat, and claim a row before
   working on it. An error stops the app (`RUN0013`). Tests and `balise seed` do not run it.
@@ -494,7 +511,10 @@ Investigate through Balise, never inside its dependencies:
 - `balise why GET /api/orders/order_…`: which route answers a request, or why none does;
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
-{{#if mail}}- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
+{{#if orm}}- `balise jobs`: the job queue of the dev database, `--failed` for the jobs given up with their
+  error, `--job <name>` for one function; `balise jobs retry <id>` (or `--all-failed`) puts a job
+  given up back in the queue, after you fixed what it failed on;
+{{/if}}{{#if mail}}- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
   links to follow (it waits for one just queued, up to `call.settle`){{/if}}{{#if mail_front}}; a link of the app
   comes with `balise page '<path>'` to open it and press its button{{/if}}{{#if mail}};
 {{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:

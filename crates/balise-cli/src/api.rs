@@ -234,8 +234,11 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "Duration::from_mins",
         "Duration::from_hours",
         "Ok",
+        "Err",
         "Some",
         "T",
+        // The payload of the example job.
+        "ReadListing",
         "Cron",
         "Order",
         "OrderId",

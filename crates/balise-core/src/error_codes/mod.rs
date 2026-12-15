@@ -42,6 +42,7 @@ mod dev;
 mod ext;
 mod file;
 mod http;
+mod job;
 mod mail;
 mod perf;
 mod rt;
@@ -61,6 +62,7 @@ pub use dev::*;
 pub use ext::*;
 pub use file::*;
 pub use http::*;
+pub use job::*;
 pub use mail::*;
 pub use perf::*;
 pub use rt::*;
@@ -82,6 +84,7 @@ pub const AREAS: &[(&str, &[&ErrorCode])] = &[
     ("EXT", ext::ALL),
     ("FILE", file::ALL),
     ("HTTP", http::ALL),
+    ("JOB", job::ALL),
     ("MAIL", mail::ALL),
     ("PERF", perf::ALL),
     ("RT", rt::ALL),
@@ -95,8 +98,8 @@ pub const AREAS: &[(&str, &[&ErrorCode])] = &[
 /// Prefixes that applications cannot use: Balise's areas, present and planned, and
 /// TypeScript's (`TS2322`), whose codes `balise check` reports.
 pub const RESERVED_PREFIXES: &[&str] = &[
-    "AUTH", "CFG", "CLI", "CMP", "DB", "DEP", "DEV", "EXT", "FILE", "HTTP", "MAIL", "PERF", "RT",
-    "RUN", "SEC", "TS", "UPS", "VAL", "WEB",
+    "AUTH", "CFG", "CLI", "CMP", "DB", "DEP", "DEV", "EXT", "FILE", "HTTP", "JOB", "MAIL", "PERF",
+    "RT", "RUN", "SEC", "TS", "UPS", "VAL", "WEB",
 ];
 
 /// A registered error code. Only the registry and `AppError` can create one.

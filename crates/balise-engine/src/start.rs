@@ -45,9 +45,15 @@ pub fn start(files: Files, build: Environment) -> ! {
         #[cfg(feature = "dev")]
         ["seed", name] => std::process::exit(crate::seeds::command(files, build, &variables, name)),
         #[cfg(feature = "dev")]
-        [name] if registry::app_commands().iter().any(|c| c.name == *name) => std::process::exit(
-            crate::introspect::module_command(files, build, &variables, name),
-        ),
+        [name, ..] if registry::app_commands().iter().any(|c| c.name == *name) => {
+            std::process::exit(crate::introspect::module_command(
+                files,
+                build,
+                &variables,
+                name,
+                &args[1..],
+            ))
+        }
         _ => {
             let event = Event::coded(Level::Error, CFG0008, &[("command", &args.join(" "))]);
             println!("{}", event.render_text(color()));

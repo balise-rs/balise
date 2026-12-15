@@ -348,7 +348,8 @@ fn check_inputs(inputs: &[LinkedInput]) -> Result<(), Event> {
 /// in JSON, or with the event that stops it.
 pub struct AppCommand {
     pub name: &'static str,
-    pub run: fn(&Config, &Files) -> Result<Value, Event>,
+    /// Given the configuration, the app's files, and the arguments after the name.
+    pub run: fn(&Config, &Files, &[String]) -> Result<Value, Event>,
 }
 
 #[doc(hidden)]
@@ -509,6 +510,40 @@ macro_rules! __register_startup {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUPS)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::Startup = $startup;
+    };
+}
+
+/// A durable background job: `#[balise::job] async fn read_listing(args: ReadListing, db: Db)
+/// -> Result<()>`. The queue stores it under its `name`, the module path of the function.
+pub struct Job {
+    pub name: &'static str,
+    /// Reads the payload written by `jobs.enqueue` and gives the future that runs the job,
+    /// or why the payload cannot be read.
+    pub run: fn(&str) -> Result<TaskFuture, String>,
+    /// What the attribute sets for this job; the `[jobs]` settings give the rest.
+    pub attempts: Option<u32>,
+    pub backoff: Option<std::time::Duration>,
+    pub timeout: Option<std::time::Duration>,
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static JOBS: [Job];
+
+/// The jobs of the app.
+pub fn jobs() -> &'static [Job] {
+    &JOBS
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_job {
+    ($name:ident, $job:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::JOBS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Job = $job;
     };
 }
 

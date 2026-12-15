@@ -110,6 +110,7 @@ pub fn module_command(
     build: Environment,
     variables: &[(String, String)],
     name: &str,
+    args: &[String],
 ) -> i32 {
     let Some(command) = registry::app_commands().iter().find(|c| c.name == name) else {
         return 2;
@@ -118,7 +119,7 @@ pub fn module_command(
         Ok(config) => config,
         Err(event) => return failed(&event),
     };
-    match (command.run)(&config, &files) {
+    match (command.run)(&config, &files, args) {
         Ok(value) => {
             print(&value);
             0

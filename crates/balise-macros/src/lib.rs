@@ -12,6 +12,8 @@ mod auth;
 mod enums;
 mod guard;
 mod input;
+mod job;
+mod job_args;
 mod model;
 mod output;
 mod route;
@@ -631,6 +633,58 @@ pub fn guard(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn startup(attr: TokenStream, item: TokenStream) -> TokenStream {
     attribute(attr, item, startup::expand)
+}
+
+/// `#[balise::job]`: an `async fn` the app queues in its database and runs in the
+/// background, again if it fails, even after a restart. Its first parameter is the payload,
+/// a struct that derives `JobArgs`; the parameters after it are services, as a task's. It
+/// returns `Result<()>`: an error, a panic or a time out rolls back its writes and runs it
+/// again later (`JOB0001`), until its attempts are used (`JOB0003`).
+///
+/// ```ignore
+/// #[derive(JobArgs)]
+/// struct ReadListing { listing: Id<Listing> }
+///
+/// #[balise::job(attempts = 6, backoff = "30s", timeout = "2m")] // all optional
+/// async fn read_listing(args: ReadListing, db: Db, http: Http, jobs: Jobs) -> Result<()> {
+///     let listing = Listing::get(db, args.listing).await?;
+///     let prices = http.get(&listing.source_url).json::<Prices>().await?; // an Err runs it again
+///     listing.set_prices(db, prices).await?;
+///     jobs.enqueue(EnrichListing { listing: args.listing }).await?; // durable, with this commit
+///     Ok(())
+/// }
+/// ```
+///
+/// Queue it with `jobs.enqueue(ReadListing { … })`, `enqueue_in` or `enqueue_at`, from a
+/// handler or another job: the row is written in that transaction, so a request that fails
+/// queues nothing. A job is stored under the module path of its function, and one payload
+/// type has one job. What it writes to the app's database is done once; what it does to an
+/// outside service may be done twice, so make it safe to repeat.
+#[doc(alias(
+    "queue",
+    "retry",
+    "worker",
+    "delay",
+    "background",
+    "sidekiq",
+    "celery",
+    "durable",
+    "enqueue",
+    "dead letter"
+))]
+#[proc_macro_attribute]
+pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attribute(attr, item, job::expand)
+}
+
+/// `#[derive(JobArgs)]`: the payload of a job, a struct with named fields (or a unit struct
+/// when the job needs nothing) of text, numbers, booleans, dates, ids, enums, `Option` and
+/// lists of them. Written as JSON in the queue and read when the job runs, possibly after a
+/// deploy: add a field as an `Option` to keep queued payloads readable.
+#[doc(alias("payload", "arguments", "serialize"))]
+#[proc_macro_derive(JobArgs)]
+pub fn derive_job_args(item: TokenStream) -> TokenStream {
+    derive(item, job_args::expand)
 }
 
 /// `#[balise::state]`: a function that creates one value of shared state at startup, read

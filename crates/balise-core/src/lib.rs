@@ -22,6 +22,7 @@ pub mod geo;
 pub mod handler;
 pub mod index;
 pub mod input;
+pub mod job;
 pub mod journal;
 pub mod json;
 pub mod limits;

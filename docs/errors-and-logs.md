@@ -42,6 +42,7 @@ A code is an area prefix and four digits.
 | `DEP` | dependencies: what pnpm refuses, and the protections of `pnpm-workspace.yaml` |
 | `DEV` | the dev environment: `balise dev`, its builds, the app it runs |
 | `AUTH` | authentication and permissions |
+| `JOB` | durable background jobs: retries, jobs given up, jobs nobody declares, payloads that cannot be read |
 | `UPS` | another service a route calls: unreachable, error status, too slow, answer not understood, credentials refused |
 | `RT` | realtime (WebSocket, SSE) |
 | `PERF` | performance warnings (N+1, slow query, blocked event loop…) |

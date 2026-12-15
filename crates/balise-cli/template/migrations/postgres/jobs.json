@@ -1,0 +1,25 @@
+{
+  "engine": "postgres",
+  "tables": [
+    {
+      "name": "balise_jobs",
+      "columns": [
+        {"name":"id","type":"uuid","nullable":false},
+        {"name":"job","type":"text","nullable":false},
+        {"name":"payload","type":"text","nullable":false},
+        {"name":"attempts","type":"bigint","nullable":false,"check":"attempts >= 0"},
+        {"name":"run_at","type":"timestamptz","nullable":false},
+        {"name":"claim","type":"text","nullable":true},
+        {"name":"claimed_until","type":"timestamptz","nullable":true},
+        {"name":"failed_at","type":"timestamptz","nullable":true},
+        {"name":"error","type":"text","nullable":true},
+        {"name":"created_at","type":"timestamptz","nullable":false}
+      ],
+      "indexes": [
+        {"name":"balise_jobs_claim_idx","columns":["claim"],"unique":false},
+        {"name":"balise_jobs_job_idx","columns":["job"],"unique":false},
+        {"name":"balise_jobs_run_at_idx","columns":["run_at"],"unique":false}
+      ]
+    }
+  ]
+}

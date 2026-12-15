@@ -201,6 +201,23 @@ pub fn spawn<Params>(task: impl Task<Params>) {
     });
 }
 
+/// Runs one attempt of a durable job as `spawn` runs a task: inside the scopes of the
+/// modules, so that its transaction commits when the job returns `Ok`, together with what it
+/// spawned, published and enqueued. An error or a panic rolls all of it back and is
+/// returned, a panic with its report kept. A shutdown waits for it like for a task. Used by
+/// the `jobs` module, which decides what the outcome means.
+#[doc(hidden)]
+pub async fn run_job(job: balise_core::task::TaskFuture, name: &str) -> Result<(), Error> {
+    let _running = TASKS.enter();
+    let scoped = registry::task_scoped(job);
+    let scoped = balise_realtime::deferred(scoped, Result::is_ok);
+    let scoped = balise_core::after::scoped(scoped, Result::is_ok);
+    match Catch(watch(scoped, "a task")).await {
+        Ok(result) => result,
+        Err(report) => Err(Error::panicked(&format!("The job `{name}`"), report)),
+    }
+}
+
 /// What is in progress, for a shutdown to wait for it.
 pub(crate) struct Counter {
     count: AtomicUsize,
@@ -544,6 +561,39 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_job_in_progress_is_counted_for_the_shutdown_and_rolled_back_by_its_error() {
+        let (started, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let (signal, wait) = (started.clone(), release.clone());
+        let running = tokio::spawn(run_job(
+            Box::pin(async move {
+                signal.notify_one();
+                wait.notified().await;
+                Err(Error::coded(500, balise_core::error_codes::JOB0001, &[]))
+            }),
+            "a_job",
+        ));
+        started.notified().await;
+        // A shutdown would wait for it.
+        let waiting = tokio::time::timeout(Duration::from_millis(50), TASKS.idle()).await;
+        assert!(waiting.is_err());
+        release.notify_one();
+        let result = running.await.unwrap();
+        assert_eq!(result.unwrap_err().code(), "JOB0001");
+        // Other tests spawn tasks too: wait for them as well.
+        tokio::time::timeout(Duration::from_secs(5), TASKS.idle())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_job_that_panics_comes_back_as_an_error_with_its_report() {
+        let result = run_job(Box::pin(async { panic!("job boom") }), "a_job").await;
+        let error = result.unwrap_err();
+        assert!(error.message().contains("job boom"), "{}", error.message());
+        assert!(error.message().contains("`a_job`"));
     }
 
     #[tokio::test]

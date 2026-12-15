@@ -11,10 +11,23 @@ use balise_core::registry::{self, Startup};
 
 use crate::tasks::watch;
 
+/// Set once the startup functions have run: the app is about to serve.
+static STARTED: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(false));
+
+/// Returns once the app has started: its migrations, states and startup functions are done.
+/// A worker of an optional module waits for it before it runs the app's code.
+pub async fn started() {
+    let mut watching = STARTED.subscribe();
+    let _ = watching.wait_for(|started| *started).await;
+}
+
 /// Runs the startup functions of the app, one after the other, in the order of
 /// [`registry::startups`]. The first that fails or panics stops the rest: `RUN0013`.
 pub async fn run_all() -> Result<(), Event> {
-    run(&registry::startups()).await
+    run(&registry::startups()).await?;
+    STARTED.send_replace(true);
+    Ok(())
 }
 
 /// Runs `hooks` in order. Each runs as a task does: its transaction commits when it returns

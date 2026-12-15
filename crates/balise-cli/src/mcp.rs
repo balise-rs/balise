@@ -546,6 +546,7 @@ mod tests {
                 "why",
                 "logs",
                 "mails",
+                "jobs",
                 "page",
                 "call",
                 "trace",

@@ -557,10 +557,47 @@ balise::spawn(async move |cache: State<PriceCache>| {
 - To change a row you read, lock it: `Order::owned_by(&user).get(db, id).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).
 - To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise; `useForm(…, { read: orders.get })` keeps what was typed and gives `form.conflict` on it ([data.md](data.md#two-people-editing-one-row)).
 - Do not call `tokio::spawn` or `std::thread::spawn` directly.
+- **Spawn or job**: if losing the work on a restart matters (it must happen, be retried when a service is down, or wait), use a job ([Background jobs](#background-jobs)); use `balise::spawn` for best-effort work that is fine to lose. A task is in memory: a restart, a deploy, or a shutdown past `shutdown.timeout` loses it, and an error is only logged.
+
+### Background jobs
+
+A job is work that must survive a restart, be tried again when an outside service is down, or wait. It is an `async fn` with `#[balise::job]`, queued in the app's database (the `jobs` module, which needs `orm`; `balise new` enables it in every project with a database). Its first parameter is the payload, a struct with `#[derive(JobArgs)]`; the parameters after it are services, as a task's.
+
+```rust
+#[derive(JobArgs)]
+struct ReadListing { listing: Id<Listing> }
+
+#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")] // all optional
+async fn read_listing(args: ReadListing, db: Db, http: Http, jobs: Jobs) -> Result<()> {
+    let listing = Listing::get(db, args.listing).await?;
+    let prices = http.get(&listing.source_url).json::<Prices>().await?; // an Err runs it again
+    listing.set_prices(db, prices).await?;
+    jobs.enqueue(EnrichListing { listing: args.listing }).await?;      // the next step, durable
+    Ok(())
+}
+```
+
+Queue it from a handler or another job, with `jobs: Jobs` as a parameter, as `mailer: Mailer`:
+
+```rust
+jobs.enqueue(ReadListing { listing: listing.id }).await?;                  // due now
+jobs.enqueue_in(ReadListing { listing: id }, Duration::from_secs(300)).await?; // later
+jobs.enqueue_at(ReadListing { listing: id }, when).await?;                 // at a time
+```
+
+- **The row is written in the request's transaction**: a request that fails queues nothing, and a worker runs the job once the request has committed. The payload type selects the job, so there is one job per payload type, and no generic or name to write (`CMP0061` when a payload has no job). A job is stored under the module path of its function: renaming it while jobs are queued gives them up (`JOB0004`), so stop enqueueing it and let the queue drain first.
+- **The payload** is written as JSON when queued and read when the job runs, possibly after a deploy. Its fields are text, numbers, booleans, dates, ids, enums, `Option` and `Vec` of them (`CMP0061` otherwise): pass the id of a row, never the row. Add a field as an `Option` to keep queued payloads readable (`JOB0005` otherwise). A job with nothing to pass takes a unit struct.
+- **A worker runs it** in every instance, `jobs.concurrency` (4) at a time, looking every `jobs.poll` (5 s) and at once when woken by a commit. A job is claimed by one instance only. Like a task, an attempt has its own transaction: **the job's writes, its removal from the queue and the jobs it enqueues commit together**, so a chain of jobs never loses a step or runs one twice on the app's own data. A shutdown stops taking jobs and waits for those running, `shutdown.timeout` at most; a job cut off is taken again after its lease.
+- **A failure runs it again.** An `Err`, a panic, or an attempt past its time limit (`jobs.timeout`, 10 min) rolls back the attempt's writes and waits: `jobs.backoff` (30 s) after the first failure, twice as long after each, an hour at most, give or take 10 %, so that jobs that failed together do not return together (`JOB0001`, `JOB0002`). After `jobs.attempts` attempts (5) the job is given up (`JOB0003`): it stays in `balise_jobs` with `failed_at` and its error. A job that should stop without failing returns `Ok(())` after recording why; there is no error that skips the retries. The attributes `attempts`, `backoff` and `timeout` replace the settings for one job.
+- **At least once for the rest of the world**: what a job does to the app's database is done once, but a call to an outside service (a mail, a payment) may have happened before the attempt failed, or before a worker died. Make it safe to repeat: an idempotency key, or a check of what the service already holds.
+- **Split long work.** An attempt is one transaction, and a job that takes minutes holds it open. Make each step its own job, enqueued by the one before: a step that failed restarts alone, not the whole pipeline.
+- **The jobs given up** are read by `jobs.failed()` (`Vec<FailedJob>`, `Output`, with `id`, `job`, `error`, `attempts`) and put back with `jobs.retry(&id)`, which refuses an id that is not a job given up (`JOB0007`, `404`). Both are the same in every build: a "Retry" button in production is a route the app writes. In dev, `balise jobs` lists the queue, `--failed` the jobs given up, and `balise jobs retry <id>` (or `--all-failed`) puts them back.
+- **Tests**: `send()` has run the jobs its request queued, and the jobs they queue, when it returns, as it settles the tasks it spawned: read their effects right after. `app.jobs().run().await` runs what waits (`enqueue_in`, a job that failed and waits for its retry) without waiting, a failing job until it is given up; `app.jobs().pending().await` and `.failed().await` read what is left (`job`, `payload`, `attempts`, `error`). The worker itself does not run in tests. Test the body of a job by calling its function: `read_listing(args, db, http, jobs).await?`.
+- Not here: a limit of jobs at once per function, a rate limit, a unique job, cancelling a queued job, and schedules (`schedule = "0 3 * * *"`).
 
 ### Work at startup
 
-Work to do when the app starts, such as resuming what a restart interrupted (a job left `pending` or `running`), goes in a startup function: an `async fn` with `#[balise::startup]`, whose parameters are services, like a task's, and which returns `Result<()>`. Declare it next to the resource it resumes.
+Work to do when the app starts goes in a startup function: an `async fn` with `#[balise::startup]`, whose parameters are services, like a task's, and which returns `Result<()>`. Declare it next to the resource it resumes.
 
 ```rust
 #[balise::startup]
@@ -578,6 +615,7 @@ async fn resume(db: Db) -> Result<()> {
 - It has a transaction, as a task does: its writes commit when it returns `Ok`. A task it spawns starts once it has returned `Ok`, like one spawned by a request, so it reads what the function wrote. It then runs after the server has started, and a shutdown waits for it ([Heavy work and background tasks](#heavy-work-and-background-tasks)). Spawn the slow part: the app does not serve until the function has returned.
 - It runs on every start, so after each deploy and each `balise dev` rebuild, and in every instance: write it to be safe to repeat, and claim a row (its status, changed in the same transaction) before working on it, so that two instances do not take the same one. Work cut off by a shutdown past its timeout is found again by the next start.
 - An error or a panic stops the app, with `RUN0013` and the function's line; what it wrote is rolled back and the tasks it spawned do not start. Work whose failure should not stop the app goes in the spawned task, whose errors are only logged.
+- Resuming the work a restart interrupted is a job's task ([Background jobs](#background-jobs)): a queued job is taken again by itself, with no function to write.
 - Several functions run one after the other, ordered by file and line: do not rely on the order, and make each one independent of the others.
 - `TestApp` and `#[balise::test]` do not run them: a test calls the function with the services it has, `resume(db).await?`. `balise seed`, `migrate`, `config check` and `report` do not run them either: they do not serve.
 

@@ -980,4 +980,34 @@ app runs it when it starts, after the migrations and the states, and before the 
 request; an error stops the app (`RUN0013`).
 "#,
     }
+    CMP0060 {
+        title: "A job Balise cannot run",
+        message: "This job cannot be declared: {reason}",
+        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"` and `timeout = \"2m\"`.",
+        explanation: r#"
+`#[balise::job]` goes on an `async fn` with no generics that returns `Result<()>`. Its first
+parameter is the payload, a struct that derives `JobArgs` (a unit struct when the job needs
+nothing); the parameters after it, at most four, are services as a task's: `State<T>`, `Db`,
+`Mailer`, `Http`, `Jobs`. Each payload type has one job: `jobs.enqueue(payload)` finds the
+function from it.
+
+Its options are all optional and replace the defaults of the `[jobs]` settings for this job:
+`attempts` (a number from 1 to 100), `backoff` (the wait after the first failure, doubled each
+time, `"30s"`) and `timeout` (the time one attempt may take, `"2m"`).
+"#,
+    }
+    CMP0061 {
+        title: "A job payload Balise cannot store",
+        message: "This job payload cannot be stored: {reason}",
+        fix: "Derive `JobArgs` on a struct with named fields of text, numbers, booleans, dates, ids, enums, `Option` and lists of them, and declare the job that takes it with `#[balise::job]`.",
+        explanation: r#"
+The payload of a job is written to the database when it is queued and read back when the job
+runs, so each of its fields must be a value Balise can write and read as JSON: text, numbers,
+booleans, dates, ids of models, enums, `Option<T>` and `Vec<T>` of them. Not a reference, a
+generic, a file or a struct of the app: pass the id and read the row in the job.
+
+`jobs.enqueue(payload)` also needs a job that takes the payload as its first parameter: a
+payload no `#[balise::job]` takes has nothing to run.
+"#,
+    }
 }

@@ -1,0 +1,123 @@
+//! `jobs`, a command of a dev build for `balise jobs`: the queue of the dev database, and
+//! `retry` for the jobs given up.
+
+#![allow(clippy::result_large_err)]
+
+use balise_core::config::{Config, Files};
+use balise_core::error_codes::JOB0007;
+use balise_core::event::{Event, Level};
+use balise_core::json::{Number, Value};
+
+use crate::queue::{self, Listed, RowId};
+
+balise_core::__register_app_command!(
+    JOBS_COMMAND,
+    balise_core::registry::AppCommand {
+        name: "jobs",
+        run: command,
+    }
+);
+
+fn text(text: &str) -> Value {
+    Value::String(text.to_string())
+}
+
+/// `jobs [--failed] [--job NAME]`, `jobs retry <id>` and `jobs retry --all-failed`, on a
+/// runtime of its own.
+fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Event> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Event::new(Level::Error, "The runtime cannot start").with_cause(error))?;
+    runtime.block_on(async {
+        balise_orm::open_database(config, files).await?;
+        let db = <balise_orm::Db as balise_core::task::FromTask>::from_task()
+            .await
+            .map_err(|error| error.event())?;
+        let wrong = |value: &str| {
+            Event::coded(
+                Level::Error,
+                balise_core::error_codes::CLI0004,
+                &[
+                    ("value", value),
+                    ("option", "balise jobs"),
+                    (
+                        "expected",
+                        "`--failed`, `--job <name>`, `retry <id>` or `retry --all-failed`",
+                    ),
+                ],
+            )
+        };
+        match args.as_slice() {
+            ["retry", "--all-failed"] => {
+                let retried = queue::retry_all(db).await.map_err(|e| e.event())?;
+                Ok(Value::Object(vec![(
+                    "retried".into(),
+                    Value::Number(Number::Unsigned(retried)),
+                )]))
+            }
+            ["retry", id] => {
+                let row = RowId::parse(id);
+                let retried = match row {
+                    Some(row) => queue::retry(db, row).await.map_err(|e| e.event())?,
+                    None => false,
+                };
+                match retried {
+                    true => Ok(Value::Object(vec![
+                        ("retried".into(), Value::Number(Number::Unsigned(1))),
+                        ("id".into(), text(id)),
+                    ])),
+                    false => Err(Event::coded(Level::Error, JOB0007, &[("id", id)])),
+                }
+            }
+            other => {
+                let (mut failed, mut name) = (false, None);
+                let mut rest = other.iter();
+                while let Some(arg) = rest.next() {
+                    match *arg {
+                        "--failed" => failed = true,
+                        "--job" => name = rest.next().map(|n| n.to_string()),
+                        unknown => return Err(wrong(unknown)),
+                    }
+                }
+                let listed = queue::list(db, failed).await.map_err(|e| e.event())?;
+                let shown: Vec<Value> = listed
+                    .iter()
+                    .filter(|job| name.as_deref().is_none_or(|name| job.job.ends_with(name)))
+                    .map(describe)
+                    .collect();
+                Ok(Value::Object(vec![("jobs".into(), Value::Array(shown))]))
+            }
+        }
+    })
+}
+
+/// A job as the command answers: with its state, `failed`, `running` or `queued`.
+fn describe(job: &Listed) -> Value {
+    let now = balise_core::time::DateTime::now();
+    let state = match (&job.failed_at, &job.claimed_until) {
+        (Some(_), _) => "failed",
+        (None, Some(until)) if *until > now => "running",
+        _ => "queued",
+    };
+    let mut fields = vec![
+        ("id".to_string(), text(&job.id)),
+        ("job".to_string(), text(&job.job)),
+        ("state".to_string(), text(state)),
+        (
+            "attempts".to_string(),
+            Value::Number(Number::Unsigned(u64::from(job.attempts))),
+        ),
+        ("run_at".to_string(), text(&job.run_at.to_string())),
+        ("created_at".to_string(), text(&job.created_at.to_string())),
+        ("payload".to_string(), text(&job.payload)),
+    ];
+    if let Some(failed_at) = &job.failed_at {
+        fields.push(("failed_at".to_string(), text(&failed_at.to_string())));
+    }
+    if let Some(error) = &job.error {
+        fields.push(("error".to_string(), text(error)));
+    }
+    Value::Object(fields)
+}

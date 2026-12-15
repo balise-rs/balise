@@ -62,10 +62,17 @@ Sources, from highest to lowest priority:
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |
 | `database.pool_wait` (`orm` module) | `5s` | `BALISE_DATABASE_POOL_WAIT` |
 | `database.migrations` (`orm` module) | `at_startup`, or `separate` | `BALISE_DATABASE_MIGRATIONS` |
+| `jobs.poll` (`jobs` module) | `5s` | `BALISE_JOBS_POLL` |
+| `jobs.concurrency` (`jobs` module) | `4` jobs at once per instance, 1 to 100 | `BALISE_JOBS_CONCURRENCY` |
+| `jobs.attempts` (`jobs` module) | `5`, 1 to 100 | `BALISE_JOBS_ATTEMPTS` |
+| `jobs.backoff` (`jobs` module) | `30s`: the wait after a first failure, doubled after each, an hour at most, ±10 % | `BALISE_JOBS_BACKOFF` |
+| `jobs.timeout` (`jobs` module) | `10m`: the time one attempt may take | `BALISE_JOBS_TIMEOUT` |
 | `http.timeout` (`http` module) | `10s` | `BALISE_HTTP_TIMEOUT` |
 | `http.connect_timeout` (`http` module) | `5s` | `BALISE_HTTP_CONNECT_TIMEOUT` |
 | `http.max_response` (`http` module) | `5MB` | `BALISE_HTTP_MAX_RESPONSE` |
 | `http.max_redirects` (`http` module) | `0` | `BALISE_HTTP_MAX_REDIRECTS` |
+
+With several instances, every one runs a worker of the `jobs` module, and a job is run by one: the settings above are per instance. A deploy that replaces instances one by one loses no job: a job running when its instance stops is waited for up to `shutdown.timeout`, then taken again by another instance once its lease ends (the longest time limit of a job plus a minute), so a deploy is also when jobs run twice in part: keep their effects on outside services safe to repeat. Migrations come first: the table `balise_jobs` must exist before the new version's worker starts (`balise migrate` with `database.migrations = "separate"`).
 
 Error details in responses are not a setting: they follow the environment (on in dev and test), so they cannot be turned on in production by mistake.
 
