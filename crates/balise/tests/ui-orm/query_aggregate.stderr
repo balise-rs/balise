@@ -92,7 +92,7 @@ error[E0277]: CMP0053: the values of a column of `bool` have no order to take th
    |                   ^^^ not a column of numbers, text, or dates
    |
    = help: the trait `Ordered` is not implemented for `bool`
-   = note: fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.
+   = note: fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`, or to sort by it: `.order_by(|s| s.orders.max(|o| o.created_at).desc())`.
    = note: more: balise explain CMP0053
    = help: the following other types implement trait `Ordered`:
              Date
@@ -121,7 +121,7 @@ error[E0277]: CMP0053: the values of a column of `bool` have no order to take th
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a column of numbers, text, or dates
    |
    = help: the trait `Ordered` is not implemented for `bool`
-   = note: fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.
+   = note: fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`, or to sort by it: `.order_by(|s| s.orders.max(|o| o.created_at).desc())`.
    = note: more: balise explain CMP0053
    = help: the following other types implement trait `Ordered`:
              Date
@@ -150,7 +150,7 @@ error[E0277]: CMP0053: the values of a column of `bool` have no order to take th
    |                                       ^^^^^ not a column of numbers, text, or dates
    |
    = help: the trait `Ordered` is not implemented for `bool`
-   = note: fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.
+   = note: fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`, or to sort by it: `.order_by(|s| s.orders.max(|o| o.created_at).desc())`.
    = note: more: balise explain CMP0053
    = help: the following other types implement trait `Ordered`:
              Date

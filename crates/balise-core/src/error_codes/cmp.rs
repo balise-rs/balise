@@ -589,15 +589,17 @@ The reason of `.unbounded()` is required: every unbounded relation is listed in 
     }
     CMP0039 {
         title: "A relation to rows of their owners",
-        message: "The rows of `{model}` belong to their owners: say whose before loading them through a relation",
-        fix: "Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
+        message: "The rows of `{model}` belong to their owners: say whose before reading them through a relation",
+        fix: "Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. To sort by them: `.order_by(|s| s.orders.owned_by(owner).min(|o| o.created_at).asc())`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
         explanation: r#"
 A relation leads to the rows of another model. When they belong to their owners
-(`owned_by`, `owned_through`), loading them says whose, as a query does:
+(`owned_by`, `owned_through`), reading them says whose, as a query does: to load them with
+the rows, or to sort the rows by one of their values:
 
     Shop::get(db, id).with(|s| s.orders.owned_by(owner).limit(20))
     Review::query().with(|r| r.order.owned_by(owner)).limit(20).all(db)
     Review::query().with(|r| r.order.all_owners("moderation screen"))
+    Shop::query().order_by(|s| s.orders.owned_by(owner).min(|o| o.created_at).asc())
 
 A relation that follows the ownership needs nothing: the lines of an order owned through it
 (`#[model(owned_through = order)]`), and the order of a line, have the owner of the row
@@ -873,14 +875,16 @@ add up: count the rows that have a value with a filter and `.count(db)`.
     CMP0053 {
         title: "A smallest or largest value of values without an order",
         message: "The values of a column of `{type}` have no order to take the smallest or the largest of",
-        fix: "Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.",
+        fix: "Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`, or to sort by it: `.order_by(|s| s.orders.max(|o| o.created_at).desc())`.",
         explanation: r#"
 `.min(db, |o| o.column)` and `.max(db, |o| o.column)` give the smallest and the largest value of
-a column over the rows a query matches, `None` when none matches. They take a column of
-numbers, text, `DateTime`, `Date` or `Time`, or an `Option` of them. Booleans, enums, ids and
-JSON have no order that means anything.
+a column over the rows a query matches, `None` when none matches. In `.order_by`, the same on
+the rows of a relation, `s.orders.min(|o| o.column)`, sorts the rows by it. They take a column
+of numbers, text, `DateTime`, `Date` or `Time`, or an `Option` of them. Booleans, enums, ids
+and JSON have no order that means anything.
 
     let last_order: Option<DateTime> = Order::owned_by(&user).query().max(db, |o| o.created_at).await?;
+    let shops = Shop::query().order_by(|s| s.orders.max(|o| o.created_at).desc()).page(db, page).await?;
 "#,
     }
     CMP0054 {

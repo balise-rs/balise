@@ -27,8 +27,8 @@ pub struct Escape {
     /// For an `all_owners`, who calls it, once the app gives its routes: `behind
     /// `admin::staff_only``, `behind no guard`, `outside a route handler`.
     pub reach: Option<String>,
-    /// For an `unbounded`: its query filters on `is_in(page.ids())`, so it reads at most the
-    /// children of one page of rows. It is listed, but is no decision for the user.
+    /// For an `unbounded`: its query filters on `is_in(page.ids())`, or the ids of a list a
+    /// `.limit(n)` bounded, so it reads at most the rows that go with one page or one bounded list. It is listed, but is no decision for the user.
     pub page_bounded: bool,
 }
 
@@ -45,7 +45,10 @@ impl Escape {
             fields.push(("reach".into(), Value::String(reach.clone())));
         }
         if self.page_bounded {
-            fields.push(("bounded_by".into(), Value::String("a page's ids".into())));
+            fields.push((
+                "bounded_by".into(),
+                Value::String("a page's or a bounded list's ids".into()),
+            ));
         }
         Value::Object(fields)
     }
@@ -120,7 +123,7 @@ impl Reader<'_> {
     }
 
     /// Whether the query of an `.unbounded(…)` filters on `is_in(<page>.ids())`: a page of
-    /// rows bounds the rows that go with it. Read from the source: `.ids()` without an
+    /// rows, or a list read with `.limit(n)`, bounds the rows that go with it. Read from the source: `.ids()` without an
     /// argument is `PageIds::ids`, and a list of ids from a client is a field or a variable.
     fn on_page_ids(&self, receiver: &Expr) -> bool {
         let mut current = receiver;
@@ -383,6 +386,10 @@ async fn not_in_a_filter(db: Db, orders: Page<Order>) {
     let n = orders.ids().len();
     OrderLine::query().unbounded("g").all(db).await;
 }
+async fn a_bounded_list(db: Db) {
+    let properties = Property::query().limit(500).all(db).await;
+    Visit::query().filter(|v| v.property.is_in(properties.ids())).unbounded("i").all(db).await;
+}
 async fn another_function_local(db: Db) {
     OrderLine::query().filter(|l| l.order.is_in(ids)).unbounded("h").all(db).await;
 }
@@ -404,6 +411,7 @@ async fn another_function_local(db: Db) {
                 (some("e"), false),
                 (some("f"), false),
                 (some("g"), false),
+                (some("i"), true),
                 (some("h"), false),
             ]
         );

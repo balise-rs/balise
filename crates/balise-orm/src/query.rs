@@ -19,6 +19,7 @@ use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
 use std::panic::Location;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use balise_core::error::Error;
 use balise_core::error_codes::{DB0026, DB0042, DB0052, DB0054};
@@ -166,6 +167,7 @@ impl<M, V: Shaped> Column<M, V> {
             descending,
             reversed: false,
             near: None,
+            related: None,
         }
     }
 }
@@ -222,6 +224,7 @@ impl Distance {
             descending,
             reversed: false,
             near: Some(self.point),
+            related: None,
         }
     }
 }
@@ -361,8 +364,9 @@ impl Condition {
     }
 }
 
-/// A sort key: `o.created_at.desc()`.
-#[derive(Debug, Clone, Copy)]
+/// A sort key: `o.created_at.desc()`, or the smallest or the largest value of the rows of
+/// another table that refer to the row: `p.visits.min(|v| v.starts_at).asc()`.
+#[derive(Debug, Clone)]
 pub struct Sort {
     column: &'static str,
     pub(crate) index: usize,
@@ -373,6 +377,8 @@ pub struct Sort {
     reversed: bool,
     /// By the distance of the column's places to this one, not by the column.
     near: Option<Point>,
+    /// By a value of another table, not by a column of this one.
+    related: Option<Arc<Subquery>>,
 }
 
 impl Sort {
@@ -380,16 +386,36 @@ impl Sort {
     /// nothing of them: SQLite reads an index in its order only for the order it is built in,
     /// and `NULLS LAST` after `ASC` is not that order.
     pub(crate) fn sql(&self, sql: &mut Sql) -> String {
-        let direction = match self.descending != self.reversed {
-            true => "DESC",
-            false => "ASC",
-        };
-        let key = match self.near {
-            Some(point) => {
+        let key = match (&self.related, self.near) {
+            (Some(subquery), _) => subquery.sql(sql),
+            (None, Some(point)) => {
                 let param = sql.param(point.store());
                 format!("ST_Distance({}, {param}::geography)", ident(self.column))
             }
-            None => ident(self.column),
+            (None, None) => ident(self.column),
+        };
+        self.ordered(key)
+    }
+
+    /// By the smallest or the largest value of other rows: empty for a row without any, so
+    /// last, and never an index to start at.
+    pub(crate) fn of_related(subquery: Subquery, descending: bool) -> Sort {
+        Sort {
+            column: subquery.value,
+            index: usize::MAX,
+            nullable: true,
+            descending,
+            reversed: false,
+            near: None,
+            related: Some(Arc::new(subquery)),
+        }
+    }
+
+    /// `key` in this sort's direction.
+    fn ordered(&self, key: String) -> String {
+        let direction = match self.descending != self.reversed {
+            true => "DESC",
+            false => "ASC",
         };
         if !self.nullable {
             return format!("{key} {direction}");
@@ -403,6 +429,86 @@ impl Sort {
             reversed: true,
             ..self
         }
+    }
+}
+
+/// The smallest or the largest value of a column of the rows of `table` that refer to a row,
+/// among those a filter keeps: what a sort by `p.visits.min(|v| v.starts_at)` reads. Empty
+/// for a row without any.
+#[derive(Debug, Clone)]
+pub(crate) struct Subquery {
+    /// `MIN` or `MAX`.
+    pub(crate) aggregate: &'static str,
+    pub(crate) table: &'static str,
+    /// The column of `table` that refers to the row.
+    pub(crate) key: &'static str,
+    /// The column whose values are compared.
+    pub(crate) value: &'static str,
+    /// The table of the row, and its id.
+    pub(crate) parent: &'static str,
+    pub(crate) parent_id: &'static str,
+    /// What the rows of `table` must match: the filter, and the scope of their owner.
+    pub(crate) filter: Option<Expr>,
+    /// The conversions of the columns of `table`.
+    pub(crate) casts: &'static [(&'static str, &'static str)],
+}
+
+impl Subquery {
+    /// The value as a scalar subquery, correlated with the row of `parent`. The table has an
+    /// alias, so that a model related to itself reads its own rows apart.
+    pub(crate) fn sql(&self, sql: &mut Sql) -> String {
+        let mut condition = format!(
+            "balise_related.{} = {}.{}",
+            ident(self.key),
+            ident(self.parent),
+            ident(self.parent_id)
+        );
+        if let Some(filter) = &self.filter {
+            // The columns of the other table: none of this model's conversions.
+            let casts = std::mem::replace(&mut sql.casts, self.casts);
+            let filter = sql.expr(filter);
+            sql.casts = casts;
+            condition.push_str(&format!(" AND {filter}"));
+        }
+        format!(
+            "(SELECT {}(balise_related.{}) FROM {} AS balise_related WHERE {condition})",
+            self.aggregate,
+            ident(self.value),
+            ident(self.table)
+        )
+    }
+
+    /// What the key is, without the values of its filter: a cursor holds the sort values,
+    /// and is read again with the filter's new ones, such as the time of the next request.
+    fn shape(&self) -> String {
+        let filter = self.filter.as_ref().map(shape).unwrap_or_default();
+        format!(
+            "{}({}.{} by {}){{{filter}}}",
+            self.aggregate, self.table, self.value, self.key
+        )
+    }
+}
+
+/// An expression as text, its values left out.
+fn shape(expr: &Expr) -> String {
+    let many = |all: &[Expr]| all.iter().map(shape).collect::<Vec<_>>().join(",");
+    match expr {
+        Expr::Compare { column, op, .. } => format!("{column}{op}?"),
+        Expr::In { column, .. } => format!("{column} in ?"),
+        Expr::Null { column, null } => format!("{column} null={null}"),
+        Expr::Contains { column, start, .. } => format!("{column} text start={start}"),
+        Expr::Within {
+            column,
+            table,
+            id,
+            filter,
+        } => format!("{column} in {table}.{id}{{{}}}", shape(filter)),
+        Expr::Place { column, op, .. } => format!("{column} {op:?}"),
+        Expr::RelatedCompare { subquery, op, .. } => format!("{}{op}?", subquery.shape()),
+        Expr::RelatedNull { subquery, null } => format!("{} null={null}", subquery.shape()),
+        Expr::All(all) => format!("all({})", many(all)),
+        Expr::Any(any) => format!("any({})", many(any)),
+        Expr::Nothing => "nothing".to_string(),
     }
 }
 
@@ -439,6 +545,16 @@ pub(crate) enum Expr {
         column: &'static str,
         op: PlaceOp,
         shape: Stored,
+    },
+    /// A related value, as `Compare` reads a column's.
+    RelatedCompare {
+        subquery: Arc<Subquery>,
+        op: &'static str,
+        value: Stored,
+    },
+    RelatedNull {
+        subquery: Arc<Subquery>,
+        null: bool,
     },
     All(Vec<Expr>),
     Any(Vec<Expr>),
@@ -586,6 +702,19 @@ impl Sql {
                     PlaceOp::Contains => format!("ST_Covers({column}, {value}::geography)"),
                 }
             }
+            Expr::RelatedCompare {
+                subquery,
+                op,
+                value,
+            } => {
+                let key = subquery.sql(self);
+                let value = self.param(value.clone());
+                format!("{key} {op} {value}")
+            }
+            Expr::RelatedNull { subquery, null } => {
+                let not = if *null { "" } else { " NOT" };
+                format!("{} IS{not} NULL", subquery.sql(self))
+            }
             Expr::All(all) => self.join(all, " AND "),
             Expr::Any(any) => self.join(any, " OR "),
             Expr::Nothing => "1 = 0".to_string(),
@@ -655,7 +784,7 @@ impl<T: Summable> Summable for Option<T> {
 #[diagnostic::on_unimplemented(
     message = "CMP0053: the values of a column of `{Self}` have no order to take the smallest or the largest of",
     label = "not a column of numbers, text, or dates",
-    note = "fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.",
+    note = "fix: Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`, or to sort by it: `.order_by(|s| s.orders.max(|o| o.created_at).desc())`.",
     note = "more: balise explain CMP0053"
 )]
 pub trait Ordered: Shaped {
@@ -1566,6 +1695,7 @@ impl<M: Model, B> Query<M, B> {
                 descending: keys.last().is_some_and(|sort| sort.descending),
                 reversed: false,
                 near: None,
+                related: None,
             });
         }
         keys
@@ -1625,7 +1755,20 @@ impl<M: Model, B> Query<M, B> {
         let mut sql = Sql::of::<M>(db.engine());
         let measure = self.measure.as_ref().map(|measure| measure.sql(&mut sql));
         let filter = self.where_clause(&mut sql, after);
-        let order: Vec<String> = keys.iter().map(|key| key.sql(&mut sql)).collect();
+        // The value of another table is read once, with the row, and the rows are ordered by
+        // it: it is the sort value of the cursor.
+        let mut related = String::new();
+        let order: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| match &key.related {
+                Some(subquery) => {
+                    related.push_str(&format!(", {} AS balise_sort_{i}", subquery.sql(&mut sql)));
+                    key.ordered(format!("balise_sort_{i}"))
+                }
+                None => key.sql(&mut sql),
+            })
+            .collect();
         let mut limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
         if let Some(offset) = self.offset {
             limit.push_str(&format!(" OFFSET {offset}"));
@@ -1639,7 +1782,7 @@ impl<M: Model, B> Query<M, B> {
             .map(|measure| format!(", {measure} AS balise_measure"))
             .unwrap_or_default();
         sql.text = format!(
-            "SELECT {}{measured} FROM {}{filter} ORDER BY {}{limit}{lock}",
+            "SELECT {}{measured}{related} FROM {}{filter} ORDER BY {}{limit}{lock}",
             columns::<M>(sql.engine),
             ident(M::TABLE),
             order.join(", ")
@@ -1648,11 +1791,25 @@ impl<M: Model, B> Query<M, B> {
         let mut models = Vec::with_capacity(rows.rows.len());
         let mut sorted = Vec::with_capacity(rows.rows.len());
         let mut measures = Vec::new();
+        let others = keys.iter().filter(|key| key.related.is_some()).count();
         for mut row in rows.rows {
+            // After the columns and the measure, in the order of the keys.
+            let mut others_read = vec![Stored::Null; others];
+            for value in others_read.iter_mut().rev() {
+                *value = row.pop().unwrap_or(Stored::Null);
+            }
             if self.measure.is_some() {
                 measures.push(read_measure(row.pop().unwrap_or(Stored::Null), at)?);
             }
-            sorted.push(keys.iter().map(|key| row[key.index].clone()).collect());
+            let mut others_read = others_read.into_iter();
+            sorted.push(
+                keys.iter()
+                    .map(|key| match key.related {
+                        Some(_) => others_read.next().unwrap_or(Stored::Null),
+                        None => row[key.index].clone(),
+                    })
+                    .collect(),
+            );
             models.push(read_row(row, at)?);
         }
         // The relations, once the rows are read: on the transaction when the rows are locked.
@@ -2025,9 +2182,9 @@ impl<M: Model> IntoFuture for GetPage<M> {
     }
 }
 
-/// The ids of a page's rows, `users.ids()`: to read what goes with them in one query,
-/// `o.user.is_in(users.ids())`. For pages of every model, written by no one:
-/// `use balise::prelude::*` brings it.
+/// The ids of a page's rows, `users.ids()`, or of a list a query bounded with `.limit(n)`
+/// read: to read what goes with them in one query, `o.user.is_in(users.ids())`. For pages
+/// and lists of every model, written by no one: `use balise::prelude::*` brings it.
 pub trait PageIds<M> {
     /// The ids of its rows, in its order.
     #[doc(alias("keys", "primary_keys", "id_list"))]
@@ -2043,6 +2200,12 @@ impl<M: Model> PageIds<M> for Page<M> {
 impl<M: Model> PageIds<M> for NumberedPage<M> {
     fn ids(&self) -> Vec<Id<M>> {
         self.items.iter().map(Model::row_id).collect()
+    }
+}
+
+impl<M: Model> PageIds<M> for Vec<M> {
+    fn ids(&self) -> Vec<Id<M>> {
+        self.iter().map(Model::row_id).collect()
     }
 }
 
@@ -2371,33 +2534,57 @@ mod cursor {
     }
 
     /// The key at its value or past it, without empty values: none for an empty value, nor
-    /// for a key whose empty values come after the others, which a comparison leaves out.
+    /// for a key whose empty values come after the others, which a comparison leaves out, nor
+    /// for a value of another table, which has no index to start at.
     fn bound(sort: &Sort, value: &Stored) -> Option<Expr> {
-        if *value == Stored::Null || (sort.nullable && !sort.reversed) {
+        if *value == Stored::Null || (sort.nullable && !sort.reversed) || sort.related.is_some() {
             return None;
         }
-        Some(Expr::Compare {
-            column: sort.column,
-            op: if sort.descending != sort.reversed {
+        Some(compare(
+            sort,
+            if sort.descending != sort.reversed {
                 "<="
             } else {
                 ">="
             },
-            value: value.clone(),
-        })
+            value,
+        ))
+    }
+
+    /// The key against a value: its column, or the value of another table.
+    fn compare(sort: &Sort, op: &'static str, value: &Stored) -> Expr {
+        match &sort.related {
+            Some(subquery) => Expr::RelatedCompare {
+                subquery: subquery.clone(),
+                op,
+                value: value.clone(),
+            },
+            None => Expr::Compare {
+                column: sort.column,
+                op,
+                value: value.clone(),
+            },
+        }
+    }
+
+    /// The key is empty, or set.
+    fn empty(sort: &Sort, null: bool) -> Expr {
+        match &sort.related {
+            Some(subquery) => Expr::RelatedNull {
+                subquery: subquery.clone(),
+                null,
+            },
+            None => Expr::Null {
+                column: sort.column,
+                null,
+            },
+        }
     }
 
     fn equal(sort: &Sort, value: &Stored) -> Expr {
         match value {
-            Stored::Null => Expr::Null {
-                column: sort.column,
-                null: true,
-            },
-            value => Expr::Compare {
-                column: sort.column,
-                op: "=",
-                value: value.clone(),
-            },
+            Stored::Null => empty(sort, true),
+            value => compare(sort, "=", value),
         }
     }
 
@@ -2406,15 +2593,8 @@ mod cursor {
         // empty is past a value.
         if sort.reversed {
             return match value {
-                Stored::Null => Expr::Null {
-                    column: sort.column,
-                    null: false,
-                },
-                value => Expr::Compare {
-                    column: sort.column,
-                    op: if sort.descending { ">" } else { "<" },
-                    value: value.clone(),
-                },
+                Stored::Null => empty(sort, false),
+                value => compare(sort, if sort.descending { ">" } else { "<" }, value),
             };
         }
         // Empty values come last: nothing is past one but other empty values, sorted by the
@@ -2422,29 +2602,26 @@ mod cursor {
         if *value == Stored::Null {
             return Expr::Nothing;
         }
-        let op = if sort.descending { "<" } else { ">" };
-        let past = Expr::Compare {
-            column: sort.column,
-            op,
-            value: value.clone(),
-        };
+        let past = compare(sort, if sort.descending { "<" } else { ">" }, value);
         match sort.nullable {
-            true => Expr::Any(vec![
-                past,
-                Expr::Null {
-                    column: sort.column,
-                    null: true,
-                },
-            ]),
+            true => Expr::Any(vec![past, empty(sort, true)]),
             false => past,
         }
     }
 
-    /// What the cursor is for: the table and its order, so that it is not used elsewhere.
+    /// What the cursor is for: the table and its order, so that it is not used elsewhere. The
+    /// order by a value of another table is its shape, never the values of its filter: they
+    /// change from one request to the next, and the cursor must still be read.
     fn signature(table: &str, sorts: &[Sort]) -> String {
         let keys: Vec<String> = sorts
             .iter()
-            .map(|sort| format!("{}{}", sort.column, if sort.descending { "-" } else { "+" }))
+            .map(|sort| {
+                let key = match &sort.related {
+                    Some(subquery) => subquery.shape(),
+                    None => sort.column.to_string(),
+                };
+                format!("{key}{}", if sort.descending { "-" } else { "+" })
+            })
             .collect();
         checksum(&format!("{table}:{}", keys.join(",")))
     }
@@ -2578,6 +2755,7 @@ mod cursor {
                     descending: true,
                     reversed: false,
                     near: None,
+                    related: None,
                 },
                 Sort {
                     column: "id",
@@ -2586,6 +2764,7 @@ mod cursor {
                     descending: false,
                     reversed: false,
                     near: None,
+                    related: None,
                 },
             ]
         }
@@ -2607,6 +2786,66 @@ mod cursor {
                 read(&changed, "orders", &sorts()).unwrap_err().status(),
                 422
             );
+        }
+
+        /// The latest visit from `at`, by the properties' ids.
+        fn next_visit(at: i64, op: &'static str) -> Sort {
+            Sort::of_related(
+                Subquery {
+                    aggregate: "MIN",
+                    table: "visits",
+                    key: "property_id",
+                    value: "starts_at",
+                    parent: "properties",
+                    parent_id: "id",
+                    filter: Some(Expr::Compare {
+                        column: "starts_at",
+                        op,
+                        value: Stored::Integer(at),
+                    }),
+                    casts: &[],
+                },
+                false,
+            )
+        }
+
+        #[test]
+        fn a_cursor_of_a_related_key_holds_its_shape_never_the_values_of_its_filter() {
+            let id = sorts().remove(1);
+            let list = |at, op| vec![next_visit(at, op), id.clone()];
+            let last = [Stored::Integer(40), Stored::Uuid(7)];
+            let cursor = write("properties", &list(10, ">="), &last, false);
+            // Another request, later: the same list.
+            let read_later = read(&cursor, "properties", &list(99, ">=")).unwrap();
+            assert_eq!(read_later.values, last);
+            // Another comparison, another aggregate, or a plain column is another list.
+            assert!(read(&cursor, "properties", &list(10, ">")).is_err());
+            let mut max = list(10, ">=");
+            let min = max[0].related.as_deref().unwrap().clone();
+            max[0] = Sort::of_related(
+                Subquery {
+                    aggregate: "MAX",
+                    ..min
+                },
+                false,
+            );
+            assert!(read(&cursor, "properties", &max).is_err());
+            assert!(read(&cursor, "properties", &sorts()).is_err());
+        }
+
+        #[test]
+        fn rows_after_a_related_value_compare_the_subquery_without_a_bound() {
+            let keys = [next_visit(10, ">="), sorts().remove(1)];
+            let after = after(&keys, &[Stored::Integer(40), Stored::Uuid(7)]);
+            let mut sql = Sql::new(Engine::Sqlite);
+            let text = sql.expr(&after);
+            let key = "(SELECT MIN(balise_related.starts_at) FROM visits AS balise_related WHERE balise_related.property_id = properties.id AND starts_at >= ?";
+            // Past the value, or empty, or equal and past the id: the key is read for each
+            // comparison, with the filter's value each time, and not bounded alone, since it
+            // has no index to start at.
+            assert_eq!(text.matches(key).count(), 3, "{text}");
+            assert_eq!(sql.params.len(), 6, "{text}");
+            assert!(text.starts_with("(("), "{text}");
         }
     }
 }
@@ -2639,6 +2878,44 @@ mod tests {
     }
 
     struct Spot;
+
+    struct Visit;
+
+    #[test]
+    fn a_sort_by_related_rows_is_a_correlated_subquery_with_its_own_parameters() {
+        let at = DateTime::from_micros(1_700_000_000_000_000).unwrap();
+        let next = |engine| {
+            let mut sql = Sql::new(engine);
+            let starts = Column::<Visit, DateTime>::new("starts_at", 2, false);
+            let key = Sort::of_related(
+                Subquery {
+                    aggregate: "MIN",
+                    table: "visits",
+                    key: "property_id",
+                    value: "starts_at",
+                    parent: "properties",
+                    parent_id: "id",
+                    filter: Some(starts.gte(at).0),
+                    casts: &[],
+                },
+                false,
+            );
+            let text = key.sql(&mut sql);
+            (text, sql.params.len())
+        };
+        for (engine, mark) in [(Engine::Postgres, "$1"), (Engine::Sqlite, "?1")] {
+            assert_eq!(
+                next(engine),
+                (
+                    format!(
+                        "(SELECT MIN(balise_related.starts_at) FROM visits AS balise_related WHERE balise_related.property_id = properties.id AND starts_at >= {mark}) ASC NULLS LAST"
+                    ),
+                    1
+                ),
+                "{engine:?}"
+            );
+        }
+    }
 
     #[test]
     fn places_are_asked_of_postgis_with_one_parameter_each() {

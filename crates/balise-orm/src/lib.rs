@@ -96,8 +96,8 @@ pub use query::{
     Unbounded, Whole,
 };
 pub use relation::{
-    BelongsTo, Free, HasMany, Load, Loader, Parent, Relation, RelationBounded, RelationField,
-    RelationId, ScopeChosen, Scoped, ToMany, ToOne, Unscoped, Via,
+    BelongsTo, Extreme, Free, HasMany, Load, Loader, Parent, Related, Relation, RelationBounded,
+    RelationField, RelationId, ScopeChosen, Scoped, ToMany, ToOne, Unscoped, Via,
 };
 pub use schema::{Engine, Table, check, tables, to_value};
 pub use settings::{ENGINE, MIGRATIONS, URL};
