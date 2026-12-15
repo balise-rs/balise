@@ -365,7 +365,7 @@ fn a_model_with_a_file_brings_the_table_of_deleted_files() {
     let (out, code) = balise(&root, &["migrate"], false);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("  create table `balise_file_trash`\n  create table `balise_jobs`\n  create table `shops`\n"),
+        out.contains("  create table `balise_file_trash`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\n"),
         "{out}"
     );
     let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
@@ -437,7 +437,7 @@ fn migrations_follow_the_models() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         out,
-        "Draft migration: migrations/draft/up.sql\n  create table `balise_jobs`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
+        "Draft migration: migrations/draft/up.sql\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
     );
     let sql = std::fs::read_to_string(&draft).unwrap();
     assert!(
@@ -616,7 +616,7 @@ fn a_draft_that_fails_on_rows_is_not_frozen() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(
-            "\nRehearsed on 4 rows made from the last frozen schema: no constraint fails."
+            "\nRehearsed on 6 rows made from the last frozen schema: no constraint fails."
         ),
         "{out}"
     );

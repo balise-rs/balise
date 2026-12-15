@@ -983,7 +983,7 @@ request; an error stops the app (`RUN0013`).
     CMP0060 {
         title: "A job Balise cannot run",
         message: "This job cannot be declared: {reason}",
-        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"` and `timeout = \"2m\"`.",
+        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"` and `timeout = \"2m\"`. A job with `schedule = \"0 3 * * *\"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.",
         explanation: r#"
 `#[balise::job]` goes on an `async fn` with no generics that returns `Result<()>`. Its first
 parameter is the payload, a struct that derives `JobArgs` (a unit struct when the job needs
@@ -994,6 +994,10 @@ function from it.
 Its options are all optional and replace the defaults of the `[jobs]` settings for this job:
 `attempts` (a number from 1 to 100), `backoff` (the wait after the first failure, doubled each
 time, `"30s"`) and `timeout` (the time one attempt may take, `"2m"`).
+
+A job with `schedule = "0 3 * * *"` runs by itself, so nobody passes it a payload: it takes no
+payload and no `JobArgs` struct, only services (`Db`, `Jobs`…), and `jobs.enqueue` cannot
+queue it. Its work is a function: a test calls it, `refresh_all(db, jobs).await?`.
 "#,
     }
     CMP0061 {
@@ -1008,6 +1012,23 @@ generic, a file or a struct of the app: pass the id and read the row in the job.
 
 `jobs.enqueue(payload)` also needs a job that takes the payload as its first parameter: a
 payload no `#[balise::job]` takes has nothing to run.
+"#,
+    }
+    CMP0062 {
+        title: "A schedule Balise cannot read",
+        message: "This job schedule cannot be used: {reason}",
+        fix: "Write the schedule as five fields, minute hour day-of-month month day-of-week: `#[balise::job(schedule = \"0 3 * * *\")]` runs every day at 03:00 in `jobs.timezone` (`UTC` by default).",
+        explanation: r#"
+`schedule` is a cron expression of five fields: minute (0-59), hour (0-23), day of the month
+(1-31), month (1-12 or `jan`-`dec`) and day of the week (0-7 or `sun`-`sat`, 0 and 7 are
+Sunday), separated by spaces. Each field is `*`, a number, a range (`1-5`), a list
+(`1,15`) or a step (`*/10`, `0-30/5`), and lists can mix them.
+
+Nothing else is read: no seconds (the finest schedule is every minute), no `@daily`
+shortcuts, no `?`, `L`, `W` or `#`, and no schedule that never happens (`0 0 30 2 *`). When
+both the day of the month and the day of the week are written, a day matches either, as in
+every cron. Examples: `*/15 * * * *` every 15 minutes, `0 3 * * *` every day at 03:00,
+`30 8 * * mon-fri` on weekdays at 08:30, `0 0 1 * *` on the first of each month.
 "#,
     }
 }

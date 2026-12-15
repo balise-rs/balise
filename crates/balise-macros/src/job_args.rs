@@ -68,6 +68,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 ::core::result::Result::Ok(#name { #(#reads),* })
             }
         }
+
+        // What `#[balise::job(schedule = …)]` refuses: a scheduled job takes no payload.
+        impl #name {
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #[deprecated(note = "CMP0060: a job with a `schedule` takes no payload, only services. fix: remove this parameter, or remove `schedule` to queue the job with `jobs.enqueue`. more: balise explain CMP0060")]
+            pub const __BALISE_JOB_PAYLOAD: () = ();
+        }
     })
 }
 

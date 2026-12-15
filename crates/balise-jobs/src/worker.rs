@@ -15,6 +15,7 @@ use balise_orm::Db;
 use tokio::sync::{Notify, Semaphore};
 
 use crate::queue::{self, Claimed};
+use crate::schedule;
 use crate::settings::settings;
 
 /// The longest wait between two attempts of a job.
@@ -40,6 +41,8 @@ pub(crate) fn start() {
             }
             // The app's database, outside any request.
             if let Ok(db) = <Db as FromTask>::from_task().await {
+                // The runs that have come due are queued first, then taken like any job.
+                tick(db).await;
                 take(db, &slots).await;
             }
             let poll = settings(|s| s.poll);
@@ -49,6 +52,19 @@ pub(crate) fn start() {
             }
         }
     });
+}
+
+/// Queues the runs of the schedules that have come due.
+async fn tick(db: Db) {
+    match schedule::tick(db, DateTime::now()).await {
+        Ok(ticked) if ticked.queued > 0 => wake(),
+        Ok(_) => {}
+        Err(error) => {
+            let mut event = error.event();
+            event.level = Level::Warn;
+            event.emit();
+        }
+    }
 }
 
 /// Claims the jobs due as long as a slot is free, and runs each on a task of its own.

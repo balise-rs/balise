@@ -22,3 +22,4 @@ balise-settings.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
 uuid.workspace = true
 
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }

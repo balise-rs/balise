@@ -660,7 +660,27 @@ pub fn startup(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// queues nothing. A job is stored under the module path of its function, and one payload
 /// type has one job. What it writes to the app's database is done once; what it does to an
 /// outside service may be done twice, so make it safe to repeat.
+///
+/// A job that runs by itself has `schedule`, a cron expression of five fields, read when the
+/// app compiles, in the time zone of the `jobs.timezone` setting (`UTC` by default). It takes
+/// no payload, only services; it runs once per period whatever the number of instances, and
+/// the runs missed while the app was down are made up for by one. A test calls its function.
+///
+/// ```ignore
+/// #[balise::job(schedule = "0 3 * * *")] // every day at 03:00; `*/15 * * * *`, `30 8 * * mon-fri`
+/// async fn refresh_all(db: Db, jobs: Jobs) -> Result<()> {
+///     for id in Listing::stale_ids(db).limit(500).all().await? {
+///         jobs.enqueue(ReadListing { listing: id }).await?;
+///     }
+///     Ok(())
+/// }
+/// ```
 #[doc(alias(
+    "cron",
+    "schedule",
+    "periodic",
+    "recurring",
+    "beat",
     "queue",
     "retry",
     "worker",

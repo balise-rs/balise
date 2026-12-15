@@ -6,6 +6,7 @@ pub mod body;
 pub mod config;
 #[cfg(feature = "runtime")]
 pub mod cookies;
+pub mod cron;
 #[cfg(feature = "dev")]
 pub mod describe;
 pub mod document;

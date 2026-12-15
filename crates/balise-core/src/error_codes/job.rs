@@ -105,4 +105,22 @@ no queue for `balise jobs` to read. `balise new` enables it in every project tha
 database.
 "#,
     }
+    JOB0009 {
+        title: "An unknown time zone for the schedules",
+        message: "`jobs.timezone` is `{zone}`, which is not a time zone: {cause}",
+        fix: "Write the name of a zone of the IANA database in `balise.toml`, such as `[jobs]\ntimezone = \"Europe/Paris\"`, or leave it out for `UTC`.",
+        explanation: r#"
+The scheduled jobs (`#[balise::job(schedule = "0 3 * * *")]`) run in the time zone of the
+`jobs.timezone` setting, `UTC` by default: `0 3 * * *` is three in the morning there. Its
+value is a name of the IANA time zone database, such as `Europe/Paris` or `America/New_York`,
+which Balise carries: the machine needs no `tzdata`. A fixed offset (`+02:00`) is not a zone
+and is refused: it would not follow the changes of summer time.
+
+In a zone with summer time, a schedule is read like this: a time that the clock skips (`30 2`
+the night the clock goes from 02:00 to 03:00) runs once, at the time the gap moves it to
+(03:30); a time that the clock repeats (`30 1` the night it goes back) runs once, the first
+time it happens, so a daily job never runs twice in a day. An hourly job runs every hour of the
+clock, and has no run in the repeated hour's second pass.
+"#,
+    }
 }

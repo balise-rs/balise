@@ -75,6 +75,7 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
         [
             "balise_auth_tokens",
             "balise_devices",
+            "balise_job_schedules",
             "balise_jobs",
             "balise_outbox",
             "balise_sessions",
@@ -84,7 +85,7 @@ fn the_schema_has_one_table_per_model_with_engine_types() {
             "users"
         ]
     );
-    let postgres = &postgres[6..];
+    let postgres = &postgres[7..];
 
     let mut json = String::new();
     balise_core::json::write_value(&mut json, &to_value(Engine::Postgres, &postgres[1..2]));

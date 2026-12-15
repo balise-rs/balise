@@ -17,7 +17,7 @@ crates/
   balise-auth/      auth (feature `auth`)
   balise-mail/      mail (feature `mail`)
   balise-http/      calls to other services (feature `http`)
-  balise-jobs/      durable background jobs (feature `jobs`, on top of `orm`): the queue table, `Jobs`, the worker
+  balise-jobs/      durable background jobs (feature `jobs`, on top of `orm`): the queue table, `Jobs`, the worker, the schedules (cron, time zones with `jiff`)
   balise-settings/  the settings of auth, mail, http and jobs, declared apart so that the CLI reads them without building the modules
   balise-cli/       the versioned CLI: commands, MCP server (its tools are the commands), project templates
 bench/              benchmarks: compile time and commands (compile-bench), response times (runtime-bench)

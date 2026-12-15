@@ -2,6 +2,19 @@
   "engine": "sqlite",
   "tables": [
     {
+      "name": "balise_job_schedules",
+      "columns": [
+        {"name":"id","type":"BLOB","nullable":false},
+        {"name":"job","type":"TEXT","nullable":false},
+        {"name":"schedule","type":"TEXT","nullable":false},
+        {"name":"next_run_at","type":"TEXT","nullable":false},
+        {"name":"last_run_at","type":"TEXT","nullable":true}
+      ],
+      "indexes": [
+        {"name":"balise_job_schedules_job_key","columns":["job"],"unique":true}
+      ]
+    },
+    {
       "name": "balise_jobs",
       "columns": [
         {"name":"id","type":"BLOB","nullable":false},

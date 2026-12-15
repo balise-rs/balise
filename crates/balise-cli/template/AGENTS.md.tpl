@@ -167,7 +167,11 @@ says where.
   then it is given up (`JOB0003`) and kept with its error. What it writes to the database is done
   once; what it does to an outside service may be done twice, so make that safe to repeat. Split
   long work into jobs, each enqueueing the next: a step that failed restarts alone. Do not rename a
-  job's function while jobs are queued. `jobs.failed()` and `jobs.retry(&id)` serve a "Retry"
+  job's function while jobs are queued. A job that runs by itself has `schedule`, a cron of five
+  fields, in `jobs.timezone` (`UTC` by default): `#[balise::job(schedule = "0 3 * * *")] async fn
+  refresh_all(db: Db, jobs: Jobs) -> Result<()>`, no payload, one run per period whatever the number
+  of instances, the runs missed while the app was down made up for by one; a test calls its
+  function. `jobs.failed()` and `jobs.retry(&id)` serve a "Retry"
   button in a route of the app. In tests, `send()` has run the jobs it queued; `app.jobs().run().await`
   runs the delayed ones and the retries without waiting, `.pending()` and `.failed()` read what is
   left. Call a job's function directly to test its body.

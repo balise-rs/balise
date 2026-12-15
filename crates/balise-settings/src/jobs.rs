@@ -16,12 +16,15 @@ const ATTEMPTS: &str = "jobs.attempts";
 const BACKOFF: &str = "jobs.backoff";
 /// How long one attempt of a job may take.
 const TIMEOUT: &str = "jobs.timeout";
+/// The time zone of the schedules of the jobs that run by themselves.
+const TIMEZONE: &str = "jobs.timezone";
 
 const DEFAULT_POLL: Duration = Duration::from_secs(5);
 const DEFAULT_CONCURRENCY: u32 = 4;
 const DEFAULT_ATTEMPTS: u32 = 5;
 const DEFAULT_BACKOFF: Duration = Duration::from_secs(30);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const DEFAULT_TIMEZONE: &str = "UTC";
 
 pub struct Settings {
     pub poll: Duration,
@@ -29,6 +32,19 @@ pub struct Settings {
     pub attempts: u32,
     pub backoff: Duration,
     pub timeout: Duration,
+    /// An empty name is `UTC`: use `timezone()`.
+    timezone: String,
+}
+
+impl Settings {
+    /// The name of the time zone of the schedules, `UTC` by default. The `jobs` module
+    /// checks that the zone exists, `balise config check` reports it when it does not.
+    pub fn timezone(&self) -> &str {
+        match self.timezone.is_empty() {
+            true => DEFAULT_TIMEZONE,
+            false => &self.timezone,
+        }
+    }
 }
 
 static SETTINGS: RwLock<Settings> = RwLock::new(Settings {
@@ -37,7 +53,16 @@ static SETTINGS: RwLock<Settings> = RwLock::new(Settings {
     attempts: DEFAULT_ATTEMPTS,
     backoff: DEFAULT_BACKOFF,
     timeout: DEFAULT_TIMEOUT,
+    timezone: String::new(),
 });
+
+/// The name of the time zone the configuration gives the schedules, `UTC` by default.
+pub fn timezone_of(config: &Config) -> String {
+    config
+        .module(TIMEZONE)
+        .unwrap_or(DEFAULT_TIMEZONE)
+        .to_string()
+}
 
 pub fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {
     read(&SETTINGS.read().unwrap_or_else(|e| e.into_inner()))
@@ -64,6 +89,7 @@ balise_core::__register_configure!(CONFIGURE, |config| {
         attempts: number(config, ATTEMPTS, DEFAULT_ATTEMPTS),
         backoff: duration(config, BACKOFF, DEFAULT_BACKOFF),
         timeout: duration(config, TIMEOUT, DEFAULT_TIMEOUT),
+        timezone: config.module(TIMEZONE).unwrap_or_default().to_string(),
     };
 });
 
@@ -119,6 +145,39 @@ macro_rules! count_setting {
         );
     };
 }
+
+/// The name of a zone of the IANA database: letters, digits and `/ _ - +`, as `Europe/Paris`.
+/// The `jobs` module looks it up in its database, which this crate does not carry.
+fn zone_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+'))
+}
+
+balise_core::__register_setting!(
+    TIMEZONE_SETTING,
+    Setting {
+        key: TIMEZONE,
+        kind: Kind::Critical,
+        expected: "a time zone of the IANA database, such as `UTC` or `Europe/Paris`",
+        also: &[],
+        apply: |config, raw| match raw.text() {
+            Some(text) if zone_name(text) => {
+                config.set_module(TIMEZONE, text.to_string());
+                true
+            }
+            _ => false,
+        },
+        value: |config| Some(
+            config
+                .module(TIMEZONE)
+                .unwrap_or(DEFAULT_TIMEZONE)
+                .to_string()
+        ),
+    }
+);
 
 duration_setting!(POLL_SETTING, POLL, DEFAULT_POLL);
 duration_setting!(BACKOFF_SETTING, BACKOFF, DEFAULT_BACKOFF);

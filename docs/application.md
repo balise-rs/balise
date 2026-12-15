@@ -593,7 +593,29 @@ jobs.enqueue_at(ReadListing { listing: id }, when).await?;                 // at
 - **Split long work.** An attempt is one transaction, and a job that takes minutes holds it open. Make each step its own job, enqueued by the one before: a step that failed restarts alone, not the whole pipeline.
 - **The jobs given up** are read by `jobs.failed()` (`Vec<FailedJob>`, `Output`, with `id`, `job`, `error`, `attempts`) and put back with `jobs.retry(&id)`, which refuses an id that is not a job given up (`JOB0007`, `404`). Both are the same in every build: a "Retry" button in production is a route the app writes. In dev, `balise jobs` lists the queue, `--failed` the jobs given up, and `balise jobs retry <id>` (or `--all-failed`) puts them back.
 - **Tests**: `send()` has run the jobs its request queued, and the jobs they queue, when it returns, as it settles the tasks it spawned: read their effects right after. `app.jobs().run().await` runs what waits (`enqueue_in`, a job that failed and waits for its retry) without waiting, a failing job until it is given up; `app.jobs().pending().await` and `.failed().await` read what is left (`job`, `payload`, `attempts`, `error`). The worker itself does not run in tests. Test the body of a job by calling its function: `read_listing(args, db, http, jobs).await?`.
-- Not here: a limit of jobs at once per function, a rate limit, a unique job, cancelling a queued job, and schedules (`schedule = "0 3 * * *"`).
+- Not here: a limit of jobs at once per function, a rate limit, a unique job, cancelling a queued job.
+
+#### Jobs on a schedule
+
+A job that runs by itself, every night or every few minutes, has a `schedule`: a cron expression of five fields. It takes no payload, only services; nobody queues it.
+
+```rust
+#[balise::job(schedule = "0 3 * * *")]                      // every day at 03:00
+async fn refresh_all(db: Db, jobs: Jobs) -> Result<()> {
+    for id in Listing::stale_ids(db).limit(500).all().await? {
+        jobs.enqueue(ReadListing { listing: id }).await?;     // one job per item: each retries alone
+    }
+    Ok(())
+}
+```
+
+- **The expression** is `minute hour day-of-month month day-of-week`: `*`, numbers, ranges (`1-5`), lists (`1,15`), steps (`*/10`, `0-30/5`), and the names `jan`-`dec`, `sun`-`sat` (0 and 7 are Sunday). `*/15 * * * *` is every 15 minutes, `30 8 * * mon-fri` weekdays at 08:30, `0 0 1 * *` the first of the month. No seconds (the finest schedule is one minute), no `@daily`, no `?`, `L`, `W`, `#`, and no schedule that never happens (`0 0 30 2 *`). When both the day of the month and the day of the week are written, either one matches, as in every cron. It is read when the app compiles: `CMP0062` names the problem, and `CMP0060` refuses a payload parameter.
+- **The time zone** is `jobs.timezone` in `balise.toml`, `UTC` by default, a name of the IANA database (`Europe/Paris`): Balise carries the database, the machine needs no `tzdata`. A zone that does not exist stops the startup and fails `balise config check` (`JOB0009`).
+- **One run per period, across instances.** Each instance looks at the schedules on each tick of its worker, and the run is queued by the one whose update of the schedule's next time succeeds, in the transaction that writes the job: whatever the number of instances, a period has one run. The run is a job like any other: it has attempts, backoff and a time limit (`#[balise::job(schedule = "…", attempts = 3, timeout = "30m")]`), is run by any instance, and, given up, is retried with `balise jobs retry`.
+- **Missed runs are made up for once.** While no instance is up (a deploy, an outage), the runs due are not stored: when one comes back, the job runs once, whatever the number of periods missed, then follows its schedule. A schedule never runs the past: a new schedule starts at its next time, and one whose expression or zone changed is worked out again from now, with no run. A schedule removed from the code is ignored.
+- **Summer time**, in a zone that has it: a time the clock skips (`30 2` the night it goes from 02:00 to 03:00) runs once, at the time the gap moves it to, 03:30; a time the clock repeats (`30 2` the night it goes back) runs once, the first time it happens, so a daily job never runs twice in a day. An hourly job runs each hour of the clock and has no run in the second pass of the repeated hour. Use `UTC` for a job that must run at fixed intervals.
+- **Because a run only queues the job**, it starts within a few seconds of its time (`jobs.poll`), not at the second, and a long job does not delay the next period's run: the next run is queued, and runs next to it when `jobs.concurrency` allows. Make a job safe to overlap, or let it check that there is something to do.
+- **Tests do not tick.** A scheduled job is a function: call it, `refresh_all(db, jobs).await?`, then read its effects, and the jobs it queued with `app.jobs().pending()`. `balise jobs` lists the schedules with their next and last run.
 
 ### Work at startup
 

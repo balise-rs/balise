@@ -117,10 +117,11 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 /// One block per job, then the counts.
 fn render(value: &Value, p: Painter) -> Vec<String> {
     let jobs = array(value, "jobs");
-    if jobs.is_empty() {
-        return vec!["No job in the queue.".to_string()];
-    }
+    let schedules = array(value, "schedules");
     let mut lines = Vec::new();
+    if jobs.is_empty() {
+        lines.push("No job in the queue.".to_string());
+    }
     let count = |state: &str| {
         jobs.iter()
             .filter(|job| text(job, "state") == Some(state))
@@ -150,12 +151,30 @@ fn render(value: &Value, p: Painter) -> Vec<String> {
             lines.push(format!("    retry: balise jobs retry {}", field("id")));
         }
     }
-    lines.push(format!(
-        "{} queued · {} running · {} given up",
-        count("queued"),
-        count("running"),
-        count("failed")
-    ));
+    if !jobs.is_empty() {
+        lines.push(format!(
+            "{} queued · {} running · {} given up",
+            count("queued"),
+            count("running"),
+            count("failed")
+        ));
+    }
+    if !schedules.is_empty() {
+        lines.push("Schedules:".to_string());
+    }
+    for schedule in schedules {
+        let field = |key| text(schedule, key).unwrap_or_default().to_string();
+        let last = match text(schedule, "last_run_at") {
+            Some(last) => format!("last run {last}"),
+            None => "never run".to_string(),
+        };
+        lines.push(format!(
+            "  {}  {} · next {} · {last}",
+            field("job"),
+            field("schedule"),
+            field("next_run_at"),
+        ));
+    }
     lines
 }
 
@@ -184,6 +203,25 @@ mod tests {
             lines.ends_with("1 queued · 0 running · 1 given up"),
             "{lines}"
         );
+    }
+
+    #[test]
+    fn the_schedules_are_listed_with_their_next_run() {
+        let value = json::parse(
+            br#"{"jobs":[],"schedules":[
+            {"job":"app::refresh_all","schedule":"0 3 * * * UTC","next_run_at":"2026-12-16T03:00:00Z","last_run_at":"2026-12-15T03:00:01Z"},
+            {"job":"app::weekly","schedule":"0 9 * * mon UTC","next_run_at":"2026-12-21T09:00:00Z"}
+            ]}"#,
+        )
+        .unwrap();
+        let lines = render(&value, Painter(false));
+        assert_eq!(lines[0], "No job in the queue.");
+        assert_eq!(lines[1], "Schedules:");
+        assert_eq!(
+            lines[2],
+            "  app::refresh_all  0 3 * * * UTC · next 2026-12-16T03:00:00Z · last run 2026-12-15T03:00:01Z"
+        );
+        assert!(lines[3].ends_with("never run"), "{lines:?}");
     }
 
     #[test]

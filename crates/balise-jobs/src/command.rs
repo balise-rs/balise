@@ -87,7 +87,32 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
                     .filter(|job| name.as_deref().is_none_or(|name| job.job.ends_with(name)))
                     .map(describe)
                     .collect();
-                Ok(Value::Object(vec![("jobs".into(), Value::Array(shown))]))
+                // The jobs that run by themselves, and when: with the queue, not with the
+                // jobs given up.
+                let mut schedules = Vec::new();
+                if !failed {
+                    for row in crate::schedule::list(db).await.map_err(|e| e.event())? {
+                        if name.as_deref().is_some_and(|name| !row.job.ends_with(name)) {
+                            continue;
+                        }
+                        let mut fields = vec![
+                            ("job".to_string(), text(&row.job)),
+                            ("schedule".to_string(), text(&row.schedule)),
+                            (
+                                "next_run_at".to_string(),
+                                text(&row.next_run_at.to_string()),
+                            ),
+                        ];
+                        if let Some(last) = &row.last_run_at {
+                            fields.push(("last_run_at".to_string(), text(&last.to_string())));
+                        }
+                        schedules.push(Value::Object(fields));
+                    }
+                }
+                Ok(Value::Object(vec![
+                    ("jobs".into(), Value::Array(shown)),
+                    ("schedules".into(), Value::Array(schedules)),
+                ]))
             }
         }
     })

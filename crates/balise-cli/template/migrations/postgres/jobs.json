@@ -2,6 +2,19 @@
   "engine": "postgres",
   "tables": [
     {
+      "name": "balise_job_schedules",
+      "columns": [
+        {"name":"id","type":"uuid","nullable":false},
+        {"name":"job","type":"text","nullable":false},
+        {"name":"schedule","type":"text","nullable":false},
+        {"name":"next_run_at","type":"timestamptz","nullable":false},
+        {"name":"last_run_at","type":"timestamptz","nullable":true}
+      ],
+      "indexes": [
+        {"name":"balise_job_schedules_job_key","columns":["job"],"unique":true}
+      ]
+    },
+    {
       "name": "balise_jobs",
       "columns": [
         {"name":"id","type":"uuid","nullable":false},

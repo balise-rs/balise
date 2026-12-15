@@ -1,5 +1,5 @@
 error: CMP0060: This job cannot be declared: it must be an `async fn`: `async fn read_listing(args: ReadListing, db: Db) -> Result<()>`
-         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`.
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
          more: balise explain CMP0060
  --> tests/ui/job_invalid.rs:7:1
   |
@@ -7,7 +7,7 @@ error: CMP0060: This job cannot be declared: it must be an `async fn`: `async fn
   | ^^
 
 error: CMP0060: This job cannot be declared: its first parameter is the payload, a struct that derives `JobArgs` (a unit struct when it needs nothing): `args: ReadListing`
-         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`.
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
          more: balise explain CMP0060
   --> tests/ui/job_invalid.rs:12:10
    |
@@ -15,7 +15,7 @@ error: CMP0060: This job cannot be declared: its first parameter is the payload,
    |          ^^^^^^^^^^
 
 error: CMP0060: This job cannot be declared: it must return a `Result<()>`, so that `?` works in it
-         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`.
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
          more: balise explain CMP0060
   --> tests/ui/job_invalid.rs:17:10
    |
@@ -23,7 +23,7 @@ error: CMP0060: This job cannot be declared: it must return a `Result<()>`, so t
    |          ^^^^^^^^^^^^^^^
 
 error: CMP0060: This job cannot be declared: it cannot have generics
-         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`.
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
          more: balise explain CMP0060
   --> tests/ui/job_invalid.rs:20:17
    |
@@ -31,7 +31,7 @@ error: CMP0060: This job cannot be declared: it cannot have generics
    |                 ^
 
 error: CMP0060: This job cannot be declared: `attempts` is a number from 1 to 100
-         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`.
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
          more: balise explain CMP0060
   --> tests/ui/job_invalid.rs:24:26
    |
@@ -39,15 +39,15 @@ error: CMP0060: This job cannot be declared: `attempts` is a number from 1 to 10
    |                          ^
 
 error: CMP0060: This job cannot be declared: `timeout` is a duration in text, such as `"30s"`, `"2m"` or `"1h"`
-         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`.
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
          more: balise explain CMP0060
   --> tests/ui/job_invalid.rs:29:25
    |
 29 | #[balise::job(timeout = "soon")]
    |                         ^^^^^^
 
-error: CMP0060: This job cannot be declared: the options are `attempts`, `backoff` and `timeout`
-         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`.
+error: CMP0060: This job cannot be declared: the options are `attempts`, `backoff`, `timeout` and `schedule`
+         fix: Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = "30s"` and `timeout = "2m"`. A job with `schedule = "0 3 * * *"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.
          more: balise explain CMP0060
   --> tests/ui/job_invalid.rs:34:15
    |

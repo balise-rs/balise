@@ -576,10 +576,14 @@ mod tests {
 
         let none = files(None, false);
         assert!(!none.iter().any(|(path, _)| path.starts_with("src/users/")));
-        // A database brings the queue of the jobs, and nothing else.
+        // A database brings the tables of the jobs, and nothing else.
         let draft = file(&none, "migrations/draft/up.sql").unwrap();
         assert!(draft.contains("CREATE TABLE balise_jobs ("), "{draft}");
-        assert_eq!(draft.matches("CREATE TABLE").count(), 1, "{draft}");
+        assert!(
+            draft.contains("CREATE TABLE balise_job_schedules ("),
+            "{draft}"
+        );
+        assert_eq!(draft.matches("CREATE TABLE").count(), 2, "{draft}");
         assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
     }
 

@@ -524,6 +524,8 @@ pub struct Job {
     pub attempts: Option<u32>,
     pub backoff: Option<std::time::Duration>,
     pub timeout: Option<std::time::Duration>,
+    /// The cron schedule of a job that runs by itself, `0 3 * * *`: it has no payload.
+    pub schedule: Option<&'static str>,
     pub file: &'static str,
     pub line: u32,
 }

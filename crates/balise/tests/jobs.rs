@@ -14,9 +14,11 @@ use balise::prelude::*;
 use balise_core::config::{Config, Environment};
 use balise_core::handler::Response;
 use balise_core::router::Router;
+use balise_core::time::DateTime;
 use balise_engine::{Call, CallBody, Server};
 use balise_jobs::testing::{
-    expire_leases, failed, pending, run_all, run_due, take_without_running,
+    expire_leases, failed, pending, run_all, run_due, schedules, set_next_run, set_schedule,
+    take_without_running, tick,
 };
 
 #[derive(Model, Debug)]
@@ -140,6 +142,28 @@ async fn chain_then_fail(_: ChainThenFail, db: Db, jobs: Jobs) -> Result<()> {
     })
     .await?;
     Err(std::io::Error::other("failed after chaining").into())
+}
+
+/// Every night at three, in the zone of the app, `UTC` here. It takes no payload: a test
+/// calls the function.
+#[balise::job(schedule = "0 3 * * *")]
+async fn nightly(db: Db, jobs: Jobs) -> Result<()> {
+    note(db, "nightly").await?;
+    jobs.enqueue(Next {
+        text: "after nightly".into(),
+    })
+    .await
+}
+
+#[balise::job(schedule = "30 8 * * mon-fri", attempts = 2)]
+async fn weekdays(db: Db) -> Result<()> {
+    note(db, "weekdays").await
+}
+
+const NIGHTLY: &str = "jobs::nightly";
+
+fn at(text: &str) -> DateTime {
+    text.parse().unwrap()
 }
 
 #[derive(AppError)]
@@ -625,6 +649,161 @@ async fn the_worker_runs_what_a_request_queued_without_a_test_calling_it() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(written, "{engine:?}: the worker never ran the job");
+        assert!(pending(db).await.unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_scheduled_job_is_registered_with_its_schedule_and_no_payload() {
+    let jobs = balise_core::registry::jobs();
+    let nightly = jobs.iter().find(|j| j.name == NIGHTLY).unwrap();
+    assert_eq!(nightly.schedule, Some("0 3 * * *"));
+    let weekdays = jobs
+        .iter()
+        .find(|j| j.name.ends_with("::weekdays"))
+        .unwrap();
+    assert_eq!(weekdays.schedule, Some("30 8 * * mon-fri"));
+    assert_eq!(weekdays.attempts, Some(2));
+    // A job queued with a payload has none.
+    let write = jobs.iter().find(|j| j.name == WRITE).unwrap();
+    assert_eq!(write.schedule, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_is_made_once_then_queues_its_run_when_its_time_comes() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("schedule") {
+        let db = test_database(engine, &url).await.unwrap();
+
+        // The first tick makes the rows and runs nothing: no run is made up for the past.
+        assert_eq!(tick(db, at("2026-06-01T10:00:00Z")).await.unwrap(), 0);
+        let rows = schedules(db).await.unwrap();
+        assert_eq!(rows.len(), 2, "{engine:?}");
+        let nightly = rows.iter().find(|r| r.job == NIGHTLY).unwrap();
+        assert_eq!(nightly.schedule, "0 3 * * * UTC");
+        assert_eq!(nightly.next_run_at, at("2026-06-02T03:00:00Z"));
+        assert_eq!(nightly.last_run_at, None);
+        let weekdays = rows.iter().find(|r| r.job.ends_with("::weekdays")).unwrap();
+        // 2026-06-01 is a Monday.
+        assert_eq!(weekdays.next_run_at, at("2026-06-02T08:30:00Z"));
+
+        // Before its time: nothing, and the same row.
+        assert_eq!(tick(db, at("2026-06-02T02:59:59Z")).await.unwrap(), 0);
+        assert!(pending(db).await.unwrap().is_empty());
+        assert_eq!(schedules(db).await.unwrap(), rows);
+
+        // At its time: one run, and the row moves to the next day.
+        assert_eq!(tick(db, at("2026-06-02T03:00:30Z")).await.unwrap(), 1);
+        let queued = pending(db).await.unwrap();
+        assert_eq!(queued.len(), 1, "{engine:?}");
+        assert_eq!(queued[0].job, NIGHTLY);
+        let rows = schedules(db).await.unwrap();
+        let nightly = rows.iter().find(|r| r.job == NIGHTLY).unwrap();
+        assert_eq!(nightly.next_run_at, at("2026-06-03T03:00:00Z"));
+        assert_eq!(nightly.last_run_at, Some(at("2026-06-02T03:00:30Z")));
+
+        // The same period is not run twice.
+        assert_eq!(tick(db, at("2026-06-02T03:00:31Z")).await.unwrap(), 0);
+        assert_eq!(pending(db).await.unwrap().len(), 1);
+
+        // The worker runs the job like any other, with its transaction: what it writes and
+        // the job it queues commit together.
+        run_due(db).await.unwrap();
+        let mut written = notes(db).await;
+        written.sort();
+        assert_eq!(written, ["after nightly", "nightly"], "{engine:?}");
+        assert!(pending(db).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_ticking_together_queue_one_run() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("schedule-race") {
+        let db = test_database(engine, &url).await.unwrap();
+        tick(db, at("2026-06-01T10:00:00Z")).await.unwrap();
+
+        for round in 0..3 {
+            let now = at(&format!("2026-06-0{}T03:00:10Z", 2 + round));
+            let tickers: Vec<_> = (0..4)
+                .map(|_| tokio::spawn(async move { tick(db, now).await.unwrap() }))
+                .collect();
+            for ticker in tickers {
+                ticker.await.unwrap();
+            }
+            // One run of `nightly` a round, whatever the number of tickers: the swap of the
+            // row is won once.
+            let nightly = pending(db).await.unwrap();
+            let nightly = nightly.iter().filter(|j| j.job == NIGHTLY).count();
+            assert_eq!(nightly, round + 1, "{engine:?}: round {round}");
+        }
+        // `weekdays` is due from the second round: once each, in the same way.
+        let all = pending(db).await.unwrap();
+        assert_eq!(all.len(), 3 + 2, "{engine:?}: {all:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_missed_while_no_instance_was_up_are_queued_once() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("schedule-missed") {
+        let db = test_database(engine, &url).await.unwrap();
+        tick(db, at("2026-06-01T10:00:00Z")).await.unwrap();
+
+        // Down for five nights: it was due on the 2nd.
+        let now = at("2026-06-07T09:00:00Z");
+        assert_eq!(
+            tick(db, now).await.unwrap(),
+            2,
+            "nightly and weekdays: one each"
+        );
+        assert_eq!(pending(db).await.unwrap().len(), 2, "{engine:?}");
+        let rows = schedules(db).await.unwrap();
+        let nightly = rows.iter().find(|r| r.job == NIGHTLY).unwrap();
+        assert_eq!(nightly.next_run_at, at("2026-06-08T03:00:00Z"));
+        // 2026-06-07 is a Sunday: weekdays waits for Monday.
+        let weekdays = rows.iter().find(|r| r.job.ends_with("::weekdays")).unwrap();
+        assert_eq!(weekdays.next_run_at, at("2026-06-08T08:30:00Z"));
+        assert_eq!(tick(db, now).await.unwrap(), 0, "{engine:?}: nothing more");
+
+        // A time set by hand in the past works the same.
+        set_next_run(db, NIGHTLY, at("2026-01-01T03:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(tick(db, now).await.unwrap(), 1);
+        assert_eq!(pending(db).await.unwrap().len(), 3);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_changed_in_the_code_is_worked_out_again_without_a_run() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("schedule-changed") {
+        let db = test_database(engine, &url).await.unwrap();
+        tick(db, at("2026-06-01T10:00:00Z")).await.unwrap();
+
+        // The row says it was worked out for another schedule.
+        set_schedule(db, NIGHTLY, "0 5 * * * UTC").await.unwrap();
+        set_next_run(db, NIGHTLY, at("2026-01-01T00:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(tick(db, at("2026-06-02T02:00:00Z")).await.unwrap(), 0);
+        let rows = schedules(db).await.unwrap();
+        let nightly = rows.iter().find(|r| r.job == NIGHTLY).unwrap();
+        assert_eq!(nightly.schedule, "0 3 * * * UTC");
+        assert_eq!(nightly.next_run_at, at("2026-06-02T03:00:00Z"));
+        assert!(pending(db).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_job_is_tested_by_calling_its_function() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("schedule-function") {
+        let db = test_database(engine, &url).await.unwrap();
+        // No ticking in tests: the function is the job.
+        weekdays(db).await.unwrap();
+        assert_eq!(notes(db).await, ["weekdays"], "{engine:?}");
         assert!(pending(db).await.unwrap().is_empty());
     }
 }

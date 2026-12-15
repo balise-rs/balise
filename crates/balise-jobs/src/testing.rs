@@ -84,3 +84,53 @@ pub async fn take_without_running(db: Db) -> Result<Vec<String>, Error> {
     let claimed = queue::claim(db, 1000, DateTime::now()).await?;
     Ok(claimed.iter().map(|job| job.id.text()).collect())
 }
+
+/// A row of the table of schedules, as a test reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduledJob {
+    pub job: String,
+    /// The cron text and the zone it was worked out in.
+    pub schedule: String,
+    pub next_run_at: DateTime,
+    pub last_run_at: Option<DateTime>,
+}
+
+/// What a tick of the scheduler does at `now`, as a worker's loop would: how many runs it
+/// queued.
+pub async fn tick(db: Db, now: DateTime) -> Result<usize, Error> {
+    Ok(crate::schedule::tick(db, now).await?.queued)
+}
+
+/// The schedules the table holds.
+pub async fn schedules(db: Db) -> Result<Vec<ScheduledJob>, Error> {
+    Ok(crate::schedule::list(db)
+        .await?
+        .into_iter()
+        .map(|row| ScheduledJob {
+            job: row.job,
+            schedule: row.schedule,
+            next_run_at: row.next_run_at,
+            last_run_at: row.last_run_at,
+        })
+        .collect())
+}
+
+/// Sets when a schedule runs next: a run missed is a time in the past.
+pub async fn set_next_run(db: Db, job: &str, at: DateTime) -> Result<(), Error> {
+    db.execute(
+        "UPDATE balise_job_schedules SET next_run_at = $1 WHERE job = $2",
+        (at, job.to_string()),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Changes the schedule text a row holds, as if the app had declared another one.
+pub async fn set_schedule(db: Db, job: &str, schedule: &str) -> Result<(), Error> {
+    db.execute(
+        "UPDATE balise_job_schedules SET schedule = $1 WHERE job = $2",
+        (schedule.to_string(), job.to_string()),
+    )
+    .await?;
+    Ok(())
+}

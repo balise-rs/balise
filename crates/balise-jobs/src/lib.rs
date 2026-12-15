@@ -7,6 +7,7 @@
 
 mod jobs;
 mod queue;
+mod schedule;
 mod settings;
 #[doc(hidden)]
 pub mod testing;
@@ -16,6 +17,9 @@ mod worker;
 mod command;
 
 pub use jobs::{FailedJob, Jobs};
+
+// What the schedules need of the configuration: a time zone that exists.
+balise_core::__register_config_check!(JOBS_CONFIG, schedule::requirements);
 
 // At startup, the worker.
 balise_core::__register_startup_task!(JOBS_TASK, |_, _| Box::pin(async move {
