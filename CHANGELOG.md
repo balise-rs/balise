@@ -2,6 +2,14 @@
 
 What changed in each version of Balise, newest first, written for the people who build with it and for their agents. A section says what is new, what to change in a project, the new error codes and what is known not to work yet. Read the section of the version you move to; `balise explain <CODE>` explains any error code, and `balise explain api` prints the API of your project's version.
 
+## Unreleased
+
+### What's new
+
+- A field error says which rule failed: `rule` (`required`, `length`, `unique`…) and `params` (`{ min: 8, max: 128, unit: "characters" }`) beside `code` and the English `message`, on the wire and in the client's own checks. An error whose message states arguments (your `AppError`'s `{max}`, `HTTP0015`) carries them as `params`. `TestError::field(name)` gives `code()`, `rule()`, `param()` and `message()`.
+- `configure({ messages })` in the generated client shows the app's own text, in any language, for every error the client builds; `undefined` keeps the English. Balise ships no translations. Rule names and params are stable like codes; `balise explain VAL0006` lists them.
+- Nothing is removed or reworded: `code`, `message` and `fields` are as before. Known gap: the reason of `VAL0009` is still English.
+
 ## 0.1.0-beta.2
 
 ### What's new

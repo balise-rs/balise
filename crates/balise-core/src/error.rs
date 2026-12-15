@@ -29,6 +29,8 @@ struct Details {
     code: &'static ErrorCode,
     message: String,
     fix: String,
+    /// The arguments the message states, for an app that shows it in another language.
+    params: Vec<(String, String)>,
     fields: Vec<FieldError>,
     /// The model whose row the fields are about, so that a nested input names them.
     model: Option<&'static str>,
@@ -40,6 +42,16 @@ struct Details {
     backtrace: Vec<String>,
     /// Headers of the response: `Retry-After`.
     headers: Vec<(&'static str, String)>,
+}
+
+/// The arguments a code's message states: those whose placeholder is in its template. An
+/// argument only the fix uses, or only the cause, does not travel.
+fn message_params(code: &ErrorCode, args: &[(&str, &str)]) -> Vec<(String, String)> {
+    let template = code.message();
+    args.iter()
+        .filter(|(name, _)| template.contains(&format!("{{{name}}}")))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
 }
 
 impl Error {
@@ -65,6 +77,7 @@ impl Error {
             code,
             message: code.format_message(args),
             fix: code.format_fix(args),
+            params: message_params(code, args),
             fields: Vec::new(),
             model: None,
             location: None,
@@ -78,12 +91,19 @@ impl Error {
     /// An application error, built by the code `AppError` generates.
     #[doc(hidden)]
     #[track_caller]
-    pub fn app(status: u16, code: &'static ErrorCode, message: String, fix: String) -> Error {
+    pub fn app(
+        status: u16,
+        code: &'static ErrorCode,
+        message: String,
+        fix: String,
+        params: Vec<(String, String)>,
+    ) -> Error {
         Error(Box::new(Details {
             status,
             code,
             message,
             fix,
+            params,
             fields: Vec::new(),
             model: None,
             location: Some(caller()),
@@ -92,6 +112,12 @@ impl Error {
             backtrace: Vec::new(),
             headers: Vec::new(),
         }))
+    }
+
+    /// An error whose message carries no data of its own: the names it lists are in `fields`.
+    pub(crate) fn without_params(mut self) -> Error {
+        self.0.params.clear();
+        self
     }
 
     #[doc(hidden)]
@@ -187,7 +213,7 @@ impl Error {
         self
     }
 
-    /// The response: `{"error": {"code", "message", "fields"?, "location"?, "fix"?, "cause"?,
+    /// The response: `{"error": {"code", "message", "params"?, "fields"?, "location"?, "fix"?, "cause"?,
     /// "request_id"}}`. `details` adds location, fix and cause, and keeps a `5xx` as it is;
     /// without it, a `5xx` keeps its status with a generic `HTTP0500` body.
     #[doc(hidden)]
@@ -201,6 +227,18 @@ impl Error {
         json::write_string(&mut body, code.code());
         body.push_str(r#","message":"#);
         json::write_string(&mut body, message);
+        if !self.0.params.is_empty() && !hidden {
+            body.push_str(r#","params":{"#);
+            for (i, (name, value)) in self.0.params.iter().enumerate() {
+                if i > 0 {
+                    body.push(',');
+                }
+                json::write_string(&mut body, name);
+                body.push(':');
+                json::write_string(&mut body, value);
+            }
+            body.push('}');
+        }
         if !self.0.fields.is_empty() && !hidden {
             body.push_str(r#","fields":{"#);
             for (i, field) in self.0.fields.iter().enumerate() {
@@ -210,6 +248,10 @@ impl Error {
                 json::write_string(&mut body, &field.field);
                 body.push_str(r#":{"code":"#);
                 json::write_string(&mut body, field.code.code());
+                body.push_str(r#","rule":"#);
+                json::write_string(&mut body, field.rule);
+                body.push_str(r#","params":"#);
+                field.params.write_json(&mut body);
                 body.push_str(r#","message":"#);
                 json::write_string(&mut body, &field.message);
                 body.push('}');
@@ -288,6 +330,8 @@ impl Error {
                                 "code".to_string(),
                                 Value::String(field.code.code().to_string()),
                             ),
+                            ("rule".to_string(), Value::String(field.rule.to_string())),
+                            ("params".to_string(), field.params.to_value()),
                             ("message".to_string(), Value::String(field.message.clone())),
                         ]);
                         (field.field.clone(), entry)
@@ -391,8 +435,59 @@ mod tests {
         let error = Error::coded(404, HTTP0003, &[("method", "GET"), ("path", "/api/x")]);
         assert_eq!(
             body(error.render("req_1", false)),
-            r#"{"error":{"code":"HTTP0003","message":"No route for GET /api/x","request_id":"req_1"}}"#
+            r#"{"error":{"code":"HTTP0003","message":"No route for GET /api/x","params":{"method":"GET","path":"/api/x"},"request_id":"req_1"}}"#
         );
         assert!(body(error.render("req_1", true)).contains(r#","fix":"#));
+    }
+
+    #[test]
+    fn only_the_arguments_the_message_states_travel_as_params() {
+        // `FILE0001`'s message states `field` and `limit`; `extra` is in no template.
+        let error = Error::coded(
+            413,
+            crate::error_codes::FILE0001,
+            &[("field", "photo"), ("limit", "1 KB"), ("extra", "x")],
+        );
+        let text = body(error.render("req_1", false));
+        assert!(
+            text.contains(r#""params":{"field":"photo","limit":"1 KB"}"#),
+            "{text}"
+        );
+        assert!(!text.contains("extra"));
+    }
+
+    #[test]
+    fn a_field_error_carries_its_rule_and_params_escaped() {
+        use crate::extract::{FieldError, Params};
+        use crate::input::Broken;
+        let broken = Broken::new(
+            "one_of",
+            Params::new()
+                .texts("values", &["a\"b", "c"])
+                .number("min", 8),
+            "must be one of",
+        );
+        let error = Error::coded(422, crate::error_codes::VAL0001, &[("names", "x")])
+            .without_params()
+            .with_fields(vec![FieldError::rule("x", broken)]);
+        assert_eq!(
+            body(error.render("req_1", false)),
+            r#"{"error":{"code":"VAL0001","message":"Invalid fields: x","fields":{"x":{"code":"VAL0006","rule":"one_of","params":{"values":["a\"b","c"],"min":8},"message":"must be one of"}},"request_id":"req_1"}}"#
+        );
+    }
+
+    #[test]
+    fn a_5xx_without_details_hides_its_params() {
+        let error = Error::coded(
+            503,
+            crate::error_codes::HTTP0003,
+            &[("method", "GET"), ("path", "/secret")],
+        );
+        let text = body(error.render("req_1", false));
+        assert!(
+            !text.contains("params") && !text.contains("secret"),
+            "{text}"
+        );
+        assert!(body(error.render("req_1", true)).contains(r#""params":{"method""#));
     }
 }

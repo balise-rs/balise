@@ -164,3 +164,30 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
         }
     }
 }
+
+/// The rule names of a field error are a contract with the clients: each is explained under
+/// its code, and `VAL0006` lists them all.
+#[test]
+fn every_rule_is_explained_under_its_code_and_listed_by_val0006() {
+    use balise_core::extract::RULES;
+    let list = error_codes::find("VAL0006").unwrap().explanation();
+    let names: HashSet<&str> = RULES.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names.len(), RULES.len(), "a rule is listed twice");
+    for (rule, code) in RULES {
+        let mentioned = |text: &str| {
+            text.contains(&format!("`{rule}`"))
+                || text.lines().any(|line| {
+                    let line = line.trim_start();
+                    line.strip_prefix(rule)
+                        .or_else(|| line.strip_prefix(&format!("{rule}, ")))
+                        .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with(','))
+                })
+        };
+        assert!(mentioned(list), "VAL0006 does not list the rule `{rule}`");
+        let own = error_codes::find(code).unwrap_or_else(|| panic!("{code} of `{rule}`"));
+        assert!(
+            mentioned(own.explanation()),
+            "{code} does not explain its rule `{rule}`"
+        );
+    }
+}

@@ -150,7 +150,8 @@ pub mod test {
     pub use crate::testing::TestMail;
     #[cfg(feature = "test")]
     pub use crate::testing::{
-        TestApp, TestError, TestEvent, TestFile, TestRequest, TestResponse, TestSubscription,
+        TestApp, TestError, TestEvent, TestField, TestFile, TestRequest, TestResponse,
+        TestSubscription,
     };
     #[cfg(all(feature = "test", feature = "http"))]
     pub use balise_http::testing::{FakeHttp, HttpCall};

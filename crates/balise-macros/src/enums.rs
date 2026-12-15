@@ -79,6 +79,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #private::InputValue for #name {
+            fn kind() -> &'static str {
+                "enum"
+            }
             fn expected() -> ::std::string::String {
                 #private::enums::expected::<#name>()
             }

@@ -2544,7 +2544,7 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::FakeHttp`, `balise::test::HttpCall`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestField`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::FakeHttp`, `balise::test::HttpCall`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -2715,6 +2715,18 @@ Its code: `VAL0001`, `DB0042`, or one of the app's.
 Each field in error with its code, in alphabetical order:
 `[("quantity", "VAL0006")]`.
 
+### test::TestError::field
+
+`pub fn field(&self, name: &str) -> Option<&TestField>` · method of `test::TestError`
+
+One field in error, with its rule and params: `res.error().field("password")`.
+
+### test::TestError::param
+
+`pub fn param(&self, name: &str) -> Option<&str>` · method of `test::TestError`
+
+An argument of the error's message, as text: `max` of `An order has at most {max} lines`.
+
 ### test::TestEvent::text
 
 `pub fn text(&self) -> &str` · method of `test::TestEvent`
@@ -2726,6 +2738,29 @@ The event as JSON, as the client reads it.
 `pub fn json<T: ReadJson>(&self) -> T` · method of `test::TestEvent`
 
 The event, read as the `Output` it was published as.
+
+### test::TestField::code
+
+`pub fn code(&self) -> &str` · method of `test::TestField`
+
+Its code: `VAL0006`.
+
+### test::TestField::rule
+
+`pub fn rule(&self) -> &str` · method of `test::TestField`
+
+The rule that failed, which an app shows in its own words: `length`, `required`.
+
+### test::TestField::param
+
+`pub fn param(&self, name: &str) -> Option<&str>` · method of `test::TestField`
+
+A parameter of the rule as text: `min` of a `length` is `"8"`, `values` of a `one_of`
+is `["a","b"]`.
+
+### test::TestField::message
+
+`pub fn message(&self) -> &str` · method of `test::TestField`
 
 ### test::TestFile::sample
 

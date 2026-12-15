@@ -47,9 +47,54 @@ export type Polygon =
   | { type: "Polygon"; coordinates: [longitude: number, latitude: number][][] }
   | { type: "MultiPolygon"; coordinates: [longitude: number, latitude: number][][][] };
 
-/** What one field did not pass. */
+/** A parameter of a rule that failed: a bound, a unit, the allowed values. */
+export type Param = string | number | readonly string[];
+
+/**
+ * The rules a field error names, which an app shows in its own words. Stable like the codes:
+ * added, never renamed or removed. `""` is an answer of an API older than the rule names.
+ */
+export type Rule =
+  | "required"
+  | "type"
+  | "min"
+  | "max"
+  | "length"
+  | "email"
+  | "url"
+  | "one_of"
+  | "refuse"
+  | "unknown_field"
+  | "invalid_geometry"
+  | "unique"
+  | "references"
+  | "check"
+  | "file_size"
+  | "file_type"
+  | "file_count"
+  | "conflicts_with"
+  | "wrong_page_mode"
+  | "invalid_cursor";
+
+/**
+ * What one field did not pass: its code, the rule that failed with its parameters (the same on
+ * the client and on the API), and the English message, which stays unless `configure({ messages })`
+ * gives another.
+ */
 export interface FieldError {
   code: string;
+  rule: Rule | "";
+  params: Record<string, Param>;
+  message: string;
+}
+
+/** What `configure({ messages })` is asked for: one error, to show in the app's language. */
+export interface Localizable {
+  code: string;
+  /** Of a field error only: `length`, `required`. Top-level errors are keyed by `code`. */
+  rule?: Rule | "";
+  params: Record<string, Param>;
+  /** The English message. */
   message: string;
 }
 
@@ -58,6 +103,8 @@ export interface ApiError<C extends string = string> {
   status: number;
   code: C;
   message: string;
+  /** The arguments of the message, as texts: `{ max: "20" }` for `An order has at most {max} lines`. */
+  params: Record<string, string>;
   /** In dev only. */
   fix?: string | undefined;
   /** By field, under the names of this client: `unitPriceCents`, `lines.0.sku`. */
@@ -202,13 +249,45 @@ export interface ChannelHandlers<E, C extends string> {
   onStatus?: (status: ChannelStatus, error: ApiError<C> | null) => void;
 }
 
-const options: { fetch?: typeof fetch; EventSource?: typeof EventSource; origin: string } = { origin: "" };
+const options: {
+  fetch?: typeof fetch;
+  EventSource?: typeof EventSource;
+  origin: string;
+  messages?: ((error: Localizable) => string | undefined) | undefined;
+} = { origin: "" };
+
+/** The error with the app's message, when `configure({ messages })` gives one. */
+function localize<E extends Localizable>(error: E): E {
+  const text = options.messages?.(error);
+  return text === undefined ? error : { ...error, message: text };
+}
+
+/** A field error, in the app's language. */
+function fieldError(code: string, rule: Rule, params: Record<string, Param>, message: string): FieldError {
+  return localize({ code, rule, params, message });
+}
+
+/** An error of the client itself, or of a frame of a channel: no field, `params` as the API gives them. */
+function apiError(status: number, code: string, message: string, params: Record<string, string> = {}): ApiError {
+  return localize({ status, code, message, params, fields: {} });
+}
 
 /**
  * Where the API is, for code that does not run on the page's origin, and the `fetch` and
  * `EventSource` to reach it with: by default, the page's origin and the global ones.
  */
-export function configure(set: { fetch?: typeof fetch; EventSource?: typeof EventSource; origin?: string }): void {
+export function configure(set: {
+  fetch?: typeof fetch;
+  EventSource?: typeof EventSource;
+  origin?: string;
+  /**
+   * The app's own text for an error, in its language: given every error the client builds
+   * (a field's, an answer's, a request's refused before it is sent), it returns the message to
+   * show, or `undefined` to keep the English. Field errors are keyed by `rule`, the others by `code`.
+   */
+  messages?: ((error: Localizable) => string | undefined) | undefined;
+}): void {
+  if ("messages" in set) options.messages = set.messages;
   if (set.fetch !== undefined) options.fetch = set.fetch;
   if (set.EventSource !== undefined) options.EventSource = set.EventSource;
   if (set.origin !== undefined) options.origin = set.origin;
@@ -317,19 +396,27 @@ async function send(spec: RouteSpec, args: Args, shapes: Record<string, Shape>, 
   }
   const shape = spec.body?.shape ?? spec.query;
   const fieldErrors: Record<string, FieldError> = {};
-  for (const [wire, field] of Object.entries((error.fields ?? {}) as Record<string, FieldError>)) {
-    fieldErrors[fieldPath(wire, shape, shapes)] = field;
+  // An API older than `rule` and `params` answers without them: read as no rule and no params.
+  for (const [wire, field] of Object.entries((error.fields ?? {}) as Record<string, Partial<FieldError>>)) {
+    fieldErrors[fieldPath(wire, shape, shapes)] = localize({
+      ...field,
+      code: String(field.code),
+      rule: field.rule ?? "",
+      params: field.params ?? {},
+      message: String(field.message),
+    });
   }
   return {
     ok: false,
-    error: {
+    error: localize({
       status: response.status,
       code: String(error.code),
       message: String(error.message),
+      params: (error.params ?? {}) as Record<string, string>,
       fix: error.fix === undefined ? undefined : String(error.fix),
       fields: fieldErrors,
       requestId: error.request_id === undefined ? undefined : String(error.request_id),
-    },
+    }),
   };
 }
 
@@ -343,28 +430,13 @@ function fill(path: string, params: ChannelSpec["params"], values: Record<string
 
 /** `HTTP0015`: no answer from the API. */
 function unreached(path: string, cause: string): Result<unknown> {
-  return {
-    ok: false,
-    error: {
-      status: 0,
-      code: "HTTP0015",
-      message: `The request to ${path} got no answer from the API: ${cause}`,
-      fields: {},
-    },
-  };
+  const message = `The request to ${path} got no answer from the API: ${cause}`;
+  return { ok: false, error: apiError(0, "HTTP0015", message, { path, cause }) };
 }
 
 /** `HTTP0017`: the call's `signal` was aborted; its caller does not want the result. */
 function aborted(path: string): Result<unknown> {
-  return {
-    ok: false,
-    error: {
-      status: 0,
-      code: "HTTP0017",
-      message: `The call to ${path} was aborted by its signal`,
-      fields: {},
-    },
-  };
+  return { ok: false, error: apiError(0, "HTTP0017", `The call to ${path} was aborted by its signal`, { path }) };
 }
 
 /** A value of the API's names into this client's, or back with `toWire`, field by field. */
@@ -463,7 +535,9 @@ function form(body: Record<string, unknown>, fields: Shape | undefined): FormDat
 function refuse(limits: Record<string, FileLimits>, body: Record<string, unknown>): ApiError | null {
   for (const [field, error] of Object.entries(fileErrors(limits, body))) {
     const status = error.code === "FILE0002" ? 415 : 413;
-    return { status, code: error.code, message: error.message, fields: { [field]: error } };
+    // The API answers these without a field: its `params` are the arguments of the message,
+    // as the field error here carries them.
+    return localize({ status, code: error.code, message: error.message, params: error.params as Record<string, string>, fields: { [field]: error } });
   }
   return null;
 }
@@ -476,17 +550,20 @@ export function fileErrors(limits: Record<string, FileLimits>, body: unknown): R
     const value = values[field];
     const files = (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]) as File[];
     if (files.length > limit.maxCount) {
-      errors[field] = { code: "FILE0003", message: `\`${field}\` takes at most ${limit.maxCount} file(s)` };
+      const max = String(limit.maxCount);
+      errors[field] = fieldError("FILE0003", "file_count", { field, max }, `\`${field}\` takes at most ${max} file(s)`);
       continue;
     }
     for (const file of files) {
       if (file.size > limit.maxSize) {
-        errors[field] = { code: "FILE0001", message: `\`${field}\` is larger than its limit of ${formatSize(limit.maxSize)}` };
+        const size = formatSize(limit.maxSize);
+        errors[field] = fieldError("FILE0001", "file_size", { field, limit: size }, `\`${field}\` is larger than its limit of ${size}`);
         break;
       }
       if (!limit.types.includes(file.type)) {
         const expected = limit.types.map((t) => `\`${t}\``).join(", ");
-        errors[field] = { code: "FILE0002", message: `\`${field}\` must be ${expected}; its type is \`${file.type || "unknown"}\`` };
+        const found = file.type || "unknown";
+        errors[field] = fieldError("FILE0002", "file_type", { field, expected, found }, `\`${field}\` must be ${expected}; its type is \`${found}\``);
         break;
       }
     }
@@ -522,12 +599,12 @@ function check(
     const current = source[field];
     // As the API reads it: `null` is absent.
     if (current === undefined || current === null) {
-      if (rule.required) errors[path] = { code: "VAL0004", message: "is required" };
+      if (rule.required) errors[path] = fieldError("VAL0004", "required", {}, "is required");
       continue;
     }
     const broken = brokenRule(rule, current);
     if (broken !== null) {
-      errors[path] = { code: "VAL0006", message: broken };
+      errors[path] = fieldError("VAL0006", broken.rule, broken.params, broken.message);
       continue;
     }
     if (rule.of !== undefined) {
@@ -540,10 +617,21 @@ function check(
   }
 }
 
-function brokenRule(rule: FieldRules, value: unknown): string | null {
+/** The rule a value breaks, with the parameters the API gives for it: the same rule, the same params. */
+interface Broken {
+  rule: Rule;
+  params: Record<string, Param>;
+  message: string;
+}
+
+function brokenRule(rule: FieldRules, value: unknown): Broken | null {
   if (typeof value === "number") {
-    if (rule.min !== undefined && value < rule.min) return `must be at least ${rule.min}`;
-    if (rule.max !== undefined && value > rule.max) return `must be at most ${rule.max}`;
+    if (rule.min !== undefined && value < rule.min) {
+      return { rule: "min", params: { min: rule.min }, message: `must be at least ${rule.min}` };
+    }
+    if (rule.max !== undefined && value > rule.max) {
+      return { rule: "max", params: { max: rule.max }, message: `must be at most ${rule.max}` };
+    }
   }
   if (rule.length !== undefined && (typeof value === "string" || Array.isArray(value))) {
     // Characters, as Rust counts them, not UTF-16 units.
@@ -551,23 +639,34 @@ function brokenRule(rule: FieldRules, value: unknown): string | null {
     const unit = typeof value === "string" ? "characters" : "items";
     const { min, max } = rule.length;
     if ((min !== undefined && length < min) || (max !== undefined && length > max)) {
-      if (min !== undefined && max !== undefined) return `must have from ${min} to ${max} ${unit}`;
-      if (min !== undefined) return `must have at least ${min} ${unit}`;
-      return `must have at most ${max} ${unit}`;
+      const params: Record<string, Param> = {};
+      if (min !== undefined) params.min = min;
+      if (max !== undefined) params.max = max;
+      params.unit = unit;
+      const message = min !== undefined && max !== undefined
+        ? `must have from ${min} to ${max} ${unit}`
+        : min !== undefined
+          ? `must have at least ${min} ${unit}`
+          : `must have at most ${max} ${unit}`;
+      return { rule: "length", params, message };
     }
   }
   if (typeof value === "string") {
-    if (rule.email && !isEmail(value)) return "must be an email address";
-    if (rule.url && !isUrl(value)) return "must be an http or https URL";
+    if (rule.email && !isEmail(value)) return { rule: "email", params: {}, message: "must be an email address" };
+    if (rule.url && !isUrl(value)) return { rule: "url", params: {}, message: "must be an http or https URL" };
     for (const { by, values, message } of rule.refuse ?? []) {
-      if (refuses(value, by, values)) return message;
+      if (refuses(value, by, values)) return { rule: "refuse", params: { by: REFUSE_BY[by], values }, message };
     }
     if (rule.oneOf !== undefined && !rule.oneOf.includes(value)) {
-      return `must be one of ${rule.oneOf.map((v) => `\`${v}\``).join(", ")}`;
+      const message = `must be one of ${rule.oneOf.map((v) => `\`${v}\``).join(", ")}`;
+      return { rule: "one_of", params: { values: rule.oneOf }, message };
     }
   }
   return null;
 }
+
+/** How the API names the comparison of a `refuse` rule in `params`. */
+const REFUSE_BY = { equals: "equals", startsWith: "starts_with", endsWith: "ends_with", contains: "contains" } as const;
 
 // ASCII case folding only, as Rust's `to_ascii_lowercase`: `toLowerCase` would fold more.
 function asciiLower(text: string): string {
@@ -690,7 +789,7 @@ const sse: Transport = {
     source.onerror = () => {
       if (!opened) return;
       close();
-      lost({ status: 0, code: "HTTP0015", message: `The channels at ${at} got no answer from the API`, fields: {} });
+      lost(apiError(0, "HTTP0015", `The channels at ${at} got no answer from the API`, { at }));
     };
     return close;
   },
@@ -782,7 +881,7 @@ function reopen(): void {
 function received(frame: Frame, connection: Connection): void {
   if (connection !== live.current && connection !== live.pending && connection !== live.draining) return;
   if ("closed" in frame) {
-    lost({ status: 0, code: frame.closed.code, message: frame.closed.message, fields: {} }, connection);
+    lost(apiError(0, frame.closed.code, frame.closed.message), connection);
     return;
   }
   // What a connection replaced still sends are events; its answers are no longer wanted.
@@ -798,14 +897,15 @@ function received(frame: Frame, connection: Connection): void {
     for (const subscriber of [...instance.subscribers]) subscriber.onEvent?.(event);
   } else {
     const error = frame.error;
-    tell(instance, "refused", {
+    tell(instance, "refused", localize({
       status: frame.status,
       code: String(error.code),
       message: String(error.message),
+      params: (error.params ?? {}) as Record<string, string>,
       fix: error.fix === undefined ? undefined : String(error.fix),
       fields: {},
       requestId: error.request_id === undefined ? undefined : String(error.request_id),
-    });
+    }));
   }
   if ("event" in frame) return;
   connection.waiting.delete(frame.channel);

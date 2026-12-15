@@ -45,7 +45,7 @@ async fn unknown_route_answers_404_with_the_error_body() {
     );
     assert!(
         response.contains(
-            r#"{"error":{"code":"HTTP0003","message":"No route for GET /api/orders","request_id":"req_"#
+            r#"{"error":{"code":"HTTP0003","message":"No route for GET /api/orders","params":{"method":"GET","path":"/api/orders"},"request_id":"req_"#
         ),
         "{response}"
     );

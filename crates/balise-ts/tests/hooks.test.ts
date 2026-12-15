@@ -491,6 +491,39 @@ test("the API's refusals are under their fields, and leave a field as it changes
   assert.equal(result.current.errors["address.zipCode"], undefined);
 });
 
+test("a form shows the app's own messages, checked here or refused by the API", async () => {
+  const french: Record<string, string> = { min: "doit être au moins 1", required: "est obligatoire", unique: "est déjà pris" };
+  configure({ messages: (error) => french[error.rule ?? error.code] });
+  try {
+    serve(() => [
+      422,
+      {
+        error: {
+          code: "VAL0001",
+          message: "Invalid fields: contact",
+          fields: { contact: { code: "DB0027", rule: "unique", params: { model: "Order", fields: ["contact"] }, message: "is already taken" } },
+        },
+      },
+    ]);
+    const { result } = renderHook(() => useForm(orders.create), { wrapper });
+    act(() => result.current.field("quantity").onChange(typed("0")));
+    act(() => result.current.submit());
+    // Checked here: the rule's name and params are kept, the message is the app's.
+    assert.equal(result.current.errors.quantity?.message, "doit être au moins 1");
+    assert.equal(result.current.errors.quantity?.rule, "min");
+    assert.equal(result.current.errors.contact?.message, "est obligatoire");
+    act(() => result.current.setValue("quantity", 2));
+    act(() => result.current.setValue("unitPriceCents", 450));
+    act(() => result.current.setValue("contact", "a@b.fr"));
+    act(() => result.current.submit());
+    // Refused by the API.
+    await waitFor(() => assert.equal(result.current.errors.contact?.message, "est déjà pris"));
+    assert.deepEqual(result.current.errors.contact?.params, { model: "Order", fields: ["contact"] });
+  } finally {
+    configure({ messages: undefined });
+  }
+});
+
 test("an error of no field is the form's", async () => {
   serve(() => [409, { error: { code: "ORD0001", message: "This order is cancelled" } }]);
   const { result } = renderHook(() => useForm(orders.update, { params: { id }, values: { updatedAt: READ_AT } }), { wrapper });

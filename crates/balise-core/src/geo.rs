@@ -496,8 +496,12 @@ impl Shaped for Polygon {
 }
 
 macro_rules! geo_value {
-    ($t:ty, $expected:literal, $read:expr) => {
+    ($t:ty, $kind:literal, $expected:literal, $read:expr) => {
         impl InputValue for $t {
+            fn kind() -> &'static str {
+                $kind
+            }
+
             fn expected() -> String {
                 $expected.into()
             }
@@ -515,10 +519,12 @@ macro_rules! geo_value {
                     Value::Object(_) => {
                         $read(&value).map_err(|reason: String| Problem::Invalid { reason })
                     }
-                    other => Err(Problem::WrongType {
-                        expected: Self::expected(),
-                        found: crate::input::describe(&other),
-                    }),
+                    other => Err(Problem::wrong_type(
+                        Self::expected(),
+                        crate::input::describe(&other),
+                        Self::kind(),
+                        other.token(),
+                    )),
                 }
             }
         }
@@ -531,9 +537,10 @@ macro_rules! geo_value {
     };
 }
 
-geo_value!(Point, "a GeoJSON Point", Point::from_value);
+geo_value!(Point, "point", "a GeoJSON Point", Point::from_value);
 geo_value!(
     Polygon,
+    "polygon",
     "a GeoJSON Polygon or MultiPolygon",
     Polygon::from_value
 );

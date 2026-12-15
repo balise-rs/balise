@@ -1313,6 +1313,8 @@ const CASES: &[&str] = &[
     r#"{ "quantity": 1, "name": "ab", "website": "http://", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "website": "https://x.fr/a?b", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "size": "medium", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "work": "ann@GMAIL.com", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "work": "ann@acme.fr", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "note": null, "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "note": "abcd", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "address": { "city": "Lyon" } }"#,
@@ -1322,8 +1324,9 @@ const CASES: &[&str] = &[
     r#"{ "name": "", "count": -5, "address": { "city": "" } }"#,
 ];
 
-/// The rules of an input give the same codes and messages in the generated client, before
-/// sending, and in the API: each case is judged by both. Needs Node, as the client's tests.
+/// The rules of an input give the same codes, rules, params and messages in the generated
+/// client, before sending, and in the API: each case is judged by both. Needs Node, as the
+/// client's tests.
 #[test]
 fn the_rules_are_the_same_in_the_client_and_the_api() {
     if std::process::Command::new("node")
@@ -1375,7 +1378,20 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let fields = |text: &str| -> Vec<(String, String, String)> {
+    // The same value whatever the order of an object's keys.
+    fn sorted(value: Value) -> Value {
+        match value {
+            Value::Object(mut entries) => {
+                entries = entries.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                Value::Object(entries)
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+            other => other,
+        }
+    }
+    type Judged = (String, String, String, String, String);
+    let fields = |text: &str| -> Vec<Judged> {
         let Ok(value) = json::parse(text.as_bytes()) else {
             return Vec::new();
         };
@@ -1388,20 +1404,31 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
         else {
             return Vec::new();
         };
-        let mut found: Vec<(String, String, String)> = by_field
+        let mut found: Vec<Judged> = by_field
             .iter()
             .map(|(path, error)| {
                 let text = |key| match field(error, key) {
                     Some(Value::String(s)) => s,
                     _ => String::new(),
                 };
-                (path.clone(), text("code"), text("message"))
+                let mut params = String::new();
+                let value = field(error, "params")
+                    .map(sorted)
+                    .expect("a field says its params");
+                json::write_value(&mut params, &value);
+                (
+                    path.clone(),
+                    text("code"),
+                    text("rule"),
+                    params,
+                    text("message"),
+                )
             })
             .collect();
         found.sort();
         found
     };
-    let api: Vec<Vec<(String, String, String)>> = (0..CASES.len())
+    let api: Vec<Vec<Judged>> = (0..CASES.len())
         .map(|i| {
             let prefix = format!("PARITY {i} ");
             let line = stdout
@@ -1437,6 +1464,17 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
     }
     // The cases break rules: not every one passes.
     assert!(api.iter().filter(|fields| !fields.is_empty()).count() > 10);
+    // Each kind of rule the input declares was judged, by name.
+    let rules: std::collections::BTreeSet<&str> = api
+        .iter()
+        .flatten()
+        .map(|(_, _, rule, _, _)| rule.as_str())
+        .collect();
+    for rule in [
+        "required", "min", "max", "length", "email", "url", "one_of", "refuse",
+    ] {
+        assert!(rules.contains(rule), "no case breaks `{rule}`: {rules:?}");
+    }
 }
 
 /// In an app with users, a resource says whose rows it holds: each user's, or everyone's,
@@ -2195,6 +2233,20 @@ fn every_setting_is_explained_with_its_default_and_variable() {
         out.contains("\nlog.format = \"text\" in dev; \"json\" in test, prod\n"),
         "{out}"
     );
+}
+
+/// The rule names a field error carries are a contract an app translates by: what an agent
+/// reads in `balise explain VAL0006` names every one the API can give.
+#[test]
+fn explaining_val0006_names_every_rule() {
+    let (out, code) = balise(Path::new("."), &["explain", "VAL0006"], false);
+    assert_eq!(code, 0, "{out}");
+    for (rule, _) in balise_core::extract::RULES {
+        assert!(
+            out.contains(rule),
+            "`balise explain VAL0006` does not name `{rule}`:\n{out}"
+        );
+    }
 }
 
 #[test]
