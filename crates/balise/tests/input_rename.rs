@@ -605,7 +605,7 @@ async fn multipart_reads_renamed_text_and_file_parts() {
     let missing = send(&form(&[("displayName", None, b"Ada")])).await;
     assert!(missing.starts_with("HTTP/1.1 422"), "{missing}");
     assert!(
-        missing.contains(r#""avatar-file":{"code":"VAL0004","message":"is required"}"#),
+        missing.contains(r#""avatar-file":{"code":"VAL0004","rule":"required","params":{},"message":"is required"}"#),
         "{missing}"
     );
 }

@@ -7,8 +7,9 @@
 use std::future::Future;
 
 use crate::error::Error;
-use crate::extract::{FieldError, query_pairs, validation_failed};
+use crate::extract::{FieldError, Params, query_pairs, validation_failed};
 use crate::handler::{FromRequest, Request};
+use crate::input::Broken;
 
 /// The query keys `PageParams` reads. `Query<T>` leaves them to it on a paginated route.
 pub(crate) const KEYS: [&str; 3] = ["per_page", "cursor", "page"];
@@ -74,13 +75,20 @@ impl PageParams {
             let text = get(key)?;
             match text.parse::<u32>() {
                 Ok(0) => {
-                    errors.push(FieldError::rule(key, "must be at least 1"));
+                    errors.push(FieldError::rule(key, crate::input::rules::at_least(1)));
                     None
                 }
                 Ok(n) => Some(n),
                 Err(_) => {
                     let found = format!("`{text}`");
-                    errors.push(FieldError::wrong_type(key, "a whole number from 1", &found));
+                    errors.push(FieldError::wrong_type(
+                        key,
+                        "a whole number from 1",
+                        &found,
+                        Params::new()
+                            .text("expected", "integer")
+                            .text("found", "text"),
+                    ));
                     None
                 }
             }
@@ -91,7 +99,14 @@ impl PageParams {
             .filter(|cursor| !cursor.is_empty())
             .map(str::to_string);
         if cursor.is_some() && page.is_some() {
-            errors.push(FieldError::rule("page", "cannot be sent with `cursor`"));
+            errors.push(FieldError::rule(
+                "page",
+                Broken::new(
+                    "conflicts_with",
+                    Params::new().text("other", "cursor"),
+                    "cannot be sent with `cursor`",
+                ),
+            ));
         }
         match errors.is_empty() {
             true => Ok(PageParams {
@@ -248,11 +263,19 @@ pub fn other_mode(numbered: bool) -> Error {
     let error = match numbered {
         true => FieldError::rule(
             "cursor",
-            "is not taken by this list, which has page numbers: ask for a page with `page`",
+            Broken::new(
+                "wrong_page_mode",
+                Params::new(),
+                "is not taken by this list, which has page numbers: ask for a page with `page`",
+            ),
         ),
         false => FieldError::rule(
             "page",
-            "is not taken by this list, which pages with a cursor: ask for the next page with `cursor` and `next_cursor`",
+            Broken::new(
+                "wrong_page_mode",
+                Params::new(),
+                "is not taken by this list, which pages with a cursor: ask for the next page with `cursor` and `next_cursor`",
+            ),
         ),
     };
     validation_failed(vec![error])
@@ -263,7 +286,11 @@ pub fn other_mode(numbered: bool) -> Error {
 pub fn invalid_cursor() -> Error {
     validation_failed(vec![FieldError::rule(
         "cursor",
-        "is not a cursor of this list: start again from the first page, without `cursor`",
+        Broken::new(
+            "invalid_cursor",
+            Params::new(),
+            "is not a cursor of this list: start again from the first page, without `cursor`",
+        ),
     )])
 }
 

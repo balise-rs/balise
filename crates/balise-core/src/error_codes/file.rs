@@ -14,6 +14,9 @@ The generated TypeScript client knows the limit and rejects a file that is too l
 before sending it, so this error usually comes from another client. If the field is meant
 to receive larger files, raise `max_size` in the `Input`: the route's body limit and
 timeout follow it.
+
+The error says `params`: `field` and `limit` (a size, `500 KB`), the arguments of its message. The
+generated client refuses the file the same way, as a field error with the rule `file_size`.
 "#,
     }
     FILE0002 {
@@ -27,6 +30,10 @@ text type (`text/csv`, `text/plain`, `application/json`) is checked as valid UTF
 The answer is `415`.
 
 `File::content_type()` gives the type that matched, never the one the client claimed.
+
+The error says `params`: `field`, `expected` and `found`, the arguments of its message. The
+generated client refuses a file of another type the same way, as a field error with the rule
+`file_type`.
 "#,
     }
     FILE0003 {
@@ -37,6 +44,9 @@ The answer is `415`.
 A `Vec<File>` field declares `max_count`, and a `File` or `Option<File>` field takes one
 file. Balise stops reading at the first file over the count, so that the route's body
 limit, computed from the declared sizes and counts, holds. The answer is `413`.
+
+The error says `params`: `field` and `max`, the arguments of its message. The generated
+client refuses the files the same way, as a field error with the rule `file_count`.
 "#,
     }
     FILE0004 {

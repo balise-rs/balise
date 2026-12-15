@@ -862,18 +862,17 @@ impl TestResponse {
             Some((_, Value::Object(fields))) => fields
                 .iter()
                 .map(|(field, value)| {
-                    let code = match value {
-                        Value::Object(inner) => inner
-                            .iter()
-                            .find(|(k, _)| k == "code")
-                            .and_then(|(_, v)| match v {
-                                Value::String(code) => Some(code.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default(),
-                        _ => String::new(),
+                    let inner: &[(String, Value)] = match value {
+                        Value::Object(inner) => inner,
+                        _ => &[],
                     };
-                    (field.clone(), code)
+                    TestField {
+                        name: field.clone(),
+                        code: text_of(inner, "code"),
+                        rule: text_of(inner, "rule"),
+                        params: params_of(inner),
+                        message: text_of(inner, "message"),
+                    }
                 })
                 .collect(),
             _ => Vec::new(),
@@ -882,6 +881,7 @@ impl TestResponse {
             status: self.status,
             code: text("code"),
             message: text("message"),
+            params: params_of(error),
             fields,
         }
     }
@@ -899,7 +899,75 @@ pub struct TestError {
     status: u16,
     code: String,
     message: String,
-    fields: Vec<(String, String)>,
+    params: Vec<(String, String)>,
+    fields: Vec<TestField>,
+}
+
+/// One field in error, as the body says it: `res.error().field("password")`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestField {
+    name: String,
+    code: String,
+    rule: String,
+    params: Vec<(String, String)>,
+    message: String,
+}
+
+impl TestField {
+    /// Its code: `VAL0006`.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// The rule that failed, which an app shows in its own words: `length`, `required`.
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// A parameter of the rule as text: `min` of a `length` is `"8"`, `values` of a `one_of`
+    /// is `["a","b"]`.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        lookup(&self.params, name)
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+fn lookup<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    params
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn text_of(object: &[(String, Value)], key: &str) -> String {
+    match object.iter().find(|(k, _)| k == key) {
+        Some((_, Value::String(text))) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The `params` of an error or of a field: texts as they are, numbers and lists as JSON.
+fn params_of(object: &[(String, Value)]) -> Vec<(String, String)> {
+    match object.iter().find(|(k, _)| k == "params") {
+        Some((_, Value::Object(params))) => params
+            .iter()
+            .map(|(name, value)| {
+                let shown = match value {
+                    Value::String(text) => text.clone(),
+                    other => {
+                        let mut out = String::new();
+                        balise_core::json::write_value(&mut out, other);
+                        out
+                    }
+                };
+                (name.clone(), shown)
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 impl TestError {
@@ -921,8 +989,18 @@ impl TestError {
     pub fn fields(&self) -> Vec<(&str, &str)> {
         self.fields
             .iter()
-            .map(|(field, code)| (field.as_str(), code.as_str()))
+            .map(|field| (field.name.as_str(), field.code.as_str()))
             .collect()
+    }
+
+    /// One field in error, with its rule and params: `res.error().field("password")`.
+    pub fn field(&self, name: &str) -> Option<&TestField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// An argument of the error's message, as text: `max` of `An order has at most {max} lines`.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        lookup(&self.params, name)
     }
 }
 
@@ -986,6 +1064,27 @@ mod tests {
             text,
             r#"{"quantity":0,"tags":["a",{"b":null}],"note":null,"price":-1.5}"#
         );
+    }
+
+    #[test]
+    fn an_error_says_its_fields_rules_and_params() {
+        let body = br#"{"error":{"code":"VAL0001","message":"Invalid fields: password","fields":{"password":{"code":"VAL0006","rule":"length","params":{"min":8,"max":128,"unit":"characters","values":["a","b"]},"message":"must have from 8 to 128 characters"}},"request_id":"r"}}"#;
+        let response = TestResponse {
+            status: 422,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        };
+        let error = response.error();
+        assert_eq!(error.fields(), [("password", "VAL0006")]);
+        let field = error.field("password").unwrap();
+        assert_eq!((field.code(), field.rule()), ("VAL0006", "length"));
+        assert_eq!(field.param("min"), Some("8"));
+        assert_eq!(field.param("unit"), Some("characters"));
+        assert_eq!(field.param("values"), Some(r#"["a","b"]"#));
+        assert_eq!(field.param("other"), None);
+        assert_eq!(field.message(), "must have from 8 to 128 characters");
+        assert!(error.field("email").is_none());
+        assert_eq!(error.param("max"), None);
     }
 
     #[test]

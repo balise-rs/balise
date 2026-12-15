@@ -405,7 +405,12 @@ says where.
 - A list returns a `Page<T>` (`items`, `nextCursor`, `hasMore`) for infinite scroll, or a
   `NumberedPage<T>` (`page`, `totalPages`) for page controls, with `query: { page: 2 }`.
 - `validate("CreateOrder", value)` checks a value with the API's rules before sending it,
-  and gives the same codes and messages as the API.
+  and gives the same codes, rules, params and messages as the API.
+- To show messages in another language, call `configure({ messages })` once, in
+  `frontend/src/main.tsx`: it gets each error as `{ code, rule, params, message }` and returns
+  the text to show, or `undefined` to keep the English. Key a field error by its `rule`
+  (`length`, `required`), any other error by its `code`; never match on the English message.
+  `balise explain VAL0006` lists the rules and their params. Balise ships no translations.
 
 {{/if}}## Tests
 

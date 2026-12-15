@@ -36,6 +36,17 @@ enum OrderError {
     TooManyLines { max: u32 },
     /// The rates service is down: the order's total cannot be converted until it is back.
     #[error(
+        status = 422,
+        code = "ORD0004",
+        message = "A price of {price:.2} is below {min}, the minimum",
+        fix = "Raise the price to {min} at least."
+    )]
+    TooCheap {
+        price: f64,
+        min: u32,
+        unused: String,
+    },
+    #[error(
         status = 503,
         code = "ORD0003",
         message = "The rates service is down",
@@ -180,8 +191,26 @@ async fn app_errors_answer_with_their_status_code_and_message() {
     let response = request(address, "POST", "/orders/2/lines").await;
     assert!(response.starts_with("HTTP/1.1 422"), "{response}");
     assert!(
-        response.contains(r#""message":"An order has at most 50 lines""#),
+        response.contains(
+            r#""message":"An order has at most 50 lines","params":{"max":"50"},"request_id""#
+        ),
         "{response}"
+    );
+}
+
+#[test]
+fn an_app_error_says_the_arguments_of_its_message_as_params() {
+    let error: Error = OrderError::TooCheap {
+        price: 0.5,
+        min: 2,
+        unused: "not in the message".into(),
+    }
+    .into();
+    let body = String::from_utf8(error.render("req_1", false).body).unwrap();
+    // Each placeholder once, as the message writes it; what only a fix or nothing uses stays out.
+    assert_eq!(
+        body,
+        r#"{"error":{"code":"ORD0004","message":"A price of 0.50 is below 2, the minimum","params":{"price":"0.50","min":"2"},"request_id":"req_1"}}"#
     );
 }
 
@@ -214,7 +243,7 @@ async fn dev_adds_location_fix_and_cause_and_prod_hides_a_5xx() {
     let line = line_of(r#"let id: u32 = "not a number".parse()?;"#);
     assert!(
         response.contains(&format!(
-            r#""code":"EXT0001","message":"invalid digit found in string","location":"crates/balise/tests/responses.rs:{line}","fix":"#
+            r#""code":"EXT0001","message":"invalid digit found in string","params":{{"cause":"invalid digit found in string"}},"location":"crates/balise/tests/responses.rs:{line}","fix":"#
         )),
         "{response}"
     );

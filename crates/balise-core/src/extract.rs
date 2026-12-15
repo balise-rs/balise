@@ -12,39 +12,208 @@ use crate::error_codes::{
     ErrorCode, HTTP0010, VAL0001, VAL0002, VAL0003, VAL0004, VAL0005, VAL0006, VAL0007, VAL0009,
 };
 use crate::handler::{FromRequest, Request};
-use crate::input::{Fields, Input, InputLink};
+use crate::input::{Broken, Fields, Input, InputLink};
 use crate::json;
 
-/// A field that did not pass, with the code of its cause: `quantity`, `VAL0006`,
-/// `must be at most 100`.
+/// Every rule a field error names, with the code it comes under: the contract with the
+/// clients, as stable as the codes (added, never renamed). Tests tie this table to the
+/// explanation of `VAL0006` (`balise explain`) and to the `Rule` type of the generated client.
+#[doc(hidden)]
+pub const RULES: &[(&str, &str)] = &[
+    ("required", "VAL0004"),
+    ("type", "VAL0005"),
+    ("min", "VAL0006"),
+    ("max", "VAL0006"),
+    ("length", "VAL0006"),
+    ("email", "VAL0006"),
+    ("url", "VAL0006"),
+    ("one_of", "VAL0006"),
+    ("refuse", "VAL0006"),
+    ("unknown_field", "VAL0007"),
+    ("invalid_geometry", "VAL0009"),
+    ("unique", "DB0027"),
+    ("references", "VAL0006"),
+    ("check", "VAL0006"),
+    ("file_size", "FILE0001"),
+    ("file_type", "FILE0002"),
+    ("file_count", "FILE0003"),
+    ("conflicts_with", "VAL0006"),
+    ("wrong_page_mode", "VAL0006"),
+    ("invalid_cursor", "VAL0006"),
+];
+
+/// One parameter of a failed rule, as the client reads it: a number, a text, or a list of
+/// texts. Numbers keep the digits they were written with, so a bound wider than `i32` is not
+/// rounded on the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Param {
+    Number(String),
+    Text(String),
+    Texts(Vec<String>),
+}
+
+impl Param {
+    /// A number; a text that is not a JSON number (`NaN`) is kept as text.
+    pub fn number(shown: impl fmt::Display) -> Param {
+        let shown = shown.to_string();
+        match json::parse(shown.as_bytes()) {
+            Ok(json::Value::Number(_)) => Param::Number(shown),
+            _ => Param::Text(shown),
+        }
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            Param::Number(digits) => out.push_str(digits),
+            Param::Text(text) => json::write_string(out, text),
+            Param::Texts(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    json::write_string(out, item);
+                }
+                out.push(']');
+            }
+        }
+    }
+}
+
+/// The parameters of a failed rule, in the order they are written: `min` and `max` of a
+/// length, the `values` of a `one_of`. Part of the contract with the client, like the rule's
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Params(Vec<(&'static str, Param)>);
+
+impl Params {
+    pub fn new() -> Params {
+        Params::default()
+    }
+
+    pub fn number(mut self, name: &'static str, value: impl fmt::Display) -> Params {
+        self.0.push((name, Param::number(value)));
+        self
+    }
+
+    pub fn text(mut self, name: &'static str, value: impl Into<String>) -> Params {
+        self.0.push((name, Param::Text(value.into())));
+        self
+    }
+
+    pub fn texts<S: AsRef<str>>(mut self, name: &'static str, values: &[S]) -> Params {
+        let values = values.iter().map(|v| v.as_ref().to_string()).collect();
+        self.0.push((name, Param::Texts(values)));
+        self
+    }
+
+    /// Adds a parameter already built.
+    pub fn with(mut self, name: &'static str, value: Param) -> Params {
+        self.0.push((name, value));
+        self
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Param> {
+        self.0.iter().find(|(key, _)| *key == name).map(|(_, v)| v)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &Param)> {
+        self.0.iter().map(|(name, value)| (*name, value))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// As a JSON value, for the log.
+    pub fn to_value(&self) -> json::Value {
+        let entries = self
+            .0
+            .iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    Param::Number(digits) => json::parse(digits.as_bytes())
+                        .unwrap_or_else(|_| json::Value::String(digits.clone())),
+                    Param::Text(text) => json::Value::String(text.clone()),
+                    Param::Texts(items) => {
+                        json::Value::Array(items.iter().cloned().map(json::Value::String).collect())
+                    }
+                };
+                (name.to_string(), value)
+            })
+            .collect();
+        json::Value::Object(entries)
+    }
+
+    /// As a JSON object: `{"min":8,"max":128,"unit":"characters"}`.
+    pub fn write_json(&self, out: &mut String) {
+        out.push('{');
+        for (i, (name, value)) in self.0.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            json::write_string(out, name);
+            out.push(':');
+            value.write(out);
+        }
+        out.push('}');
+    }
+}
+
+/// A field that did not pass: its code, the rule that failed with its parameters, and the
+/// English message. An app shows its own text from `rule` and `params`; `message` is the
+/// fallback. `quantity`, `VAL0006`, `max`, `{max: 100}`, `must be at most 100`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldError {
     pub field: String,
     pub code: &'static ErrorCode,
+    /// The rule's name, stable like a code: `required`, `length`, `unique`.
+    pub rule: &'static str,
+    pub params: Params,
     pub message: String,
 }
 
 impl FieldError {
     /// A required field is absent or `null` (`VAL0004`).
     pub fn missing(field: &str) -> FieldError {
-        FieldError::new(field, VAL0004, &[])
+        FieldError::new(field, VAL0004, "required", Params::new(), &[])
     }
 
     /// A value cannot be read as the declared type (`VAL0005`): `expected` and `found` read
-    /// like `a whole number` and `text`.
-    pub fn wrong_type(field: &str, expected: &str, found: &str) -> FieldError {
-        FieldError::new(field, VAL0005, &[("expected", expected), ("found", found)])
+    /// like `a whole number` and `text`; `params` carry the same as tokens (`integer`,
+    /// `text`).
+    pub fn wrong_type(field: &str, expected: &str, found: &str, params: Params) -> FieldError {
+        FieldError::new(
+            field,
+            VAL0005,
+            "type",
+            params,
+            &[("expected", expected), ("found", found)],
+        )
     }
 
     /// A geometry that is not a valid place or area (`VAL0009`): `reason` reads like
-    /// `latitude 91 is not between -90 and 90`.
+    /// `latitude 91 is not between -90 and 90`. Its parameter `reason` is that English text
+    /// still.
     pub fn invalid(field: &str, reason: &str) -> FieldError {
-        FieldError::new(field, VAL0009, &[("reason", reason)])
+        FieldError::new(
+            field,
+            VAL0009,
+            "invalid_geometry",
+            Params::new().text("reason", reason),
+            &[("reason", reason)],
+        )
     }
 
-    /// A value breaks a declared rule (`VAL0006`): `rule` reads like `must be at most 100`.
-    pub fn rule(field: &str, rule: &str) -> FieldError {
-        FieldError::new(field, VAL0006, &[("rule", rule)])
+    /// A value breaks a declared rule (`VAL0006`).
+    pub fn rule(field: &str, broken: Broken) -> FieldError {
+        FieldError::new(
+            field,
+            VAL0006,
+            broken.rule,
+            broken.params,
+            &[("rule", &broken.message)],
+        )
     }
 
     /// A field the `Input` does not declare (`VAL0007`), with the closest declared name.
@@ -52,19 +221,43 @@ impl FieldError {
         let suggestion = closest
             .map(|name| format!("; did you mean `{name}`?"))
             .unwrap_or_default();
-        FieldError::new(field, VAL0007, &[("suggestion", &suggestion)])
+        let mut params = Params::new();
+        if let Some(name) = closest {
+            params = params.text("closest", name);
+        }
+        FieldError::new(
+            field,
+            VAL0007,
+            "unknown_field",
+            params,
+            &[("suggestion", &suggestion)],
+        )
     }
 
-    /// A field refused by the database, with the code of the error and its arguments: a
-    /// unique key taken (`DB0027`).
-    pub fn coded(field: &str, code: &'static ErrorCode, args: &[(&str, &str)]) -> FieldError {
-        FieldError::new(field, code, args)
+    /// A field refused by the database or by a rule of the framework, with the code of the
+    /// error, the rule and the arguments of the message: a unique key taken (`DB0027`).
+    pub fn coded(
+        field: &str,
+        code: &'static ErrorCode,
+        rule: &'static str,
+        params: Params,
+        args: &[(&str, &str)],
+    ) -> FieldError {
+        FieldError::new(field, code, rule, params, args)
     }
 
-    fn new(field: &str, code: &'static ErrorCode, args: &[(&str, &str)]) -> FieldError {
+    fn new(
+        field: &str,
+        code: &'static ErrorCode,
+        rule: &'static str,
+        params: Params,
+        args: &[(&str, &str)],
+    ) -> FieldError {
         FieldError {
             field: field.to_string(),
             code,
+            rule,
+            params,
             message: code.format_message(args),
         }
     }
@@ -294,7 +487,9 @@ async fn read_body<T: Input>(request: &mut Request) -> Result<T, Error> {
 
 pub(crate) fn validation_failed(fields: FieldErrors) -> Error {
     let names: Vec<&str> = fields.iter().map(|f| f.field.as_str()).collect();
-    Error::coded(422, VAL0001, &[("names", &names.join(", "))]).with_fields(fields)
+    Error::coded(422, VAL0001, &[("names", &names.join(", "))])
+        .without_params()
+        .with_fields(fields)
 }
 
 /// `a=1&b=x%20y` gives `("a", "1")` and `("b", "x y")`; `+` is a space.
@@ -421,6 +616,38 @@ impl FromRequest for Headers {
 
 #[cfg(test)]
 mod tests {
+    use super::RULES;
+    use crate::input::{Fields, rules};
+
+    #[test]
+    fn every_rule_the_framework_gives_is_in_the_table() {
+        let mut fields =
+            Fields::from_json(crate::json::parse(br#"{"a": "x", "zz": 1}"#).unwrap()).unwrap();
+        fields.read::<u32>("a");
+        fields.read::<String>("missing");
+        let mut errors = fields.finish(&["a", "b"], false);
+        let broken = [
+            rules::min(&0, 1).unwrap_err(),
+            rules::max(&2, 1).unwrap_err(),
+            rules::length(&"a".to_string(), Some(2), None).unwrap_err(),
+            rules::email(&"a".to_string()).unwrap_err(),
+            rules::url(&"a".to_string()).unwrap_err(),
+            rules::one_of(&"a".to_string(), &["b"]).unwrap_err(),
+        ];
+        errors.extend(broken.into_iter().map(|b| super::FieldError::rule("x", b)));
+        errors.push(super::FieldError::invalid("g", "bad"));
+        for error in errors {
+            assert!(
+                RULES
+                    .iter()
+                    .any(|(rule, code)| *rule == error.rule && *code == error.code.code()),
+                "`{}` under {} is not in RULES",
+                error.rule,
+                error.code.code()
+            );
+        }
+    }
+
     use super::*;
 
     fn headers(pairs: &[(&str, &str)]) -> Headers {
@@ -501,7 +728,7 @@ mod tests {
         assert_eq!(response.status, 404);
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
-            r#"{"error":{"code":"HTTP0010","message":"`id` in the path is not a valid whole number: `abc`","request_id":"req_000001"}}"#
+            r#"{"error":{"code":"HTTP0010","message":"`id` in the path is not a valid whole number: `abc`","params":{"name":"id","expected":"whole number","value":"abc"},"request_id":"req_000001"}}"#
         );
     }
 

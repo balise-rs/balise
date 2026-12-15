@@ -292,8 +292,12 @@ const TIME_EXPECTED: &str = "a time in ISO 8601, such as `14:30:00`";
 
 /// Fields, path parameters and log values read and write dates as text.
 macro_rules! as_text {
-    ($($t:ty => $expected:expr, $param:expr);*) => {$(
+    ($($t:ty => $kind:literal, $expected:expr, $param:expr);*) => {$(
         impl crate::input::InputValue for $t {
+            fn kind() -> &'static str {
+                $kind
+            }
+
             fn expected() -> String {
                 $expected.to_string()
             }
@@ -339,9 +343,9 @@ macro_rules! as_text {
 }
 
 as_text!(
-    DateTime => DATE_TIME_EXPECTED, "date and time in ISO 8601 (`2026-10-19T12:34:56Z`)";
-    Date => DATE_EXPECTED, "date in ISO 8601 (`2026-10-19`)";
-    Time => TIME_EXPECTED, "time in ISO 8601 (`14:30:00`)"
+    DateTime => "date_time", DATE_TIME_EXPECTED, "date and time in ISO 8601 (`2026-10-19T12:34:56Z`)";
+    Date => "date", DATE_EXPECTED, "date in ISO 8601 (`2026-10-19`)";
+    Time => "time", TIME_EXPECTED, "time in ISO 8601 (`14:30:00`)"
 );
 
 #[cfg(test)]

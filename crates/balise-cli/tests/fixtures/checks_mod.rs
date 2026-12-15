@@ -19,6 +19,8 @@ pub struct Check {
     pub size: Option<String>,
     #[input(length(max = 3))]
     pub note: Option<String>,
+    #[input(refuse(ends_with("@gmail.com"), message = "must be a work address"))]
+    pub work: Option<String>,
     pub address: Place,
     #[input(min = -5)]
     pub count: Option<i64>,

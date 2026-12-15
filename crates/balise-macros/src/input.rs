@@ -287,6 +287,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         let expected = format!("an object with the fields of `{name}`");
         quote! {
             impl #private::InputValue for #name {
+                fn kind() -> &'static str {
+                    "object"
+                }
+
                 fn expected() -> ::std::string::String {
                     ::std::string::String::from(#expected)
                 }
@@ -311,9 +315,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         true => #private::Fields::from_stored(value),
                         false => #private::Fields::from_json(value),
                     };
-                    let fields = fields.map_err(|found| #private::Problem::WrongType {
-                        expected: ::std::string::String::from(#expected),
-                        found: ::std::string::String::from(found),
+                    let fields = fields.map_err(|found| {
+                        #private::Problem::not_an_object(::std::string::String::from(#expected), found)
                     })?;
                     <Self as #private::Input>::from_fields(fields).map_err(#private::Problem::Nested)
                 }

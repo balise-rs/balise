@@ -8,7 +8,7 @@ use std::fmt::Display;
 
 use crate::error::Error;
 use crate::error_codes::VAL0008;
-use crate::extract::{FieldError, FieldErrors};
+use crate::extract::{FieldError, FieldErrors, Param, Params};
 use crate::file::{File, FileSpec};
 use crate::json::{self, Number, Value};
 
@@ -249,12 +249,13 @@ impl Fields {
     /// contains `password`, `token` or `secret`.
     fn redact(&self, name: &str, problem: Problem) -> Problem {
         match problem {
-            Problem::WrongType { expected, .. }
-                if self.secrets.contains(&name) || crate::log::is_secret(name) =>
-            {
+            Problem::WrongType {
+                expected, params, ..
+            } if self.secrets.contains(&name) || crate::log::is_secret(name) => {
                 Problem::WrongType {
                     expected,
                     found: crate::log::REDACTED.to_string(),
+                    params,
                 }
             }
             other => other,
@@ -262,14 +263,14 @@ impl Fields {
     }
 
     /// Records the result of a rule: `Err` holds what the rule requires.
-    pub fn check(&mut self, name: &str, result: Result<(), String>) {
+    pub fn check(&mut self, name: &str, result: Result<(), Broken>) {
         if self.stored {
             return;
         }
-        if let Err(rule) = result
+        if let Err(broken) = result
             && !self.errors.iter().any(|error| error.field == name)
         {
-            self.errors.push(FieldError::rule(name, &rule));
+            self.errors.push(FieldError::rule(name, broken));
         }
     }
 
@@ -300,6 +301,9 @@ pub enum Problem {
     WrongType {
         expected: String,
         found: String,
+        /// The same as tokens: `expected` and `found`, and where in a list (`item`) or an
+        /// object (`key`) the wrong value is.
+        params: Params,
     },
     /// The errors of the fields of an object it holds, named from it: `city` of the
     /// `address` field is `address.city`.
@@ -311,11 +315,56 @@ pub enum Problem {
 }
 
 impl Problem {
+    /// A value of another kind than the field's: `expected` and `found` read like the
+    /// messages, the kinds are their tokens (`integer`, `text`).
+    pub fn wrong_type(
+        expected: String,
+        found: String,
+        expected_kind: &str,
+        found_kind: &str,
+    ) -> Problem {
+        Problem::WrongType {
+            expected,
+            found,
+            params: Params::new()
+                .text("expected", expected_kind)
+                .text("found", found_kind),
+        }
+    }
+
+    /// The same, in a list or an object that holds the value: `at` says where.
+    fn within(
+        expected: String,
+        found: String,
+        inner: Params,
+        at: (&'static str, Param),
+    ) -> Problem {
+        Problem::WrongType {
+            expected,
+            found,
+            params: inner.with(at.0, at.1),
+        }
+    }
+
+    /// An object is expected and `found`, a kind from [`Value::kind`], was received.
+    pub fn not_an_object(expected: String, found: &str) -> Problem {
+        Problem::wrong_type(
+            expected,
+            found.to_string(),
+            "object",
+            crate::json::kind_token(found),
+        )
+    }
+
     pub(crate) fn into_field_errors(self, name: &str) -> FieldErrors {
         match self {
             Problem::Missing => vec![FieldError::missing(name)],
-            Problem::WrongType { expected, found } => {
-                vec![FieldError::wrong_type(name, &expected, &found)]
+            Problem::WrongType {
+                expected,
+                found,
+                params,
+            } => {
+                vec![FieldError::wrong_type(name, &expected, &found, params)]
             }
             Problem::Invalid { reason } => vec![FieldError::invalid(name, &reason)],
             Problem::Nested(errors) => errors
@@ -366,15 +415,12 @@ pub trait FileField: Sized {
 
 /// What a field holding files received, when it is not files.
 fn not_files(raw: Raw) -> Problem {
-    let found = match raw {
-        Raw::Json(value) | Raw::Stored(value) => describe(&value),
-        Raw::Text(_) => "text".to_string(),
-        Raw::Files(_) => "a file".to_string(),
+    let (found, kind) = match raw {
+        Raw::Json(value) | Raw::Stored(value) => (describe(&value), value.token()),
+        Raw::Text(_) => ("text".to_string(), "text"),
+        Raw::Files(_) => ("a file".to_string(), "file"),
     };
-    Problem::WrongType {
-        expected: "a file".to_string(),
-        found,
-    }
+    Problem::wrong_type("a file".to_string(), found, "file", kind)
 }
 
 impl FileField for File {
@@ -430,6 +476,10 @@ impl FileField for Vec<File> {
 pub trait InputValue: Sized {
     /// What the value must be, as messages say it: `a whole number`.
     fn expected() -> String;
+    /// The same as a token that does not change with the wording: `text`, `integer`, `date`.
+    fn kind() -> &'static str {
+        "value"
+    }
     /// Reads a JSON value other than `null`; `None` if it has another type.
     fn from_json(value: Value) -> Option<Self>;
     /// Reads a query string value; `None` if it is not readable as this type.
@@ -446,10 +496,9 @@ pub trait InputValue: Sized {
     #[doc(hidden)]
     fn read_nested(value: Value, stored: bool) -> Result<Self, Problem> {
         let _ = stored;
-        Self::read_json(value).map_err(|found| Problem::WrongType {
-            expected: Self::expected(),
-            found,
-        })
+        let kind = value.token();
+        Self::read_json(value)
+            .map_err(|found| Problem::wrong_type(Self::expected(), found, Self::kind(), kind))
     }
 
     /// The links of an input this value is, under `prefix`; none for any other value.
@@ -577,10 +626,12 @@ impl<T: InputField> InputField for Patch<T> {
             None => Ok(Patch::Unchanged),
             raw if is_null(&raw) => match T::read(raw) {
                 Ok(value) => Ok(Patch::Set(value)),
-                Err(_) => Err(Problem::WrongType {
-                    expected: "a value (this field cannot be cleared)".to_string(),
-                    found: "null".to_string(),
-                }),
+                Err(_) => Err(Problem::wrong_type(
+                    "a value (this field cannot be cleared)".to_string(),
+                    "null".to_string(),
+                    "value",
+                    "null",
+                )),
             },
             raw => T::read(raw).map(Patch::Set),
         }
@@ -607,14 +658,15 @@ fn read_value<T: InputValue>(raw: Raw) -> Result<T, Problem> {
     match raw {
         Raw::Json(value) => T::read_nested(value, false),
         Raw::Stored(value) => T::read_nested(value, true),
-        Raw::Text(text) => T::from_text(&text).ok_or_else(|| Problem::WrongType {
-            expected: T::expected(),
-            found: format!("`{text}`"),
+        Raw::Text(text) => T::from_text(&text).ok_or_else(|| {
+            Problem::wrong_type(T::expected(), format!("`{text}`"), T::kind(), "text")
         }),
-        Raw::Files(_) => Err(Problem::WrongType {
-            expected: T::expected(),
-            found: "a file".to_string(),
-        }),
+        Raw::Files(_) => Err(Problem::wrong_type(
+            T::expected(),
+            "a file".to_string(),
+            T::kind(),
+            "file",
+        )),
     }
 }
 
@@ -627,6 +679,10 @@ fn number_text(number: &Number) -> String {
 }
 
 impl InputValue for String {
+    fn kind() -> &'static str {
+        "text"
+    }
+
     fn expected() -> String {
         "text".to_string()
     }
@@ -652,6 +708,10 @@ impl InputValue for String {
 }
 
 impl InputValue for bool {
+    fn kind() -> &'static str {
+        "boolean"
+    }
+
     fn expected() -> String {
         "`true` or `false`".to_string()
     }
@@ -671,6 +731,10 @@ impl InputValue for bool {
 macro_rules! integer_value {
     ($($t:ty => $expected:literal),* $(,)?) => {$(
         impl InputValue for $t {
+            fn kind() -> &'static str {
+                "integer"
+            }
+
             fn expected() -> String {
                 $expected.to_string()
             }
@@ -708,6 +772,10 @@ integer_value! {
 }
 
 impl InputValue for f64 {
+    fn kind() -> &'static str {
+        "number"
+    }
+
     fn expected() -> String {
         "a number".to_string()
     }
@@ -731,6 +799,10 @@ impl InputValue for f64 {
 }
 
 impl<T: InputValue> InputValue for Vec<T> {
+    fn kind() -> &'static str {
+        "list"
+    }
+
     fn expected() -> String {
         format!("a list where each item is {}", T::expected())
     }
@@ -757,10 +829,12 @@ impl<T: InputValue> InputValue for Vec<T> {
     /// Each item read as an object, its errors named by its index from 0: `lines.0.sku`.
     fn read_nested(value: Value, stored: bool) -> Result<Vec<T>, Problem> {
         let Value::Array(items) = value else {
-            return Err(Problem::WrongType {
-                expected: Self::expected(),
-                found: describe(&value),
-            });
+            return Err(Problem::wrong_type(
+                Self::expected(),
+                describe(&value),
+                "list",
+                value.token(),
+            ));
         };
         let mut read = Vec::with_capacity(items.len());
         let mut errors = Vec::new();
@@ -773,17 +847,23 @@ impl<T: InputValue> InputValue for Vec<T> {
                 Err(invalid @ Problem::Invalid { .. }) => {
                     errors.extend(invalid.into_field_errors(&i.to_string()))
                 }
-                Err(Problem::WrongType { found, .. }) => {
-                    return Err(Problem::WrongType {
-                        expected: Self::expected(),
-                        found: format!("a list where item {} is {found}", i + 1),
-                    });
+                Err(Problem::WrongType { found, params, .. }) => {
+                    return Err(Problem::within(
+                        Self::expected(),
+                        format!("a list where item {} is {found}", i + 1),
+                        params,
+                        ("item", Param::number(i + 1)),
+                    ));
                 }
                 Err(Problem::Missing) => {
-                    return Err(Problem::WrongType {
-                        expected: Self::expected(),
-                        found: format!("a list where item {} is null", i + 1),
-                    });
+                    return Err(Problem::within(
+                        Self::expected(),
+                        format!("a list where item {} is null", i + 1),
+                        Params::new()
+                            .text("expected", T::kind())
+                            .text("found", "null"),
+                        ("item", Param::number(i + 1)),
+                    ));
                 }
             }
         }
@@ -803,6 +883,25 @@ impl<T: InputValue> InputValue for Vec<T> {
 
     fn measure(&self) -> Option<(usize, &'static str)> {
         Some(rules::Measured::measure(self))
+    }
+}
+
+/// A rule a value broke: its name and parameters, which an app shows in its own words, and
+/// the English message that stays when it does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Broken {
+    pub rule: &'static str,
+    pub params: Params,
+    pub message: String,
+}
+
+impl Broken {
+    pub fn new(rule: &'static str, params: Params, message: impl Into<String>) -> Broken {
+        Broken {
+            rule,
+            params,
+            message: message.into(),
+        }
     }
 }
 
@@ -881,14 +980,14 @@ impl Match {
 
 impl Rule {
     /// Checks `value`, read by the rule's kind; a value the rule does not read passes.
-    pub fn check<T: InputValue>(&self, value: &T) -> Result<(), String> {
+    pub fn check<T: InputValue>(&self, value: &T) -> Result<(), Broken> {
         match self {
             Rule::Min { value: min, shown } => match value.number() {
-                Some(n) if n < *min => Err(format!("must be at least {shown}")),
+                Some(n) if n < *min => Err(rules::at_least(shown)),
                 _ => Ok(()),
             },
             Rule::Max { value: max, shown } => match value.number() {
-                Some(n) if n > *max => Err(format!("must be at most {shown}")),
+                Some(n) if n > *max => Err(rules::at_most(shown)),
                 _ => Ok(()),
             },
             Rule::Length { min, max } => match value.measure() {
@@ -902,7 +1001,7 @@ impl Rule {
                 values,
                 message,
             } => match value.text() {
-                Some(text) if by.matches(text, values) => Err((*message).to_string()),
+                Some(text) if by.matches(text, values) => Err(rules::refused(*by, values, message)),
                 _ => Ok(()),
             },
         }
@@ -1049,19 +1148,43 @@ pub mod rules {
         }
     }
 
-    pub fn min<T: Numeric>(value: &T, min: T) -> Result<(), String> {
+    pub(crate) fn at_least(min: impl Display) -> Broken {
+        Broken::new(
+            "min",
+            Params::new().number("min", &min),
+            format!("must be at least {min}"),
+        )
+    }
+
+    pub(crate) fn at_most(max: impl Display) -> Broken {
+        Broken::new(
+            "max",
+            Params::new().number("max", &max),
+            format!("must be at most {max}"),
+        )
+    }
+
+    pub(crate) fn refused(by: Match, values: &[&str], message: &str) -> Broken {
+        Broken::new(
+            "refuse",
+            Params::new().text("by", by.name()).texts("values", values),
+            message,
+        )
+    }
+
+    pub fn min<T: Numeric>(value: &T, min: T) -> Result<(), Broken> {
         if *value >= min {
             Ok(())
         } else {
-            Err(format!("must be at least {min}"))
+            Err(at_least(min))
         }
     }
 
-    pub fn max<T: Numeric>(value: &T, max: T) -> Result<(), String> {
+    pub fn max<T: Numeric>(value: &T, max: T) -> Result<(), Broken> {
         if *value <= max {
             Ok(())
         } else {
-            Err(format!("must be at most {max}"))
+            Err(at_most(max))
         }
     }
 
@@ -1069,7 +1192,7 @@ pub mod rules {
         value: &T,
         min: Option<usize>,
         max: Option<usize>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Broken> {
         let (length, unit) = value.measure();
         fits(length, unit, min, max)
     }
@@ -1079,26 +1202,34 @@ pub mod rules {
         unit: &str,
         min: Option<usize>,
         max: Option<usize>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Broken> {
         let fits = min.is_none_or(|min| length >= min) && max.is_none_or(|max| length <= max);
         if fits {
             return Ok(());
         }
-        Err(match (min, max) {
+        let message = match (min, max) {
             (Some(min), Some(max)) => format!("must have from {min} to {max} {unit}"),
             (Some(min), None) => format!("must have at least {min} {unit}"),
             (None, Some(max)) => format!("must have at most {max} {unit}"),
             (None, None) => unreachable!("a length without bounds always fits"),
-        })
+        };
+        let mut params = Params::new();
+        if let Some(min) = min {
+            params = params.number("min", min);
+        }
+        if let Some(max) = max {
+            params = params.number("max", max);
+        }
+        Err(Broken::new("length", params.text("unit", unit), message))
     }
 
     /// One `@` with text on both sides, and a dot in the domain. Whether the address exists
     /// is only known by sending to it.
-    pub fn email<T: Text>(value: &T) -> Result<(), String> {
+    pub fn email<T: Text>(value: &T) -> Result<(), Broken> {
         email_text(value.text())
     }
 
-    pub(crate) fn email_text(text: &str) -> Result<(), String> {
+    pub(crate) fn email_text(text: &str) -> Result<(), Broken> {
         let valid = match text.split_once('@') {
             Some((local, domain)) => {
                 !local.is_empty()
@@ -1113,16 +1244,20 @@ pub mod rules {
         if valid {
             Ok(())
         } else {
-            Err("must be an email address".to_string())
+            Err(Broken::new(
+                "email",
+                Params::new(),
+                "must be an email address",
+            ))
         }
     }
 
     /// An `http` or `https` URL with a host.
-    pub fn url<T: Text>(value: &T) -> Result<(), String> {
+    pub fn url<T: Text>(value: &T) -> Result<(), Broken> {
         url_text(value.text())
     }
 
-    pub(crate) fn url_text(text: &str) -> Result<(), String> {
+    pub(crate) fn url_text(text: &str) -> Result<(), Broken> {
         let rest = text
             .strip_prefix("https://")
             .or_else(|| text.strip_prefix("http://"));
@@ -1133,7 +1268,11 @@ pub mod rules {
         if valid {
             Ok(())
         } else {
-            Err("must be an http or https URL".to_string())
+            Err(Broken::new(
+                "url",
+                Params::new(),
+                "must be an http or https URL",
+            ))
         }
     }
 
@@ -1143,7 +1282,7 @@ pub mod rules {
         value: &T,
         name: &str,
         model: &[FieldRules],
-    ) -> Result<(), String> {
+    ) -> Result<(), Broken> {
         match model.iter().find(|field| field.field == name) {
             Some(field) => field.rules.iter().try_for_each(|rule| rule.check(value)),
             None => Ok(()),
@@ -1157,19 +1296,23 @@ pub mod rules {
         by: Match,
         values: &[&str],
         message: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Broken> {
         match by.matches(value.text(), values) {
-            true => Err(message.to_string()),
+            true => Err(refused(by, values, message)),
             false => Ok(()),
         }
     }
 
-    pub fn one_of<T: Text>(value: &T, allowed: &[&str]) -> Result<(), String> {
+    pub fn one_of<T: Text>(value: &T, allowed: &[&str]) -> Result<(), Broken> {
         if allowed.contains(&value.text()) {
             Ok(())
         } else {
             let list: Vec<String> = allowed.iter().map(|a| format!("`{a}`")).collect();
-            Err(format!("must be one of {}", list.join(", ")))
+            Err(Broken::new(
+                "one_of",
+                Params::new().texts("values", allowed),
+                format!("must be one of {}", list.join(", ")),
+            ))
         }
     }
 }
@@ -1289,11 +1432,30 @@ mod tests {
 
     #[test]
     fn rules_say_what_the_value_must_satisfy() {
-        assert_eq!(min(&0u32, 1), Err("must be at least 1".into()));
+        let broken = |rule, params: Params, message: &str| Err(Broken::new(rule, params, message));
+        assert_eq!(
+            min(&0u32, 1),
+            broken("min", Params::new().number("min", 1), "must be at least 1")
+        );
         assert_eq!(max(&5u32, 10), Ok(()));
         assert_eq!(
             length(&"short".to_string(), Some(12), Some(128)),
-            Err("must have from 12 to 128 characters".into())
+            broken(
+                "length",
+                Params::new()
+                    .number("min", 12)
+                    .number("max", 128)
+                    .text("unit", "characters"),
+                "must have from 12 to 128 characters"
+            )
+        );
+        assert_eq!(
+            length(&vec![1, 2], Some(3), None),
+            broken(
+                "length",
+                Params::new().number("min", 3).text("unit", "items"),
+                "must have at least 3 items"
+            )
         );
         assert_eq!(length(&vec![1], None, Some(1)), Ok(()));
         assert_eq!(email(&"a@b.co".to_string()), Ok(()));
@@ -1304,7 +1466,28 @@ mod tests {
         assert!(url(&"ftp://x".to_string()).is_err());
         assert_eq!(
             one_of(&"red".to_string(), &["green", "blue"]),
-            Err("must be one of `green`, `blue`".into())
+            broken(
+                "one_of",
+                Params::new().texts("values", &["green", "blue"]),
+                "must be one of `green`, `blue`"
+            )
+        );
+        assert_eq!(email(&"nope".to_string()).unwrap_err().rule, "email");
+        assert_eq!(url(&"ftp://x".to_string()).unwrap_err().rule, "url");
+        assert_eq!(
+            refuse(
+                &"a@gmail.com".to_string(),
+                Match::EndsWith,
+                &["@gmail.com"],
+                "must be a work address"
+            ),
+            broken(
+                "refuse",
+                Params::new()
+                    .text("by", "ends_with")
+                    .texts("values", &["@gmail.com"]),
+                "must be a work address"
+            )
         );
     }
 
@@ -1317,6 +1500,73 @@ mod tests {
             fields.check("quantity", max(value, 100));
         }
         let errors = fields.finish(&["quantity"], false);
-        assert_eq!(errors, [FieldError::rule("quantity", "must be at least 1")]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].rule, "min");
+        assert_eq!(
+            errors[0].params.get("min"),
+            Some(&Param::Number("1".into()))
+        );
+        assert_eq!(errors[0].message, "must be at least 1");
+    }
+
+    #[test]
+    fn a_bound_wider_than_i32_keeps_its_digits() {
+        let broken = rules::min(&0i64, 9_007_199_254_740_993).unwrap_err();
+        let mut json = String::new();
+        broken.params.write_json(&mut json);
+        assert_eq!(json, r#"{"min":9007199254740993}"#);
+        assert_eq!(Param::number("NaN"), Param::Text("NaN".into()));
+    }
+
+    #[test]
+    fn a_wrong_type_carries_its_kinds_as_tokens() {
+        let mut fields = json(r#"{"a": "2", "b": 1.5, "c": [1, "x"], "d": null, "e": {"k": 1}}"#);
+        fields.read::<u32>("a");
+        fields.read::<u8>("b");
+        fields.read::<Vec<u32>>("c");
+        fields.read::<String>("d");
+        fields.read::<Vec<u32>>("e");
+        let params: Vec<String> = fields
+            .finish(&[], false)
+            .into_iter()
+            .map(|e| {
+                let mut out = String::new();
+                e.params.write_json(&mut out);
+                format!("{} {out}", e.rule)
+            })
+            .collect();
+        assert_eq!(
+            params,
+            [
+                r#"type {"expected":"integer","found":"text"}"#,
+                r#"type {"expected":"integer","found":"number"}"#,
+                r#"type {"expected":"integer","found":"text","item":2}"#,
+                "required {}",
+                r#"type {"expected":"list","found":"object"}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_secret_value_is_in_no_param() {
+        let pairs = vec![("reset_token".to_string(), "hunter2".to_string())];
+        let mut fields = Fields::from_query(pairs);
+        fields.read::<u32>("reset_token");
+        let errors = fields.finish(&[], false);
+        let mut out = String::new();
+        errors[0].params.write_json(&mut out);
+        assert!(!out.contains("hunter2"), "{out}");
+        assert!(!errors[0].message.contains("hunter2"));
+    }
+
+    #[test]
+    fn an_unknown_field_names_the_closest_one() {
+        let errors = json(r#"{"quantiy": 2, "zzz": 1}"#).finish(&["quantity"], false);
+        assert_eq!(errors[0].rule, "unknown_field");
+        assert_eq!(
+            errors[0].params.get("closest"),
+            Some(&Param::Text("quantity".into()))
+        );
+        assert!(errors[1].params.is_empty());
     }
 }

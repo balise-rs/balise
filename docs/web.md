@@ -40,7 +40,7 @@ From every route, `Input`, `Output` and channel, Balise generates, in `frontend/
 - a TypeScript type for each `Input`, `Output` and `Enum`, with the fields a client may leave out marked optional: an `Option`, a `Patch`, a field with a default. A struct that derives both `Input` and `Output` and may leave fields out is two types, `Address` and `AddressInput`. An id is a type of its own, `OrderId`; an enum is a union of its values, and the list of them;
 - a typed function per route, grouped by resource and named after its handler, `orders.create`, and an object per channel, `orders.shopOrders`, to subscribe to;
 - each route's limits: body size, page sizes, and for each file field its size, types and count, checked before sending;
-- the validation rules of each `Input` (`min`, `max`, `length`, `email`, `url`, `one_of`), the model's included, and `validate`, which applies them with the codes and messages of the API.
+- the validation rules of each `Input` (`min`, `max`, `length`, `email`, `url`, `one_of`), the model's included, and `validate`, which applies them with the codes, rules, params and messages of the API.
 ```ts
 import { orders } from "@/balise";
 
@@ -48,7 +48,7 @@ const res = await orders.create({ params: { shopId: 3 }, body: { productId: 1, c
 if (res.ok) {
   showOrder(res.data);          // typed as OrderView
 } else {
-  showError(res.error);         // code, message, fields
+  showError(res.error);         // code, message, params, fields
 }
 ```
 
@@ -115,12 +115,73 @@ const form = useForm(orders.create, { values: { quantity: 1 }, onSuccess: (order
 
 - `field(path)` gives `name`, `value` (`checked` for a checkbox) and `onChange`, to spread on an input, a `select` or a `textarea`; nested fields are paths, `field("address.zipCode")`, typed. The value is read as its field holds it: a number, a boolean, a file, files; an empty input is absent, so that a required field is `VAL0004`, as in the API. On a `PATCH`, a field declared `Patch<Option<T>>` that had a value in `values` and is emptied is sent as `null`, which clears it (absent would leave it unchanged); one that was already empty stays absent, and so does a field that cannot be cleared. It holds through nested inputs and lists of inputs. A list of objects is reached through its index: `` field(`lines.${index}.product`) ``, `errors["lines.0.quantity"]`, `` setValue(`lines.${index}`, item) ``, typed like any other path (five levels in at most). A path of a list stays a list: an item is added with `setValue("lines.2", item)` or `setValue("lines", [...])`, removed with `setValue("lines.0", undefined)` or `setValue("lines", lines.filter(…))`, and what the API refused in a list is dropped when the list or an item is written. Write the path as a template literal: one made with `+` is a `string`, which `balise check` refuses as `TS2345`. A list of text, numbers or files is one field, set with `setValue("tags", …)`.
 - `submit` checks every value, with the rules and the file limits; nothing is said before. Once tried, a field is checked again as it changes, and an error of the API leaves its field once the field changes.
-- `errors.quantity` is `{ code, message }`, as `error.fields.quantity` of the other hooks; `error` is an error of the API that belongs to no field. Path parameters are `params`, as in every hook; first values `values`, read once; `reset()` goes back to them.
+- `errors.quantity` is `{ code, rule, params, message }`, as `error.fields.quantity` of the other hooks (`rule` and `params` say which rule failed and with which bounds: [messages in another language](#messages-in-another-language)); `error` is an error of the API that belongs to no field. Path parameters are `params`, as in every hook; first values `values`, read once; `reset()` goes back to them.
 - After a save by a `PATCH` or `PUT` route, the form holds the row the route returned, the fields its body shares, and `reset()` goes back to those: the next save sends the row as it is now, its `updated_at` with it ([data.md](data.md#two-people-editing-one-row)). A `POST` keeps the form as it was.
 - Once sent, the reads of the resource are stale, as after `useMutation`.
 - A save refused as `DB0049` (409, [data.md](data.md#two-people-editing-one-row)) loses nothing: the values stay in `values`. With `read: orders.get` (the `GET` route of the row, same `params`), the form reads the row again and gives `form.conflict`, `{ current, mine }`, the row as it is now and what was typed, which the page shows side by side; the refusal is not `form.error`. `keepMine()` ends the conflict with what was typed, the `updated_at` of the row now in its place, so the next `submit` replaces the other change; `takeCurrent()` ends it with the row, as after a save. Without `read`, the refusal is `form.error` and the values stay. No merge: the person decides. The form's `values` must hold the row's `updatedAt`: `values: { quantity: order.quantity, updatedAt: order.updatedAt }`.
 - The client knows what each field holds (`kind` in its rules), and a file the route would refuse is refused under its field, `FILE0001` to `FILE0003`.
  
+### Messages in another language
+
+Balise ships no translation: it gives the app the data of each error, and one place to put its own words. The English `message` stays the fallback, so an app that does nothing shows what it showed.
+
+A field error is `{ code, rule, params, message }`: `rule` names what failed (`required`, `length`, `unique`…), `params` has its bounds, and neither depends on the wording of `message`. The names and the params are a contract, as stable as the error codes: added, never renamed, and the same on the client (before sending) and in the API (`balise explain VAL0006` lists them; a test keeps the API's table, that explanation and the client's `Rule` type equal).
+
+| `rule` | `params` | code of the field |
+| --- | --- | --- |
+| `required` | none | `VAL0004` |
+| `type` | `expected`, `found`: `text`, `integer`, `number`, `boolean`, `list`, `object`, `null`, or `date`, `date_time`, `time`, `id`, `enum`, `point`, `polygon`, `file`, `value`; in a list `item` (from 1), in an object `key` | `VAL0005` |
+| `min`, `max` | `min` or `max`, a number | `VAL0006` |
+| `length` | `min`, `max` (numbers, either may be absent), `unit`: `characters` or `items` | `VAL0006` |
+| `email`, `url` | none | `VAL0006` |
+| `one_of` | `values`, a list of texts | `VAL0006` |
+| `refuse` | `by` (`equals`, `starts_with`, `ends_with`, `contains`), `values`; `message` is the app's own text, which is its key | `VAL0006` |
+| `unknown_field` | `closest`, when there is a close name | `VAL0007` |
+| `invalid_geometry` | `reason` | `VAL0009` |
+| `unique` | `model`, `fields` (the names of the key's fields) | `DB0027` |
+| `references` | `parent`, the model | `VAL0006` |
+| `check` | `check`, the SQL of the column's check | `VAL0006` |
+| `file_size`, `file_type`, `file_count` | the arguments of the message: `field` with `limit`, `expected` and `found`, or `max` | `FILE0001` to `FILE0003` |
+| `min` (`page`, `per_page`), `conflicts_with` (`other`), `wrong_page_mode`, `invalid_cursor` | as above | `VAL0006` |
+
+A number is a JSON number, in a bound wider than 32 bits too; `values` is a list. A value of the request is never in `params`: `found` is a kind. An answer from an API older than `rule` and `params` is read as `rule: ""` and `params: {}`, so a translation falls back on the code.
+
+An error that is not a field's (`ORD0002`, `HTTP0015`) has `code`, `message` and `params`: the arguments its message states, as texts by name (`{ max: "20" }`), whatever it is: Balise's, your `AppError`'s, or one the client makes (`HTTP0015` has `path` and `cause`, `HTTP0017` `path`). Arguments are what the message writes, so one may be an English fragment (`DB0042`'s `which` is `with id ord_1`); translate by `code` and use the ones that are values. A `5xx` in production has neither, like its message.
+
+The hook is one function, set once:
+
+```ts
+import { configure } from "@/balise";
+
+const fr: Record<string, (params: any) => string> = {
+  required: () => "est obligatoire",
+  length: ({ min, max, unit }) => `doit contenir de ${min} à ${max} ${unit === "items" ? "éléments" : "caractères"}`,
+  min: ({ min }) => `doit être au moins ${min}`,
+  unique: () => "est déjà pris",
+  "must be a work address": () => "doit être une adresse professionnelle", // a `refuse` message of the app
+  ORD0002: ({ max }) => `Une commande a au plus ${max} lignes`,           // an error by its code
+};
+
+configure({ messages: (e) => fr[e.rule || e.code]?.(e.params) ?? fr[e.message]?.(e.params) });
+```
+
+With i18next:
+
+```ts
+configure({
+  messages: (e) => {
+    const key = `errors.${e.rule || e.code}`;
+    return i18n.exists(key) ? i18n.t(key, e.params) : undefined;
+  },
+});
+```
+
+- `messages(error)` is called with `{ code, rule?, params, message }` wherever the client builds an error: the answer of the API (the error and each of its fields), `validate` and the form's own check, a file refused before it is sent, `HTTP0015`, `HTTP0017`, and the errors of a channel. It returns the text to show, or `undefined` to keep the English. A field is keyed by `rule`, any other error by `code`, and the `refuse` rule by its message.
+- Everything that shows an error shows the translated `message`: `form.errors.quantity.message`, `form.error.message`, `error.message` of a query, `onError`'s error. No page changes.
+- `configure({ messages })` is state of the module. An error already held, in a form's state, keeps the language it was built in until the next check or answer: set the language before showing a form, and call `configure` again, with a re-render, when the user switches.
+- Never match on `message`: it is English and may be reworded. Match on `rule` and `code`.
+- The reason of `VAL0009` (`invalid_geometry`) is still English: a known gap.
+
 ## The front end in the agent loop
  
 An agent sees neither the browser nor its console. What the front end gets wrong reaches it where the API's problems do: `balise check`, `balise logs`, `balise introspect`, and their MCP tools. None of it depends on the framework: Balise reads the source, and the dev server sits in front of the page.

@@ -440,6 +440,9 @@ in the message, which a log keeps. On an owned model, the owner is part of the k
 named, since the application sets it and no form carries it: the error names the fields the
 client sends (only the owner, when the key is nothing else).
 
+Each of those fields is a field error with the rule `unique` and the params `model` and
+`fields` (the names of the key's fields), for an app that shows its own text.
+
 In a request whose input holds another input, the field is named from the field that holds
 it, as a validation error is (`listing.url`), when that input is linked to the model with
 `#[input(model = …)]` and declares the field. The name stays the model's (`url`) for the

@@ -108,6 +108,10 @@ impl<T: Model> fmt::Debug for Id<T> {
 }
 
 impl<T: Model> InputValue for Id<T> {
+    fn kind() -> &'static str {
+        "id"
+    }
+
     fn expected() -> String {
         format!(
             "{} id, such as `{}_01jb8xk3m2f7q9t0v5n6c4d2ha`",

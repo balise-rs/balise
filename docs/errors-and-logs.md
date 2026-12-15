@@ -58,7 +58,7 @@ Rules:
 - A code is never reused or renumbered. A retired code stays in the registry, and its explanation points to its replacement.
 - Every code is declared once, in a registry in the source with one file per area: code, title, message template, fix, explanation. Messages and `balise explain` read it directly; there is no separate doc page.
 - The same registry holds topics (`pagination`, `budgets`, `config`…), one file per topic, for `balise explain <topic>` and the `explain` MCP tool.
-- A validation failure has one code for the response, `VAL0001`, and one code per field in `fields`, by cause: missing (`VAL0004`), wrong type (`VAL0005`), rule not met (`VAL0006`). The front end can show or translate each field's message from its code.
+- A validation failure has one code for the response, `VAL0001`, and one code per field in `fields`, by cause: missing (`VAL0004`), wrong type (`VAL0005`), rule not met (`VAL0006`). Each field also says which rule failed (`rule`) and with which bounds (`params`), so that the front end can show its own text in another language: it translates by `rule` and `params`, never by matching the English `message` ([web.md](web.md#messages-in-another-language)). The rule names and their params are as stable as the codes: they are added, never renamed, and `balise explain VAL0006` lists them. An error whose message states arguments carries them as `params` (texts, by name); a `5xx` hides them in production like its message. Logs, `fix`, `cause` and the CLI stay in English: they are for the agent.
 - A test fails if a code is raised anywhere without being in the registry.
 - `EXT0001` wraps anything Balise could not classify. It always keeps the original message.
 

@@ -119,13 +119,13 @@ The pipeline above is fixed, and an application adds no step to it. What other f
   "error": {
     "code": "VAL0001",
     "message": "Invalid fields: contact",
-    "fields": { "contact": { "code": "VAL0006", "message": "must be an email" } },
+    "fields": { "contact": { "code": "VAL0006", "rule": "email", "params": {}, "message": "must be an email address" } },
     "request_id": "req_7f3a2c"
   }
 }
 ```
  
-`fields` appears only for validation errors, with one code per field: missing (`VAL0004`), wrong type (`VAL0005`) or rule not met (`VAL0006`). In dev, the body adds `location`, `fix` and `cause`. In prod, a `5xx` keeps its status with only a generic code (`HTTP0500`), a generic message and the request ID; a `4xx` keeps its code and message.
+`fields` appears only for validation errors, with one code per field: missing (`VAL0004`), wrong type (`VAL0005`) or rule not met (`VAL0006`). Each field also says which `rule` failed and its `params`, so that an app can show its own text in another language ([web.md](web.md#messages-in-another-language)); `message` stays the English fallback. An error whose message states arguments (`An order has at most {max} lines`) carries them as `params`, texts by name, beside `message`; it is left out when there are none. In dev, the body adds `location`, `fix` and `cause`. In prod, a `5xx` keeps its status with only a generic code (`HTTP0500`), a generic message and the request ID; a `4xx` keeps its code and message.
  
 Why a typed return rather than a response object built in the handler: the output type is known at compile time, so Balise can generate TypeScript types, check each route's shape, and describe it through MCP. A response object (`Response::ok(json)`) would hide the shape until runtime and open a second way to signal errors. Success or failure is carried by the HTTP status; the generated TypeScript client exposes it to the front end as `{ ok: true, data }` or `{ ok: false, error }`, so no envelope is needed on the wire.
  

@@ -1064,7 +1064,7 @@ impl<'a> Api<'a> {
 
     fn index(&self) -> String {
         format!(
-            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure, subscribe }} from \"./client.ts\";\nexport type {{ ApiError, ChannelStatus, CursorQuery, FieldError, Id, NumberedPage, NumberedQuery, Page, Point, Polygon, Result }} from \"./client.ts\";\n"
+            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure, subscribe }} from \"./client.ts\";\nexport type {{ ApiError, ChannelStatus, CursorQuery, FieldError, Id, Localizable, NumberedPage, NumberedQuery, Page, Param, Point, Polygon, Result, Rule }} from \"./client.ts\";\n"
         )
     }
 }

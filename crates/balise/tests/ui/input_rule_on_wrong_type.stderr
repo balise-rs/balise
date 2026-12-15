@@ -18,5 +18,5 @@ help: the trait `balise::__private::rules::Text` is implemented for `String`
 note: required by a bound in `balise::__private::rules::email`
  --> $WORKSPACE/crates/balise-core/src/input.rs
   |
-  |     pub fn email<T: Text>(value: &T) -> Result<(), String> {
+  |     pub fn email<T: Text>(value: &T) -> Result<(), Broken> {
   |                     ^^^^ required by this bound in `email`

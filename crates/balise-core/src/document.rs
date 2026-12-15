@@ -71,6 +71,10 @@ impl<T: InputValue + OutputValue> Shaped for Json<T> {
 }
 
 impl<T: InputValue> InputValue for Json<T> {
+    fn kind() -> &'static str {
+        T::kind()
+    }
+
     fn expected() -> String {
         T::expected()
     }
