@@ -202,7 +202,8 @@ pnpm found but not run is `DEV0021`.
         explanation: r#"
 `balise dev` installs the front end's packages when `frontend/package.json` or
 `pnpm-lock.yaml` changed since the last install, then starts its dev server. Until they
-install, the dev server is not started, and the page answers `HTTP0016`.
+install, the dev server is not started, and the page answers `HTTP0016`. pnpm's lines are
+said as they come, starting with `Front end:`, and `balise dev start` waits for the install.
 
 `balise check` installs them too before it runs TypeScript, which reads their types.
 "#,

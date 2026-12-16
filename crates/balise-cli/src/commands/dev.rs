@@ -154,16 +154,20 @@ fn waited(
     context: &mut Context,
     then: &str,
 ) -> Result<Report, Failure> {
+    let front = crate::dev::has_front(root);
     if context.interactive {
         let p = style::Painter(context.color);
         let _ = writeln!(
             context.output,
             "{}",
-            p.dim("Waiting for the app to build and answer…")
+            p.dim(match front {
+                true => "Waiting for the app and the front end…",
+                false => "Waiting for the app to build and answer…",
+            })
         );
     }
     let url = compose.url();
-    let runs = match crate::dev::has_front(root) {
+    let runs = match front {
         true => format!(
             "The app runs: its pages on {}/, its API on {url}",
             compose.origin()
@@ -183,11 +187,17 @@ fn waited(
             true,
             0,
         ),
-        ready::State::Building => (
-            format!(
-                "The app is still building after {} s: `balise dev status` waits for it again.",
-                ready::WAIT.as_secs()
-            ),
+        ready::State::Building { waiting } => (
+            match waiting {
+                Some(waiting) => format!(
+                    "The app is still starting after {} s: {waiting}. `balise dev status` waits for it again, and `balise logs` has the front end's lines.",
+                    ready::WAIT.as_secs()
+                ),
+                None => format!(
+                    "The app is still building after {} s: `balise dev status` waits for it again.",
+                    ready::WAIT.as_secs()
+                ),
+            },
             false,
             1,
         ),

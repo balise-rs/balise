@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use balise_core::error_codes::{DEV0001, DEV0002, DEV0011, DEV0012};
 
+use super::front::{FAILURES, FRONT_READY, INSTALLING};
 use super::{BUILDING, BUILT, READY, REBUILDING, RESTARTING};
 use crate::Failure;
 use crate::journal::{self, Record};
@@ -22,8 +23,8 @@ pub enum State {
     /// It answers; `failed` holds the errors of a later build that failed, while the last
     /// version that built keeps answering.
     Answers { failed: Option<String> },
-    /// It builds, or starts.
-    Building,
+    /// It builds, or starts; what it waits for, when it is not the build.
+    Building { waiting: Option<&'static str> },
     /// It does not build, or it stopped: nothing will answer until a change.
     Failed(Failure),
 }
@@ -43,6 +44,18 @@ pub fn state(root: &Path, since: u64, answers: &dyn Fn() -> bool) -> State {
     }
     // While a build runs, what answers is the version before it.
     if !matches!(last, Outcome::Building) && answers() {
+        // The pages answer once the front end's server does, not before.
+        if super::has_front(root) {
+            match front(&records) {
+                Front::Ready => {}
+                Front::Failed(failure) => return State::Failed(failure),
+                Front::Starting(waiting) => {
+                    return State::Building {
+                        waiting: Some(waiting),
+                    };
+                }
+            }
+        }
         let failed = match last {
             Outcome::BuildFailed(errors) => Some(errors),
             _ => None,
@@ -56,7 +69,7 @@ pub fn state(root: &Path, since: u64, answers: &dyn Fn() -> bool) -> State {
         Outcome::Stopped(cause) => {
             State::Failed(Failure::problem(DEV0012, &[("cause", &cause)], &[]))
         }
-        Outcome::Building | Outcome::Ready => State::Building,
+        Outcome::Building | Outcome::Ready => State::Building { waiting: None },
     }
 }
 
@@ -65,11 +78,54 @@ pub fn wait(root: &Path, since: u64, answers: &dyn Fn() -> bool) -> State {
     let started = Instant::now();
     loop {
         let state = state(root, since, answers);
-        if !matches!(state, State::Building) || started.elapsed() >= WAIT {
+        if !matches!(state, State::Building { .. }) || started.elapsed() >= WAIT {
             return state;
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// Where the front end's dev server is, from the journal.
+pub enum Front {
+    Ready,
+    /// It installs its packages, or starts: what it waits for.
+    Starting(&'static str),
+    /// It does not run: nothing will answer a page until a change.
+    Failed(Failure),
+}
+
+/// Where the front end is now, from the journal.
+pub fn front_now(root: &Path) -> Front {
+    let records = journal::read(root).unwrap_or_default();
+    let records: Vec<&Record> = records.iter().filter(|r| r.kind() == "event").collect();
+    front(&records)
+}
+
+/// Where the front end is: what its last line in the journal says.
+fn front(records: &[&Record]) -> Front {
+    for record in records.iter().rev() {
+        let Some(event) = record.event() else {
+            continue;
+        };
+        let message = text(event, "message").unwrap_or_default();
+        if let Some(code) = text(event, "code").and_then(balise_core::error_codes::find)
+            && FAILURES.contains(&code.code())
+        {
+            return Front::Failed(Failure {
+                code,
+                message: message.to_string(),
+                fix: text(event, "fix").unwrap_or_default().to_string(),
+                exit: 1,
+            });
+        }
+        if message.starts_with(FRONT_READY) {
+            return Front::Ready;
+        }
+        if message.starts_with(INSTALLING) {
+            return Front::Starting("the front end is installing its packages");
+        }
+    }
+    Front::Starting("the front end's dev server is starting")
 }
 
 /// How the last build ended, from the journal.
@@ -173,7 +229,7 @@ mod tests {
         match state {
             State::Failed(failure) => failure.report(),
             State::Answers { .. } => "answers".into(),
-            State::Building => "building".into(),
+            State::Building { .. } => "building".into(),
         }
     }
 
@@ -266,5 +322,76 @@ mod tests {
                 "DEV0012: The app built, then stopped: CFG0002 `port` must be a number"
             ),
         );
+    }
+
+    /// A project with a front end: `frontend/package.json` has a `dev` script.
+    fn with_front(root: &Path) {
+        std::fs::create_dir_all(root.join("frontend")).unwrap();
+        std::fs::write(
+            root.join("frontend/package.json"),
+            r#"{"scripts":{"dev":"vite"}}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_app_answers_once_the_front_end_listens() {
+        let ready = (
+            "info",
+            "",
+            "Ready: http://localhost:3000, the API under /api",
+        );
+        let root = journal(
+            "front-starting",
+            &[
+                ("info", "", "Front end: installing its packages"),
+                ("info", "", "Building shop"),
+                ready,
+            ],
+        );
+        with_front(&root);
+        let State::Building { waiting } = state(&root, 0, &|| true) else {
+            panic!("the front end is not ready")
+        };
+        assert_eq!(waiting, Some("the front end is installing its packages"));
+
+        let root = journal(
+            "front-ready",
+            &[
+                ("info", "", "Front end: installing its packages"),
+                ("info", "", "Front end: ready on port 5173"),
+                ("info", "", "Building shop"),
+                ready,
+            ],
+        );
+        with_front(&root);
+        assert_eq!(failure(state(&root, 0, &|| true)), "answers");
+
+        // Without a front end, nothing changes.
+        let root = journal("no-front", &[("info", "", "Building shop"), ready]);
+        assert_eq!(failure(state(&root, 0, &|| true)), "answers");
+    }
+
+    #[test]
+    fn a_front_end_that_failed_is_said_with_its_code() {
+        let root = journal(
+            "front-failed",
+            &[
+                ("info", "", "Front end: installing its packages"),
+                (
+                    "error",
+                    "DEV0017",
+                    "`pnpm install` failed in `frontend/` (exit status 1)",
+                ),
+                ("info", "", "Building shop"),
+                (
+                    "info",
+                    "",
+                    "Ready: http://localhost:3000, the API under /api",
+                ),
+            ],
+        );
+        with_front(&root);
+        assert!(failure(state(&root, 0, &|| true)).starts_with("DEV0017: "));
     }
 }

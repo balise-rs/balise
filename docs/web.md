@@ -288,7 +288,9 @@ Two transports, one model. What they share is everything but the wire: the hub t
 
 - when `frontend/package.json` has a `dev` script, `balise dev` installs the packages (`pnpm install`, again when `package.json` or the lockfile changes), then runs `pnpm dev` with `BALISE_DEV_FRONT_PORT`, the port it must listen on. Any framework or tool that keeps to it works; the template's `vite.config.ts` does;
 - the app's dev build passes every request outside the API base and `/health`, `/ready` to that server, WebSocket upgrades included for hot reloading: one URL, one origin. While Rust builds, the last version that built keeps serving the page;
-- one command, one log stream: the dev server's lines start with `Front end:`; when it stops, `DEV0018`, and the page answers `HTTP0016` until a file of `frontend/` changes;
+- one command, one log stream: the dev server's lines start with `Front end:`, pnpm's too, said as they come (`installing its packages`, what pnpm prints, `packages installed in 12.3 s`); when it listens, `Front end: ready on port N`; when it stops, `DEV0018`, and the page answers `HTTP0016` until a file of `frontend/` changes;
+- `balise dev start` and `status` wait for that line too: the app "runs" only once its pages answer, and a front end that fails to install or stops (`DEV0016`, `DEV0017`, `DEV0018`, `DEV0021`) is the failure they return. Past 90 s they say what the front end still does. `balise page` says it at once (`DEV0027`) instead of waiting for its timeout;
+- `balise audit` does not count the `HTTP0016` a page raised before `Front end: ready`, or after a front-end failure of the same run: the cause is listed once, by its own code;
 - changing the front end never recompiles Rust.
 ## Production assets
  

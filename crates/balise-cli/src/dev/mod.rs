@@ -85,9 +85,7 @@ pub fn supervise(
     };
 
     if let Some(front) = front.as_mut() {
-        for event in front.start() {
-            say(out, event);
-        }
+        front.start(&mut |event| say(out, event));
     }
     let mut watcher = Watcher::new(root);
     let mut app: Option<App> = None;
@@ -103,9 +101,7 @@ pub fn supervise(
             return Ok(());
         }
         if let Some(front) = front.as_mut() {
-            for event in front.poll() {
-                say(out, event);
-            }
+            front.poll(&mut |event| say(out, event));
         }
         if let Some(reason) = rebuild.take() {
             say(out, Event::new(Level::Info, reason));

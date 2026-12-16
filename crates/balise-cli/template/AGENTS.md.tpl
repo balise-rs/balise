@@ -37,7 +37,8 @@ under the same names: use the tools when you have them.
    Every setting of `balise.toml`: `balise explain config` for Balise's, `balise config check` for the app's own.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
    a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
-   answers, or with why it does not (it does not build, it stopped); then call the routes you
+   answers, pages included when there is a front end, or with why it does not (it does not build,
+   it stopped, the front end does not install); then call the routes you
    changed. After a change, `balise dev status` waits for the rebuild the same way.
    `balise dev stop` stops it.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
    a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
