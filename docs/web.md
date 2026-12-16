@@ -40,7 +40,7 @@ From every route, `Input`, `Output` and channel, Balise generates, in `frontend/
 - a TypeScript type for each `Input`, `Output` and `Enum`, with the fields a client may leave out marked optional: an `Option`, a `Patch`, a field with a default. A struct that derives both `Input` and `Output` and may leave fields out is two types, `Address` and `AddressInput`. An id is a type of its own, `OrderId`; an enum is a union of its values, and the list of them;
 - a typed function per route, grouped by resource and named after its handler, `orders.create`, and an object per channel, `orders.shopOrders`, to subscribe to;
 - each route's limits: body size, page sizes, and for each file field its size, types and count, checked before sending;
-- the validation rules of each `Input` (`min`, `max`, `length`, `email`, `url`, `one_of`), the model's included, and `validate`, which applies them with the codes, rules, params and messages of the API.
+- the validation rules of each `Input` (`min`, `max`, `length`, `email`, `url`, `one_of`, `at_least_one`), the model's included, and `validate`, which applies them with the codes, rules, params and messages of the API.
 ```ts
 import { orders } from "@/balise";
 
@@ -135,6 +135,7 @@ A field error is `{ code, rule, params, message }`: `rule` names what failed (`r
 | `length` | `min`, `max` (numbers, either may be absent), `unit`: `characters` or `items` | `VAL0006` |
 | `email`, `url` | none | `VAL0006` |
 | `one_of` | `values`, a list of texts | `VAL0006` |
+| `at_least_one` | `fields`, the wire names of the group of fields, one of which must be given | `VAL0006` |
 | `refuse` | `by` (`equals`, `starts_with`, `ends_with`, `contains`), `values`; `message` is the app's own text, which is its key | `VAL0006` |
 | `unknown_field` | `closest`, when there is a close name | `VAL0007` |
 | `invalid_geometry` | `reason` | `VAL0009` |
@@ -288,7 +289,9 @@ Two transports, one model. What they share is everything but the wire: the hub t
 
 - when `frontend/package.json` has a `dev` script, `balise dev` installs the packages (`pnpm install`, again when `package.json` or the lockfile changes), then runs `pnpm dev` with `BALISE_DEV_FRONT_PORT`, the port it must listen on. Any framework or tool that keeps to it works; the template's `vite.config.ts` does;
 - the app's dev build passes every request outside the API base and `/health`, `/ready` to that server, WebSocket upgrades included for hot reloading: one URL, one origin. While Rust builds, the last version that built keeps serving the page;
-- one command, one log stream: the dev server's lines start with `Front end:`; when it stops, `DEV0018`, and the page answers `HTTP0016` until a file of `frontend/` changes;
+- one command, one log stream: the dev server's lines start with `Front end:`, pnpm's too, said as they come (`installing its packages`, what pnpm prints, `packages installed in 12.3 s`); when it listens, `Front end: ready on port N`; when it stops, `DEV0018`, and the page answers `HTTP0016` until a file of `frontend/` changes; each (re)start writes `Front end: starting its dev server` first, and a journal with no front-end line left (rotated) counts as ready;
+- `balise dev start` and `status` wait for that line too: the app "runs" only once its pages answer, and a front end that fails to install or stops (`DEV0016`, `DEV0017`, `DEV0018`, `DEV0021`) is the failure they return. Past 90 s they say what the front end still does. `balise page` says it at once (`DEV0027`) instead of waiting for its timeout;
+- `balise audit` does not count the `HTTP0016` a page raised before `Front end: ready`, or after a front-end failure of the same run: the cause is listed once, by its own code;
 - changing the front end never recompiles Rust.
 ## Production assets
  

@@ -115,6 +115,10 @@ pub struct Changes {
     pub since_ms: u64,
     pub fixed: Vec<String>,
     pub new: Vec<String>,
+    /// Findings gone with the sources unchanged: not reproduced, never fixed.
+    pub vanished: Vec<String>,
+    /// Their keys in `perf-baseline.toml`, which keeps them: nothing was fixed.
+    pub vanished_keys: Vec<String>,
     /// `orders::list: 21 → 2 queries, 38 → 6 ms`.
     pub routes: Vec<String>,
 }
@@ -146,6 +150,10 @@ pub struct Audit {
     pub seen: Vec<Seen>,
     pub escapes: Vec<Escape>,
     pub changes: Option<Changes>,
+    /// The digest of the sources the tests ran on.
+    pub sources: String,
+    /// The keys of the findings the last audit already had.
+    pub recurring: Vec<String>,
 }
 
 /// What goes into the report besides the run of the tests.
@@ -164,6 +172,8 @@ pub struct Inputs<'a> {
     pub last: Option<&'a Value>,
     /// The keys of the audit's findings `perf-baseline.toml` knows.
     pub baseline: Vec<String>,
+    /// The digest of the project's sources, as `sources_digest` gives it.
+    pub sources: String,
 }
 
 /// Builds the report of `run`.
@@ -220,6 +230,16 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
         seen: inputs.seen,
         escapes: inputs.escapes,
         changes: None,
+        sources: inputs.sources,
+        recurring: inputs
+            .last
+            .map(|last| {
+                array(last, "findings")
+                    .iter()
+                    .map(|f| text(f, "key").unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default(),
     };
     audit.changes = inputs.last.map(|last| changes(&audit, last));
     audit
@@ -335,6 +355,11 @@ fn items_of(run: &Run, scale: bool) -> Vec<Item> {
         }
     }
     items
+}
+
+/// Whether `run` shows the finding `key`.
+pub fn shows(run: &Run, key: &str) -> bool {
+    items_of(run, false).iter().any(|item| item.key() == key)
 }
 
 /// A budget the tests check.
@@ -488,16 +513,34 @@ fn median(requests: &[Request]) -> u64 {
 /// by code and location, the most frequent first.
 pub fn seen(records: &[crate::journal::Record], since_ms: u64) -> Vec<Seen> {
     let mut seen: Vec<Seen> = Vec::new();
-    for record in records
-        .iter()
-        .filter(|r| r.kind() == "event" && r.ms() > since_ms)
-    {
+    // Whether the front end's dev server listens, and whether it failed: a page it does not
+    // serve yet answers `HTTP0016`, and its own error says why once.
+    // Ready until a line says it starts: the journal keeps only its last files.
+    let mut front_ready = true;
+    let mut front_failed = false;
+    for record in records.iter().filter(|r| r.kind() == "event") {
         let Some(event) = record.event() else {
             continue;
         };
         let field = |key: &str| text(event, key).unwrap_or_default().to_string();
         let level = field("level");
         let code = field("code");
+        let message = field("message");
+        if message.starts_with(crate::dev::front::FRONT_READY) {
+            (front_ready, front_failed) = (true, false);
+        } else if message.starts_with(crate::dev::front::INSTALLING)
+            || message.starts_with(crate::dev::front::STARTING)
+        {
+            (front_ready, front_failed) = (false, false);
+        } else if crate::dev::front::FAILURES.contains(&code.as_str()) {
+            (front_ready, front_failed) = (false, true);
+        }
+        if record.ms() <= since_ms {
+            continue;
+        }
+        if code == "HTTP0016" && (!front_ready || front_failed) {
+            continue;
+        }
         if !(level == "error" || (level == "warn" && !code.is_empty())) {
             continue;
         }
@@ -518,7 +561,7 @@ pub fn seen(records: &[crate::journal::Record], since_ms: u64) -> Vec<Seen> {
                 level,
                 code,
                 location,
-                message: field("message"),
+                message,
                 count: 1,
             }),
         }
@@ -531,15 +574,16 @@ pub fn seen(records: &[crate::journal::Record], since_ms: u64) -> Vec<Seen> {
 fn changes(audit: &Audit, last: &Value) -> Changes {
     let same_scale = number(last, "rows") as u64 == audit.scale.as_ref().map_or(0, |s| s.rows);
     let compared = |key: &str| same_scale || !key.ends_with(" at scale");
-    let before: Vec<(String, String)> = array(last, "findings")
+    let before: Vec<(String, String, String)> = array(last, "findings")
         .iter()
         .map(|f| {
             (
                 text(f, "key").unwrap_or_default().to_string(),
                 text(f, "shown").unwrap_or_default().to_string(),
+                text(f, "baseline").unwrap_or_default().to_string(),
             )
         })
-        .filter(|(key, _)| compared(key))
+        .filter(|(key, ..)| compared(key))
         .collect();
     let now: Vec<(String, String)> = audit
         .items
@@ -547,14 +591,24 @@ fn changes(audit: &Audit, last: &Value) -> Changes {
         .map(|item| (item.key(), shown(item)))
         .filter(|(key, _)| compared(key))
         .collect();
-    let fixed = before
-        .iter()
-        .filter(|(key, _)| !now.iter().any(|(k, _)| k == key))
-        .map(|(_, shown)| shown.clone())
-        .collect();
+    // Gone with the same sources: nothing was fixed, the finding did not reproduce.
+    let same_sources = !audit.sources.is_empty() && text(last, "sources") == Some(&audit.sources);
+    let (mut fixed, mut vanished, mut vanished_keys) = (Vec::new(), Vec::new(), Vec::new());
+    for (key, shown, baseline) in &before {
+        if now.iter().any(|(k, _)| k == key) {
+            continue;
+        }
+        match same_sources {
+            true => {
+                vanished.push(shown.clone());
+                vanished_keys.push(baseline.clone());
+            }
+            false => fixed.push(shown.clone()),
+        }
+    }
     let new = now
         .iter()
-        .filter(|(key, _)| !before.iter().any(|(k, _)| k == key))
+        .filter(|(key, _)| !before.iter().any(|(k, ..)| k == key))
         .map(|(_, shown)| shown.clone())
         .collect();
     let mut routes = Vec::new();
@@ -585,6 +639,8 @@ fn changes(audit: &Audit, last: &Value) -> Changes {
         since_ms: number(last, "ms") as u64,
         fixed,
         new,
+        vanished,
+        vanished_keys,
         routes,
     }
 }
@@ -631,6 +687,7 @@ pub fn last(audit: &Audit, ms: u64) -> Value {
                             ("shown".into(), text(&shown(item))),
                             ("code".into(), text(&item.code)),
                             ("severity".into(), text(item.severity.name())),
+                            ("baseline".into(), text(&item.baseline_key())),
                         ];
                         if let Some(edit) = &item.edit {
                             fields.push(("edit".into(), edit.to_value()));
@@ -640,6 +697,7 @@ pub fn last(audit: &Audit, ms: u64) -> Value {
                     .collect(),
             ),
         ),
+        ("sources".into(), text(&audit.sources)),
         ("routes".into(), Value::Array(route_values)),
     ])
 }
@@ -839,6 +897,7 @@ impl Audit {
                 Value::Object(vec![
                     ("fixed".into(), list(&changes.fixed)),
                     ("new".into(), list(&changes.new)),
+                    ("not_reproduced".into(), list(&changes.vanished)),
                     ("routes".into(), list(&changes.routes)),
                 ]),
             ));
@@ -940,6 +999,12 @@ impl Audit {
             for fixed in &changes.fixed {
                 lines.push(format!("  {} {fixed}", p.success("fixed")));
             }
+            for gone in &changes.vanished {
+                lines.push(format!(
+                    "  {} {gone}: gone with no code change, not fixed",
+                    p.dim("not reproduced")
+                ));
+            }
             for new in &changes.new {
                 lines.push(format!("  {} {new}", p.warn("new")));
             }
@@ -947,7 +1012,7 @@ impl Audit {
                 lines.push(format!("  {route}"));
             }
             if lines.len() == 1 {
-                lines.push("  no finding fixed or new, no route changed".into());
+                lines.push("  no finding fixed, new or not reproduced, no route changed".into());
             }
             parts.push(lines.join("\n"));
         }
@@ -1234,6 +1299,7 @@ mod tests {
             escapes: Vec::new(),
             last: None,
             baseline: Vec::new(),
+            sources: String::new(),
         }
     }
 
@@ -1470,6 +1536,52 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_gone_with_the_same_sources_is_not_reproduced_never_fixed() {
+        let with_sources = |sources: &str| Inputs {
+            sources: sources.into(),
+            ..inputs()
+        };
+        let before = build(&Run::read(RUN), with_sources("aaaa"));
+        let last = last(&before, 1_000);
+        let gone: String = RUN
+            .lines()
+            .filter(|line| !line.contains("PERF0001\",\"message"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let build_with = |sources: &str| {
+            build(
+                &Run::read(&gone),
+                Inputs {
+                    last: Some(&last),
+                    ..with_sources(sources)
+                },
+            )
+            .changes
+            .unwrap()
+        };
+        let same = build_with("aaaa");
+        assert!(same.fixed.is_empty(), "{same:?}");
+        assert!(
+            same.vanished
+                .contains(&"PERF0001 at src/orders/mod.rs:22 (orders::list)".to_string()),
+            "{same:?}"
+        );
+        assert_eq!(
+            same.vanished_keys.len(),
+            same.vanished.len(),
+            "known findings stay in the baseline"
+        );
+        let changed = build_with("bbbb");
+        assert!(changed.vanished.is_empty(), "{changed:?}");
+        assert!(
+            changed
+                .fixed
+                .contains(&"PERF0001 at src/orders/mod.rs:22 (orders::list)".to_string()),
+            "{changed:?}"
+        );
+    }
+
+    #[test]
     fn the_next_audit_says_what_changed() {
         let before = build(&Run::read(RUN), inputs());
         let last = last(&before, 1_000);
@@ -1560,5 +1672,51 @@ mod tests {
             seen,
             [("RUN0003".to_string(), 2), ("PERF0001".to_string(), 1)]
         );
+    }
+
+    #[test]
+    fn a_page_asked_before_the_front_end_listens_is_not_seen() {
+        let line = |ms: u64, level: &str, code: &str, message: &str| {
+            let code = match code.is_empty() {
+                true => String::new(),
+                false => format!(r#","code":"{code}""#),
+            };
+            format!(
+                r#"{{"kind":"event","ms":{ms},"text":"…","event":{{"level":"{level}","message":"{message}"{code}}}}}"#
+            )
+        };
+        let read = |lines: Vec<String>| -> Vec<(String, usize)> {
+            let records: Vec<crate::journal::Record> = lines
+                .iter()
+                .map(|text| crate::journal::Record {
+                    value: balise_core::json::parse(text.as_bytes()).unwrap(),
+                })
+                .collect();
+            seen(&records, 0)
+                .into_iter()
+                .map(|s| (s.code, s.count))
+                .collect()
+        };
+        // Before it listens, and after it failed: said once by its own code.
+        assert_eq!(
+            read(vec![
+                line(1, "info", "", "Front end: installing its packages"),
+                line(2, "warn", "HTTP0016", "does not answer"),
+                line(3, "info", "", "Front end: ready on port 5173"),
+                line(4, "warn", "HTTP0016", "does not answer"),
+                line(5, "error", "DEV0018", "stopped"),
+                line(6, "warn", "HTTP0016", "does not answer"),
+            ]),
+            [("DEV0018".to_string(), 1), ("HTTP0016".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn without_a_front_end_line_a_failed_page_is_seen() {
+        let text = r#"{"kind":"event","ms":5,"text":"…","event":{"level":"warn","code":"HTTP0016","message":"m"}}"#;
+        let records = vec![crate::journal::Record {
+            value: balise_core::json::parse(text.as_bytes()).unwrap(),
+        }];
+        assert_eq!(seen(&records, 0).len(), 1);
     }
 }

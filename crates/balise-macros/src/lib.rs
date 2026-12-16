@@ -94,6 +94,8 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   with their own message (`equals`, `starts_with`, `ends_with`, `contains`, ignoring ASCII
 ///   case);
 /// - `one_of("a", "b")`: the values a text may take;
+/// - on the struct, `at_least_one(url, content)`: one of several `Option<…>` fields is
+///   required;
 /// - `default = …`: the value when the field is absent;
 /// - `fake = …`: the value `Input::fake()` gives the field, instead of drawing one;
 /// - `secret`: the value is never repeated in messages or logs;
@@ -148,6 +150,15 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `#[input(one_of("a", "b"))]`: the values a text may take. Any other is `422`, `VAL0006`.
 ///   For a fixed set the app also uses in code, derive `Enum` instead.
 ///   Search words: allowed values, choices.
+/// - `#[input(at_least_one(url, content))]`, on the struct: one of these `Option<…>` fields
+///   must be given. Given is not absent, not `null`, not `""` and not an empty list;
+///   whitespace is a value. When none is, each of the fields without another error is `422`,
+///   `VAL0006` in `VAL0001`, rule `at_least_one` with the params `{fields}`, the wire names
+///   of the group, and says `is required unless `content` is given`, naming the others. It
+///   can be repeated for several groups. The fields have no default and are not `Patch` nor
+///   files. The generated client checks it too (`rules.ts`), and `Input::fake()` meets it.
+///   Search words: one of, either, at least one of, or, url or content, any of, at least
+///   one field.
 /// - `#[input(default = …)]`: the value when the field is absent, which makes it optional. It
 ///   is not an error, so there is no code.
 ///   Search words: default value.
@@ -416,7 +427,8 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   or message. A text field only. One rule in all its places: a linked input refuses the
 ///   value, `422`, `VAL0006` on the field with the message; the client checks it (`rules.ts`);
 ///   `Model::fake()` and the seed draw values it lets through; the column gets a `CHECK` on
-///   PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`. A
+///   PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`, with the same
+///   `VAL0006` field error and message as the input gives. A
 ///   `fake = …` that it refuses is a compile error (`CMP0046`), or `DB0050` when the factory
 ///   makes its first row.
 ///   Search words: message, own message, field error, custom message, refuse, forbidden
@@ -453,6 +465,43 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// - `#[field(sql_type = "…")]`: on PostgreSQL, a type Balise does not map (`inet`, `citext`,
 ///   `interval`…): the field is a `String`, written and read as text.
 ///   Search words: postgres type, inet, citext, column type.
+/// - `#[model(table = "…")]`: the table's name, when the model's name does not give it
+///   (`Order` is `orders`), such as the table of an existing database. The migration and
+///   every query use it.
+///   Search words: table name, rename table, legacy table.
+/// - `#[model(prefix = "…")]`: the prefix of the model's ids (`order_01jb8x…`), lowercase
+///   letters and `_`, starting and ending with a letter; anything else is a compile error
+///   (`CMP0029`). It is in the ids only, never in the database schema.
+///   Search words: id prefix, prefix of ids.
+/// - `#[model(owned_by = User)]`: the rows belong to a user, through a `BelongsTo<User>` field.
+///   Every read says whose: `Order::owned_by(owner)`, or `Order::all_owners(reason)`; every
+///   query filters on the owner's column; a unique key per owner names it, `#[unique(user,
+///   reference)]`. A model with a
+///   `BelongsTo<User>` field and no owner declared is `CMP0029`.
+///   Search words: owner, tenant, ownership, multi-tenant, per user.
+/// - `#[model(owned_through = order)]`: the rows have the owner of their parent, the model of
+///   the `BelongsTo` field it names (`order: BelongsTo<Order>`): `OrderLine::owned_by(&user)`.
+///   Loading a relation to an owned model says whose rows (`CMP0039`). No column of its own.
+///   Search words: owner through parent, nested ownership, tenant.
+/// - `#[model(public)]`: the rows have no owner: `Shop::get(db, id)` and `Shop::query()` read
+///   them without `.owned_by(…)`. It is about the ORM only, nothing is exposed over HTTP.
+///   With `owned_by`, everyone reads and the owner writes: `#[model(public, owned_by = User)]`.
+///   Search words: public model, no owner, shared rows.
+/// - `#[model(expected_rows = "250k")]`: the order of magnitude of the table's size, `"500"`,
+///   `"250k"`, `"1.5M"`, `"2G"`; a text that is not a number of rows is a compile error. It
+///   changes nothing in the schema: `balise check` and `balise audit --scale` read it to
+///   judge queries on the table (`PERF0007`, `PERF0005`).
+///   Search words: row count, table size, scale.
+/// - `#[relation(by = field)]`: on a `HasMany`, the field of the other model that refers to
+///   this one, when it has several to it. No column, nothing in the database.
+///   Search words: which foreign key, ambiguous relation, has many by.
+/// - `#[unique(a, b)]`: on the model, a `UNIQUE` index over the fields; no two rows hold the
+///   same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile
+///   error. For one field, `#[field(unique)]`.
+///   Search words: composite key, unique together, composite unique, unique constraint, multi column.
+/// - `#[index(a, b)]`: on the model, a non-unique index over the fields, in that order, in
+///   the migration. `balise fix` writes the one a query needs (`PERF0007`).
+///   Search words: composite index, multi column index, foreign key index, speed up query.
 ///
 /// Methods it writes:
 ///

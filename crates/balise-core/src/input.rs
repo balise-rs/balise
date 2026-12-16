@@ -274,6 +274,20 @@ impl Fields {
         }
     }
 
+    /// Records the rule `#[input(at_least_one(…))]` on each field of the group that has no
+    /// error yet, when none of them is `given` (`given[i]` is about `names[i]`, wire names).
+    pub fn check_group(&mut self, names: &[&str], given: &[bool]) {
+        if self.stored || given.iter().any(|given| *given) {
+            return;
+        }
+        for name in names {
+            if !self.errors.iter().any(|error| error.field == *name) {
+                let broken = rules::at_least_one(name, names);
+                self.errors.push(FieldError::rule(name, broken));
+            }
+        }
+    }
+
     /// Ends reading: what remains was not declared, and is an error unless the `Input`
     /// accepts unknown fields. `known` lists the declared names, for suggestions.
     pub fn finish(mut self, known: &[&str], allow_unknown: bool) -> FieldErrors {
@@ -1303,6 +1317,38 @@ pub mod rules {
         }
     }
 
+    /// Whether a field of an `at_least_one` group is given: present, not `null`, not `""`
+    /// and not an empty list. Whitespace is a value, as it is for the generated client.
+    pub fn given<F: InputField>(field: &F) -> bool
+    where
+        F::Inner: InputValue,
+    {
+        field
+            .inner()
+            .is_some_and(|value| value.measure().is_none_or(|(length, _)| length > 0))
+    }
+
+    /// The rule of `name` in a group where none is given: it is required unless another
+    /// field of `group` (wire names, `name` among them) is.
+    pub fn at_least_one(name: &str, group: &[&str]) -> Broken {
+        let others: Vec<String> = group
+            .iter()
+            .filter(|other| **other != name)
+            .map(|other| format!("`{other}`"))
+            .collect();
+        let others = match others.split_last() {
+            Some((last, first)) if !first.is_empty() => {
+                format!("{} or {last}", first.join(", "))
+            }
+            _ => others.join(""),
+        };
+        Broken::new(
+            "at_least_one",
+            Params::new().texts("fields", group),
+            format!("is required unless {others} is given"),
+        )
+    }
+
     pub fn one_of<T: Text>(value: &T, allowed: &[&str]) -> Result<(), Broken> {
         if allowed.contains(&value.text()) {
             Ok(())
@@ -1473,6 +1519,22 @@ mod tests {
             )
         );
         assert_eq!(email(&"nope".to_string()).unwrap_err().rule, "email");
+        assert_eq!(
+            at_least_one("url", &["url", "content"]),
+            Broken::new(
+                "at_least_one",
+                Params::new().texts("fields", &["url", "content"]),
+                "is required unless `content` is given"
+            )
+        );
+        assert_eq!(
+            at_least_one("url", &["url", "content", "notes"]).message,
+            "is required unless `content` or `notes` is given"
+        );
+        assert_eq!(
+            at_least_one("a", &["a", "b", "c", "d"]).message,
+            "is required unless `b`, `c` or `d` is given"
+        );
         assert_eq!(url(&"ftp://x".to_string()).unwrap_err().rule, "url");
         assert_eq!(
             refuse(
@@ -1507,6 +1569,57 @@ mod tests {
             Some(&Param::Number("1".into()))
         );
         assert_eq!(errors[0].message, "must be at least 1");
+    }
+
+    #[test]
+    fn a_field_is_given_unless_absent_null_empty_text_or_an_empty_list() {
+        let mut fields = json(
+            r#"{"text": "a", "blank": "", "space": " ", "none": null, "list": [1], "empty": [], "no": false, "zero": 0}"#,
+        );
+        let mut read = |name: &str| {
+            let text = fields.read::<Option<String>>(name);
+            text.as_ref().map(given)
+        };
+        assert_eq!(read("text"), Some(true));
+        assert_eq!(read("blank"), Some(false));
+        assert_eq!(read("space"), Some(true));
+        assert_eq!(read("none"), Some(false));
+        assert_eq!(read("absent"), Some(false));
+        assert_eq!(
+            fields.read::<Option<Vec<u32>>>("list").as_ref().map(given),
+            Some(true)
+        );
+        assert_eq!(
+            fields.read::<Option<Vec<u32>>>("empty").as_ref().map(given),
+            Some(false)
+        );
+        assert_eq!(
+            fields.read::<Option<bool>>("no").as_ref().map(given),
+            Some(true)
+        );
+        assert_eq!(
+            fields.read::<Option<u32>>("zero").as_ref().map(given),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_group_with_nothing_given_errors_on_each_field_without_an_error_yet() {
+        let mut fields = json(r#"{"url": "ftp://x"}"#);
+        fields.read::<Option<String>>("url");
+        fields.check("url", rules::url(&"ftp://x".to_string()));
+        fields.check_group(&["url", "content"], &[false, false]);
+        let errors = fields.finish(&[], false);
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].field, "url");
+        assert_eq!(errors[0].rule, "url");
+        assert_eq!(errors[1].field, "content");
+        assert_eq!(errors[1].rule, "at_least_one");
+        assert_eq!(errors[1].message, "is required unless `url` is given");
+
+        let mut fields = json("{}");
+        fields.check_group(&["url", "content"], &[false, true]);
+        assert!(fields.finish(&[], false).is_empty());
     }
 
     #[test]

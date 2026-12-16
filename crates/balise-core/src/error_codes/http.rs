@@ -209,6 +209,10 @@ starts with `pnpm dev` when `frontend/package.json` has a `dev` script. The temp
 
 The server did not answer: it is still starting, it stopped on an error (its lines are in
 the logs), or it listens on another port. Only a dev build passes requests on.
+
+`balise dev start` and `balise dev status` wait until the line `Front end: ready` is in the
+logs, and `balise audit` does not count the answers given before it, or after the front end
+failed: it lists that failure (`DEV0016`, `DEV0017`, `DEV0018`, `DEV0021`) instead.
 "#,
     }
     HTTP0017 {

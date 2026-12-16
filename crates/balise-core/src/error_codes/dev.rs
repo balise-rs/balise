@@ -202,7 +202,8 @@ pnpm found but not run is `DEV0021`.
         explanation: r#"
 `balise dev` installs the front end's packages when `frontend/package.json` or
 `pnpm-lock.yaml` changed since the last install, then starts its dev server. Until they
-install, the dev server is not started, and the page answers `HTTP0016`.
+install, the dev server is not started, and the page answers `HTTP0016`. pnpm's lines are
+said as they come, starting with `Front end:`, and `balise dev start` waits for the install.
 
 `balise check` installs them too before it runs TypeScript, which reads their types.
 "#,
@@ -351,6 +352,11 @@ A call still waiting is named, with what the page showed meanwhile: a route that
 answers, or a page that calls again and again (a hook whose key changes at each render).
 A page that never reported did not load: the front end's dev server does not answer
 (`balise logs` says why), or its script failed before Balise's.
+
+The page is not opened at all, with no wait, while the front end's dev server is starting
+(it installs its packages, or does not listen yet) or does not run (`DEV0016`, `DEV0017`,
+`DEV0018`, `DEV0021`): the cause says which. `balise dev status` waits until it listens, or
+says why it does not; `balise page` can be run again after it.
 
 A page that is slow on this machine, and not wrong, gets a longer `page.timeout`.
 "#,

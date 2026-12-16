@@ -15,7 +15,7 @@ use syn::{Data, DeriveInput, Expr, Fields, Ident, Lit, LitInt, LitStr};
 use crate::error;
 
 const FIELD_ATTRIBUTES: &str = "`min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `one_of(\"a\", \"b\")`, `default = …`, `fake = …`, `secret`, `rename = \"…\"`, and for files `max_size = …`, `types(…)`, `max_count = …`";
-const STRUCT_ATTRIBUTES: &str = "`model = …`, `allow_unknown_fields`";
+const STRUCT_ATTRIBUTES: &str = "`model = …`, `allow_unknown_fields`, `at_least_one(a, b, …)`";
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
@@ -23,12 +23,29 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
     let mut model = None;
     let mut allow_unknown = false;
+    let mut groups: Vec<Vec<Ident>> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("input")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("model") {
                 model = Some(meta.value()?.parse::<syn::Path>()?);
             } else if meta.path.is_ident("allow_unknown_fields") {
                 allow_unknown = true;
+            } else if meta.path.is_ident("at_least_one") {
+                let mut group = Vec::new();
+                meta.parse_nested_meta(|field| {
+                    match field.path.get_ident() {
+                        Some(ident) => group.push(ident.clone()),
+                        None => {
+                            return Err(invalid(
+                                field.path.span(),
+                                "Input",
+                                "`at_least_one` lists field names: `at_least_one(url, content)`",
+                            ));
+                        }
+                    }
+                    Ok(())
+                })?;
+                groups.push(group);
             } else {
                 return Err(unknown(&meta, "Input", STRUCT_ATTRIBUTES));
             }
@@ -64,6 +81,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut fakes = Vec::new();
     let mut described = Vec::new();
     let mut links = Vec::new();
+    let mut members: Vec<Member> = Vec::new();
     let input_name = name.to_string();
     for field in fields {
         let ident = field.ident.as_ref().expect("named fields");
@@ -222,11 +240,42 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         if is_patch(ty) {
             patches.push(ident);
         }
+        members.push(Member {
+            rust_name: rust_name.clone(),
+            wire_name: wire_name.clone(),
+            local: local.clone(),
+            optional: is_option(ty),
+            default: rules.default.is_some(),
+            patch: is_patch(ty),
+            file: is_file,
+            fake_none: matches!(&rules.fake, Some((_, Expr::Path(p))) if p.path.is_ident("None")),
+        });
         locals.push(local);
         idents.push(ident);
         wire_names.push(wire_name);
         rust_names.push(rust_name);
     }
+
+    let groups = check_groups(&groups, &members)?;
+    let group_names: Vec<Vec<&str>> = groups
+        .iter()
+        .map(|group| group.iter().map(|m| m.wire_name.as_str()).collect())
+        .collect();
+    let group_checks: Vec<TokenStream> = groups
+        .iter()
+        .zip(&group_names)
+        .map(|(group, names)| {
+            let locals: Vec<&Ident> = group.iter().map(|m| &m.local).collect();
+            quote! {
+                if let (#(::core::option::Option::Some(#locals),)*) = (#(&#locals,)*) {
+                    __balise_fields.check_group(
+                        &[#(#names),*],
+                        &[#(#private::rules::given(#locals)),*],
+                    );
+                }
+            }
+        })
+        .collect();
 
     if !files.is_empty()
         && let Some(span) = fake_span
@@ -334,7 +383,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                         file: ::core::file!(),
                         line: ::core::line!(),
                     };
-                    types.input(declared, #model_name, |types| {
+                    types.input(declared, #model_name, &[#(&[#(#group_names),*]),*], |types| {
                         #[allow(unused_imports)]
                         use #private::describe::{InputProbe as _, NoInput as _};
                         ::std::vec![#(#described),*]
@@ -430,6 +479,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 mut __balise_fields: #private::Fields,
             ) -> ::core::result::Result<Self, #private::FieldErrors> {
                 #(#reads)*
+                #(#group_checks)*
                 let __balise_errors = __balise_fields.finish(&[#(#wire_names),*], #allow_unknown);
                 match (#(#locals,)*) {
                     (#(::core::option::Option::Some(#locals),)*) if __balise_errors.is_empty() => {
@@ -459,6 +509,106 @@ fn camel(name: &str) -> String {
         }
     }
     out
+}
+
+/// What `at_least_one` needs to know of a field.
+struct Member {
+    rust_name: String,
+    wire_name: String,
+    local: Ident,
+    optional: bool,
+    default: bool,
+    patch: bool,
+    file: bool,
+    /// Its factory is `fake = None`.
+    fake_none: bool,
+}
+
+/// The groups of `#[input(at_least_one(…))]`, with their fields, or a `CMP0008` on the name
+/// that is wrong.
+fn check_groups<'a>(
+    groups: &[Vec<Ident>],
+    members: &'a [Member],
+) -> syn::Result<Vec<Vec<&'a Member>>> {
+    let bad = |ident: &Ident, reason: &str| invalid(ident.span(), "Input", reason);
+    let known: Vec<&str> = members.iter().map(|m| m.rust_name.as_str()).collect();
+    let mut found: Vec<Vec<&Member>> = Vec::new();
+    for group in groups {
+        let mut chosen: Vec<&Member> = Vec::new();
+        for ident in group {
+            let name = ident.unraw().to_string();
+            let Some(member) = members.iter().find(|m| m.rust_name == name) else {
+                let suggestion = balise_core::text::closest(&name, &known)
+                    .map(|closest| format!("; did you mean `{closest}`?"))
+                    .unwrap_or_default();
+                return Err(bad(
+                    ident,
+                    &format!("`at_least_one` names `{name}`, which is not a field{suggestion}"),
+                ));
+            };
+            if chosen.iter().any(|m| m.rust_name == name) {
+                return Err(bad(ident, &format!("`at_least_one` names `{name}` twice")));
+            }
+            let why = if member.file {
+                Some("is a file")
+            } else if member.patch {
+                Some("is a `Patch`, and an update that changes nothing is valid")
+            } else if member.default {
+                Some("has a default, so it is always given")
+            } else if !member.optional {
+                Some("is required already; only an `Option<…>` field can be one of several")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Err(bad(
+                    ident,
+                    &format!("`at_least_one` names `{name}`, which {why}"),
+                ));
+            }
+            chosen.push(member);
+        }
+        if chosen.len() < 2 {
+            let span = group.first().map_or_else(Span::call_site, Ident::span);
+            return Err(invalid(
+                span,
+                "Input",
+                "`at_least_one` needs at least two fields: `at_least_one(url, content)`",
+            ));
+        }
+        let same = |other: &Vec<&Member>| {
+            other.len() == chosen.len()
+                && chosen
+                    .iter()
+                    .all(|m| other.iter().any(|o| o.rust_name == m.rust_name))
+        };
+        if found.iter().any(same) {
+            return Err(bad(
+                &group[0],
+                "`at_least_one` declares the same group twice",
+            ));
+        }
+        if chosen.iter().all(|m| m.fake_none) {
+            return Err(bad(
+                &group[0],
+                "every field of the group has `fake = None`, so `fake()` would not meet `at_least_one`",
+            ));
+        }
+        found.push(chosen);
+    }
+    Ok(found)
+}
+
+/// Whether a type is written `Option<…>`.
+fn is_option(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Option"),
+        _ => false,
+    }
 }
 
 /// Whether a field is a `Patch<…>`, which `apply_to` sets.

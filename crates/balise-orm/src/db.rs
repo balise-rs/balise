@@ -247,6 +247,10 @@ impl Statement<'_> {
         {
             failure.violation = Some(found);
         }
+        // A `CHECK` names no value: the `refuse` rules read it from the statement.
+        if let Some(crate::violation::Violation::Check { written, .. }) = &mut failure.violation {
+            *written = crate::violation::written_texts(sql, params);
+        }
         Err(failed(failure, link, at))
     }
 }

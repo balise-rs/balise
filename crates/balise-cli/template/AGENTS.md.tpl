@@ -37,7 +37,8 @@ under the same names: use the tools when you have them.
    Every setting of `balise.toml`: `balise explain config` for Balise's, `balise config check` for the app's own.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
    a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
-   answers, or with why it does not (it does not build, it stopped); then call the routes you
+   answers, pages included when there is a front end, or with why it does not (it does not build,
+   it stopped, the front end does not install); then call the routes you
    changed. After a change, `balise dev status` waits for the rebuild the same way.
    `balise dev stop` stops it.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
    a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
@@ -267,8 +268,11 @@ says where.
   `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
   `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
   rules, never loosen them. A violation is an error naming the field (`409`, `422`).
-- Which rule reaches the client: `min`, `max`, `length`, `email`, `url`, `one_of` and `refuse`
-  are checked on an input, answered `422` `VAL0006` on the field, and written to `rules.ts`,
+- One of several optional fields: `#[input(at_least_one(url, content))]` on the `Input`
+  (`Option<…>` fields); when none is given, each says `422` `VAL0006` on the field, never in
+  the handler.
+- Which rule reaches the client: `min`, `max`, `length`, `email`, `url`, `one_of`,
+  `at_least_one` and `refuse` are checked on an input, answered `422` `VAL0006` on the field, and written to `rules.ts`,
   so a form shows them next to the field; `check = "…"` is SQL, for the database only, never
   evaluated by an input, the client or the factory (`422` `DB0030`, with the SQL). A rule with
   a message a customer reads, such as refusing free webmail addresses, is declared on the

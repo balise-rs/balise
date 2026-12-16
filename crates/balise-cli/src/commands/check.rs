@@ -277,7 +277,7 @@ pub(crate) fn said(root: &Path) -> Vec<String> {
 }
 
 /// The ids of `waiting` not said yet, now recorded as said.
-fn unseen(root: &Path, waiting: &[String]) -> Vec<String> {
+pub(crate) fn unseen(root: &Path, waiting: &[String]) -> Vec<String> {
     let path = root.join(".balise/dev/decisions-said");
     let said = std::fs::read_to_string(&path).unwrap_or_default();
     let unseen: Vec<String> = waiting

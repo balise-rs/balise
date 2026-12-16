@@ -123,6 +123,31 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         }
         false => return Err(Failure::problem(DEV0023, &[], &[])),
     };
+    // A front end that does not listen yet cannot load the page: said now, with why, and not
+    // after the timeout.
+    let waiting = match crate::dev::ready::front_now(&root) {
+        crate::dev::ready::Front::Ready => None,
+        crate::dev::ready::Front::Starting(cause) => {
+            Some(format!("{cause}: `balise dev status` waits for it"))
+        }
+        crate::dev::ready::Front::Failed(failure) => Some(format!(
+            "the front end does not run, {}: {}",
+            failure.code.code(),
+            failure.message
+        )),
+    };
+    if let Some(cause) = waiting {
+        let mut failure = Failure::problem(
+            DEV0027,
+            &[("page", path), ("timeout", "0 s"), ("cause", &cause)],
+            &[(
+                "fix",
+                "Run `balise dev status`: it waits until the front end listens, or says why it does not. `balise logs` has its lines.",
+            )],
+        );
+        failure.message = format!("`{path}` was not opened: {cause}");
+        return Err(failure);
+    }
     let browser = compose.browser_up(context.machine)?;
     wait_for_browser(&browser)?;
 

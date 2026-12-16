@@ -171,6 +171,17 @@ impl Run {
 /// SQLite, in the dev container otherwise, as `balise test`. With `scale`, on a template
 /// filled with that many rows in each table that declares no size.
 pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run, Failure> {
+    run_tests(root, context, scale, &[])
+}
+
+/// As [`run`], with only the tests `only` names when it is not empty, one at a time: the
+/// run that tells whether a finding of timing comes from the code or from the load.
+pub fn run_tests(
+    root: &Path,
+    context: &mut Context,
+    scale: Option<u64>,
+    only: &[String],
+) -> Result<Run, Failure> {
     let name = match scale {
         Some(_) => "scale.jsonl",
         None => "tests.jsonl",
@@ -180,7 +191,11 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
     let _ = std::fs::remove_file(root.join(&file));
     let scale = scale.map(|rows| rows.to_string()).unwrap_or_default();
     let seed = seed_from(std::env::var(SEED).ok());
-    let args = ["test", "--features", "dev", "--no-fail-fast"];
+    let mut args = vec!["test", "--features", "dev", "--no-fail-fast"];
+    if !only.is_empty() {
+        args.extend(["--", "--test-threads=1", "--exact"]);
+        args.extend(only.iter().map(String::as_str));
+    }
     let postgres = project::uses_postgres(root);
     let output = match !postgres && context.machine.installed("cargo") {
         true => {
@@ -215,10 +230,15 @@ pub fn run(root: &Path, context: &mut Context, scale: Option<u64>) -> Result<Run
             }
             let running = compose.running(context.machine)?;
             let script = format!(
-                r#"exec env {AUDIT}="$1" {AUDIT_SCALE}="$2" {SEED}="$3" cargo test --features dev --no-fail-fast"#
+                r#"audit="$1" scale="$2" seed="$3"; shift 3; exec env {AUDIT}="$audit" {AUDIT_SCALE}="$scale" {SEED}="$seed" cargo test --features dev --no-fail-fast "$@""#
             );
+            let mut script_args = vec![file.as_str(), scale.as_str(), seed.as_str()];
+            if !only.is_empty() {
+                script_args.extend(["--", "--test-threads=1", "--exact"]);
+                script_args.extend(only.iter().map(String::as_str));
+            }
             compose
-                .output_in(running, &script, &[&file, &scale, &seed])?
+                .output_in(running, &script, &script_args)?
                 .map_err(|stderr| (String::new(), stderr))
         }
     };
@@ -392,6 +412,46 @@ pub fn handlers(routes: &Value) -> Vec<String> {
         .filter_map(|route| text(route, "handler"))
         .map(str::to_string)
         .collect()
+}
+
+/// A digest of what the tests run: the sources, the manifest and the migrations of the
+/// project. Two audits with the same digest ran the same code.
+pub fn sources_digest(root: &Path) -> String {
+    fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match path.is_dir() {
+                true => walk(&path, files),
+                false => files.push(path),
+            }
+        }
+    }
+    let mut files = vec![root.join("Cargo.toml")];
+    for dir in ["src", "tests", "migrations"] {
+        walk(&root.join(dir), &mut files);
+    }
+    files.sort();
+    // FNV-1a: stable from a version of the CLI to the next.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for file in files {
+        let Ok(content) = std::fs::read(&file) else {
+            continue;
+        };
+        let relative = file.strip_prefix(root).unwrap_or(&file);
+        feed(relative.to_string_lossy().as_bytes());
+        feed(&[0]);
+        feed(&content);
+        feed(&[0]);
+    }
+    format!("{hash:016x}")
 }
 
 #[cfg(test)]

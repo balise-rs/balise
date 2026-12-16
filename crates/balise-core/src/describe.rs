@@ -223,6 +223,8 @@ pub struct NamedType {
     pub declared: Declared,
     /// As an `Input`: the model it is linked to, and its fields as they are read.
     pub input: Option<(Option<&'static str>, Vec<InputField>)>,
+    /// The groups of `#[input(at_least_one(…))]`, by wire name.
+    pub at_least_one: &'static [&'static [&'static str]],
     /// As an `Output`: the model it is made from, and its fields as they are written.
     pub output: Option<(Option<&'static str>, Vec<OutputField>)>,
     /// As an `Enum`: its values.
@@ -241,10 +243,12 @@ impl Types {
         &mut self,
         declared: Declared,
         model: Option<&'static str>,
+        at_least_one: &'static [&'static [&'static str]],
         fields: fn(&mut Types) -> Vec<InputField>,
     ) -> Type {
         let at = self.entry(declared);
         if self.named[at].input.is_none() {
+            self.named[at].at_least_one = at_least_one;
             self.named[at].input = Some((model, Vec::new()));
             let fields = fields(self);
             self.named[at].input = Some((model, fields));
@@ -286,6 +290,7 @@ impl Types {
                 self.named.push(NamedType {
                     declared,
                     input: None,
+                    at_least_one: &[],
                     output: None,
                     values: None,
                 });
@@ -317,14 +322,21 @@ fn named_value(named: &NamedType) -> Value {
         ),
     ];
     if let Some((model, input)) = &named.input {
-        let input = Value::Object(vec![
+        let mut input = vec![
             ("model".into(), model.map_or(Value::Null, text)),
             (
                 "fields".into(),
                 Value::Array(input.iter().map(input_field).collect()),
             ),
-        ]);
-        fields.push(("input".into(), input));
+        ];
+        if !named.at_least_one.is_empty() {
+            let groups = named
+                .at_least_one
+                .iter()
+                .map(|group| Value::Array(group.iter().map(|name| text(name)).collect()));
+            input.push(("at_least_one".into(), Value::Array(groups.collect())));
+        }
+        fields.push(("input".into(), Value::Object(input)));
     }
     if let Some((from, output)) = &named.output {
         let output = output
@@ -1266,7 +1278,7 @@ mod tests {
                 file: "src/orders/mod.rs",
                 line: 3,
             };
-            types.input(declared, None, |types| {
+            types.input(declared, None, &[], |types| {
                 let (ty, absent) = Probe::<Option<Vec<u32>>>::new().input(types);
                 vec![InputField {
                     name: "ids",

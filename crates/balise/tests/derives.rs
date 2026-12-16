@@ -289,3 +289,158 @@ fn enums_and_dates_are_fields_written_as_text() {
         ]
     );
 }
+
+#[derive(Debug, Input)]
+// A field in two groups repeats its name, which clippy takes for a duplicated attribute.
+#[allow(clippy::duplicated_attributes)]
+#[input(at_least_one(url, content))]
+#[input(at_least_one(content, notes, url))]
+struct Import {
+    #[input(url)]
+    url: Option<String>,
+    #[input(rename = "pasted")]
+    content: Option<String>,
+    notes: Option<Vec<String>>,
+    #[input(min = 1)]
+    count: Option<u32>,
+}
+
+#[derive(Debug, Input)]
+#[input(at_least_one(email, phone))]
+struct Contact {
+    email: Option<String>,
+    phone: Option<String>,
+    flag: Option<bool>,
+}
+
+fn fields_of(result: Result<impl std::fmt::Debug, FieldErrors>) -> Vec<(String, String, String)> {
+    result
+        .unwrap_err()
+        .into_iter()
+        .map(|e| {
+            let mut params = String::new();
+            e.params.write_json(&mut params);
+            (e.field, format!("{} {}", e.code.code(), e.rule), params)
+        })
+        .collect()
+}
+
+#[test]
+fn a_group_needs_one_of_its_fields_and_names_the_others_on_each() {
+    let broken = from_json::<Contact>(r#"{}"#).unwrap_err();
+    let shown: Vec<(String, String, String)> = broken
+        .iter()
+        .map(|e| {
+            (
+                e.field.clone(),
+                e.code.code().to_string(),
+                e.message.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "email".into(),
+                "VAL0006".into(),
+                "is required unless `phone` is given".into()
+            ),
+            (
+                "phone".into(),
+                "VAL0006".into(),
+                "is required unless `email` is given".into()
+            ),
+        ]
+    );
+    assert_eq!(broken[0].rule, "at_least_one");
+    assert_eq!(
+        fields_of(from_json::<Contact>(r#"{"flag": true}"#)),
+        [
+            (
+                "email".into(),
+                "VAL0006 at_least_one".into(),
+                r#"{"fields":["email","phone"]}"#.into()
+            ),
+            (
+                "phone".into(),
+                "VAL0006 at_least_one".into(),
+                r#"{"fields":["email","phone"]}"#.into()
+            ),
+        ]
+    );
+    assert!(from_json::<Contact>(r#"{"email": "a@b.co"}"#).is_ok());
+    assert!(from_json::<Contact>(r#"{"phone": "0102"}"#).is_ok());
+}
+
+#[test]
+fn null_empty_text_and_empty_list_are_not_given_but_whitespace_is() {
+    for body in [
+        r#"{"email": null}"#,
+        r#"{"email": ""}"#,
+        r#"{"email": "", "phone": null}"#,
+    ] {
+        assert_eq!(errors(from_json::<Contact>(body)).len(), 2, "{body}");
+    }
+    assert!(from_json::<Contact>(r#"{"email": " "}"#).is_ok());
+    let body = r#"{"notes": []}"#;
+    assert_eq!(errors(from_json::<Import>(body)).len(), 3, "{body}");
+    // A list with an item meets the second group only: the first still lacks `url` or `pasted`.
+    assert_eq!(errors(from_json::<Import>(r#"{"notes": ["a"]}"#)).len(), 2);
+}
+
+#[test]
+fn a_field_with_its_own_error_keeps_it_and_a_type_error_skips_the_group() {
+    // `url` is "" so not given: it fails its own rule, `content` says what it lacks.
+    assert_eq!(
+        fields_of(from_json::<Import>(r#"{"url": ""}"#)),
+        [
+            ("url".into(), "VAL0006 url".into(), "{}".into()),
+            (
+                "pasted".into(),
+                "VAL0006 at_least_one".into(),
+                r#"{"fields":["url","pasted"]}"#.into()
+            ),
+            (
+                "notes".into(),
+                "VAL0006 at_least_one".into(),
+                r#"{"fields":["pasted","notes","url"]}"#.into()
+            ),
+        ]
+    );
+    // A field that cannot be read leaves the group aside: its type error is the answer.
+    assert_eq!(
+        errors(from_json::<Contact>(r#"{"email": 3}"#)),
+        ["email VAL0005 must be text, not `3`"]
+    );
+}
+
+#[test]
+fn a_group_uses_the_wire_names_and_a_field_can_be_in_two_groups() {
+    let broken = from_json::<Import>(r#"{"count": 2}"#).unwrap_err();
+    let messages: Vec<(String, String)> = broken
+        .iter()
+        .map(|e| (e.field.clone(), e.message.clone()))
+        .collect();
+    // The first group is checked first and records `url` and `pasted`; the second adds `notes`.
+    assert_eq!(
+        messages,
+        [
+            ("url".into(), "is required unless `pasted` is given".into()),
+            ("pasted".into(), "is required unless `url` is given".into()),
+            (
+                "notes".into(),
+                "is required unless `pasted` or `url` is given".into()
+            ),
+        ]
+    );
+    assert!(from_json::<Import>(r#"{"pasted": "text"}"#).is_ok());
+}
+
+#[test]
+fn a_fake_input_meets_its_group() {
+    for _ in 0..20 {
+        let contact = Contact::fake();
+        assert!(contact.email.is_some() || contact.phone.is_some());
+    }
+}

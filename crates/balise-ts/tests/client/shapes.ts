@@ -7,6 +7,7 @@ export const shapes: Record<string, Shape> = {
   AddressInput: { street: ["street"], zip_code: ["zipCode"] },
   CreateOrder: { quantity: ["quantity"], unit_price_cents: ["unitPriceCents"], note: ["note"], contact: ["contact"] },
   CreateShop: { display_name: ["displayName"], website: ["website"], size: ["size"], address: ["address", "AddressInput"], lines: ["lines", "LineInput"], stock: ["stock", "{}LineInput"] },
+  ImportListing: { listing_url: ["listingUrl"], content: ["content"], notes: ["notes"] },
   LineInput: { sku: ["sku"], quantity: ["quantity"] },
   LineNote: { sku: ["sku"], comment: ["comment"] },
   OrderFilters: { status: ["status"] },

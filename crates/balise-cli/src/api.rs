@@ -106,7 +106,7 @@ impl Item {
             (false, "macro") => format!("`{}`", self.path),
             (false, "option") => {
                 let owner = match self.name.split_once("::") {
-                    Some(("field", _)) => "Model",
+                    Some(("field" | "model" | "relation" | "unique" | "index", _)) => "Model",
                     _ => "Input",
                 };
                 format!("option of `#[derive({owner})]`")

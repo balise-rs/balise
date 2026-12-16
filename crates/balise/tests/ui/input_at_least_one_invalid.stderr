@@ -1,0 +1,71 @@
+error: CMP0008: Invalid `Input` declaration: `at_least_one` names `contnt`, which is not a field; did you mean `content`?
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/input_at_least_one_invalid.rs:4:27
+  |
+4 | #[input(at_least_one(url, contnt))]
+  |                           ^^^^^^
+
+error: CMP0008: Invalid `Input` declaration: `at_least_one` names `name`, which is required already; only an `Option<…>` field can be one of several
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:11:27
+   |
+11 | #[input(at_least_one(url, name))]
+   |                           ^^^^
+
+error: CMP0008: Invalid `Input` declaration: `at_least_one` names `name`, which has a default, so it is always given
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:18:27
+   |
+18 | #[input(at_least_one(url, name))]
+   |                           ^^^^
+
+error: CMP0008: Invalid `Input` declaration: `at_least_one` names `name`, which is a `Patch`, and an update that changes nothing is valid
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:26:27
+   |
+26 | #[input(at_least_one(url, name))]
+   |                           ^^^^
+
+error: CMP0008: Invalid `Input` declaration: `at_least_one` names `scan`, which is a file
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:33:27
+   |
+33 | #[input(at_least_one(url, scan))]
+   |                           ^^^^
+
+error: CMP0008: Invalid `Input` declaration: `at_least_one` needs at least two fields: `at_least_one(url, content)`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:41:22
+   |
+41 | #[input(at_least_one(url))]
+   |                      ^^^
+
+error: CMP0008: Invalid `Input` declaration: `at_least_one` names `url` twice
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:48:27
+   |
+48 | #[input(at_least_one(url, url))]
+   |                           ^^^
+
+error: CMP0008: Invalid `Input` declaration: `at_least_one` declares the same group twice
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:55:50
+   |
+55 | #[input(at_least_one(url, content), at_least_one(content, url))]
+   |                                                  ^^^^^^^
+
+error: CMP0008: Invalid `Input` declaration: every field of the group has `fake = None`, so `fake()` would not meet `at_least_one`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/input_at_least_one_invalid.rs:62:22
+   |
+62 | #[input(at_least_one(url, content))]
+   |                      ^^^

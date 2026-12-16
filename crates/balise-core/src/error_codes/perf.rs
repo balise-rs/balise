@@ -31,6 +31,15 @@ and warns past 10 ms. The time counted is the step's own: when the system takes 
 off its core to run something else, as on a busy machine, only the time the step ran
 counts, so other processes never make correct code slow.
 
+A timing depends on the load of the machine, so the end-of-task hook of `balise audit`
+blocks on it only when it is not an accident: the previous audit had the same finding, or,
+on a first sighting, the tests that raised it, run again alone and one at a time, show it
+again. A finding that does not reproduce is a note, said once. One that did not come from a
+test (a request in dev) cannot be run again: only the previous audit decides. In an audit,
+a finding gone with no change of the project's code is shown as not reproduced, never as
+fixed. `create_many` never holds the loop for long: it builds and reads back at most a few
+hundred rows between two yields, whatever the size of the batch.
+
 `balise::blocking(|| …).await` runs the work on a pool made for it. Blocking calls also have
 async versions: use them when Balise or its modules provide one.
 "#,
@@ -61,7 +70,10 @@ statement for many rows:
 
 In dev, Balise reports the same insert, update or delete run at least three times from the
 same line in one request. An update is reported when every row gets the same values: rows
-that each get their own have no single statement.
+that each get their own have no single statement. An insert of 10 rows or more in one
+statement is the fix, never part of a loop: batches of any size are not reported, however
+many run. Rows inserted one at a time, or `create_many` of fewer than 10 rows per
+iteration, still are: collect the rows first, then insert them all at once.
 "#,
     }
     PERF0005 {

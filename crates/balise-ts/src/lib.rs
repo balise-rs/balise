@@ -269,6 +269,8 @@ struct Named<'a> {
     location: &'a str,
     input: Option<(Option<&'a str>, &'a [Value])>,
     output: Option<(Option<&'a str>, &'a [Value])>,
+    /// The groups of `at_least_one` of the input, by wire name.
+    groups: Vec<Vec<&'a str>>,
     values: Option<Vec<&'a str>>,
 }
 
@@ -305,6 +307,15 @@ impl<'a> Api<'a> {
                     location: text(t, "location").unwrap_or_default(),
                     input: part("input"),
                     output: part("output"),
+                    groups: get(t, "input")
+                        .map(|input| array(input, "at_least_one"))
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|group| match group {
+                            Value::Array(names) => names.iter().filter_map(as_text).collect(),
+                            _ => Vec::new(),
+                        })
+                        .collect(),
                     values: get(t, "values").map(|values| match values {
                         Value::Array(values) => values.iter().filter_map(as_text).collect(),
                         _ => Vec::new(),
@@ -699,6 +710,13 @@ impl<'a> Api<'a> {
                     }
                 }
                 rules.of = get(field, "type").and_then(|ty| self.shape_of(ty, Role::Input));
+                let wire = text(field, "name").unwrap_or_default();
+                rules.at_least_one = n
+                    .groups
+                    .iter()
+                    .filter(|group| group.contains(&wire))
+                    .map(|group| group.iter().map(|name| name.to_string()).collect())
+                    .collect();
                 let ts = rules.ts();
                 (!ts.is_empty()).then(|| (camel(text(field, "name").unwrap_or_default()), ts))
             })
@@ -1085,6 +1103,8 @@ struct Rules {
     one_of: Option<Vec<String>>,
     /// The `refuse` rules: how they compare, with which values, and their message.
     refuse: Vec<(String, Vec<String>, String)>,
+    /// The groups of `at_least_one` it belongs to, by wire name.
+    at_least_one: Vec<Vec<String>>,
     of: Option<String>,
 }
 
@@ -1178,6 +1198,22 @@ impl Rules {
                 })
                 .collect();
             parts.push(format!("refuse: [{}]", refusals.join(", ")));
+        }
+        if !self.at_least_one.is_empty() {
+            let groups: Vec<String> = self
+                .at_least_one
+                .iter()
+                .map(|group| {
+                    let fields: Vec<String> = group.iter().map(|name| quoted(name)).collect();
+                    let keys: Vec<String> = group.iter().map(|name| quoted(&camel(name))).collect();
+                    format!(
+                        "{{ fields: [{}], keys: [{}] }}",
+                        fields.join(", "),
+                        keys.join(", ")
+                    )
+                })
+                .collect();
+            parts.push(format!("atLeastOne: [{}]", groups.join(", ")));
         }
         if let Some(of) = &self.of {
             parts.push(format!("of: \"{of}\""));

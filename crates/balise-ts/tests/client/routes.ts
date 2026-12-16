@@ -4,7 +4,7 @@ import { client } from "./client.ts";
 import type { CursorQuery, NumberedPage, NumberedQuery, Page } from "./client.ts";
 import { rules } from "./rules.ts";
 import { shapes } from "./shapes.ts";
-import type { CreateOrder, CreateShop, OrderFilters, OrderId, OrderView, ShopFilters, ShopView, UpdateOrder, UploadLogo } from "./types.ts";
+import type { CreateOrder, CreateShop, ImportListing, OrderFilters, OrderId, OrderView, ShopFilters, ShopView, UpdateOrder, UploadLogo } from "./types.ts";
 
 const { route, channel, file, validate } = client(shapes, rules, "/api");
 
@@ -125,5 +125,20 @@ export const shops = {
     path: "/api/shops/{shop_id}/logo",
     params: [["shop_id", "shopId"]],
     query: null,
+  }),
+};
+
+export const imports = {
+  /** POST /api/imports · src/imports/mod.rs:30 */
+  create: route<{ body: ImportListing }, ShopView, "HTTP0011" | "HTTP0012" | "HTTP0015" | "HTTP0017" | "HTTP0500" | "VAL0001" | "VAL0002" | "VAL0003" | (string & {})>({
+    resource: "imports",
+    method: "POST",
+    path: "/api/imports",
+    params: [],
+    query: null,
+    body: { shape: "ImportListing", multipart: false, rules: rules.ImportListing, files: {} },
+    response: { status: 201, shape: "ShopView", page: null },
+    page: null,
+    limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
 };
