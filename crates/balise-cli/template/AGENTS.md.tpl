@@ -268,8 +268,11 @@ says where.
   `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
   `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
   rules, never loosen them. A violation is an error naming the field (`409`, `422`).
-- Which rule reaches the client: `min`, `max`, `length`, `email`, `url`, `one_of` and `refuse`
-  are checked on an input, answered `422` `VAL0006` on the field, and written to `rules.ts`,
+- One of several optional fields: `#[input(at_least_one(url, content))]` on the `Input`
+  (`Option<…>` fields); when none is given, each says `422` `VAL0006` on the field, never in
+  the handler.
+- Which rule reaches the client: `min`, `max`, `length`, `email`, `url`, `one_of`,
+  `at_least_one` and `refuse` are checked on an input, answered `422` `VAL0006` on the field, and written to `rules.ts`,
   so a form shows them next to the field; `check = "…"` is SQL, for the database only, never
   evaluated by an input, the client or the factory (`422` `DB0030`, with the SQL). A rule with
   a message a customer reads, such as refusing free webmail addresses, is declared on the

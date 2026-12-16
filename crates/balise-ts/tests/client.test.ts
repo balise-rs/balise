@@ -189,6 +189,38 @@ test("the rules are the API's, with its codes, rules, params and messages", () =
   assert.deepEqual(validate("UpdateOrder", { updatedAt: "2026-10-24T10:00:00Z" }), {});
 });
 
+test("a group of fields one of which is required gives the API's errors, on each field", () => {
+  const rule = (code: string, rule: string, params: Record<string, unknown>, message: string) => ({ code, rule, params, message });
+  const pair = { fields: ["listing_url", "content"] };
+  const both = {
+    listingUrl: rule("VAL0006", "at_least_one", pair, "is required unless `content` is given"),
+    content: rule("VAL0006", "at_least_one", pair, "is required unless `listing_url` is given"),
+  };
+  // Neither given: absent, null, "" and an empty list are not; the third field is in another group.
+  const third = { fields: ["content", "notes"] };
+  const all = {
+    ...both,
+    content: rule("VAL0006", "at_least_one", pair, "is required unless `listing_url` is given"),
+    notes: rule("VAL0006", "at_least_one", third, "is required unless `content` is given"),
+  };
+  assert.deepEqual(validate("ImportListing", {}), all);
+  assert.deepEqual(validate("ImportListing", { listingUrl: null, content: "", notes: [] }), all);
+  // One given, whitespace being a value: the group is met, the other group is not.
+  assert.deepEqual(validate("ImportListing", { content: " " }), {});
+  assert.deepEqual(validate("ImportListing", { listingUrl: "https://a.example.com" }), {
+    content: rule("VAL0006", "at_least_one", third, "is required unless `notes` is given"),
+    notes: rule("VAL0006", "at_least_one", third, "is required unless `content` is given"),
+  });
+  // A field with its own error keeps it; the other one says what is missing.
+  assert.deepEqual(validate("ImportListing", { listingUrl: "ftp://x", notes: ["a"] }), {
+    listingUrl: rule("VAL0006", "url", {}, "must be an http or https URL"),
+  });
+  assert.deepEqual(validate("ImportListing", { listingUrl: "", notes: ["a"] }), {
+    listingUrl: rule("VAL0006", "url", {}, "must be an http or https URL"),
+    content: rule("VAL0006", "at_least_one", pair, "is required unless `listing_url` is given"),
+  });
+});
+
 /** The French of an app that keeps its words in one table, keyed by rule for a field and by code otherwise. */
 const fr: Record<string, (params: any) => string> = {
   required: () => "est obligatoire",

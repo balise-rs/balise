@@ -158,6 +158,17 @@ fn the_rules_of_each_input_and_the_inputs_of_each_route_are_given() {
         "{:?}",
         update.fields
     );
+    let import = rules.iter().find(|r| r.input == "ImportListing").unwrap();
+    let field = |name: &str| &import.fields.iter().find(|(f, _)| f == name).unwrap().1;
+    assert!(
+        field("listingUrl").contains(
+            r#"atLeastOne: [{ fields: ["listing_url", "content"], keys: ["listingUrl", "content"] }]"#
+        ),
+        "{:?}",
+        import.fields
+    );
+    assert_eq!(field("content").matches("fields:").count(), 2);
+    assert!(!field("notes").contains("listing_url"));
     let routes = balise_ts::route_inputs(&description());
     let inputs = |handler: &str| {
         routes

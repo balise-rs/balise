@@ -94,6 +94,8 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   with their own message (`equals`, `starts_with`, `ends_with`, `contains`, ignoring ASCII
 ///   case);
 /// - `one_of("a", "b")`: the values a text may take;
+/// - on the struct, `at_least_one(url, content)`: one of several `Option<…>` fields is
+///   required;
 /// - `default = …`: the value when the field is absent;
 /// - `fake = …`: the value `Input::fake()` gives the field, instead of drawing one;
 /// - `secret`: the value is never repeated in messages or logs;
@@ -148,6 +150,15 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `#[input(one_of("a", "b"))]`: the values a text may take. Any other is `422`, `VAL0006`.
 ///   For a fixed set the app also uses in code, derive `Enum` instead.
 ///   Search words: allowed values, choices.
+/// - `#[input(at_least_one(url, content))]`, on the struct: one of these `Option<…>` fields
+///   must be given. Given is not absent, not `null`, not `""` and not an empty list;
+///   whitespace is a value. When none is, each of the fields without another error is `422`,
+///   `VAL0006` in `VAL0001`, rule `at_least_one` with the params `{fields}`, the wire names
+///   of the group, and says `is required unless `content` is given`, naming the others. It
+///   can be repeated for several groups. The fields have no default and are not `Patch` nor
+///   files. The generated client checks it too (`rules.ts`), and `Input::fake()` meets it.
+///   Search words: one of, either, at least one of, or, url or content, any of, at least
+///   one field.
 /// - `#[input(default = …)]`: the value when the field is absent, which makes it optional. It
 ///   is not an error, so there is no code.
 ///   Search words: default value.

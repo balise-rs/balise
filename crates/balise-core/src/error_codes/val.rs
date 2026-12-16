@@ -87,10 +87,15 @@ wrong item from 1 and `expected` and `found` are about it; in an object, `key` i
         fix: "Send a value that satisfies the rule the message states, or change the rule on the `Input` if it is wrong.",
         explanation: r#"
 A field has the right type, but breaks a rule declared on the `Input`: `min`, `max`,
-`length`, `email`, `url`, `one_of` or `refuse`. The message states the rule and its bound
-(`must be at most 100`), or is the message the rule declares: `refuse(ends_with("@gmail.com"),
+`length`, `email`, `url`, `one_of`, `refuse` or `at_least_one`. The message states the rule and
+its bound (`must be at most 100`), or is the message the rule declares: `refuse(ends_with("@gmail.com"),
 message = "must be a work address")` gives `must be a work address`: the message continues
 the field's name. It appears in `fields` of a `VAL0001` error.
+
+`#[input(at_least_one(url, content))]`, on the `Input`, requires one of several optional
+fields: when none is given (absent, `null`, `""` or an empty list; whitespace counts as a
+value), each of them that has no other error says `is required unless `content` is given`,
+naming the others.
 
 The field says which rule failed in `rule`, with its `params`, which an app shows in its own
 words. The names are stable (added, never renamed), and the generated client has the same:
@@ -100,6 +105,8 @@ words. The names are stable (added, never renamed), and the generated client has
     length              {min?, max?, unit}: numbers, and `characters` or `items`
     email, url          {}
     one_of              {values}: the allowed texts
+    at_least_one        {fields}: the wire names of the group of fields, one of which
+                        must be given; on each of them
     refuse              {by, values}: `equals`, `starts_with`, `ends_with` or `contains`,
                         and the texts; `message` is the app's own text, which is its key
     references          {parent}: the model of the row the id must be of (`DB0028`)
