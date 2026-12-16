@@ -91,7 +91,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             } else {
                 return Err(invalid(
                     meta.path.span(),
-                    "unknown attribute; expected `table`, `prefix`, `owned_by`, `owned_through`, `public` or `expected_rows`",
+                    &format!("unknown attribute; expected {MODEL_ATTRIBUTES}"),
                 ));
             }
             Ok(())
@@ -190,7 +190,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     } else {
                         Err(invalid(
                             meta.path.span(),
-                            "unknown attribute; expected `by = <field>`, the field of the other model that refers to this one",
+                            &format!(
+                                "unknown attribute; expected {RELATION_ATTRIBUTES}, the field of the other model that refers to this one"
+                            ),
                         ))
                     }
                 })?;
@@ -1043,6 +1045,14 @@ struct FieldDeclaration {
     constraint: Option<LitStr>,
     sql_type: Option<LitStr>,
 }
+
+/// The options of `#[model(…)]`, as the error lists them; a test keeps them equal to the
+/// `balise search` entries of the derive.
+const MODEL_ATTRIBUTES: &str =
+    "`table`, `prefix`, `owned_by`, `owned_through`, `public` or `expected_rows`";
+
+/// The option of `#[relation(…)]`, as the error lists it.
+const RELATION_ATTRIBUTES: &str = "`by = <field>`";
 
 const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `unique`, `default = …`, `fake = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
 

@@ -1603,7 +1603,7 @@ cascade | set_null)]` says what happens to this row when its parent is deleted:
 `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 `Output`, with `#[output(from = Order)]`.
 
-Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`.
+Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`, `#[model(table)]`, `#[model(prefix)]`, `#[model(owned_by)]`, `#[model(owned_through)]`, `#[model(public)]`, `#[model(expected_rows)]`, `#[relation(by)]`, `#[unique(columns)]`, `#[index(columns)]`.
 
 Methods it writes:
 
@@ -1702,6 +1702,60 @@ the name of the `CHECK` of a column of an existing database, declared with `chec
 `#[field(sql_type = "…")]` · option of `#[derive(Model)]`
 
 on PostgreSQL, a type Balise does not map (`inet`, `citext`, `interval`…): the field is a `String`, written and read as text.
+
+### #[model(table = "…")]
+
+`#[model(table = "…")]` · option of `#[derive(Model)]`
+
+the table's name, when the model's name does not give it (`Order` is `orders`), such as the table of an existing database. The migration and every query use it.
+
+### #[model(prefix = "…")]
+
+`#[model(prefix = "…")]` · option of `#[derive(Model)]`
+
+the prefix of the model's ids (`order_01jb8x…`), lowercase letters and `_`, starting and ending with a letter; anything else is a compile error (`CMP0029`). It is in the ids only, never in the database schema.
+
+### #[model(owned_by = User)]
+
+`#[model(owned_by = User)]` · option of `#[derive(Model)]`
+
+the rows belong to a user, through a `BelongsTo<User>` field. Every read says whose: `Order::owned_by(owner)`, or `Order::all_owners(reason)`; every query filters on the owner's column; a unique key per owner names it, `#[unique(user, reference)]`. A model with a `BelongsTo<User>` field and no owner declared is `CMP0029`.
+
+### #[model(owned_through = order)]
+
+`#[model(owned_through = order)]` · option of `#[derive(Model)]`
+
+the rows have the owner of their parent, the model of the `BelongsTo` field it names (`order: BelongsTo<Order>`): `OrderLine::owned_by(&user)`. Loading a relation to an owned model says whose rows (`CMP0039`). No column of its own.
+
+### #[model(public)]
+
+`#[model(public)]` · option of `#[derive(Model)]`
+
+the rows have no owner: `Shop::get(db, id)` and `Shop::query()` read them without `.owned_by(…)`. It is about the ORM only, nothing is exposed over HTTP. With `owned_by`, everyone reads and the owner writes: `#[model(public, owned_by = User)]`.
+
+### #[model(expected_rows = "250k")]
+
+`#[model(expected_rows = "250k")]` · option of `#[derive(Model)]`
+
+the order of magnitude of the table's size, `"500"`, `"250k"`, `"1.5M"`, `"2G"`; a text that is not a number of rows is a compile error. It changes nothing in the schema: `balise check` and `balise audit --scale` read it to judge queries on the table (`PERF0007`, `PERF0005`).
+
+### #[relation(by = field)]
+
+`#[relation(by = field)]` · option of `#[derive(Model)]`
+
+on a `HasMany`, the field of the other model that refers to this one, when it has several to it. No column, nothing in the database.
+
+### #[unique(a, b)]
+
+`#[unique(a, b)]` · option of `#[derive(Model)]`
+
+on the model, a `UNIQUE` index over the fields; no two rows hold the same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile error. For one field, `#[field(unique)]`.
+
+### #[index(a, b)]
+
+`#[index(a, b)]` · option of `#[derive(Model)]`
+
+on the model, a non-unique index over the fields, in that order, in the migration. `balise fix` writes the one a query needs (`PERF0007`).
 
 ### Model::fake
 
