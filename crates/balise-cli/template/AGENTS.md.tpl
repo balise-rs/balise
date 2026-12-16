@@ -154,7 +154,28 @@ says where.
   `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`;
   to wait (pacing calls, a retry), in a task: `balise::sleep(duration).await`.
-- Work to do when the app starts, such as resuming what a restart interrupted:
+{{#if orm}}- Spawn or job: if losing the work on a restart matters (it must happen, be retried when a
+  service is down, or wait), use a job; use `balise::spawn` for best-effort work that is fine to
+  lose. A job is `#[balise::job] async fn read_listing(args: ReadListing, db: Db, http: Http) ->
+  Result<()>`, its payload a struct with `#[derive(JobArgs)]` (text, numbers, ids, dates, enums,
+  `Option`, `Vec`; a unit struct for none), one job per payload type. Queue it from a handler or
+  another job with `jobs: Jobs`: `jobs.enqueue(ReadListing { listing })` (also `enqueue_in(payload,
+  duration)` and `enqueue_at(payload, when)`), awaited, written in the request's transaction, so a
+  failed request queues nothing, and run once it commits, after a restart too. An `Err`, a panic or a
+  time out rolls back the attempt's writes and runs it again, 5 times with waits that double from
+  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")]`, or the `[jobs]` settings);
+  then it is given up (`JOB0003`) and kept with its error. What it writes to the database is done
+  once; what it does to an outside service may be done twice, so make that safe to repeat. Split
+  long work into jobs, each enqueueing the next: a step that failed restarts alone. Do not rename a
+  job's function while jobs are queued. A job that runs by itself has `schedule`, a cron of five
+  fields, in `jobs.timezone` (`UTC` by default): `#[balise::job(schedule = "0 3 * * *")] async fn
+  refresh_all(db: Db, jobs: Jobs) -> Result<()>`, no payload, one run per period whatever the number
+  of instances, the runs missed while the app was down made up for by one; a test calls its
+  function. `jobs.failed()` and `jobs.retry(&id)` serve a "Retry"
+  button in a route of the app. In tests, `send()` has run the jobs it queued; `app.jobs().run().await`
+  runs the delayed ones and the retries without waiting, `.pending()` and `.failed()` read what is
+  left. Call a job's function directly to test its body.
+{{/if}}- Work to do when the app starts, such as resuming what a restart interrupted:
   `#[balise::startup] async fn resume(db: Db) -> Result<()>`, run on every start, in every
   instance, before the first request; write it to be safe to repeat, and claim a row before
   working on it. An error stops the app (`RUN0013`). Tests and `balise seed` do not run it.
@@ -197,7 +218,10 @@ says where.
   `<img src={shops.logo.url({ params: { id } })} />`{{/if}}{{#if orm}}. Replacing it, `old.delete().await?`.
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
   `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
-  `.order_by(|s| s.created_at.desc())`, ending with `.page(db, page)` for a list (a
+  `.order_by(|s| s.created_at.desc())` (by a value of another table, never in Rust after reading
+  the rows: `.order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc())`,
+  a `HasMany` of the model, `.owned_by(owner)` first when its rows have owners; the rows without
+  one come last, and a cursor pages it), ending with `.page(db, page)` for a list (a
   `Page<T>` with `next_cursor` and `prev_cursor`, turned into a page of views with
   `.map(f)`; `.with_total()` after it counts the list), `.page_numbered(db, page)` for a
   screen with page numbers (a `NumberedPage<T>`), `.one(db)`, `.first(db)` (an `Option`),
@@ -228,7 +252,8 @@ says where.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
   `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and
-  `take(user.id)` in `.map(…)`. That `.unbounded` is no decision for the user: the page
+  `take(user.id)` in `.map(…)`. `users` is a page, or a list read with `.limit(n)`: a `Vec` has
+  `.ids()` too. That `.unbounded` is no decision for the user: the page or the list
   bounds it. Do not swap it for a `.with(…limit(n))` that truncates what you count.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`;
   `balise check` reads it against the models. On a table whose rows have an owner, it says
@@ -401,7 +426,12 @@ says where.
 - A list returns a `Page<T>` (`items`, `nextCursor`, `hasMore`) for infinite scroll, or a
   `NumberedPage<T>` (`page`, `totalPages`) for page controls, with `query: { page: 2 }`.
 - `validate("CreateOrder", value)` checks a value with the API's rules before sending it,
-  and gives the same codes and messages as the API.
+  and gives the same codes, rules, params and messages as the API.
+- To show messages in another language, call `configure({ messages })` once, in
+  `frontend/src/main.tsx`: it gets each error as `{ code, rule, params, message }` and returns
+  the text to show, or `undefined` to keep the English. Key a field error by its `rule`
+  (`length`, `required`), any other error by its `code`; never match on the English message.
+  `balise explain VAL0006` lists the rules and their params. Balise ships no translations.
 
 {{/if}}## Tests
 
@@ -463,7 +493,7 @@ says where.
   gives it to the user, tell them what you changed and why, and ask them to run
   `balise approve`. A decision of the user is no reason to stop or to work around it: make
   the change it needs, finish the task, and leave the decision pending. An `.unbounded`
-  on a filter of `is_in(page.ids())` is none: `balise check` does not list it. `balise approvals`
+  on a filter of `is_in(page.ids())`, a page's or a bounded list's, is none: `balise check` does not list it. `balise approvals`
   lists the decisions taken.
 - Add a dependency only with `balise add crate <name>`{{#if front}} or `balise add npm <package>`{{/if}}, never with
   `cargo add`{{#if front}}, `pnpm add`, `npm install`{{/if}} or by editing the manifest: it checks the name is
@@ -485,7 +515,10 @@ Investigate through Balise, never inside its dependencies:
 - `balise why GET /api/orders/order_…`: which route answers a request, or why none does;
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
-{{#if mail}}- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
+{{#if orm}}- `balise jobs`: the job queue of the dev database, `--failed` for the jobs given up with their
+  error, `--job <name>` for one function; `balise jobs retry <id>` (or `--all-failed`) puts a job
+  given up back in the queue, after you fixed what it failed on;
+{{/if}}{{#if mail}}- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
   links to follow (it waits for one just queued, up to `call.settle`){{/if}}{{#if mail_front}}; a link of the app
   comes with `balise page '<path>'` to open it and press its button{{/if}}{{#if mail}};
 {{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:

@@ -108,6 +108,10 @@ impl<T: Model> fmt::Debug for Id<T> {
 }
 
 impl<T: Model> InputValue for Id<T> {
+    fn kind() -> &'static str {
+        "id"
+    }
+
     fn expected() -> String {
         format!(
             "{} id, such as `{}_01jb8xk3m2f7q9t0v5n6c4d2ha`",
@@ -181,7 +185,8 @@ impl<T: Model> Shaped for Id<T> {
 }
 
 /// A UUID as a database returns it: a `uuid` on PostgreSQL, 16 bytes on SQLite.
-pub(crate) fn load_bits(value: Stored) -> Result<u128, String> {
+#[doc(hidden)]
+pub fn load_bits(value: Stored) -> Result<u128, String> {
     match value {
         Stored::Uuid(bits) => Ok(bits),
         Stored::Bytes(bytes) => <[u8; 16]>::try_from(bytes.as_slice())
@@ -189,6 +194,19 @@ pub(crate) fn load_bits(value: Stored) -> Result<u128, String> {
             .map_err(|_| format!("{} bytes, where an id of 16 is expected", bytes.len())),
         other => Err(balise_core::shape::unexpected(&other, "an id")),
     }
+}
+
+/// The text of an id of an internal table of Balise's, as the ids of models are written:
+/// `job_01jb8xk3m2f7q9t0v5n6c4d2ha`.
+#[doc(hidden)]
+pub fn internal_id_text(prefix: &str, bits: u128) -> String {
+    format!("{prefix}_{}", encode(bits))
+}
+
+/// The bits of the text of an internal id, or `None` when it is not one of `prefix`.
+#[doc(hidden)]
+pub fn internal_id_bits(prefix: &str, text: &str) -> Option<u128> {
+    decode(text.strip_prefix(prefix)?.strip_prefix('_')?)
 }
 
 /// Crockford's base32 in lowercase, as TypeID writes it.

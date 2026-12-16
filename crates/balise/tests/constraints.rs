@@ -224,7 +224,7 @@ async fn violations_name_the_field() {
         let body = String::from_utf8(error.into_response("r", true).body).unwrap();
         assert!(!body.contains("alice@example.com"), "{engine:?}: {body}");
         assert!(
-            body.contains(r#""fields":{"email":{"code":"DB0027""#),
+            body.contains(r#""fields":{"email":{"code":"DB0027","rule":"unique","params":{"model":"User","fields":["email"]},"message":"#),
             "{body}"
         );
 
@@ -269,6 +269,11 @@ async fn violations_name_the_field() {
             error.message(),
             "`note` of `Order` breaks its rule: `(length(note) > 0)`"
         );
+        let body = String::from_utf8(error.into_response("r", true).body).unwrap();
+        assert!(
+            body.contains(r#""note":{"code":"VAL0006","rule":"check","params":{"check":"#),
+            "{engine:?}: {body}"
+        );
         let error = Shop::create(db, NewShop { name: "X".into() })
             .await
             .unwrap_err();
@@ -286,6 +291,11 @@ async fn violations_name_the_field() {
         assert_eq!(
             error.message(),
             "`shop` of `Order` refers to a `Shop` that does not exist"
+        );
+        let body = String::from_utf8(error.into_response("r", true).body).unwrap();
+        assert!(
+            body.contains(r#""shop":{"code":"VAL0006","rule":"references","params":{"parent":"Shop"},"message":"must be the id of an existing `Shop`""#),
+            "{engine:?}: {body}"
         );
 
         // Deleting a shop with orders is refused: a foreign key restricts by default.

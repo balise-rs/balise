@@ -27,7 +27,7 @@ async fn mark(db: Db, id: OrderId) -> Result<()> {
 pub enum JobError {
     #[error(
         status = 409,
-        code = "JOB0001",
+        code = "TSK0001",
         message = "This job is refused",
         fix = "Try again."
     )]

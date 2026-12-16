@@ -72,7 +72,7 @@ async fn requests_are_logged_once_in_balise_format() {
     request(address, "GET", "/api/orders/7").await;
     let response = request(address, "POST", "/api/reset?password=hunter2").await;
     assert!(
-        response.contains(r#""password":{"code":"VAL0005","message":"must be a whole number, 0 or more, not ***"}"#),
+        response.contains(r#""password":{"code":"VAL0005","rule":"type","params":{"expected":"integer","found":"text"},"message":"must be a whole number, 0 or more, not ***"}"#),
         "{response}"
     );
     request(address, "GET", "/api/missing").await;

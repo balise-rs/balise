@@ -1277,6 +1277,63 @@ It then runs to the end even after the request that started it has answered, and
 shutdown waits for it. Its logs carry that request's ID. An error or a panic is logged
 with the line of this call.
 
+### FailedJob
+
+`pub struct FailedJob` · in the prelude
+
+A job given up, as `jobs.failed()` gives it: send it from a route, `Json<Vec<FailedJob>>`.
+
+### Jobs
+
+`pub struct Jobs` · in the prelude
+
+Queues jobs, and reads those given up: a handler or job parameter, `jobs: Jobs`.
+
+```
+jobs.enqueue(ReadListing { listing: listing.id }).await?;                 // due now
+jobs.enqueue_in(ReadListing { listing: id }, Duration::from_secs(300)).await?; // later
+jobs.enqueue_at(ReadListing { listing: id }, when).await?;                // at a time
+```
+
+The job is written in the request's transaction, so a request that fails queues nothing,
+and a worker of the app, any instance, runs it once the request has committed: after a
+restart too, and again if it fails, `#[balise::job]`. Use a job when losing the work on a
+restart matters (it must happen, be retried, or wait); `balise::spawn` is for best-effort
+work that is fine to lose.
+
+### Jobs::enqueue
+
+`pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<(), Error>` · method of `Jobs`
+
+Queues the job that takes `payload`, to run as soon as the request or job commits.
+
+### Jobs::enqueue_in
+
+`pub async fn enqueue_in<P: JobArgs + JobOf>(&self, payload: P, wait: Duration) -> Result<(), Error>` · method of `Jobs`
+
+Queues the job to run once `wait` has passed.
+
+### Jobs::enqueue_at
+
+`pub async fn enqueue_at<P: JobArgs + JobOf>(&self, payload: P, when: DateTime) -> Result<(), Error>` · method of `Jobs`
+
+Queues the job to run at `when`, or at once when it is past.
+
+### Jobs::failed
+
+`pub async fn failed(&self) -> Result<Vec<FailedJob>, Error>` · method of `Jobs`
+
+The jobs given up after their last attempt, the latest first, with the error of
+that attempt: what a page of the app lists, with a "Retry" button calling
+`retry`(Self::retry). At most 500.
+
+### Jobs::retry
+
+`pub async fn retry(&self, id: &str) -> Result<(), Error>` · method of `Jobs`
+
+Puts a job given up back in the queue, with all its attempts. Refused, `JOB0007`
+(404), for an id that is not a job given up.
+
 ### #[startup]
 
 attribute, `use balise::startup;`
@@ -1292,6 +1349,60 @@ async fn resume(db: Db) -> Result<()> {
     for job in Job::all_owners("system").filter(|j| j.status.is_in([Running, Pending])).list(db).await? {
         let id = job.id;
         balise::spawn(async move |db: Db| run(db, id).await);
+    }
+    Ok(())
+}
+```
+
+### #[derive(JobArgs)]
+
+derive, in the prelude
+
+`#[derive(JobArgs)]`: the payload of a job, a struct with named fields (or a unit struct
+when the job needs nothing) of text, numbers, booleans, dates, ids, enums, `Option` and
+lists of them. Written as JSON in the queue and read when the job runs, possibly after a
+deploy: add a field as an `Option` to keep queued payloads readable.
+
+### #[job]
+
+attribute, `use balise::job;`
+
+`#[balise::job]`: an `async fn` the app queues in its database and runs in the
+background, again if it fails, even after a restart. Its first parameter is the payload,
+a struct that derives `JobArgs`; the parameters after it are services, as a task's. It
+returns `Result<()>`: an error, a panic or a time out rolls back its writes and runs it
+again later (`JOB0001`), until its attempts are used (`JOB0003`).
+
+```
+#[derive(JobArgs)]
+struct ReadListing { listing: Id<Listing> }
+
+#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")] // all optional
+async fn read_listing(args: ReadListing, db: Db, http: Http, jobs: Jobs) -> Result<()> {
+    let listing = Listing::get(db, args.listing).await?;
+    let prices = http.get(&listing.source_url).json::<Prices>().await?; // an Err runs it again
+    listing.set_prices(db, prices).await?;
+    jobs.enqueue(EnrichListing { listing: args.listing }).await?; // durable, with this commit
+    Ok(())
+}
+```
+
+Queue it with `jobs.enqueue(ReadListing { … })`, `enqueue_in` or `enqueue_at`, from a
+handler or another job: the row is written in that transaction, so a request that fails
+queues nothing. A job is stored under the module path of its function, and one payload
+type has one job. What it writes to the app's database is done once; what it does to an
+outside service may be done twice, so make it safe to repeat.
+
+A job that runs by itself has `schedule`, a cron expression of five fields, read when the
+app compiles, in the time zone of the `jobs.timezone` setting (`UTC` by default). It takes
+no payload, only services; it runs once per period whatever the number of instances, and
+the runs missed while the app was down are made up for by one. A test calls its function.
+
+```
+#[balise::job(schedule = "0 3 * * *")] // every day at 03:00; `*/15 * * * *`, `30 8 * * mon-fri`
+async fn refresh_all(db: Db, jobs: Jobs) -> Result<()> {
+    for id in Listing::stale_ids(db).limit(500).all().await? {
+        jobs.enqueue(ReadListing { listing: id }).await?;
     }
     Ok(())
 }
@@ -1849,7 +1960,7 @@ by email, the user a link was sent to, locked for an update, once: its token is 
 
 ### query
 
-module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
+module, `balise::query::Acceptable`, `balise::query::Bounded`, `balise::query::Calc`, `balise::query::Calculable`, `balise::query::Column`, `balise::query::Comparable`, `balise::query::Condition`, `balise::query::First`, `balise::query::ForUpdate`, `balise::query::Get`, `balise::query::GetMany`, `balise::query::GetPage`, `balise::query::HasOwners`, `balise::query::IsBounded`, `balise::query::Load`, `balise::query::Mix`, `balise::query::Mixed`, `balise::query::One`, `balise::query::Operand`, `balise::query::Ordered`, `balise::query::PageIds`, `balise::query::Params`, `balise::query::Public`, `balise::query::Query`, `balise::query::RawUnscoped`, `balise::query::Read`, `balise::query::Row`, `balise::query::Rows`, `balise::query::Sort`, `balise::query::Summable`, `balise::query::Unbounded`, `balise::query::Whole`, `balise::query::Through`, `balise::query::ToMany`, `balise::query::ToOne`, `balise::query::Extreme`, `balise::query::Related`, `balise::query::Areal`, `balise::query::Distance`, `balise::query::Measured`, `balise::query::Measuring`, `balise::query::Placed`, `balise::query::Assignments`, `balise::query::Independent`, `balise::query::Key`, `balise::query::Locked`, `balise::query::NewRow`, `balise::query::Number`, `balise::query::Set`, `balise::query::Stamped`, `balise::query::Writable`, `balise::query::Write`
 
 Queries and writes of the `orm` module: what `Shop::query()`, `Shop::get(db, id)`,
 `Order::owned_by(owner)`, `.for_update()` and the relations of `.with(…)` return, and what
@@ -2383,6 +2494,52 @@ The row only if it is `owner`'s: one of another owner answers `404`, as
 The row whoever owns it, deliberately: the reason says why, and the audit lists it.
 The guards of the route that runs it decide who reads it, not the database.
 
+### query::Extreme::asc
+
+`pub fn asc(self) -> Sort` · method of `query::Extreme`
+
+Smallest first: `.order_by(|p| p.visits.min(|v| v.starts_at).asc())`. A row without a
+value comes last.
+
+### query::Extreme::desc
+
+`pub fn desc(self) -> Sort` · method of `query::Extreme`
+
+Largest first. A row without a value comes last.
+
+### query::Related::filter
+
+`pub fn filter(&self, condition: impl FnOnce(&T::Columns) -> Condition) -> Related<F, T, S>` · method of `query::Related`
+
+Only the rows that match: `p.visits.filter(|v| v.starts_at.gte(now))`. With several
+calls, those that match all.
+
+### query::Related::owned_by
+
+`pub fn owned_by(&self, owner: impl Into<Owner<<T as Owned>::Owner>>) -> Related<F, T, Scoped> where T: HasOwners` · method of `query::Related`
+
+The rows of `owner` only.
+
+### query::Related::all_owners
+
+`pub fn all_owners(&self, reason: &'static str) -> Related<F, T, Scoped> where T: HasOwners` · method of `query::Related`
+
+Every owner's rows, deliberately: the reason says why, and the audit lists it.
+
+### query::Related::min
+
+`pub fn min<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme where S: ScopeChosen<T>` · method of `query::Related`
+
+The smallest value of a column among these rows: `.min(|v| v.starts_at).asc()`. The
+rows of `F` without any have no value, and come last.
+
+### query::Related::max
+
+`pub fn max<V: Ordered>(&self, column: impl FnOnce(&T::Columns) -> Column<T, V>) -> Extreme where S: ScopeChosen<T>` · method of `query::Related`
+
+The largest value of a column among these rows: `.max(|v| v.created_at).desc()`. The
+rows of `F` without any have no value, and come last.
+
 ### query::Distance::asc
 
 `pub fn asc(&self) -> Sort` · method of `query::Distance`
@@ -2498,7 +2655,7 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::FakeHttp`, `balise::test::HttpCall`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestField`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::TestJob`, `balise::test::TestJobs`, `balise::test::FakeHttp`, `balise::test::HttpCall`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -2602,6 +2759,23 @@ let mails = app.mails().await;
 assert_eq!(mails.last().unwrap().subject, "Your order");
 ```
 
+### test::TestApp::jobs
+
+`pub fn jobs(&self) -> TestJobs<'_>` · method of `test::TestApp`
+
+The job queue of the app: `app.jobs().run().await` runs what is queued, `pending()` and
+`failed()` read what is left.
+
+A request that queues a job (`jobs.enqueue(…)`) already runs it, and the jobs it
+queues, when `send()` returns, as a task it spawned: read their effects right after.
+What waits (`enqueue_in`, a job that failed and waits to be retried) is left to `run()`.
+
+```
+app.post("/listings").body(NewListing::fake()).send().await.assert_status(201);
+app.jobs().run().await; // delayed jobs and retries, without waiting
+assert!(app.jobs().failed().await.is_empty());
+```
+
 ### test::TestApp::fake_http
 
 `pub fn fake_http(&self, url: &str) -> FakeHttp` · method of `test::TestApp`
@@ -2669,6 +2843,18 @@ Its code: `VAL0001`, `DB0042`, or one of the app's.
 Each field in error with its code, in alphabetical order:
 `[("quantity", "VAL0006")]`.
 
+### test::TestError::field
+
+`pub fn field(&self, name: &str) -> Option<&TestField>` · method of `test::TestError`
+
+One field in error, with its rule and params: `res.error().field("password")`.
+
+### test::TestError::param
+
+`pub fn param(&self, name: &str) -> Option<&str>` · method of `test::TestError`
+
+An argument of the error's message, as text: `max` of `An order has at most {max} lines`.
+
 ### test::TestEvent::text
 
 `pub fn text(&self) -> &str` · method of `test::TestEvent`
@@ -2680,6 +2866,29 @@ The event as JSON, as the client reads it.
 `pub fn json<T: ReadJson>(&self) -> T` · method of `test::TestEvent`
 
 The event, read as the `Output` it was published as.
+
+### test::TestField::code
+
+`pub fn code(&self) -> &str` · method of `test::TestField`
+
+Its code: `VAL0006`.
+
+### test::TestField::rule
+
+`pub fn rule(&self) -> &str` · method of `test::TestField`
+
+The rule that failed, which an app shows in its own words: `length`, `required`.
+
+### test::TestField::param
+
+`pub fn param(&self, name: &str) -> Option<&str>` · method of `test::TestField`
+
+A parameter of the rule as text: `min` of a `length` is `"8"`, `values` of a `one_of`
+is `["a","b"]`.
+
+### test::TestField::message
+
+`pub fn message(&self) -> &str` · method of `test::TestField`
 
 ### test::TestFile::sample
 
@@ -2812,6 +3021,35 @@ Fails the test unless the subscription has this status: `200`, or a refusal.
 
 The next event published on it, or `None` when none comes within a second: what a
 request publishes is sent before its response.
+
+### test::TestJobs::run
+
+`pub async fn run(&self)` · method of `test::TestJobs`
+
+Runs everything in the queue, without waiting: delayed jobs now, and a job that
+failed again at once, until it succeeds or has used its attempts and is given up.
+The jobs they queue run too, and the tasks they spawn are waited for. Fails the test
+when a job takes more than 30 s.
+
+### test::TestJobs::pending
+
+`pub async fn pending(&self) -> Vec<TestJob>` · method of `test::TestJobs`
+
+The jobs still queued, those waiting for a retry included, in the order they were
+queued.
+
+### test::TestJobs::failed
+
+`pub async fn failed(&self) -> Vec<TestJob>` · method of `test::TestJobs`
+
+The jobs given up after their last attempt, the latest first.
+
+### test::TestJobs::expire_leases
+
+`pub async fn expire_leases(&self)` · method of `test::TestJobs`
+
+Ends the leases of the jobs being run, as if the workers that held them had died: the
+jobs are taken again by the next `run()`.
 
 ### test::FakeHttp::method
 
@@ -3036,6 +3274,18 @@ http.max_response = "5MB"
   a size such as `512KB` or `5MB`; variable BALISE_HTTP_MAX_RESPONSE
 http.timeout = "10s"
   a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_TIMEOUT
+jobs.attempts = 5
+  a number of attempts from 1 to 100; variable BALISE_JOBS_ATTEMPTS
+jobs.backoff = "30 s"
+  a duration such as `5s`, `2m` or `1h`; variable BALISE_JOBS_BACKOFF
+jobs.concurrency = 4
+  a number of jobs from 1 to 100; variable BALISE_JOBS_CONCURRENCY
+jobs.poll = "5 s"
+  a duration such as `5s`, `2m` or `1h`; variable BALISE_JOBS_POLL
+jobs.timeout = "10 min"
+  a duration such as `5s`, `2m` or `1h`; variable BALISE_JOBS_TIMEOUT
+jobs.timezone = "UTC"
+  a time zone of the IANA database, such as `UTC` or `Europe/Paris`; variable BALISE_JOBS_TIMEZONE
 mail.from = (not set)
   an address, or a name and an address: `Shop <no-reply@example.com>`; variable BALISE_MAIL_FROM
 mail.max_attempts = 10
@@ -3165,6 +3415,9 @@ session.lifetime = "30d"
 - `CMP0057` A field that is not a place
 - `CMP0058` A field that is not an area
 - `CMP0059` A startup function Balise cannot run
+- `CMP0060` A job Balise cannot run
+- `CMP0061` A job payload Balise cannot store
+- `CMP0062` A schedule Balise cannot read
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -3298,6 +3551,15 @@ session.lifetime = "30d"
 - `HTTP0016` The front end's dev server does not answer
 - `HTTP0017` Call aborted
 - `HTTP0500` Internal error
+- `JOB0001` A job failed and will run again
+- `JOB0002` A job ran too long
+- `JOB0003` A job given up
+- `JOB0004` A job nobody declares
+- `JOB0005` A job payload that cannot be read
+- `JOB0006` A job lost its lease
+- `JOB0007` Not a job given up
+- `JOB0008` The jobs module is not enabled
+- `JOB0009` An unknown time zone for the schedules
 - `MAIL0001` Not an email address
 - `MAIL0002` A mail not sent yet
 - `MAIL0003` A mail given up
@@ -3377,6 +3639,7 @@ session.lifetime = "30d"
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
+- `balise jobs [retry <id>]`: Show the job queue of the dev database, or put a job given up back in it: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`.
 - `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.
 - `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.

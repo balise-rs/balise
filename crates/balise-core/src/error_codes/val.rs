@@ -15,8 +15,21 @@ that did not pass, each with its own code, so that all of them can be fixed at o
 - `VAL0006`: a value breaks a rule (`min`, `max`, `length`, `email`, `refuse`…);
 - `VAL0007`: a field is not declared by the `Input`.
 
+Each field also says which rule failed, as data, so that an app can show its own text in
+another language instead of the English `message`:
+
+    "fields": {"password": {"code": "VAL0006", "rule": "length",
+        "params": {"min": 8, "max": 128, "unit": "characters"},
+        "message": "must have from 8 to 128 characters"}}
+
+`rule` and `params` are as stable as the codes: a rule or a param is added, never renamed.
+`VAL0006` lists them all. `params` is always there, empty when the rule has none; a value of
+the request is never in it. The generated client takes the app's messages with
+`configure({ messages })`: a field is keyed by `rule`, any other error by `code`, and its
+`params` hold the arguments of its message.
+
 The same rules run in the browser, generated from the same `Input`, so a form usually shows
-these messages before sending anything.
+these messages before sending anything, with the same `rule` and `params`.
 "#,
     }
     VAL0002 {
@@ -47,7 +60,7 @@ generated client always sends the format the route expects.
         explanation: r#"
 A field of the `Input` is absent from the body or the query string, or is `null`, and the
 `Input` neither marks it optional (`Option<T>`) nor gives it a default. It appears in
-`fields` of a `VAL0001` error.
+`fields` of a `VAL0001` error. Its rule is `required`, with no params.
 "#,
     }
     VAL0005 {
@@ -59,6 +72,13 @@ A field of the `Input` is present, but its value cannot be read as the declared 
 for an integer, an object for a string, a number too large for its type. In a query string
 every value is text, and numbers and booleans are read from it. It appears in `fields` of a
 `VAL0001` error.
+
+Its rule is `type`, with the params `expected` and `found`, kinds that do not change with the
+wording of the message: `text`, `integer`, `number`, `boolean`, `list`, `object`, `null`, and
+for a value of another type `date`, `date_time`, `time`, `id`, `enum`, `point`, `polygon`,
+`file`, or `value` for a field that cannot be cleared. In a list, `item` is the position of the
+wrong item from 1 and `expected` and `found` are about it; in an object, `key` is its key.
+`found` says the kind of what was received, never the value.
 "#,
     }
     VAL0006 {
@@ -71,6 +91,27 @@ A field has the right type, but breaks a rule declared on the `Input`: `min`, `m
 (`must be at most 100`), or is the message the rule declares: `refuse(ends_with("@gmail.com"),
 message = "must be a work address")` gives `must be a work address`: the message continues
 the field's name. It appears in `fields` of a `VAL0001` error.
+
+The field says which rule failed in `rule`, with its `params`, which an app shows in its own
+words. The names are stable (added, never renamed), and the generated client has the same:
+
+    min                 {min}: a number
+    max                 {max}: a number
+    length              {min?, max?, unit}: numbers, and `characters` or `items`
+    email, url          {}
+    one_of              {values}: the allowed texts
+    refuse              {by, values}: `equals`, `starts_with`, `ends_with` or `contains`,
+                        and the texts; `message` is the app's own text, which is its key
+    references          {parent}: the model of the row the id must be of (`DB0028`)
+    check               {check}: the SQL of the column's `check` (`DB0030`)
+    conflicts_with      {other}: `page` with `cursor`
+    wrong_page_mode     {}: a `page` on a list with a cursor, or a `cursor` on a numbered one
+    invalid_cursor      {}
+
+Other rules come under other codes of a field: `required` (`VAL0004`), `type` (`VAL0005`),
+`unknown_field` (`VAL0007`), `invalid_geometry` (`VAL0009`), `unique` (`DB0027`), and, from the
+generated client before a file is sent, `file_size`, `file_type` and `file_count` (`FILE0001`
+to `FILE0003`).
 "#,
     }
     VAL0007 {
@@ -81,7 +122,8 @@ the field's name. It appears in `fields` of a `VAL0001` error.
 The body or the query string has a field that the `Input` does not declare. It is rejected
 rather than ignored, so that a typo (`quantiy`) never passes silently while the real field
 takes its default. The message suggests the closest declared name when there is one. It
-appears in `fields` of a `VAL0001` error.
+appears in `fields` of a `VAL0001` error. Its rule is `unknown_field`, with the param
+`closest` when there is a close name.
 
 An `Input` that describes a payload sent by someone else, such as a webhook, accepts
 unknown fields with `#[input(allow_unknown_fields)]`: they are ignored.
@@ -110,7 +152,9 @@ value is an object of the right kind, but it is not a valid place or area: a lat
 90 degrees or a longitude beyond 180, a position of fewer than two numbers, a ring that is
 not closed or has fewer than four positions, or a polygon without a ring. `Point::lat_lon`
 and `Polygon::new` refuse the same values. Over HTTP it appears in `fields` of a `VAL0001`
-error, with the message saying what is wrong; elsewhere it is a `422`.
+error, with the message saying what is wrong; elsewhere it is a `422`. Its rule is
+`invalid_geometry`, with the param `reason`: the same English text as the message, which is not
+translatable yet.
 
 GeoJSON writes a position as `[longitude, latitude]`, the other way round from how places are
 spoken: a point of Paris is `[2.35, 48.85]`. Only WGS84 is read: coordinates of another

@@ -23,9 +23,10 @@ mod tasks;
 mod testing;
 
 pub use shutdown::signal;
+pub use shutdown::{stopped, stopping};
 pub use start::start;
-pub use startup::{run as run_startups, run_all as run_all_startups};
-pub use tasks::{Shared, SharedRead, SharedWrite, blocking, sleep, spawn};
+pub use startup::{run as run_startups, run_all as run_all_startups, started};
+pub use tasks::{Shared, SharedRead, SharedWrite, blocking, run_job, sleep, spawn};
 #[cfg(feature = "test")]
 pub use testing::{run_test, settled, subscribe_test, test_server};
 

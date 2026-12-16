@@ -17,14 +17,15 @@ crates/
   balise-auth/      auth (feature `auth`)
   balise-mail/      mail (feature `mail`)
   balise-http/      calls to other services (feature `http`)
-  balise-settings/  the settings of auth, mail and http, declared apart so that the CLI reads them without building the modules
+  balise-jobs/      durable background jobs (feature `jobs`, on top of `orm`): the queue table, `Jobs`, the worker, the schedules (cron, time zones with `jiff`)
+  balise-settings/  the settings of auth, mail, http and jobs, declared apart so that the CLI reads them without building the modules
   balise-cli/       the versioned CLI: commands, MCP server (its tools are the commands), project templates
 bench/              benchmarks: compile time and commands (compile-bench), response times (runtime-bench)
 tools/              repository tooling (release-age, release: `just publish <version>`, popular: `cargo run -p popular`, freshness: `just freshness`, agent-eval: `just eval`)
 docs/               architecture.md and one document per component
 ```
 
-There is no crate for dev tooling: it sits behind a `dev` feature in the crates that have instrumentation (`balise-engine`, `balise-orm`, `balise-auth`, `balise-mail`, `balise-http`), which the facade's `dev` enables, and the MCP server is in `balise-cli`.
+There is no crate for dev tooling: it sits behind a `dev` feature in the crates that have instrumentation (`balise-engine`, `balise-orm`, `balise-auth`, `balise-mail`, `balise-http`, `balise-jobs`), which the facade's `dev` enables, and the MCP server is in `balise-cli`.
 
 ## Rules
 

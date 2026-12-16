@@ -720,6 +720,17 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         relation_fields.push(quote_spanned! {child.span()=>
             pub #ident: #private::orm::ToMany<#name, #child, #private::orm::Unbounded, #scope>
         });
+        // The same relation in `.order_by(|p| p.visits.min(…).asc())`: its columns are read
+        // when it is used, a model related to itself would build them forever.
+        columns_fields.push(quote_spanned! {child.span()=>
+            pub #ident: #private::orm::Related<#name, #child, #scope>
+        });
+        // Through the relation, which reports a target without a field that refers here once.
+        columns_values.push(quote_spanned! {child.span()=>
+            #ident: #private::orm::Related::new(
+                || <#name as #private::orm::Model>::relations().#ident.foreign_key()
+            )
+        });
         relation_values.push(quote! { #ident: #value });
     }
     let relation_idents: Vec<&Ident> = belongs

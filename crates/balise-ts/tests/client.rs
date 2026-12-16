@@ -427,3 +427,22 @@ assert.equal(errs["ban-id"]?.code, "VAL0006");
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// The rule names of a field error are one contract: the `Rule` type of the client lists
+/// exactly those of the API's table (`balise explain VAL0006` lists them too).
+#[test]
+fn the_rule_names_of_the_client_are_the_apis() {
+    let source = include_str!("../src/client.ts");
+    let start = source.find("export type Rule =").expect("the type `Rule`");
+    let union = &source[start..];
+    let union = &union[..union.find(';').unwrap()];
+    let in_client: Vec<&str> = union.split('"').skip(1).step_by(2).collect();
+    let in_api: Vec<&str> = balise_core::extract::RULES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        in_client, in_api,
+        "`Rule` in client.ts and RULES in balise-core differ"
+    );
+}

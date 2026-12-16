@@ -260,7 +260,9 @@ fn the_schema_is_the_models_with_the_engine_types() {
     let root = new_project("schema", &["--no-example"]);
     // A project without the database module, as `--no-orm` makes it.
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replacen("\"postgres\", ", "", 1);
+    let manifest = manifest
+        .replacen("\"postgres\", ", "", 1)
+        .replacen("\"jobs\", ", "", 1);
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(root.join("balise.toml"), "").unwrap();
     let (out, code) = balise(&root, &["schema"], false);
@@ -363,7 +365,7 @@ fn a_model_with_a_file_brings_the_table_of_deleted_files() {
     let (out, code) = balise(&root, &["migrate"], false);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("  create table `balise_file_trash`\n  create table `shops`\n"),
+        out.contains("  create table `balise_file_trash`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\n"),
         "{out}"
     );
     let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
@@ -435,11 +437,13 @@ fn migrations_follow_the_models() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         out,
-        "Draft migration: migrations/draft/up.sql\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
+        "Draft migration: migrations/draft/up.sql\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
     );
     let sql = std::fs::read_to_string(&draft).unwrap();
     assert!(
-        sql.ends_with("-- generated\nCREATE TABLE shops (\n    id uuid PRIMARY KEY,\n    name text NOT NULL\n);\n"),
+        sql.ends_with(
+            "CREATE TABLE shops (\n    id uuid PRIMARY KEY,\n    name text NOT NULL\n);\n"
+        ),
         "{sql}"
     );
     // Before anything is frozen, the check names the change since the draft, not every table.
@@ -612,7 +616,7 @@ fn a_draft_that_fails_on_rows_is_not_frozen() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(
-            "\nRehearsed on 2 rows made from the last frozen schema: no constraint fails."
+            "\nRehearsed on 6 rows made from the last frozen schema: no constraint fails."
         ),
         "{out}"
     );
@@ -767,7 +771,12 @@ fn a_resource_is_removed_with_its_table() {
         "Removed the resource `orders`: src/orders/, `mod orders;` in src/main.rs, its 2 blocks in src/seeds/dev.rs\nIts tables leave the draft migration: `orders`\nNext: balise check\nNo resource is left: balise generate resource <name> writes one to fill in"
     );
     assert!(!root.join("src/orders").exists());
-    assert!(!root.join("migrations/draft").exists());
+    // Only the table of the jobs is left in the draft.
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains("balise_jobs") && !draft.contains("orders"),
+        "{draft}"
+    );
     let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
     assert!(!main.contains("orders"), "{main}");
     let dev = std::fs::read_to_string(root.join("src/seeds/dev.rs")).unwrap();
@@ -1313,6 +1322,8 @@ const CASES: &[&str] = &[
     r#"{ "quantity": 1, "name": "ab", "website": "http://", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "website": "https://x.fr/a?b", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "size": "medium", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "work": "ann@GMAIL.com", "address": { "city": "Lyon" } }"#,
+    r#"{ "quantity": 1, "name": "ab", "work": "ann@acme.fr", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "note": null, "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "name": "ab", "note": "abcd", "address": { "city": "Lyon" } }"#,
     r#"{ "quantity": 1, "address": { "city": "Lyon" } }"#,
@@ -1322,8 +1333,9 @@ const CASES: &[&str] = &[
     r#"{ "name": "", "count": -5, "address": { "city": "" } }"#,
 ];
 
-/// The rules of an input give the same codes and messages in the generated client, before
-/// sending, and in the API: each case is judged by both. Needs Node, as the client's tests.
+/// The rules of an input give the same codes, rules, params and messages in the generated
+/// client, before sending, and in the API: each case is judged by both. Needs Node, as the
+/// client's tests.
 #[test]
 fn the_rules_are_the_same_in_the_client_and_the_api() {
     if std::process::Command::new("node")
@@ -1375,7 +1387,20 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let fields = |text: &str| -> Vec<(String, String, String)> {
+    // The same value whatever the order of an object's keys.
+    fn sorted(value: Value) -> Value {
+        match value {
+            Value::Object(mut entries) => {
+                entries = entries.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                Value::Object(entries)
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+            other => other,
+        }
+    }
+    type Judged = (String, String, String, String, String);
+    let fields = |text: &str| -> Vec<Judged> {
         let Ok(value) = json::parse(text.as_bytes()) else {
             return Vec::new();
         };
@@ -1388,20 +1413,31 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
         else {
             return Vec::new();
         };
-        let mut found: Vec<(String, String, String)> = by_field
+        let mut found: Vec<Judged> = by_field
             .iter()
             .map(|(path, error)| {
                 let text = |key| match field(error, key) {
                     Some(Value::String(s)) => s,
                     _ => String::new(),
                 };
-                (path.clone(), text("code"), text("message"))
+                let mut params = String::new();
+                let value = field(error, "params")
+                    .map(sorted)
+                    .expect("a field says its params");
+                json::write_value(&mut params, &value);
+                (
+                    path.clone(),
+                    text("code"),
+                    text("rule"),
+                    params,
+                    text("message"),
+                )
             })
             .collect();
         found.sort();
         found
     };
-    let api: Vec<Vec<(String, String, String)>> = (0..CASES.len())
+    let api: Vec<Vec<Judged>> = (0..CASES.len())
         .map(|i| {
             let prefix = format!("PARITY {i} ");
             let line = stdout
@@ -1437,6 +1473,17 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
     }
     // The cases break rules: not every one passes.
     assert!(api.iter().filter(|fields| !fields.is_empty()).count() > 10);
+    // Each kind of rule the input declares was judged, by name.
+    let rules: std::collections::BTreeSet<&str> = api
+        .iter()
+        .flatten()
+        .map(|(_, _, rule, _, _)| rule.as_str())
+        .collect();
+    for rule in [
+        "required", "min", "max", "length", "email", "url", "one_of", "refuse",
+    ] {
+        assert!(rules.contains(rule), "no case breaks `{rule}`: {rules:?}");
+    }
 }
 
 /// In an app with users, a resource says whose rows it holds: each user's, or everyone's,
@@ -2195,6 +2242,20 @@ fn every_setting_is_explained_with_its_default_and_variable() {
         out.contains("\nlog.format = \"text\" in dev; \"json\" in test, prod\n"),
         "{out}"
     );
+}
+
+/// The rule names a field error carries are a contract an app translates by: what an agent
+/// reads in `balise explain VAL0006` names every one the API can give.
+#[test]
+fn explaining_val0006_names_every_rule() {
+    let (out, code) = balise(Path::new("."), &["explain", "VAL0006"], false);
+    assert_eq!(code, 0, "{out}");
+    for (rule, _) in balise_core::extract::RULES {
+        assert!(
+            out.contains(rule),
+            "`balise explain VAL0006` does not name `{rule}`:\n{out}"
+        );
+    }
 }
 
 #[test]

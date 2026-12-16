@@ -145,6 +145,7 @@ The tools are the commands for agents, under the same names, with their argument
 | `routes`, `why`, `trace`, `config` (`config check`) | no | yes |
 | `logs` (recent events, filterable by code, level and period) | no | yes |
 | `mails` (emails captured in dev, with their links) | no | yes |
+| `jobs` (the job queue of the dev database; `retry` puts a job given up back) | yes (`retry`) | yes |
 | `approvals` (the decisions taken) | no | yes |
 | `audit` | no | yes |
 | `fix` | yes | yes |
@@ -162,6 +163,7 @@ Each tool is served by what it really needs, so the agent keeps its tools when t
 | `introspect` | the project's dev build; the map of the last build that succeeded, kept in `.balise/dev/` | yes, with a `stale_since` field and a line saying the code does not compile |
 | `logs`, `trace` | the dev journal, a file in the project | yes, with what the app logged while it ran |
 | `mails` | the dev journal, a file in the project | yes, with what the app sent while it ran |
+| `jobs` | the project's dev build, which reads the dev database | no: `DEV0009` says to run `check` |
 
 The index of `search` is embedded in the CLI: since the launcher runs the CLI of the project's Balise version, the index is always that version's, with nothing to download.
 
@@ -357,7 +359,7 @@ Each entry the runs touched has a status in the [log of alternatives](alternativ
 | [Query API](alternatives.md#data) | 11 | 10 / 1 / 0 | No aggregate over an expression: two runs stored `total_cents` | Aggregates take a calculation of columns |
 | [Loading for responses](alternatives.md#data) | 5 | 1 / 1 / 3 | `.with()` and a `From` by hand everywhere; no computed field in a view | Computed fields in an `Output` |
 | [Transactions](alternatives.md#data) | 8 | 6 / 2 / 0 | `CMP0035` then `DB0023` on a test's `db` | Both say a test makes its rows with `.set` or changes them through a route |
-| [Bounded queries on a page's ids](alternatives.md#data) | 1 | 0 / 1 / 0 | `.unbounded(reason)` on `is_in(page.ids())` was held for the user; the agent rewrote the list with `.with(…limit(n))` to avoid it | Nothing recorded (Haiku only, B is supported; an Opus run would settle it) |
+| [Bounded queries on a page's ids](alternatives.md#data) | 1 | 0 / 1 / 0 | `.unbounded(reason)` on `is_in(page.ids())` (a page's, or a list read with `.limit(n)`, since 2026-12-15) was held for the user; the agent rewrote the list with `.with(…limit(n))` to avoid it | Nothing recorded (Haiku only, B is supported; an Opus run would settle it) |
 | [Optional fields at creation](alternatives.md#data) | 8 | 8 / 0 / 0 | No struct literal or invented setter | Nothing |
 | [Concurrent edits by people](alternatives.md#data) | 4 | 2 / 2 / 0 | Both runs wrote a `version` column by hand; `useForm` sent the first version again | `row.unchanged_since(read)` and `DB0049`; `useForm` holds the row a save returns (#4) |
 | [Thresholds for agent decisions](alternatives.md#data) | 9 | 6 / 2 / 1 | Haiku stopped at a `human` dependency; two runs changed the schema to avoid a `human` escape hatch | AGENTS.md says to add the crate and leave the decision pending; aggregates over an expression |

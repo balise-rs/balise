@@ -144,7 +144,7 @@ Validation attributes:
  
 `refuse` is the rule that carries its own message. Its matchers are `equals`, `starts_with`, `ends_with` and `contains`, each with one or more texts, compared ignoring ASCII case (`Gmail.COM` matches `gmail.com`) and written in ASCII: a text with an accented letter is refused when it compiles, because PostgreSQL's `lower()` would fold it where Rust and the browser do not. `message` is required and continues the field's name, as the messages of the other rules do: `contact must be a work address`. A field takes several `refuse` rules. A match is `422`, `VAL0006` on the field with that message, in the generated `rules.ts` too, so a form shows it next to the field. On a model's field, `#[field(refuse(…))]` is the same rule: inherited by a linked input, honoured by `Order::fake()` and the seed (a text it refuses is drawn again), and written as a `CHECK` of the column on PostgreSQL and SQLite, so a write that skips the input is `422`, `DB0030`. A `fake = …` (on a model or an input) that the rule refuses is `CMP0046` when it is a text, `DB0050` when `fake()` runs. A SQL `check = "…"` is the database's only: no input, no client and no factory reads it, so a rule a customer reads is a `refuse` or one of the bounds above. `length` counts the items of a `Vec`: `#[input(length(min = 1, max = 50))] lines: Vec<OrderLine>` is "from 1 to 50 lines".
 
-If validation fails, Balise answers `422` (`VAL0001`) with a code and a message per field: missing (`VAL0004`), wrong type (`VAL0005`), rule not met (`VAL0006`) or unknown (`VAL0007`). The handler is not called.
+If validation fails, Balise answers `422` (`VAL0001`) with a code and a message per field: missing (`VAL0004`), wrong type (`VAL0005`), rule not met (`VAL0006`) or unknown (`VAL0007`). The handler is not called. Each field also names the rule that failed and its bounds, as data, for an app that shows its own text in another language: `"password": {"code": "VAL0006", "rule": "length", "params": {"min": 8, "max": 128, "unit": "characters"}, "message": "must have from 8 to 128 characters"}`. `rule` and `params` are stable like the codes, the same in the generated client's checks, and listed by `balise explain VAL0006`; the English `message` stays as the fallback, and a value of the request is never in `params`. A `refuse` rule is `rule: "refuse"` with `by` and `values`, and its `message`, your own text, is what a translation keys it by: no other attribute. The client shows another language with `configure({ messages })` ([web.md](web.md#messages-in-another-language)); Balise ships no translations.
 
 A field the `Input` does not declare is rejected, with the closest declared name when there is one (`quantiy`: did you mean `quantity`?): a typo never passes silently. An `Input` that describes a payload sent by a third party, such as a webhook, accepts unknown fields with `#[input(allow_unknown_fields)]`. To read an outside API's camelCase or non-identifier key (`#[input(rename = "banId")] ban_id: String`, `"ban-id"`, `"@type"`), declare `rename` on that field: the wire name is used for reading (body, query, multipart, `http.get(…).json()`), validation errors, `VAL0007` suggestions, database errors on a linked model, `TestApp`, and the generated TypeScript client (which quotes non-identifier keys); model links (`#[input(model = …)]`, inherited rules, `RUN0011`, `apply_to`, `fake()`) still match by the Rust field name. `rename` is per-field and on `Input` only: there is no `rename_all`, no `alias`, and no `rename` on `Output`, `Model`, or `Enum`. An empty name, a second `rename` on one field, two fields sharing a wire name, or two fields equal once camel-cased is a compile error (`CMP0008`).
 
@@ -240,6 +240,8 @@ async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
     }))
 }
 ```
+
+`page.ids()` is also on a `Vec` read with `.limit(n)`, which bounds what goes with it as a page does. A list ordered by a value of another table is still a page: `Property::owned_by(&user).query().order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc()).page(db, page)` sorts the properties by their next visit in SQL, the ones without come last, and its cursor holds that value ([data.md](data.md#queries)). Never read the rows to sort them in Rust.
 
 A field of the model that is a relation becomes the view of what it loaded: `ShopView` for a `BelongsTo<Shop>`, `Vec<LineView>` for a `HasMany<Line>`, `Option<ShopView>` for an `Option<BelongsTo<Shop>>`. Load it with the row (`Order::owned_by(&user).get(db, id).with(|o| o.shop)`): a relation not loaded panics with `DB0032` ([data.md](data.md#loaded-data)).
  
@@ -344,7 +346,7 @@ if order.status != OrderStatus::Pending {
 
 - `status` is a `4xx`, or `502`, `503` or `504` for a service the route depends on that failed (`502` it answered wrong, `503` it is down, `504` it did not answer); any other `5xx` comes from a real failure, never from a choice of the application. Any other status is refused when it compiles (`CMP0011`). In production the body of a `5xx` is the generic `HTTP0500` and keeps the status: the code and message are in the logs, and in dev and tests the response.
 - `code` is your own prefix (2 to 4 letters, not one of Balise's: `HTTP`, `VAL`, `DB`…) and four digits. A code is used once in the application.
-- `message` and `fix` can use the variant's fields: `{max}`. Other braces are doubled, a route's path: `PUT /orders/{{id}}/photo`; a `{name}` that is no field of the variant is refused when it compiles (`CMP0011`).
+- `message` and `fix` can use the variant's fields: `{max}`. Other braces are doubled, a route's path: `PUT /orders/{{id}}/photo`; a `{name}` that is no field of the variant is refused when it compiles (`CMP0011`). The fields the `message` uses travel in the response as `params`, texts written as the message writes them: `TooManyLines { max: 50 }` answers `"params": {"max": "50"}`, so the client shows its own text for `ORD0002` from `max`. A field only the `fix` uses stays out.
 - The response and the logs give the place where the error was returned, in your code.
 
 They appear in logs and responses in the same format as Balise's own errors.
@@ -555,10 +557,69 @@ balise::spawn(async move |cache: State<PriceCache>| {
 - To change a row you read, lock it: `Order::owned_by(&user).get(db, id).for_update()`. Without the lock, `update` and `delete` do not compile ([data.md](data.md#locking-rows)).
 - To refuse a save from an older copy, when two people edit one row: `row.unchanged_since(input.updated_at)?` under the lock, `DB0049` otherwise; `useForm(…, { read: orders.get })` keeps what was typed and gives `form.conflict` on it ([data.md](data.md#two-people-editing-one-row)).
 - Do not call `tokio::spawn` or `std::thread::spawn` directly.
+- **Spawn or job**: if losing the work on a restart matters (it must happen, be retried when a service is down, or wait), use a job ([Background jobs](#background-jobs)); use `balise::spawn` for best-effort work that is fine to lose. A task is in memory: a restart, a deploy, or a shutdown past `shutdown.timeout` loses it, and an error is only logged.
+
+### Background jobs
+
+A job is work that must survive a restart, be tried again when an outside service is down, or wait. It is an `async fn` with `#[balise::job]`, queued in the app's database (the `jobs` module, which needs `orm`; `balise new` enables it in every project with a database). Its first parameter is the payload, a struct with `#[derive(JobArgs)]`; the parameters after it are services, as a task's.
+
+```rust
+#[derive(JobArgs)]
+struct ReadListing { listing: Id<Listing> }
+
+#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")] // all optional
+async fn read_listing(args: ReadListing, db: Db, http: Http, jobs: Jobs) -> Result<()> {
+    let listing = Listing::get(db, args.listing).await?;
+    let prices = http.get(&listing.source_url).json::<Prices>().await?; // an Err runs it again
+    listing.set_prices(db, prices).await?;
+    jobs.enqueue(EnrichListing { listing: args.listing }).await?;      // the next step, durable
+    Ok(())
+}
+```
+
+Queue it from a handler or another job, with `jobs: Jobs` as a parameter, as `mailer: Mailer`:
+
+```rust
+jobs.enqueue(ReadListing { listing: listing.id }).await?;                  // due now
+jobs.enqueue_in(ReadListing { listing: id }, Duration::from_secs(300)).await?; // later
+jobs.enqueue_at(ReadListing { listing: id }, when).await?;                 // at a time
+```
+
+- **The row is written in the request's transaction**: a request that fails queues nothing, and a worker runs the job once the request has committed. The payload type selects the job, so there is one job per payload type, and no generic or name to write (`CMP0061` when a payload has no job). A job is stored under the module path of its function: renaming it while jobs are queued gives them up (`JOB0004`), so stop enqueueing it and let the queue drain first.
+- **The payload** is written as JSON when queued and read when the job runs, possibly after a deploy. Its fields are text, numbers, booleans, dates, ids, enums, `Option` and `Vec` of them (`CMP0061` otherwise): pass the id of a row, never the row. Add a field as an `Option` to keep queued payloads readable (`JOB0005` otherwise). A job with nothing to pass takes a unit struct.
+- **A worker runs it** in every instance, `jobs.concurrency` (4) at a time, looking every `jobs.poll` (5 s) and at once when woken by a commit. A job is claimed by one instance only. Like a task, an attempt has its own transaction: **the job's writes, its removal from the queue and the jobs it enqueues commit together**, so a chain of jobs never loses a step or runs one twice on the app's own data. A shutdown stops taking jobs and waits for those running, `shutdown.timeout` at most; a job cut off is taken again after its lease.
+- **A failure runs it again.** An `Err`, a panic, or an attempt past its time limit (`jobs.timeout`, 10 min) rolls back the attempt's writes and waits: `jobs.backoff` (30 s) after the first failure, twice as long after each, an hour at most, give or take 10 %, so that jobs that failed together do not return together (`JOB0001`, `JOB0002`). After `jobs.attempts` attempts (5) the job is given up (`JOB0003`): it stays in `balise_jobs` with `failed_at` and its error. A job that should stop without failing returns `Ok(())` after recording why; there is no error that skips the retries. The attributes `attempts`, `backoff` and `timeout` replace the settings for one job.
+- **At least once for the rest of the world**: what a job does to the app's database is done once, but a call to an outside service (a mail, a payment) may have happened before the attempt failed, or before a worker died. Make it safe to repeat: an idempotency key, or a check of what the service already holds.
+- **Split long work.** An attempt is one transaction, and a job that takes minutes holds it open. Make each step its own job, enqueued by the one before: a step that failed restarts alone, not the whole pipeline.
+- **The jobs given up** are read by `jobs.failed()` (`Vec<FailedJob>`, `Output`, with `id`, `job`, `error`, `attempts`) and put back with `jobs.retry(&id)`, which refuses an id that is not a job given up (`JOB0007`, `404`). Both are the same in every build: a "Retry" button in production is a route the app writes. In dev, `balise jobs` lists the queue, `--failed` the jobs given up, and `balise jobs retry <id>` (or `--all-failed`) puts them back.
+- **Tests**: `send()` has run the jobs its request queued, and the jobs they queue, when it returns, as it settles the tasks it spawned: read their effects right after. `app.jobs().run().await` runs what waits (`enqueue_in`, a job that failed and waits for its retry) without waiting, a failing job until it is given up; `app.jobs().pending().await` and `.failed().await` read what is left (`job`, `payload`, `attempts`, `error`). The worker itself does not run in tests. Test the body of a job by calling its function: `read_listing(args, db, http, jobs).await?`.
+- Not here: a limit of jobs at once per function, a rate limit, a unique job, cancelling a queued job.
+
+#### Jobs on a schedule
+
+A job that runs by itself, every night or every few minutes, has a `schedule`: a cron expression of five fields. It takes no payload, only services; nobody queues it.
+
+```rust
+#[balise::job(schedule = "0 3 * * *")]                      // every day at 03:00
+async fn refresh_all(db: Db, jobs: Jobs) -> Result<()> {
+    for id in Listing::stale_ids(db).limit(500).all().await? {
+        jobs.enqueue(ReadListing { listing: id }).await?;     // one job per item: each retries alone
+    }
+    Ok(())
+}
+```
+
+- **The expression** is `minute hour day-of-month month day-of-week`: `*`, numbers, ranges (`1-5`), lists (`1,15`), steps (`*/10`, `0-30/5`), and the names `jan`-`dec`, `sun`-`sat` (0 and 7 are Sunday). `*/15 * * * *` is every 15 minutes, `30 8 * * mon-fri` weekdays at 08:30, `0 0 1 * *` the first of the month. No seconds (the finest schedule is one minute), no `@daily`, no `?`, `L`, `W`, `#`, and no schedule that never happens (`0 0 30 2 *`). When both the day of the month and the day of the week are written, either one matches, as in every cron. It is read when the app compiles: `CMP0062` names the problem, and `CMP0060` refuses a payload parameter.
+- **The time zone** is `jobs.timezone` in `balise.toml`, `UTC` by default, a name of the IANA database (`Europe/Paris`): Balise carries the database, the machine needs no `tzdata`. A zone that does not exist stops the startup and fails `balise config check` (`JOB0009`).
+- **One run per period, across instances.** Each instance looks at the schedules on each tick of its worker, and the run is queued by the one whose update of the schedule's next time succeeds, in the transaction that writes the job: whatever the number of instances, a period has one run. The run is a job like any other: it has attempts, backoff and a time limit (`#[balise::job(schedule = "…", attempts = 3, timeout = "30m")]`), is run by any instance, and, given up, is retried with `balise jobs retry`.
+- **Missed runs are made up for once.** While no instance is up (a deploy, an outage), the runs due are not stored: when one comes back, the job runs once, whatever the number of periods missed, then follows its schedule. A schedule never runs the past: a new schedule starts at its next time, and one whose expression or zone changed is worked out again from now, with no run. A schedule removed from the code is ignored.
+- **Summer time**, in a zone that has it: a time the clock skips (`30 2` the night it goes from 02:00 to 03:00) runs once, at the time the gap moves it to, 03:30; a time the clock repeats (`30 2` the night it goes back) runs once, the first time it happens, so a daily job never runs twice in a day. An hourly job runs each hour of the clock and has no run in the second pass of the repeated hour. Use `UTC` for a job that must run at fixed intervals.
+- **Because a run only queues the job**, it starts within a few seconds of its time (`jobs.poll`), not at the second, and a long job does not delay the next period's run: the next run is queued, and runs next to it when `jobs.concurrency` allows. Make a job safe to overlap, or let it check that there is something to do.
+- **Tests do not tick.** A scheduled job is a function: call it, `refresh_all(db, jobs).await?`, then read its effects, and the jobs it queued with `app.jobs().pending()`. `balise jobs` lists the schedules with their next and last run.
 
 ### Work at startup
 
-Work to do when the app starts, such as resuming what a restart interrupted (a job left `pending` or `running`), goes in a startup function: an `async fn` with `#[balise::startup]`, whose parameters are services, like a task's, and which returns `Result<()>`. Declare it next to the resource it resumes.
+Work to do when the app starts goes in a startup function: an `async fn` with `#[balise::startup]`, whose parameters are services, like a task's, and which returns `Result<()>`. Declare it next to the resource it resumes.
 
 ```rust
 #[balise::startup]
@@ -576,6 +637,7 @@ async fn resume(db: Db) -> Result<()> {
 - It has a transaction, as a task does: its writes commit when it returns `Ok`. A task it spawns starts once it has returned `Ok`, like one spawned by a request, so it reads what the function wrote. It then runs after the server has started, and a shutdown waits for it ([Heavy work and background tasks](#heavy-work-and-background-tasks)). Spawn the slow part: the app does not serve until the function has returned.
 - It runs on every start, so after each deploy and each `balise dev` rebuild, and in every instance: write it to be safe to repeat, and claim a row (its status, changed in the same transaction) before working on it, so that two instances do not take the same one. Work cut off by a shutdown past its timeout is found again by the next start.
 - An error or a panic stops the app, with `RUN0013` and the function's line; what it wrote is rolled back and the tasks it spawned do not start. Work whose failure should not stop the app goes in the spawned task, whose errors are only logged.
+- Resuming the work a restart interrupted is a job's task ([Background jobs](#background-jobs)): a queued job is taken again by itself, with no function to write.
 - Several functions run one after the other, ordered by file and line: do not rely on the order, and make each one independent of the others.
 - `TestApp` and `#[balise::test]` do not run them: a test calls the function with the services it has, `resume(db).await?`. `balise seed`, `migrate`, `config check` and `report` do not run them either: they do not serve.
 
@@ -640,7 +702,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - Paths are written without the API prefix, as in route attributes: the test client adds it. `.query("status=paid")` adds to the query string, `.header(name, value)` a header.
 - Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation.
 - A route whose input holds files is sent a form: `.field("caption", "New")` for each other field, `.file("logo", TestFile::sample("logo.png"))` for each file, given again for a `Vec<File>`. `TestFile::sample` writes the least content of the type its extension names, since the route checks a file's content; `.size(3 * 1024 * 1024)` makes it that long, for a route's limits; `TestFile::new("a.txt", "some text")` sends a given content.
-- Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()` and `fields()`.
+- Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()`, `param("max")` for an argument of the message, and `fields()`; `res.error().field("quantity")` gives one field with its `code()`, `rule()`, `param("min")` and `message()`.
 - A channel is subscribed to as a page does: `let mut live = app.subscribe("/shops/shop_1/orders").await;`, then `live.next().await` gives the next event published on it, read with `.json::<OrderEvent>()`, or `None` when none comes within a second; `live.assert_status(403)` checks a refusal ([web.md](web.md#realtime)).
 - What the app logs goes with the test's output, shown when it fails.
 - With the `auth` module, `app.sign_in_as(&user)` signs in as a user of the test, `User::fake().create(db)`, without a password: the next requests carry the session. It skips sign-in: the password, the lockout and the email confirmation, so an unconfirmed user (`confirmed_at: None`) is signed in, where the sign-in route answers `403` `AUTH0002`; `CurrentUser` only checks that a session exists. `User::fake()` fills `confirmed_at`; to test the unconfirmed flow, set it to `None` and call the sign-in route.

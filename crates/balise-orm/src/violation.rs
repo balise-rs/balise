@@ -10,7 +10,8 @@ use std::panic::Location;
 
 use balise_core::error::Error;
 use balise_core::error_codes::{DB0027, DB0028, DB0029, DB0030};
-use balise_core::extract::FieldError;
+use balise_core::extract::{FieldError, Params};
+use balise_core::input::Broken;
 #[cfg(feature = "sqlite")]
 use balise_core::shape::Stored;
 
@@ -278,9 +279,12 @@ pub(crate) fn error(
             let fields: Vec<String> = shown.iter().map(|field| format!("`{field}`")).collect();
             let args = [("model", owner.model), ("fields", &fields.join(" and "))];
             // Each field of the key, as a form shows it next to its input.
+            let params = Params::new()
+                .text("model", owner.model)
+                .texts("fields", &shown);
             let errors = shown
                 .iter()
-                .map(|field| FieldError::coded(field, DB0027, &args))
+                .map(|field| FieldError::coded(field, DB0027, "unique", params.clone(), &args))
                 .collect();
             Error::coded(409, DB0027, &args)
                 .with_fields(errors)
@@ -307,7 +311,10 @@ pub(crate) fn error(
                     ("check", &check),
                 ],
             )
-            .with_fields(vec![FieldError::rule(column.field, &rule)])
+            .with_fields(vec![FieldError::rule(
+                column.field,
+                Broken::new("check", Params::new().text("check", &check), rule),
+            )])
             .with_model(owner.model)
         }
         Violation::ForeignKey {
@@ -335,7 +342,14 @@ pub(crate) fn error(
                         ("parent", parent.model),
                     ],
                 )
-                .with_fields(vec![FieldError::rule(column.field, &rule)])
+                .with_fields(vec![FieldError::rule(
+                    column.field,
+                    Broken::new(
+                        "references",
+                        Params::new().text("parent", parent.model),
+                        rule,
+                    ),
+                )])
                 .with_model(child.model)
             } else {
                 Error::coded(

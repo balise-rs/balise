@@ -87,12 +87,21 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             Fields::Unit => quote!(#name::#ident),
             _ => quote!(#name::#ident { #(#bindings),* }),
         };
+        // What the message states travels beside it, so that an app can show it in another
+        // language: each placeholder of the message, written as the message writes it.
+        let params = message_params(&declared.message)
+            .into_iter()
+            .map(|(name, inside)| {
+                let shown = LitStr::new(&format!("{{{inside}}}"), declared.message.span());
+                quote!((::std::string::String::from(#name), ::std::format!(#shown)))
+            });
         arms.push(quote! {
             #pattern => #private::Error::app(
                 #status,
                 &#code_static,
                 ::std::format!(#message),
                 ::std::format!(#fix),
+                ::std::vec![#(#params),*],
             ),
         });
     }
@@ -307,6 +316,29 @@ fn check_placeholders(
         rest = &after[end + 1..];
     }
     Ok(())
+}
+
+/// The placeholders of `message`, once each by name: the name, and what is inside the braces
+/// (`price:.2`). Already checked by `check_placeholders`.
+fn message_params(text: &LitStr) -> Vec<(String, String)> {
+    let value = text.value();
+    let mut rest = value.as_str();
+    let mut found: Vec<(String, String)> = Vec::new();
+    while let Some(start) = rest.find(['{', '}']) {
+        let after = &rest[start + 1..];
+        if rest[start..].starts_with("{{") || rest[start..].starts_with("}}") {
+            rest = &after[1..];
+            continue;
+        }
+        let Some(end) = after.find('}') else { break };
+        let inside = after[..end].trim();
+        let name = inside.split(':').next().unwrap_or_default().trim();
+        if !found.iter().any(|(known, _)| known == name) {
+            found.push((name.to_string(), inside.to_string()));
+        }
+        rest = &after[end + 1..];
+    }
+    found
 }
 
 fn invalid(span: Span, reason: &str) -> syn::Error {

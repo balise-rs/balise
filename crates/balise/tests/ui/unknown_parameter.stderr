@@ -17,9 +17,9 @@ help: the trait `balise::__private::FromRequest` is not implemented for `CreateO
             Db
             Headers
             Http
+            Jobs
             Mailer
             PageParams
-            RequestId
           and $N others
 note: required by a bound in `balise::__private::extract`
  --> $WORKSPACE/crates/balise-core/src/handler.rs
@@ -44,6 +44,11 @@ help: the following other types implement trait `balise::__private::Output`
 ...
   | impl<T: crate::output::OutputValue> crate::output::Output for NumberedPage<T> {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NumberedPage<T>`
+  |
+ ::: $WORKSPACE/crates/balise-jobs/src/jobs.rs
+  |
+  | impl Output for FailedJob {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^ `FailedJob`
   = note: required for `()` to implement `balise::__private::IntoResponse`
 note: required by a bound in `balise::__private::respond`
  --> $WORKSPACE/crates/balise-core/src/handler.rs

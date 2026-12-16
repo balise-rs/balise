@@ -84,6 +84,8 @@ pub use factory::{Fake, FakeModel};
 #[doc(hidden)]
 pub use fill::{FILLERS, Filler, fill, fill_rows};
 pub use id::Id;
+#[doc(hidden)]
+pub use id::{internal_id_bits, internal_id_text, load_bits};
 pub use model::{
     FieldInfo, IndexInfo, LARGE_TABLE, MODELS, Model, ModelInfo, Owned, Ownership, Stamped, field,
     models, owned, ranked,
@@ -96,8 +98,8 @@ pub use query::{
     Unbounded, Whole,
 };
 pub use relation::{
-    BelongsTo, Free, HasMany, Load, Loader, Parent, Relation, RelationBounded, RelationField,
-    RelationId, ScopeChosen, Scoped, ToMany, ToOne, Unscoped, Via,
+    BelongsTo, Extreme, Free, HasMany, Load, Loader, Parent, Related, Relation, RelationBounded,
+    RelationField, RelationId, ScopeChosen, Scoped, ToMany, ToOne, Unscoped, Via,
 };
 pub use schema::{Engine, Table, check, tables, to_value};
 pub use settings::{ENGINE, MIGRATIONS, URL};
@@ -310,6 +312,37 @@ async fn connect(
     let address = database::Address::of(config, engine)?;
     let db = database::Connection::open(&address, engine).await?;
     Ok((migrations, address, db))
+}
+
+/// For the commands of a dev build that read or change the dev database: connects to it as
+/// the app does, without applying a migration, and makes it the database of `Db`.
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub async fn open_database(
+    config: &balise_core::config::Config,
+    files: &balise_core::config::Files,
+) -> Result<(), balise_core::event::Event> {
+    let engine = Engine::of(config)?;
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    {
+        let (_, address, db) = connect(config, files, engine).await?;
+        db::set(connections(
+            address,
+            db,
+            settings::pool_size(config),
+            settings::pool_wait(config),
+        ));
+        Ok(())
+    }
+    #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+    {
+        let _ = files;
+        Err(balise_core::event::Event::coded(
+            balise_core::event::Level::Error,
+            balise_core::error_codes::DB0015,
+            &[("engine", engine.name())],
+        ))
+    }
 }
 
 /// For tests: connects to `url`, creates the tables of the models there, empty, and makes it

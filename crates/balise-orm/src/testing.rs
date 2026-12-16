@@ -466,6 +466,7 @@ impl Scratch {
 pub fn check_draft_command(
     config: &Config,
     files: &Files,
+    _: &[String],
 ) -> Result<balise_core::json::Value, Event> {
     crate::bridge::install();
     let runtime = tokio::runtime::Builder::new_current_thread()

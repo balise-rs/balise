@@ -589,15 +589,17 @@ The reason of `.unbounded()` is required: every unbounded relation is listed in 
     }
     CMP0039 {
         title: "A relation to rows of their owners",
-        message: "The rows of `{model}` belong to their owners: say whose before loading them through a relation",
-        fix: "Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
+        message: "The rows of `{model}` belong to their owners: say whose before reading them through a relation",
+        fix: "Choose the scope on the relation. To many rows: `.with(|s| s.orders.owned_by(owner).limit(20))`. To one row: `.with(|r| r.order.owned_by(owner))`. To sort by them: `.order_by(|s| s.orders.owned_by(owner).min(|o| o.created_at).asc())`. Or `.all_owners(\"reason\")` for an admin screen or a job.",
         explanation: r#"
 A relation leads to the rows of another model. When they belong to their owners
-(`owned_by`, `owned_through`), loading them says whose, as a query does:
+(`owned_by`, `owned_through`), reading them says whose, as a query does: to load them with
+the rows, or to sort the rows by one of their values:
 
     Shop::get(db, id).with(|s| s.orders.owned_by(owner).limit(20))
     Review::query().with(|r| r.order.owned_by(owner)).limit(20).all(db)
     Review::query().with(|r| r.order.all_owners("moderation screen"))
+    Shop::query().order_by(|s| s.orders.owned_by(owner).min(|o| o.created_at).asc())
 
 A relation that follows the ownership needs nothing: the lines of an order owned through it
 (`#[model(owned_through = order)]`), and the order of a line, have the owner of the row
@@ -873,14 +875,16 @@ add up: count the rows that have a value with a filter and `.count(db)`.
     CMP0053 {
         title: "A smallest or largest value of values without an order",
         message: "The values of a column of `{type}` have no order to take the smallest or the largest of",
-        fix: "Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`.",
+        fix: "Take the `min` or `max` of a column of numbers, text, `DateTime`, `Date` or `Time`: `.max(db, |o| o.created_at)`, or to sort by it: `.order_by(|s| s.orders.max(|o| o.created_at).desc())`.",
         explanation: r#"
 `.min(db, |o| o.column)` and `.max(db, |o| o.column)` give the smallest and the largest value of
-a column over the rows a query matches, `None` when none matches. They take a column of
-numbers, text, `DateTime`, `Date` or `Time`, or an `Option` of them. Booleans, enums, ids and
-JSON have no order that means anything.
+a column over the rows a query matches, `None` when none matches. In `.order_by`, the same on
+the rows of a relation, `s.orders.min(|o| o.column)`, sorts the rows by it. They take a column
+of numbers, text, `DateTime`, `Date` or `Time`, or an `Option` of them. Booleans, enums, ids
+and JSON have no order that means anything.
 
     let last_order: Option<DateTime> = Order::owned_by(&user).query().max(db, |o| o.created_at).await?;
+    let shops = Shop::query().order_by(|s| s.orders.max(|o| o.created_at).desc()).page(db, page).await?;
 "#,
     }
     CMP0054 {
@@ -974,6 +978,57 @@ A field of another type has no area to measure.
 parameters are services, as a task's: `State<T>`, `Db` with the `orm` module, `Mailer`. The
 app runs it when it starts, after the migrations and the states, and before the first
 request; an error stops the app (`RUN0013`).
+"#,
+    }
+    CMP0060 {
+        title: "A job Balise cannot run",
+        message: "This job cannot be declared: {reason}",
+        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"` and `timeout = \"2m\"`. A job with `schedule = \"0 3 * * *\"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.",
+        explanation: r#"
+`#[balise::job]` goes on an `async fn` with no generics that returns `Result<()>`. Its first
+parameter is the payload, a struct that derives `JobArgs` (a unit struct when the job needs
+nothing); the parameters after it, at most four, are services as a task's: `State<T>`, `Db`,
+`Mailer`, `Http`, `Jobs`. Each payload type has one job: `jobs.enqueue(payload)` finds the
+function from it.
+
+Its options are all optional and replace the defaults of the `[jobs]` settings for this job:
+`attempts` (a number from 1 to 100), `backoff` (the wait after the first failure, doubled each
+time, `"30s"`) and `timeout` (the time one attempt may take, `"2m"`).
+
+A job with `schedule = "0 3 * * *"` runs by itself, so nobody passes it a payload: it takes no
+payload and no `JobArgs` struct, only services (`Db`, `Jobs`…), and `jobs.enqueue` cannot
+queue it. Its work is a function: a test calls it, `refresh_all(db, jobs).await?`.
+"#,
+    }
+    CMP0061 {
+        title: "A job payload Balise cannot store",
+        message: "This job payload cannot be stored: {reason}",
+        fix: "Derive `JobArgs` on a struct with named fields of text, numbers, booleans, dates, ids, enums, `Option` and lists of them, and declare the job that takes it with `#[balise::job]`.",
+        explanation: r#"
+The payload of a job is written to the database when it is queued and read back when the job
+runs, so each of its fields must be a value Balise can write and read as JSON: text, numbers,
+booleans, dates, ids of models, enums, `Option<T>` and `Vec<T>` of them. Not a reference, a
+generic, a file or a struct of the app: pass the id and read the row in the job.
+
+`jobs.enqueue(payload)` also needs a job that takes the payload as its first parameter: a
+payload no `#[balise::job]` takes has nothing to run.
+"#,
+    }
+    CMP0062 {
+        title: "A schedule Balise cannot read",
+        message: "This job schedule cannot be used: {reason}",
+        fix: "Write the schedule as five fields, minute hour day-of-month month day-of-week: `#[balise::job(schedule = \"0 3 * * *\")]` runs every day at 03:00 in `jobs.timezone` (`UTC` by default).",
+        explanation: r#"
+`schedule` is a cron expression of five fields: minute (0-59), hour (0-23), day of the month
+(1-31), month (1-12 or `jan`-`dec`) and day of the week (0-7 or `sun`-`sat`, 0 and 7 are
+Sunday), separated by spaces. Each field is `*`, a number, a range (`1-5`), a list
+(`1,15`) or a step (`*/10`, `0-30/5`), and lists can mix them.
+
+Nothing else is read: no seconds (the finest schedule is every minute), no `@daily`
+shortcuts, no `?`, `L`, `W` or `#`, and no schedule that never happens (`0 0 30 2 *`). When
+both the day of the month and the day of the week are written, a day matches either, as in
+every cron. Examples: `*/15 * * * *` every 15 minutes, `0 3 * * *` every day at 03:00,
+`30 8 * * mon-fri` on weekdays at 08:30, `0 0 1 * *` on the first of each month.
 "#,
     }
 }

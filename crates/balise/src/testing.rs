@@ -319,6 +319,44 @@ impl TestApp {
             .collect()
     }
 
+    /// The job queue of the app: `app.jobs().run().await` runs what is queued, `pending()` and
+    /// `failed()` read what is left.
+    ///
+    /// A request that queues a job (`jobs.enqueue(…)`) already runs it, and the jobs it
+    /// queues, when `send()` returns, as a task it spawned: read their effects right after.
+    /// What waits (`enqueue_in`, a job that failed and waits to be retried) is left to `run()`.
+    ///
+    /// ```ignore
+    /// app.post("/listings").body(NewListing::fake()).send().await.assert_status(201);
+    /// app.jobs().run().await; // delayed jobs and retries, without waiting
+    /// assert!(app.jobs().failed().await.is_empty());
+    /// ```
+    #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+    #[doc(alias("queue", "worker", "background", "sidekiq"))]
+    pub fn jobs(&self) -> TestJobs<'_> {
+        TestJobs { app: self }
+    }
+
+    /// The database of the test.
+    #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+    fn database(&self) -> balise_orm::Db {
+        self.db
+            .expect("`app.jobs()` needs the test's database: ask for `db: Db` or `app: TestApp`")
+    }
+
+    /// Runs `work` as a request of this app would run: its states, mails, fake services and
+    /// database.
+    #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+    async fn within<T>(&self, work: impl Future<Output = T>) -> T {
+        let work = balise_engine::settled(work);
+        let work = balise_core::state::with_store(self.states(), work);
+        #[cfg(feature = "mail")]
+        let work = balise_mail::testing::capturing(self.mails.clone(), work);
+        #[cfg(feature = "http")]
+        let work = balise_http::testing::scoped(self.http.clone(), work);
+        balise_orm::testing::on_database(self.database(), work).await
+    }
+
     /// Declares what a service the app calls answers; the test never reaches the network.
     /// The URL is without its query, and the fake ends with what the service answers:
     ///
@@ -511,6 +549,20 @@ impl TestRequest<'_> {
         let answer = balise_engine::answer_measured(app.server.clone(), call, false);
         // What the request spawned is done when it returns.
         let answer = balise_engine::settled(answer);
+        // The jobs it queued, and those they queue, that are due now, are done too.
+        #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+        let answer = {
+            let database = app.db;
+            async move {
+                let answered = answer.await;
+                if let Some(db) = database {
+                    balise_engine::settled(balise_jobs::testing::run_due(db))
+                        .await
+                        .unwrap_or_else(|error| panic!("{}", error.event().render_text(false)));
+                }
+                answered
+            }
+        };
         let answer = balise_core::state::with_store(app.states(), answer);
         #[cfg(feature = "mail")]
         let answer = balise_mail::testing::capturing(app.mails.clone(), answer);
@@ -862,18 +914,17 @@ impl TestResponse {
             Some((_, Value::Object(fields))) => fields
                 .iter()
                 .map(|(field, value)| {
-                    let code = match value {
-                        Value::Object(inner) => inner
-                            .iter()
-                            .find(|(k, _)| k == "code")
-                            .and_then(|(_, v)| match v {
-                                Value::String(code) => Some(code.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default(),
-                        _ => String::new(),
+                    let inner: &[(String, Value)] = match value {
+                        Value::Object(inner) => inner,
+                        _ => &[],
                     };
-                    (field.clone(), code)
+                    TestField {
+                        name: field.clone(),
+                        code: text_of(inner, "code"),
+                        rule: text_of(inner, "rule"),
+                        params: params_of(inner),
+                        message: text_of(inner, "message"),
+                    }
                 })
                 .collect(),
             _ => Vec::new(),
@@ -882,6 +933,7 @@ impl TestResponse {
             status: self.status,
             code: text("code"),
             message: text("message"),
+            params: params_of(error),
             fields,
         }
     }
@@ -899,7 +951,75 @@ pub struct TestError {
     status: u16,
     code: String,
     message: String,
-    fields: Vec<(String, String)>,
+    params: Vec<(String, String)>,
+    fields: Vec<TestField>,
+}
+
+/// One field in error, as the body says it: `res.error().field("password")`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestField {
+    name: String,
+    code: String,
+    rule: String,
+    params: Vec<(String, String)>,
+    message: String,
+}
+
+impl TestField {
+    /// Its code: `VAL0006`.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// The rule that failed, which an app shows in its own words: `length`, `required`.
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
+
+    /// A parameter of the rule as text: `min` of a `length` is `"8"`, `values` of a `one_of`
+    /// is `["a","b"]`.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        lookup(&self.params, name)
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+fn lookup<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    params
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn text_of(object: &[(String, Value)], key: &str) -> String {
+    match object.iter().find(|(k, _)| k == key) {
+        Some((_, Value::String(text))) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The `params` of an error or of a field: texts as they are, numbers and lists as JSON.
+fn params_of(object: &[(String, Value)]) -> Vec<(String, String)> {
+    match object.iter().find(|(k, _)| k == "params") {
+        Some((_, Value::Object(params))) => params
+            .iter()
+            .map(|(name, value)| {
+                let shown = match value {
+                    Value::String(text) => text.clone(),
+                    other => {
+                        let mut out = String::new();
+                        balise_core::json::write_value(&mut out, other);
+                        out
+                    }
+                };
+                (name.clone(), shown)
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 impl TestError {
@@ -921,8 +1041,18 @@ impl TestError {
     pub fn fields(&self) -> Vec<(&str, &str)> {
         self.fields
             .iter()
-            .map(|(field, code)| (field.as_str(), code.as_str()))
+            .map(|field| (field.name.as_str(), field.code.as_str()))
             .collect()
+    }
+
+    /// One field in error, with its rule and params: `res.error().field("password")`.
+    pub fn field(&self, name: &str) -> Option<&TestField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// An argument of the error's message, as text: `max` of `An order has at most {max} lines`.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        lookup(&self.params, name)
     }
 }
 
@@ -986,6 +1116,27 @@ mod tests {
             text,
             r#"{"quantity":0,"tags":["a",{"b":null}],"note":null,"price":-1.5}"#
         );
+    }
+
+    #[test]
+    fn an_error_says_its_fields_rules_and_params() {
+        let body = br#"{"error":{"code":"VAL0001","message":"Invalid fields: password","fields":{"password":{"code":"VAL0006","rule":"length","params":{"min":8,"max":128,"unit":"characters","values":["a","b"]},"message":"must have from 8 to 128 characters"}},"request_id":"r"}}"#;
+        let response = TestResponse {
+            status: 422,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        };
+        let error = response.error();
+        assert_eq!(error.fields(), [("password", "VAL0006")]);
+        let field = error.field("password").unwrap();
+        assert_eq!((field.code(), field.rule()), ("VAL0006", "length"));
+        assert_eq!(field.param("min"), Some("8"));
+        assert_eq!(field.param("unit"), Some("characters"));
+        assert_eq!(field.param("values"), Some(r#"["a","b"]"#));
+        assert_eq!(field.param("other"), None);
+        assert_eq!(field.message(), "must have from 8 to 128 characters");
+        assert!(error.field("email").is_none());
+        assert_eq!(error.param("max"), None);
     }
 
     #[test]
@@ -1062,4 +1213,83 @@ mod mail_tests {
             ["https://app.test/reset?token=abc", "http://app.test/help"]
         );
     }
+}
+
+/// The job queue of a test's app: `app.jobs()`.
+#[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+pub struct TestJobs<'a> {
+    app: &'a TestApp,
+}
+
+#[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+impl TestJobs<'_> {
+    /// Runs everything in the queue, without waiting: delayed jobs now, and a job that
+    /// failed again at once, until it succeeds or has used its attempts and is given up.
+    /// The jobs they queue run too, and the tasks they spawn are waited for. Fails the test
+    /// when a job takes more than 30 s.
+    pub async fn run(&self) {
+        let db = self.app.database();
+        let ran = self.app.within(balise_jobs::testing::run_all(db)).await;
+        if let Err(error) = ran {
+            panic!("{}", error.event().render_text(false));
+        }
+    }
+
+    /// The jobs still queued, those waiting for a retry included, in the order they were
+    /// queued.
+    pub async fn pending(&self) -> Vec<TestJob> {
+        self.read(balise_jobs::testing::pending(self.app.database()))
+            .await
+    }
+
+    /// The jobs given up after their last attempt, the latest first.
+    pub async fn failed(&self) -> Vec<TestJob> {
+        self.read(balise_jobs::testing::failed(self.app.database()))
+            .await
+    }
+
+    /// Ends the leases of the jobs being run, as if the workers that held them had died: the
+    /// jobs are taken again by the next `run()`.
+    pub async fn expire_leases(&self) {
+        let db = self.app.database();
+        let done = self
+            .app
+            .within(balise_jobs::testing::expire_leases(db))
+            .await;
+        if let Err(error) = done {
+            panic!("{}", error.event().render_text(false));
+        }
+    }
+
+    async fn read(
+        &self,
+        read: impl Future<Output = Result<Vec<balise_jobs::testing::QueuedJob>, Error>>,
+    ) -> Vec<TestJob> {
+        match self.app.within(read).await {
+            Ok(jobs) => jobs
+                .into_iter()
+                .map(|job| TestJob {
+                    job: job.job,
+                    payload: job.payload,
+                    attempts: job.attempts,
+                    error: job.error,
+                })
+                .collect(),
+            Err(error) => panic!("{}", error.event().render_text(false)),
+        }
+    }
+}
+
+/// A job in the queue of a test: `app.jobs().pending().await`.
+#[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestJob {
+    /// The module path of its function: `app::listings::read_listing`.
+    pub job: String,
+    /// Its payload, as JSON.
+    pub payload: String,
+    /// The attempts made so far.
+    pub attempts: u32,
+    /// What the last attempt failed with; for a job given up, why.
+    pub error: Option<String>,
 }

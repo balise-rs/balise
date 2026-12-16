@@ -152,15 +152,16 @@ test("an API that cannot be reached is HTTP0015", async () => {
   assert.equal(res.error.status, 0);
 });
 
-test("the rules are the API's, with its codes and messages", () => {
+test("the rules are the API's, with its codes, rules, params and messages", () => {
+  const rule = (code: string, rule: string, params: Record<string, unknown>, message: string) => ({ code, rule, params, message });
   assert.deepEqual(validate("CreateOrder", { unitPriceCents: 0, contact: "not an address", quantity: 3 }), {
-    unitPriceCents: { code: "VAL0006", message: "must be at least 1" },
-    contact: { code: "VAL0006", message: "must be an email address" },
+    unitPriceCents: rule("VAL0006", "min", { min: 1 }, "must be at least 1"),
+    contact: rule("VAL0006", "email", {}, "must be an email address"),
   });
   assert.deepEqual(validate("CreateOrder", { quantity: 101 }), {
-    quantity: { code: "VAL0006", message: "must be at most 100" },
-    unitPriceCents: { code: "VAL0004", message: "is required" },
-    contact: { code: "VAL0004", message: "is required" },
+    quantity: rule("VAL0006", "max", { max: 100 }, "must be at most 100"),
+    unitPriceCents: rule("VAL0004", "required", {}, "is required"),
+    contact: rule("VAL0004", "required", {}, "is required"),
   });
   assert.deepEqual(
     validate("CreateShop", {
@@ -171,24 +172,113 @@ test("the rules are the API's, with its codes and messages", () => {
       lines: [{ sku: "", quantity: 0 }],
     }),
     {
-      displayName: { code: "VAL0006", message: "must have from 2 to 80 characters" },
-      website: { code: "VAL0006", message: "must be an http or https URL" },
-      size: { code: "VAL0006", message: "must be one of `small`, `large`" },
-      "address.zipCode": { code: "VAL0006", message: "must have at most 20 characters" },
-      "lines.0.sku": { code: "VAL0006", message: "must have at least 1 characters" },
-      "lines.0.quantity": { code: "VAL0006", message: "must be at least 1" },
+      displayName: rule("VAL0006", "length", { min: 2, max: 80, unit: "characters" }, "must have from 2 to 80 characters"),
+      website: rule("VAL0006", "url", {}, "must be an http or https URL"),
+      size: rule("VAL0006", "one_of", { values: ["small", "large"] }, "must be one of `small`, `large`"),
+      "address.zipCode": rule("VAL0006", "length", { max: 20, unit: "characters" }, "must have at most 20 characters"),
+      "lines.0.sku": rule("VAL0006", "length", { min: 1, unit: "characters" }, "must have at least 1 characters"),
+      "lines.0.quantity": rule("VAL0006", "min", { min: 1 }, "must be at least 1"),
     },
   );
   // A refused text carries its own message, whatever its ASCII case; an accent is not folded.
-  assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "Ana@GMAIL.com" }), {
-    contact: { code: "VAL0006", message: 'must be a "work" address' },
-  });
-  assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "ana@yahoo.FR" }), {
-    contact: { code: "VAL0006", message: 'must be a "work" address' },
-  });
+  const work = rule("VAL0006", "refuse", { by: "ends_with", values: ["@gmail.com", "@Yahoo.fr"] }, 'must be a "work" address');
+  assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "Ana@GMAIL.com" }), { contact: work });
+  assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "ana@yahoo.FR" }), { contact: work });
   assert.deepEqual(validate("CreateOrder", { unitPriceCents: 1, contact: "ana@acme.fr" }), {});
-  assert.deepEqual(validate("UpdateOrder", {}), { updatedAt: { code: "VAL0004", message: "is required" } });
+  assert.deepEqual(validate("UpdateOrder", {}), { updatedAt: rule("VAL0004", "required", {}, "is required") });
   assert.deepEqual(validate("UpdateOrder", { updatedAt: "2026-10-24T10:00:00Z" }), {});
+});
+
+/** The French of an app that keeps its words in one table, keyed by rule for a field and by code otherwise. */
+const fr: Record<string, (params: any) => string> = {
+  required: () => "est obligatoire",
+  min: ({ min }) => `doit être au moins ${min}`,
+  length: ({ min, max, unit }) => `doit contenir de ${min} à ${max} ${unit === "items" ? "éléments" : "caractères"}`,
+  file_size: ({ limit }) => `dépasse ${limit}`,
+  HTTP0015: () => "L'API ne répond pas",
+  HTTP0017: () => "Appel annulé",
+  ORD0002: ({ max }) => `Une commande a au plus ${max} lignes`,
+};
+
+test("messages show the app's own text where the client builds an error, and undefined keeps the English", async () => {
+  configure({ messages: (error) => fr[error.rule || error.code]?.(error.params) });
+  try {
+    // The client's own check.
+    const checked = validate("CreateShop", { displayName: "é", size: "small", website: "ftp://x" });
+    assert.equal(checked.displayName.message, "doit contenir de 2 à 80 caractères");
+    assert.equal(checked.website.message, "must be an http or https URL");
+    assert.equal(checked.displayName.rule, "length");
+    assert.equal(validate("UpdateOrder", {}).updatedAt.message, "est obligatoire");
+
+    // The API's answer: fields by rule, the error by code, the English kept where nothing is given.
+    answer(409, {
+      error: {
+        code: "ORD0002",
+        message: "An order has at most 20 lines",
+        params: { max: "20" },
+        fields: { unit_price_cents: { code: "VAL0006", rule: "min", params: { min: 1 }, message: "must be at least 1" } },
+        request_id: "req_1",
+      },
+    });
+    const res = await orders.create({ body: { unitPriceCents: 1, contact: "a@b.fr" } });
+    assert.ok(!res.ok);
+    assert.equal(res.error.message, "Une commande a au plus 20 lignes");
+    assert.deepEqual(res.error.params, { max: "20" });
+    assert.equal(res.error.fields.unitPriceCents.message, "doit être au moins 1");
+    assert.equal(res.error.fields.unitPriceCents.rule, "min");
+
+    // The errors of the client itself.
+    configure({ fetch: (async () => { throw new TypeError("fetch failed"); }) as typeof fetch });
+    const down = await orders.get({ params: { id: "order_1" as never } });
+    assert.ok(!down.ok);
+    assert.equal(down.error.message, "L'API ne répond pas");
+    assert.equal(down.error.params.path, "/api/orders/order_1");
+
+    // A file refused before it is sent.
+    answer(204);
+    const big = new File([new Uint8Array(3 * 1024 * 1024)], "logo.png", { type: "image/png" });
+    const refused = await shops.uploadLogo({ params: { shopId: 3 }, body: { logo: big, documents: [] } });
+    assert.ok(!refused.ok);
+    assert.equal(refused.error.message, "dépasse 2 MB");
+    assert.equal(refused.error.fields.logo.message, "dépasse 2 MB");
+    assert.deepEqual(refused.error.params, { field: "logo", limit: "2 MB" });
+  } finally {
+    configure({ messages: undefined });
+  }
+});
+
+test("a language switch applies to the next error, and the English comes back without a hook", () => {
+  const english = validate("UpdateOrder", {}).updatedAt.message;
+  assert.equal(english, "is required");
+  configure({ messages: () => "obligatoire" });
+  assert.equal(validate("UpdateOrder", {}).updatedAt.message, "obligatoire");
+  configure({ messages: () => "required!" });
+  assert.equal(validate("UpdateOrder", {}).updatedAt.message, "required!");
+  configure({ messages: undefined });
+  assert.equal(validate("UpdateOrder", {}).updatedAt.message, english);
+});
+
+test("an answer from an API older than rule and params is read as no rule and no params", async () => {
+  answer(422, {
+    error: {
+      code: "VAL0001",
+      message: "Invalid fields: unit_price_cents",
+      fields: { unit_price_cents: { code: "VAL0006", message: "must be at least 1" } },
+      request_id: "req_1",
+    },
+  });
+  const seen: unknown[] = [];
+  configure({ messages: (error) => (seen.push(error), undefined) });
+  try {
+    const res = await orders.create({ body: { unitPriceCents: 0, contact: "a@b.fr" } });
+    assert.ok(!res.ok);
+    assert.deepEqual(res.error.fields.unitPriceCents, { code: "VAL0006", rule: "", params: {}, message: "must be at least 1" });
+    assert.deepEqual(res.error.params, {});
+    assert.equal(res.error.fields.unitPriceCents.message, "must be at least 1");
+    assert.equal(seen.length, 2);
+  } finally {
+    configure({ messages: undefined });
+  }
 });
 
 test("an aborted call gives HTTP0017 and never rejects, at any moment", async () => {

@@ -198,7 +198,9 @@ async fn files_are_checked_and_stored() {
     let response = send(address, MULTIPART, &body).await;
     assert!(response.starts_with("HTTP/1.1 422"), "{response}");
     assert!(
-        response.contains(r#""photo":{"code":"VAL0004","message":"is required"}"#),
+        response.contains(
+            r#""photo":{"code":"VAL0004","rule":"required","params":{},"message":"is required"}"#
+        ),
         "{response}"
     );
 

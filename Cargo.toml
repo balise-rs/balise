@@ -42,6 +42,7 @@ balise-orm = { path = "crates/balise-orm", version = "=0.1.0-beta.2" }
 balise-auth = { path = "crates/balise-auth", version = "=0.1.0-beta.2" }
 balise-mail = { path = "crates/balise-mail", version = "=0.1.0-beta.2" }
 balise-http = { path = "crates/balise-http", version = "=0.1.0-beta.2" }
+balise-jobs = { path = "crates/balise-jobs", version = "=0.1.0-beta.2" }
 balise-settings = { path = "crates/balise-settings", version = "=0.1.0-beta.2" }
 
 # Delegated: never exposed by the facade.

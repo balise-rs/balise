@@ -1,0 +1,199 @@
+error: CMP0061: This job payload cannot be stored: its fields are named: `listing: Id<Listing>`
+         fix: Derive `JobArgs` on a struct with named fields of text, numbers, booleans, dates, ids, enums, `Option` and lists of them, and declare the job that takes it with `#[balise::job]`.
+         more: balise explain CMP0061
+ --> tests/ui/job_args_invalid.rs:4:13
+  |
+4 | struct Tuple(String);
+  |             ^^^^^^^^
+
+error: CMP0061: This job payload cannot be stored: it cannot have generics or lifetimes
+         fix: Derive `JobArgs` on a struct with named fields of text, numbers, booleans, dates, ids, enums, `Option` and lists of them, and declare the job that takes it with `#[balise::job]`.
+         more: balise explain CMP0061
+ --> tests/ui/job_args_invalid.rs:7:15
+  |
+7 | struct Generic<T> {
+  |               ^
+
+error: CMP0061: This job payload cannot be stored: it derives on a struct with named fields
+         fix: Derive `JobArgs` on a struct with named fields of text, numbers, booleans, dates, ids, enums, `Option` and lists of them, and declare the job that takes it with `#[balise::job]`.
+         more: balise explain CMP0061
+  --> tests/ui/job_args_invalid.rs:12:6
+   |
+12 | enum Choice {
+   |      ^^^^^^
+
+error[E0277]: CMP0061: `std::fs::File` cannot be a field of a job payload
+  --> tests/ui/job_args_invalid.rs:16:10
+   |
+16 | #[derive(JobArgs)]
+   |          ^^^^^^^ Balise cannot store this type
+   |
+   = help: the trait `balise::__private::InputValue` is not implemented for `std::fs::File`
+   = note: fix: Use text, numbers, booleans, dates, ids, enums, `Option<T>` and lists of them; pass the id of a row and read the row in the job.
+   = note: more: balise explain CMP0061
+   = help: the following other types implement trait `balise::__private::InputValue`:
+             Date
+             DateTime
+             Id<T>
+             Json<T>
+             Point
+             Polygon
+             String
+             Time
+           and $N others
+   = note: required for `std::fs::File` to implement `balise::__private::JobField`
+note: required by a bound in `balise::__private::job_write::field`
+  --> $WORKSPACE/crates/balise-core/src/job.rs
+   |
+   |     pub fn field(out: &mut String, first: bool, name: &str, value: &impl JobField) {
+   |                                                                          ^^^^^^^^ required by this bound in `field`
+   = note: this error originates in the derive macro `JobArgs` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0061: `std::fs::File` cannot be a field of a job payload
+  --> tests/ui/job_args_invalid.rs:16:10
+   |
+16 | #[derive(JobArgs)]
+   |          ^^^^^^^ Balise cannot store this type
+   |
+   = help: the trait `balise::__private::Output` is not implemented for `std::fs::File`
+   = note: fix: Use text, numbers, booleans, dates, ids, enums, `Option<T>` and lists of them; pass the id of a row and read the row in the job.
+   = note: more: balise explain CMP0061
+help: the following other types implement trait `balise::__private::Output`
+  --> $WORKSPACE/crates/balise-jobs/src/jobs.rs
+   |
+   | impl Output for FailedJob {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `FailedJob`
+   |
+  ::: $WORKSPACE/crates/balise-core/src/page.rs
+   |
+   | impl<T: crate::output::OutputValue> crate::output::Output for Page<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Page<T>`
+...
+   | impl<T: crate::output::OutputValue> crate::output::Output for NumberedPage<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NumberedPage<T>`
+   = note: required for `std::fs::File` to implement `balise::__private::OutputValue`
+   = note: required for `std::fs::File` to implement `balise::__private::JobField`
+note: required by a bound in `balise::__private::job_write::field`
+  --> $WORKSPACE/crates/balise-core/src/job.rs
+   |
+   |     pub fn field(out: &mut String, first: bool, name: &str, value: &impl JobField) {
+   |                                                                          ^^^^^^^^ required by this bound in `field`
+   = note: this error originates in the derive macro `JobArgs` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0061: `std::fs::File` cannot be a field of a job payload
+  --> tests/ui/job_args_invalid.rs:18:11
+   |
+16 | #[derive(JobArgs)]
+   |          ------- required by a bound introduced by this call
+17 | struct NotStorable {
+18 |     file: std::fs::File,
+   |           ^^^^^^^^^^^^^ Balise cannot store this type
+   |
+   = help: the trait `balise::__private::InputValue` is not implemented for `std::fs::File`
+   = note: fix: Use text, numbers, booleans, dates, ids, enums, `Option<T>` and lists of them; pass the id of a row and read the row in the job.
+   = note: more: balise explain CMP0061
+   = help: the following other types implement trait `balise::__private::InputValue`:
+             Date
+             DateTime
+             Id<T>
+             Json<T>
+             Point
+             Polygon
+             String
+             Time
+           and $N others
+   = note: required for `std::fs::File` to implement `balise::__private::JobField`
+note: required by a bound in `balise::__private::JobReading::take`
+  --> $WORKSPACE/crates/balise-core/src/job.rs
+   |
+   | impl Reading {
+...
+   |     pub fn take<T: JobField>(&mut self, name: &str) -> Result<T, String> {
+   |                    ^^^^^^^^ required by this bound in `JobReading::take`
+
+error[E0277]: CMP0061: `std::fs::File` cannot be a field of a job payload
+  --> tests/ui/job_args_invalid.rs:18:11
+   |
+16 | #[derive(JobArgs)]
+   |          ------- required by a bound introduced by this call
+17 | struct NotStorable {
+18 |     file: std::fs::File,
+   |           ^^^^^^^^^^^^^ Balise cannot store this type
+   |
+   = help: the trait `balise::__private::Output` is not implemented for `std::fs::File`
+   = note: fix: Use text, numbers, booleans, dates, ids, enums, `Option<T>` and lists of them; pass the id of a row and read the row in the job.
+   = note: more: balise explain CMP0061
+help: the following other types implement trait `balise::__private::Output`
+  --> $WORKSPACE/crates/balise-jobs/src/jobs.rs
+   |
+   | impl Output for FailedJob {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^ `FailedJob`
+   |
+  ::: $WORKSPACE/crates/balise-core/src/page.rs
+   |
+   | impl<T: crate::output::OutputValue> crate::output::Output for Page<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Page<T>`
+...
+   | impl<T: crate::output::OutputValue> crate::output::Output for NumberedPage<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NumberedPage<T>`
+   = note: required for `std::fs::File` to implement `balise::__private::OutputValue`
+   = note: required for `std::fs::File` to implement `balise::__private::JobField`
+note: required by a bound in `balise::__private::JobReading::take`
+  --> $WORKSPACE/crates/balise-core/src/job.rs
+   |
+   | impl Reading {
+...
+   |     pub fn take<T: JobField>(&mut self, name: &str) -> Result<T, String> {
+   |                    ^^^^^^^^ required by this bound in `JobReading::take`
+
+error[E0277]: CMP0061: `Orphan` is not a job payload
+  --> tests/ui/job_args_invalid.rs:24:26
+   |
+24 |     let _ = jobs.enqueue(Orphan);
+   |                  ------- ^^^^^^ not a payload
+   |                  |
+   |                  required by a bound introduced by this call
+   |
+help: the trait `balise::__private::JobArgs` is not implemented for `Orphan`
+  --> tests/ui/job_args_invalid.rs:21:1
+   |
+21 | struct Orphan;
+   | ^^^^^^^^^^^^^
+   = note: fix: Derive `JobArgs` on a struct with named fields of text, numbers, booleans, dates, ids, enums, `Option` and lists of them, and declare the job that takes it with `#[balise::job]`.
+   = note: more: balise explain CMP0061
+help: the trait `balise::__private::JobArgs` is implemented for `NotStorable`
+  --> tests/ui/job_args_invalid.rs:16:10
+   |
+16 | #[derive(JobArgs)]
+   |          ^^^^^^^
+note: required by a bound in `balise::Jobs::enqueue`
+  --> $WORKSPACE/crates/balise-jobs/src/jobs.rs
+   |
+   | impl Jobs {
+   |     /// Queues the job that takes `payload`, to run as soon as the request or job commits.
+   |     pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<(), Error> {
+   |                             ^^^^^^^ required by this bound in `Jobs::enqueue`
+   = note: this error originates in the derive macro `JobArgs` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0061: no job takes `Orphan`
+  --> tests/ui/job_args_invalid.rs:24:26
+   |
+24 |     let _ = jobs.enqueue(Orphan);
+   |                  ------- ^^^^^^ no `#[balise::job]` has this payload
+   |                  |
+   |                  required by a bound introduced by this call
+   |
+help: the trait `balise::__private::JobOf` is not implemented for `Orphan`
+  --> tests/ui/job_args_invalid.rs:21:1
+   |
+21 | struct Orphan;
+   | ^^^^^^^^^^^^^
+   = note: fix: Declare the job, `#[balise::job] async fn run(args: Orphan, …) -> Result<()>`, with the payload as its first parameter.
+   = note: more: balise explain CMP0061
+note: required by a bound in `balise::Jobs::enqueue`
+  --> $WORKSPACE/crates/balise-jobs/src/jobs.rs
+   |
+   | impl Jobs {
+   |     /// Queues the job that takes `payload`, to run as soon as the request or job commits.
+   |     pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<(), Error> {
+   |                                       ^^^^^ required by this bound in `Jobs::enqueue`

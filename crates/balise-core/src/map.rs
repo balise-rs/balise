@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::extract::Params;
 use crate::input::{InputValue, Problem};
 use crate::json::Value;
 use crate::output::OutputValue;
@@ -99,6 +100,10 @@ impl<'a, T> IntoIterator for &'a Map<T> {
 }
 
 impl<T: InputValue> InputValue for Map<T> {
+    fn kind() -> &'static str {
+        "object"
+    }
+
     fn expected() -> String {
         format!("an object where each value is {}", T::expected())
     }
@@ -124,10 +129,12 @@ impl<T: InputValue> InputValue for Map<T> {
     /// Each value read as an object, its errors named by its key: `rates.USD.value`.
     fn read_nested(value: Value, stored: bool) -> Result<Map<T>, Problem> {
         let Value::Object(entries) = value else {
-            return Err(Problem::WrongType {
-                expected: Self::expected(),
-                found: value.kind().to_string(),
-            });
+            return Err(Problem::wrong_type(
+                Self::expected(),
+                value.kind().to_string(),
+                "object",
+                value.token(),
+            ));
         };
         let mut read = Vec::with_capacity(entries.len());
         let mut errors = Vec::new();
@@ -137,10 +144,11 @@ impl<T: InputValue> InputValue for Map<T> {
                 Err(Problem::Nested(nested)) => {
                     errors.extend(Problem::Nested(nested).into_field_errors(&key))
                 }
-                Err(Problem::WrongType { found, .. }) => {
+                Err(Problem::WrongType { found, params, .. }) => {
                     return Err(Problem::WrongType {
                         expected: Self::expected(),
                         found: format!("an object where `{key}` is {found}"),
+                        params: params.text("key", key),
                     });
                 }
                 Err(invalid @ Problem::Invalid { .. }) => {
@@ -150,6 +158,10 @@ impl<T: InputValue> InputValue for Map<T> {
                     return Err(Problem::WrongType {
                         expected: Self::expected(),
                         found: format!("an object where `{key}` is null"),
+                        params: Params::new()
+                            .text("expected", T::kind())
+                            .text("found", "null")
+                            .text("key", key),
                     });
                 }
             }

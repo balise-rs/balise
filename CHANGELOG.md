@@ -2,6 +2,22 @@
 
 What changed in each version of Balise, newest first, written for the people who build with it and for their agents. A section says what is new, what to change in a project, the new error codes and what is known not to work yet. Read the section of the version you move to; `balise explain <CODE>` explains any error code, and `balise explain api` prints the API of your project's version.
 
+## Unreleased
+
+### What's new
+
+- Durable background jobs, the `jobs` module (`jobs` feature, which needs `orm`; `balise new` enables it in every project with a database). `balise::spawn` is lost on a restart and never retried; a job is not. Declare one with `#[balise::job] async fn read_listing(args: ReadListing, db: Db, http: Http) -> Result<()>`, its payload a struct with `#[derive(JobArgs)]`, and queue it with `jobs.enqueue(ReadListing { … })` (`enqueue_in`, `enqueue_at`) from a handler or another job, with `jobs: Jobs`. The job is written in the request's transaction, run by a worker once it commits, and run again after a restart or a failure: 5 attempts, waits of 30 s doubled up to an hour, 10 minutes per attempt (`[jobs]` in `balise.toml`, or `#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")]`). What the job writes, its removal from the queue and the jobs it enqueues commit together, so a chain of jobs loses no step; what it does to an outside service may be done twice, so make it safe to repeat. A job that fails every time is kept in `balise_jobs` with its error (`jobs.failed()`, `jobs.retry(&id)` for a route of your own; `balise jobs`, `balise jobs retry <id>` in dev, and the `jobs` tool). In tests, `send()` has run the jobs its request queued; `app.jobs().run().await` runs the delayed ones and the retries without waiting. Use a job when losing the work on a restart matters, `spawn` for work that is fine to lose.
+- Jobs that run by themselves: `#[balise::job(schedule = "0 3 * * *")] async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`, a cron expression of five fields (lists, ranges, steps, `jan`-`dec`, `mon`-`fri`), read when the app compiles (`CMP0062`), with no payload (`CMP0060`). It runs in the time zone of the new setting `jobs.timezone` (`UTC` by default; `Europe/Paris`; a zone that does not exist stops the startup and fails `balise config check`, `JOB0009`), once per period whatever the number of instances, and the runs missed while the app was down are made up for by one. At summer time, a time the clock skips runs once, at the time the gap moves it to, and a time it repeats runs once, the first time. A test calls the function; `balise jobs` lists the schedules with their next run. The table `balise_job_schedules` is new: `balise migrate`.
+- Not in this version: a limit of jobs at once or a rate limit per function, a unique job, cancelling a queued job.
+- Add the module to an existing project: `"jobs"` to the features of `balise` in `Cargo.toml`, then `balise migrate` for the tables `balise_jobs` and `balise_job_schedules`.
+- A field error says which rule failed: `rule` (`required`, `length`, `unique`…) and `params` (`{ min: 8, max: 128, unit: "characters" }`) beside `code` and the English `message`, on the wire and in the client's own checks. An error whose message states arguments (your `AppError`'s `{max}`, `HTTP0015`) carries them as `params`. `TestError::field(name)` gives `code()`, `rule()`, `param()` and `message()`.
+- `configure({ messages })` in the generated client shows the app's own text, in any language, for every error the client builds; `undefined` keeps the English. Balise ships no translations. Rule names and params are stable like codes; `balise explain VAL0006` lists them.
+- Nothing is removed or reworded: `code`, `message` and `fields` are as before. Known gap: the reason of `VAL0009` is still English.
+
+### New error codes
+
+12 codes are new, none was removed or renamed: `JOB` 9 (`JOB0001`–`JOB0009`), `CMP` 3 (`CMP0060`–`CMP0062`).
+
 ## 0.1.0-beta.2
 
 ### What's new

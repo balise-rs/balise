@@ -37,6 +37,32 @@ impl Value {
             Value::Object(_) => "an object",
         }
     }
+
+    /// The kind of value as a token the client can match: `text`, `integer`, `number`,
+    /// `boolean`, `list`, `object`, `null`. Stable, unlike the English of [`kind`](Self::kind).
+    pub fn token(&self) -> &'static str {
+        match self {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(Number::Float(_)) => "number",
+            Value::Number(_) => "integer",
+            Value::String(_) => "text",
+            Value::Array(_) => "list",
+            Value::Object(_) => "object",
+        }
+    }
+}
+
+/// The token of a kind that [`Value::kind`] named.
+pub fn kind_token(kind: &str) -> &'static str {
+    match kind {
+        "a boolean" => "boolean",
+        "a number" => "number",
+        "a string" => "text",
+        "a list" => "list",
+        "an object" => "object",
+        _ => "null",
+    }
 }
 
 /// Parses JSON text, or explains in one line why it is not valid JSON.

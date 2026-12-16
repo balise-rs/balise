@@ -36,6 +36,7 @@ balise-orm        ORM                       feature `orm`
 balise-auth       authentication            feature `auth`
 balise-mail       sending mail              feature `mail`
 balise-http       calling other services    feature `http`
+balise-jobs       durable background jobs   feature `jobs`, needs `orm`
 balise-settings   settings of the modules    read by the CLI, which links it
 balise-cli        the `balise` binary       separate, installed on the host
 ```
@@ -119,13 +120,13 @@ The pipeline above is fixed, and an application adds no step to it. What other f
   "error": {
     "code": "VAL0001",
     "message": "Invalid fields: contact",
-    "fields": { "contact": { "code": "VAL0006", "message": "must be an email" } },
+    "fields": { "contact": { "code": "VAL0006", "rule": "email", "params": {}, "message": "must be an email address" } },
     "request_id": "req_7f3a2c"
   }
 }
 ```
  
-`fields` appears only for validation errors, with one code per field: missing (`VAL0004`), wrong type (`VAL0005`) or rule not met (`VAL0006`). In dev, the body adds `location`, `fix` and `cause`. In prod, a `5xx` keeps its status with only a generic code (`HTTP0500`), a generic message and the request ID; a `4xx` keeps its code and message.
+`fields` appears only for validation errors, with one code per field: missing (`VAL0004`), wrong type (`VAL0005`) or rule not met (`VAL0006`). Each field also says which `rule` failed and its `params`, so that an app can show its own text in another language ([web.md](web.md#messages-in-another-language)); `message` stays the English fallback. An error whose message states arguments (`An order has at most {max} lines`) carries them as `params`, texts by name, beside `message`; it is left out when there are none. In dev, the body adds `location`, `fix` and `cause`. In prod, a `5xx` keeps its status with only a generic code (`HTTP0500`), a generic message and the request ID; a `4xx` keeps its code and message.
  
 Why a typed return rather than a response object built in the handler: the output type is known at compile time, so Balise can generate TypeScript types, check each route's shape, and describe it through MCP. A response object (`Response::ok(json)`) would hide the shape until runtime and open a second way to signal errors. Success or failure is carried by the HTTP status; the generated TypeScript client exposes it to the front end as `{ ok: true, data }` or `{ ok: false, error }`, so no envelope is needed on the wire.
  
@@ -200,7 +201,7 @@ On `SIGTERM`, or Ctrl-C:
  
 1. `/ready` starts failing, so load balancers stop sending traffic.
 2. The server stops accepting connections; open connections close once their request in progress is answered. A connection upgraded to another protocol is not waited for. Subscriptions to channels are closed at once, with `RT0004`: they never end by themselves ([web.md](web.md#realtime)).
-3. Requests in progress and background tasks (`balise::spawn`) finish, for `shutdown.timeout` at most (10 s by default). What is left then is cut and reported (`RUN0008`).
+3. Requests in progress and background tasks (`balise::spawn`, and the jobs a worker is running, which stops taking new ones) finish, for `shutdown.timeout` at most (10 s by default). What is left then is cut and reported (`RUN0008`).
 4. The pool closes and the process exits with `0`.
 
 The orchestrator must wait longer than `shutdown.timeout` before it kills the process. `balise dev` gives the generated `compose.yaml` a `stop_grace_period` of `shutdown.timeout` plus 5 s, read from `balise.toml` at each start and written in `.env` for `docker compose` by hand, since Docker's default (10 s) leaves no margin; Kubernetes waits 30 s by default.

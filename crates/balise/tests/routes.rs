@@ -184,7 +184,7 @@ async fn query_and_body_are_read_into_inputs() {
     assert!(response.starts_with("HTTP/1.1 422"), "{response}");
     assert!(
         response.contains(
-            r#""message":"Invalid fields: note","fields":{"note":{"code":"VAL0004","message":"is required"}}"#
+            r#""message":"Invalid fields: note","fields":{"note":{"code":"VAL0004","rule":"required","params":{},"message":"is required"}}"#
         ),
         "{response}"
     );
@@ -195,7 +195,7 @@ async fn query_and_body_are_read_into_inputs() {
 
     let response = request(address, json, r#"{"note": 3}"#).await;
     assert!(
-        response.contains(r#"{"code":"VAL0005","message":"must be text, not `3`"}"#),
+        response.contains(r#"{"code":"VAL0005","rule":"type","params":{"expected":"text","found":"integer"},"message":"must be text, not `3`"}"#),
         "{response}"
     );
 

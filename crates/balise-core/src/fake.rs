@@ -261,7 +261,7 @@ where
                     ("model", model),
                     ("field", field),
                     ("rule", &declared),
-                    ("message", &message),
+                    ("message", &message.message),
                 ])
             );
         }

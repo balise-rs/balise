@@ -18,6 +18,21 @@ use tokio::sync::watch;
 
 use crate::tasks::{REQUESTS, TASKS};
 
+/// Whether the app is shutting down: set when it stops accepting requests.
+static STOPPING: std::sync::LazyLock<watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| watch::Sender::new(false));
+
+/// Whether the app is shutting down. A worker of an optional module stops taking work then.
+pub fn stopping() -> bool {
+    *STOPPING.borrow()
+}
+
+/// Returns once the app starts shutting down.
+pub async fn stopped() {
+    let mut watching = STOPPING.subscribe();
+    let _ = watching.wait_for(|stop| *stop).await;
+}
+
 /// Resolves on `SIGTERM`, what orchestrators send, or on Ctrl-C. A signal that cannot be
 /// listened to is ignored: the other one still works, and `SIGKILL` always does.
 pub async fn signal() {
@@ -81,6 +96,7 @@ pub(crate) async fn drain(timeout: Duration, connections: watch::Sender<bool>) {
         ),
     };
     Event::new(Level::Info, message).emit();
+    STOPPING.send_replace(true);
     connections.send_replace(true);
     let finished = async {
         connections.closed().await;

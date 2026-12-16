@@ -454,8 +454,11 @@ fn readable_duration(us: u64) -> String {
 fn text_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
+        // A field error reads `VAL0006 must be at most 100`: its `rule` and `params` are for
+        // the JSON log, and for a client that shows its own text.
         Value::Object(entries) => entries
             .iter()
+            .filter(|(key, _)| key != "rule" && key != "params")
             .map(|(_, value)| text_of(value))
             .collect::<Vec<_>>()
             .join(" "),

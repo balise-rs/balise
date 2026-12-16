@@ -95,6 +95,39 @@ fn every_field_error_is_reported_at_once() {
     );
 }
 
+/// What a field error says for an app that shows its own text: the rule and its params.
+fn rules_of(result: Result<impl std::fmt::Debug, FieldErrors>) -> Vec<String> {
+    result
+        .unwrap_err()
+        .into_iter()
+        .map(|e| {
+            let mut params = String::new();
+            e.params.write_json(&mut params);
+            format!("{} {} {params}", e.field, e.rule)
+        })
+        .collect()
+}
+
+#[test]
+fn every_field_error_says_its_rule_and_params() {
+    let result = from_json::<CreateOrder>(
+        r#"{"quantity": 0, "note": 3, "tags": [], "shipping": "drone",
+            "ref": "ftp://x", "quantiy": 2}"#,
+    );
+    assert_eq!(
+        rules_of(result),
+        [
+            r#"quantity min {"min":1}"#,
+            r#"note type {"expected":"text","found":"integer"}"#,
+            "contact required {}",
+            r#"tags length {"min":1,"max":3,"unit":"items"}"#,
+            r#"shipping one_of {"values":["standard","express"]}"#,
+            "ref url {}",
+            r#"quantiy unknown_field {"closest":"quantity"}"#,
+        ]
+    );
+}
+
 #[test]
 fn a_patch_tells_absent_from_null() {
     let update: UpdateOrder = from_json(r#"{"note": null}"#).unwrap();
