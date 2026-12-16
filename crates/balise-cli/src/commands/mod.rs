@@ -21,6 +21,7 @@ pub mod new;
 pub mod page;
 pub mod policy;
 pub mod remove;
+pub mod remove_module;
 pub mod rename;
 pub mod routes;
 pub mod schema;

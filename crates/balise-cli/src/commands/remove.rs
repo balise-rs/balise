@@ -1,3 +1,5 @@
+//! `balise remove module mail` turns an optional module off (see [`super::remove_module`]).
+//!
 //! `balise remove resource orders`: removes a resource, its folder, its `mod` line, the
 //! blocks marked `balise:orders` elsewhere (in the datasets, and in the front end with its
 //! pages' folder), and its tables, by rewriting the draft migration. What another resource uses refuses the removal, with each use.
@@ -16,13 +18,13 @@ use crate::{Command, Context, Failure, Report, app, migrations, project};
 
 pub const COMMAND: Command = Command {
     name: "remove",
-    summary: "Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.",
-    arguments: "resource <name>",
+    summary: "Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration. Or a module, `balise remove module mail`: its feature, its settings, its tables and its blocks of `AGENTS.md`.",
+    arguments: "resource <name> | module <name>",
     options: &[],
     for_agents: true,
     tool: Some(&[
-        Arg::fixed(&["resource"]),
-        Arg::required("name", "the resource: `invoice`"),
+        Arg::fixed(&["resource", "module"]),
+        Arg::required("name", "the resource: `invoice`, or the module: `mail`"),
     ]),
     exclusive: &[],
     writes: true,
@@ -32,20 +34,20 @@ pub const COMMAND: Command = Command {
 const EXAMPLE: &str = "balise remove resource orders";
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
-    if let Some(kind) = parsed
-        .positionals
-        .first()
-        .filter(|kind| *kind != "resource")
-    {
-        return Err(Failure::usage(
-            CLI0004,
-            &[
-                ("value", kind),
-                ("option", "balise remove"),
-                ("expected", "`resource`, then its name"),
-            ],
-            &[],
-        ));
+    match parsed.positionals.first().map(String::as_str) {
+        Some("module") => return super::remove_module::run(parsed, context),
+        Some(kind) if kind != "resource" => {
+            return Err(Failure::usage(
+                CLI0004,
+                &[
+                    ("value", kind),
+                    ("option", "balise remove"),
+                    ("expected", "`resource` or `module`, then its name"),
+                ],
+                &[],
+            ));
+        }
+        _ => {}
     }
     let name = match parsed.positionals.as_slice() {
         [_, name] => name.as_str(),
@@ -54,7 +56,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 CLI0003,
                 &[
                     ("command", "remove"),
-                    ("missing", "`resource` and the name of the resource"),
+                    ("missing", "`resource` or `module`, and its name"),
                 ],
                 &[("example", EXAMPLE)],
             ));
@@ -403,7 +405,7 @@ fn without_declaration(text: &str, name: &str) -> (String, bool) {
     (kept, found)
 }
 
-fn quoted(names: &[String]) -> String {
+pub(crate) fn quoted(names: &[String]) -> String {
     names
         .iter()
         .map(|n| format!("`{n}`"))

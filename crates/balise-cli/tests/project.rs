@@ -840,6 +840,170 @@ fn a_resource_is_removed_with_its_table() {
     assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
 }
 
+/// Turns the `mail` module on by hand, as its recipe in `AGENTS.md` says: the feature, its
+/// settings, and its commands allowed.
+fn enable_mail(root: &Path) {
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let manifest = manifest.replacen("features = [\"", "features = [\"mail\", \"", 1);
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    std::fs::write(
+        root.join("balise.toml"),
+        format!("{toml}\n[mail]\n# The sender.\nfrom = \"App <no-reply@example.com>\"\n"),
+    )
+    .unwrap();
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    let settings = settings.replacen(
+        "      \"Bash(balise logs:*)\",\n",
+        "      \"Bash(balise logs:*)\",\n      \"Bash(balise mails)\",\n      \"Bash(balise mails:*)\",\n",
+        1,
+    );
+    std::fs::write(root.join(".claude/settings.json"), settings).unwrap();
+}
+
+#[test]
+fn a_module_is_removed_with_its_settings_and_its_table() {
+    let root = new_project("remove_mail", &["--db", "sqlite", "--no-example"]);
+    enable_mail(&root);
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("balise_outbox"), "{draft}");
+    // Frozen, the table is dropped by the draft, and freezing that is not a breaking change.
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with("Removed the module `mail`: \"mail\" from the features of `balise`, `[mail]` in balise.toml, 2 allowed command(s) in .claude/settings.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Its tables are dropped by the draft migration: `balise_outbox`"),
+        "{out}"
+    );
+    assert!(out.contains("Next: balise check"), "{out}");
+    assert!(!out.contains("breaking"), "{out}");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(!manifest.contains("\"mail\""), "{manifest}");
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(
+        !toml.contains("mail") && !toml.contains("# The sender"),
+        "{toml}"
+    );
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert!(!settings.contains("balise mails"), "{settings}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains("DROP TABLE") && draft.contains("balise_outbox"),
+        "{draft}"
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("DB0008"), "{out}");
+    // It is off now.
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with(
+            "CLI0028: The project does not use the `mail` module: it has `http`, `jobs`\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_module_used_by_the_code_or_by_another_is_not_removed() {
+    let root = new_project("remove_mail_used", &["--db", "sqlite", "--no-example"]);
+    welcome(&root, "\"mail\"");
+    let before = snapshot(&root);
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("CLI0029: The `mail` module is used by the code, at src/welcome/mod.rs:"),
+        "{out}"
+    );
+    assert!(out.contains("src/welcome/mod.rs:9"), "{out}");
+    assert_eq!(snapshot(&root), before, "nothing was written");
+    // The database is not a module, whatever stands on it.
+    let (out, code) = balise(&root, &["remove", "module", "orm"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("CLI0030: `orm` cannot be removed: "),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["remove", "module", "realtime"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.starts_with("CLI0030: `realtime` cannot be removed"),
+        "{out}"
+    );
+    let (out, code) = balise(&root, &["remove", "module", "jobs"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["remove", "module", "orm"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0030: `orm` cannot be removed"), "{out}");
+    let (out, code) = balise(&root, &["remove", "module", "nothing"], false);
+    assert_eq!(code, 2, "{out}");
+}
+
+#[test]
+fn a_module_leaves_the_guide_it_marked() {
+    let root = new_project("remove_jobs_guide", &["--db", "sqlite", "--no-example"]);
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(guide.contains("<!-- balise:module jobs -->") && guide.contains("- Spawn or job:"));
+    let (out, code) = balise(&root, &["remove", "module", "jobs"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("its 2 blocks in AGENTS.md"), "{out}");
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(
+        !guide.contains("balise:module jobs") && !guide.contains("Spawn or job"),
+        "{guide}"
+    );
+    assert!(
+        guide.contains("balise:module http"),
+        "the other modules stay"
+    );
+    // A guide from before the marks: nothing is cut, the lines are listed.
+    let root = new_project("remove_http_unmarked", &["--db", "sqlite", "--no-example"]);
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    let unmarked: String = guide
+        .lines()
+        .filter(|l| !l.starts_with("<!--"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(root.join("AGENTS.md"), &unmarked).unwrap();
+    let (out, code) = balise(&root, &["remove", "module", "http"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("AGENTS.md still names the module, edit these lines by hand:\n  AGENTS.md:"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+        unmarked
+    );
+}
+
+#[test]
+fn check_reports_the_settings_of_a_module_that_is_off() {
+    let root = new_project("remove_mail_left", &["--db", "sqlite", "--no-example"]);
+    enable_mail(&root);
+    // Only the feature goes, by hand: its table stays.
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), manifest.replace("\"mail\", ", "")).unwrap();
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("CFG0001") && out.contains("balise.toml:"),
+        "{out}"
+    );
+    assert!(out.contains("balise remove module mail"), "{out}");
+}
+
 /// The files of a project, but what builds and tools write: to compare before and after.
 fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) {

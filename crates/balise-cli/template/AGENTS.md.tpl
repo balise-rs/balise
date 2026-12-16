@@ -106,7 +106,10 @@ hand); writes only some users may make, such as staff, are checked in a guard.{{
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
 lines in the datasets, between `// balise:<name>` and `// /balise:<name>`, and its tables
 from the draft migration{{/if}}{{#if front}}, its pages and their routes{{/if}}. It refuses while other code uses it, and
-says where.
+says where. `balise remove module <name>` turns off `mail`, `http`, `jobs` or `auth`: its feature in
+the manifest, its settings in `balise.toml`, its tables{{#if orm}} (in the draft migration, so its rows go){{/if}} and its blocks of this
+file, between `<!-- balise:module <name> -->` marks; it refuses while code uses its API, and says where.
+It lists the lines of this file that still name the module: edit them by hand.
 
 ## API in brief
 
@@ -155,7 +158,8 @@ says where.
   `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`;
   to wait (pacing calls, a retry), in a task: `balise::sleep(duration).await`.
-{{#if orm}}- Spawn or job: if losing the work on a restart matters (it must happen, be retried when a
+{{#if orm}}<!-- balise:module jobs -->
+- Spawn or job: if losing the work on a restart matters (it must happen, be retried when a
   service is down, or wait), use a job; use `balise::spawn` for best-effort work that is fine to
   lose. A job is `#[balise::job] async fn read_listing(args: ReadListing, db: Db, http: Http) ->
   Result<()>`, its payload a struct with `#[derive(JobArgs)]` (text, numbers, ids, dates, enums,
@@ -176,6 +180,7 @@ says where.
   button in a route of the app. In tests, `send()` has run the jobs it queued; `app.jobs().run().await`
   runs the delayed ones and the retries without waiting, `.pending()` and `.failed()` read what is
   left. Call a job's function directly to test its body.
+<!-- /balise:module jobs -->
 {{/if}}- Work to do when the app starts, such as resuming what a restart interrupted:
   `#[balise::startup] async fn resume(db: Db) -> Result<()>`, run on every start, in every
   instance, before the first request; write it to be safe to repeat, and claim a row before
@@ -191,7 +196,8 @@ says where.
   `balise.toml` (required in production), then `balise migrate` for its outbox table, and
   allow the command `balise mails` in `.claude/settings.json`. Then `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
-  `app.mails().await`.
+  `app.mails().await`. To turn it off again: `balise remove module mail`.
+<!-- balise:module http -->
 - Another service (the `"http"` feature, already in this project): `http: Http`, then
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
@@ -203,6 +209,7 @@ says where.
   `app.http_calls()`; a call with no fake fails with `UPS0008`. An `AppError` may be a `502`,
   `503` or `504` for a service the route depends on. JSON kept as text is read by
   `from_json_text(&text)?` on any `Input`.
+<!-- /balise:module http -->
 
 {{#if orm}}## Data
 
@@ -327,7 +334,8 @@ says where.
   are rebuilt. A change to keep the rows of a deployed database starts from a migration
   frozen with what is deployed: freeze it before the change, never with it.
 
-{{/if}}{{#if auth}}## Users
+{{/if}}{{#if auth}}<!-- balise:module auth -->
+## Users
 
 - `User`, in `src/users/model.rs`, is a model of the app: add its fields there.
   `#[auth::user]` checks the fields sign-in reads. The routes of `src/auth/` sign up, sign
@@ -370,7 +378,8 @@ says where.
 {{/if}}{{#if auth_front}}- On the front end, `useCurrentUser()` from `src/pages/auth/useCurrentUser.ts` gives the
   signed-in user, `null` when nobody is; a page for signed-in users goes in
   `<RequireUser>` in `App.tsx`, which sends anyone else to `/sign-in` and back.
-{{/if}}{{#if auth}}
+{{/if}}{{#if auth}}<!-- /balise:module auth -->
+
 {{/if}}{{#if front}}## Front end
 
 - `frontend/` is a React app (Vite, TypeScript, react-router). `balise dev` serves it with
@@ -519,12 +528,16 @@ Investigate through Balise, never inside its dependencies:
 - `balise why GET /api/orders/order_…`: which route answers a request, or why none does;
 - `balise trace <request_id>`: what happened to a request (the `request_id` of a response);
 - `balise logs`: recent events, `--code <CODE>`, `--level warn`, `--since 10m`;
-{{#if orm}}- `balise jobs`: the job queue of the dev database, `--failed` for the jobs given up with their
+{{#if orm}}<!-- balise:module jobs -->
+- `balise jobs`: the job queue of the dev database, `--failed` for the jobs given up with their
   error, `--job <name>` for one function; `balise jobs retry <id>` (or `--all-failed`) puts a job
   given up back in the queue, after you fixed what it failed on;
-{{/if}}{{#if mail}}- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
+<!-- /balise:module jobs -->
+{{/if}}{{#if mail}}<!-- balise:module mail -->
+- `balise mails`: the last mails the app sent in dev, captured and never sent, with their
   links to follow (it waits for one just queued, up to `call.settle`){{/if}}{{#if mail_front}}; a link of the app
   comes with `balise page '<path>'` to open it and press its button{{/if}}{{#if mail}};
+<!-- /balise:module mail -->
 {{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:
   a page of the front end rendered in a headless browser, signed in as a user of the dev
   database or as a visitor: its text, links, fields, console errors, calls to the API, each

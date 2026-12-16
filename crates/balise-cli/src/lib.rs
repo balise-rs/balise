@@ -22,6 +22,7 @@ mod frontend;
 mod journal;
 pub mod mcp;
 mod migrations;
+mod modules;
 mod pnpm;
 mod postgis;
 mod prod;

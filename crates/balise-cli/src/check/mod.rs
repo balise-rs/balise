@@ -14,6 +14,7 @@ mod front;
 pub mod queries;
 mod raw_sql;
 pub mod render;
+mod settings;
 pub(crate) mod source;
 
 use std::path::Path;
@@ -181,6 +182,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         },
         false => None,
     };
+    diagnostics.extend(settings::unknown(root, app.as_ref()));
     let ask = |args: &[&str]| {
         app.as_ref().map(|app| {
             app.ask("check", args)
