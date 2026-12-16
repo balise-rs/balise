@@ -53,7 +53,7 @@ In dev, `balise dev` starts PostgreSQL in its container and gives the app its UR
     DB0004 {
         title: "Models ahead of their migrations",
         message: "The models differ from the last migration: {changes}",
-        fix: "Run `balise migrate`, which writes the draft migration for these changes (`balise dev` does it after each build).",
+        fix: "Run `balise migrate`, which writes the draft migration for these changes (`balise dev` does it after each build). When the draft is a leftover, it replaces it; deleting `migrations/draft/` first does the same.",
         explanation: r#"
 The models are the source of the schema; the migrations in `migrations/` bring a database to
 it. Each migration keeps the schema after it, in its `schema.json`, and the models are
@@ -64,6 +64,13 @@ its queries would read columns that the database does not have.
 
 `balise dev` rewrites the draft after each build, so this happens outside it: in
 `balise check`, in CI, or when the app starts.
+
+The draft may also be a leftover: written from the models of an older build, before a
+migration came in (a `git pull`, a merge). It then undoes that migration, and the message
+says the draft looks left over. `balise migrate` writes the draft again from the models, and
+keeps the decisions and the SQL written by hand that still apply; deleting `migrations/draft/`
+and running `balise migrate` starts it afresh. `balise dev` does not write a draft or the
+client from a build that the sources have left behind: it builds again.
 "#,
     }
     DB0005 {

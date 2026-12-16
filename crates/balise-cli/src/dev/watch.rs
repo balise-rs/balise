@@ -11,10 +11,15 @@ use std::time::SystemTime;
 /// `migrations/`, which the app embeds.
 const FILES: &[&str] = &["Cargo.toml", "balise.toml", "budgets.toml", "build.rs"];
 
+type Files = HashMap<PathBuf, (SystemTime, u64)>;
+
+/// The state of the watched files at one moment.
+pub struct Snapshot(Files);
+
 /// The state of the watched files, to compare with the next one.
 pub struct Watcher {
     root: PathBuf,
-    files: HashMap<PathBuf, (SystemTime, u64)>,
+    files: Files,
 }
 
 impl Watcher {
@@ -24,6 +29,16 @@ impl Watcher {
             root: root.to_path_buf(),
             files,
         }
+    }
+
+    /// The watched files as they are now, to ask later whether they moved.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot(scan(&self.root))
+    }
+
+    /// Whether the watched files are still those of the snapshot.
+    pub fn unchanged_since(&self, snapshot: &Snapshot) -> bool {
+        scan(&self.root) == snapshot.0
     }
 
     /// The files changed, added or removed since the last call, relative to the project.
@@ -62,11 +77,14 @@ pub fn newest(root: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn scan(root: &Path) -> HashMap<PathBuf, (SystemTime, u64)> {
+fn scan(root: &Path) -> Files {
     let mut files = HashMap::new();
     let mut paths: Vec<PathBuf> = FILES.iter().map(|name| root.join(name)).collect();
     collect(&root.join("src"), &mut paths);
     collect(&root.join("migrations"), &mut paths);
+    // The draft is written by the supervisor itself, from the build: it is not a source.
+    let draft = root.join("migrations").join("draft");
+    paths.retain(|path| !path.starts_with(&draft));
     for path in paths {
         if let Ok(meta) = std::fs::metadata(&path) {
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -122,5 +140,22 @@ mod tests {
         assert!(watcher.changes().is_empty());
         std::fs::remove_file(root.join("src/main.rs")).unwrap();
         assert_eq!(watcher.changes(), [PathBuf::from("src/main.rs")]);
+    }
+
+    #[test]
+    fn the_draft_is_not_watched_and_a_snapshot_sees_changes() {
+        let root = std::env::temp_dir().join("balise-watch-snapshot-tests");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("migrations/draft")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "a").unwrap();
+        let mut watcher = Watcher::new(&root);
+        let snapshot = watcher.snapshot();
+        std::fs::write(root.join("migrations/draft/up.sql"), "draft").unwrap();
+        assert!(watcher.changes().is_empty());
+        assert!(watcher.unchanged_since(&snapshot));
+        std::fs::write(root.join("migrations/0001_a.sql"), "x").unwrap();
+        assert!(!watcher.unchanged_since(&snapshot));
+        assert!(!watcher.snapshot().0.is_empty());
     }
 }
