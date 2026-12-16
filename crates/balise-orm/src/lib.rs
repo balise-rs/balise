@@ -39,6 +39,35 @@ mod files {
         let sql = format!("DELETE FROM {}{filter}", crate::sql::ident(table));
         db.run(&sql, &params, at).await
     }
+
+    pub(crate) fn file_columns(_table: &'static str) -> std::sync::Arc<Vec<&'static str>> {
+        std::sync::Arc::new(Vec::new())
+    }
+
+    pub(crate) async fn replacing<T, F, Fut>(
+        db: Db,
+        _tracked: bool,
+        _adopted: Vec<String>,
+        work: F,
+    ) -> Result<T, Error>
+    where
+        F: FnOnce(Db) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<(T, Vec<String>), Error>> + Send,
+        T: Send,
+    {
+        work(db).await.map(|(value, _)| value)
+    }
+
+    pub(crate) async fn replaced_by(
+        _db: Db,
+        _table: &'static str,
+        _column: &'static str,
+        _filter: &str,
+        _params: Vec<Stored>,
+        _new: Option<&Stored>,
+    ) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
 }
 #[cfg(all(feature = "fake", any(feature = "postgres", feature = "sqlite")))]
 mod fill;

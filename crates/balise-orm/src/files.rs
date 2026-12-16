@@ -288,6 +288,184 @@ async fn deleting(
     Ok((count, !paths.is_empty()))
 }
 
+/// The columns of `table` that hold a `StoredFile`, optional or not; none for most models.
+pub(crate) fn file_columns(table: &'static str) -> Arc<Vec<&'static str>> {
+    type Columns = HashMap<&'static str, Arc<Vec<&'static str>>>;
+    static COLUMNS: Mutex<Option<Columns>> = Mutex::new(None);
+    let mut cache = COLUMNS.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get_or_insert_with(HashMap::new)
+        .entry(table)
+        .or_insert_with(|| {
+            let found = models()
+                .iter()
+                .find(|m| m.table == table)
+                .map(|model| {
+                    (model.fields)()
+                        .into_iter()
+                        .filter(|field| {
+                            let shape = match &field.shape {
+                                Shape::Optional(inner) => inner.as_ref(),
+                                shape => shape,
+                            };
+                            matches!(shape, Shape::File)
+                        })
+                        .map(|field| field.column)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Arc::new(found)
+        })
+        .clone()
+}
+
+/// Runs a write that replaces or clears files, then trashes the paths it replaced, those of
+/// the `Vec` the work returns, in the same transaction: a rollback keeps the files with the
+/// rows. A path still held by a row after the write stays on the disk. Outside a request or
+/// a task, as `delete_rows`: a transaction of its own, and the files go at once.
+///
+/// `adopted` are the paths the write puts in a column: one already in the trash from an earlier
+/// write of the same transaction (a swap of two files) is taken out of it.
+///
+/// `tracked` is false when no file column is written: the work then runs as it is.
+pub(crate) async fn replacing<T, F, Fut>(
+    db: Db,
+    tracked: bool,
+    adopted: Vec<String>,
+    work: F,
+) -> Result<T, Error>
+where
+    F: FnOnce(Db) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(T, Vec<String>), Error>> + Send,
+    T: Send,
+{
+    if !tracked {
+        return work(db).await.map(|(value, _)| value);
+    }
+    if !db.in_request() {
+        let done = db
+            .transaction(move |db| async move {
+                let (value, paths) = work(db).await?;
+                adopt(db, &adopted).await?;
+                let kept = trash_unreferenced(db, paths).await?;
+                Ok((value, kept))
+            })
+            .await?;
+        if done.1 {
+            remove_waiting(db).await;
+        }
+        return Ok(done.0);
+    }
+    let (value, paths) = work(db).await?;
+    adopt(db, &adopted).await?;
+    if trash_unreferenced(db, paths).await? {
+        wake_after_commit(db);
+    }
+    Ok(value)
+}
+
+/// Takes `paths` out of the trash: a row holds them again.
+async fn adopt(db: Db, paths: &[String]) -> Result<(), Error> {
+    let at = Location::caller();
+    for chunk in paths.chunks(CHUNK) {
+        let params: Vec<Stored> = chunk.iter().cloned().map(Stored::Text).collect();
+        let list: Vec<String> = (1..=params.len()).map(|i| format!("${i}")).collect();
+        let sql = format!(
+            "DELETE FROM balise_file_trash WHERE path IN ({}) AND claim IS NULL",
+            list.join(", ")
+        );
+        db.run(&placeholders(&sql, db.engine()), &params, at)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Writes the `paths` no row holds any more to the trash: whether one was written. The
+/// queries are Balise's own, located in this crate, so that the dev instrumentation does not
+/// take them for the application's.
+async fn trash_unreferenced(db: Db, paths: Vec<String>) -> Result<bool, Error> {
+    let at = Location::caller();
+    let mut remaining: Vec<String> = Vec::new();
+    for chunk in paths.chunks(CHUNK / 2) {
+        let mut params: Vec<Stored> = Vec::new();
+        let list: Vec<String> = chunk
+            .iter()
+            .map(|path| {
+                params.push(Stored::Text(path.clone()));
+                format!("${}", params.len())
+            })
+            .collect();
+        let list = list.join(", ");
+        let mut queries: Vec<String> = Vec::new();
+        for model in models() {
+            for column in file_columns(model.table).iter() {
+                queries.push(format!(
+                    "SELECT {0} FROM {1} WHERE {0} IN ({list})",
+                    ident(column),
+                    ident(model.table)
+                ));
+            }
+        }
+        if queries.is_empty() {
+            remaining.extend(chunk.iter().cloned());
+            continue;
+        }
+        let sql = placeholders(&queries.join(" UNION "), db.engine());
+        let rows = db.fetch(Access::Read, &sql, &params, at).await?;
+        let held: HashSet<String> = rows
+            .rows
+            .into_iter()
+            .filter_map(|mut row| match row.pop() {
+                Some(Stored::Text(path)) => Some(path),
+                _ => None,
+            })
+            .collect();
+        remaining.extend(chunk.iter().filter(|p| !held.contains(*p)).cloned());
+    }
+    write_paths(db, &remaining, at).await?;
+    Ok(!remaining.is_empty())
+}
+
+/// The paths a bulk update of `table` with `filter` (` WHERE …`) is about to replace in the
+/// file column `column`: the rows that hold one, other than `new` when it is set.
+pub(crate) async fn replaced_by(
+    db: Db,
+    table: &'static str,
+    column: &'static str,
+    filter: &str,
+    mut params: Vec<Stored>,
+    new: Option<&Stored>,
+) -> Result<Vec<String>, Error> {
+    let at = Location::caller();
+    let col = ident(column);
+    let mut conditions = format!("{col} IS NOT NULL");
+    if let Some(new) = new {
+        params.push(new.clone());
+        conditions.push_str(&format!(" AND {col} <> ${}", params.len()));
+    }
+    let filter = match filter.is_empty() {
+        true => format!(" WHERE {conditions}"),
+        false => format!("{filter} AND {conditions}"),
+    };
+    let lock = match db.engine() {
+        crate::schema::Engine::Postgres => " FOR UPDATE",
+        crate::schema::Engine::Sqlite => "",
+    };
+    let sql = placeholders(
+        &format!("SELECT {col} FROM {}{filter}{lock}", ident(table)),
+        db.engine(),
+    );
+    let rows = db.fetch(Access::Write, &sql, &params, at).await?;
+    Ok(rows
+        .rows
+        .into_iter()
+        .filter_map(|mut row| match row.pop() {
+            Some(Stored::Text(path)) => Some(path),
+            _ => None,
+        })
+        .collect())
+}
+
 /// Writes `paths` to the trash, in the transaction of `db`; one already there stays.
 async fn write_paths(
     db: Db,

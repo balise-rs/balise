@@ -103,16 +103,37 @@ impl<M: Model> Locked<M> {
                 ident(M::COLUMNS[0]),
                 columns::<M>(db.engine())
             );
-            let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
-            match rows.rows.into_iter().next() {
-                Some(values) => {
-                    // The relations loaded stay, unless the update changed where they lead.
-                    let mut written: M = read_row(values, at)?;
-                    written.keep_loaded(row);
-                    Ok(written)
+            // The files this update replaces or clears: their old paths go to the trash.
+            let files = crate::files::file_columns(M::TABLE);
+            let old: Vec<String> = changed
+                .iter()
+                .filter(|&&i| files.contains(&M::COLUMNS[i]))
+                .filter_map(|&i| match &before[i] {
+                    Stored::Text(path) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+            let adopted: Vec<String> = changed
+                .iter()
+                .filter(|&&i| files.contains(&M::COLUMNS[i]))
+                .filter_map(|&i| match &after[i] {
+                    Stored::Text(path) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+            let tracked = !old.is_empty() || !adopted.is_empty();
+            let id_value = before[0].clone();
+            let mut written = crate::files::replacing(db, tracked, adopted, move |db| async move {
+                let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
+                match rows.rows.into_iter().next() {
+                    Some(values) => Ok((read_row::<M>(values, at)?, old)),
+                    None => Err(gone::<M>(&id_value, at)),
                 }
-                None => Err(gone::<M>(&before[0], at)),
-            }
+            })
+            .await?;
+            // The relations loaded stay, unless the update changed where they lead.
+            written.keep_loaded(row);
+            Ok(written)
         }
     }
 
@@ -255,7 +276,7 @@ pub trait Write: Model {
         let key = key(&Self::columns()).columns();
         async move {
             let key = unique_key::<Self>(db, key, at)?;
-            let mut sql = insert_sql::<Self>(db.engine(), &[row], false);
+            let mut sql = insert_sql::<Self>(db.engine(), std::slice::from_ref(&row), false);
             let updated: Vec<String> = Self::COLUMNS
                 .iter()
                 .enumerate()
@@ -267,19 +288,44 @@ pub trait Write: Model {
                 true => format!("{0} = excluded.{0}", ident(key[0])),
                 false => updated.join(", "),
             };
+            let key_columns = key.clone();
             let key: Vec<String> = key.iter().map(|c| ident(c)).collect();
             sql.text.push_str(&format!(
                 " ON CONFLICT ({}) DO UPDATE SET {updated} RETURNING {}",
                 key.join(", "),
                 columns::<Self>(db.engine())
             ));
-            let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
-            let values = rows
-                .rows
-                .into_iter()
-                .next()
-                .expect("an upsert returns its row");
-            read_row(values, at)
+            let files = crate::files::file_columns(Self::TABLE);
+            let adopted: Vec<String> = files
+                .iter()
+                .filter_map(|file| Self::COLUMNS.iter().position(|c| c == file))
+                .filter_map(|i| match &row[i] {
+                    Stored::Text(path) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+            let written =
+                crate::files::replacing(db, !files.is_empty(), adopted, move |db| async move {
+                    let old = match files.is_empty() {
+                        true => Vec::new(),
+                        false => old_files::<Self>(db, &files, &key_columns, &row).await?,
+                    };
+                    let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
+                    let values = rows
+                        .rows
+                        .into_iter()
+                        .next()
+                        .expect("an upsert returns its row");
+                    // The paths the row held and no longer holds.
+                    let replaced = old
+                        .into_iter()
+                        .filter(|(i, path)| row[*i] != Stored::Text(path.clone()))
+                        .map(|(_, path)| path)
+                        .collect();
+                    Ok((read_row::<Self>(values, at)?, replaced))
+                })
+                .await?;
+            Ok(written)
         }
     }
 
@@ -319,6 +365,53 @@ impl<T: Send + 'static> std::future::IntoFuture for NotLocked<T> {
 }
 
 impl<M: Model> Write for M {}
+
+/// The paths the row of `row`'s key holds now in the file columns `files`, with the index of
+/// their column: what an upsert is about to replace. None if the row does not exist yet.
+async fn old_files<M: Model>(
+    db: Db,
+    files: &[&'static str],
+    key: &[&'static str],
+    row: &[Stored],
+) -> Result<Vec<(usize, String)>, Error> {
+    let at = Location::caller();
+    let mut sql = Sql::of::<M>(db.engine());
+    let conditions: Vec<String> = key
+        .iter()
+        .map(|column| {
+            let i = M::COLUMNS
+                .iter()
+                .position(|c| c == column)
+                .expect("a key column");
+            format!(
+                "{} = {}",
+                ident(column),
+                sql.param_for(column, row[i].clone())
+            )
+        })
+        .collect();
+    let wanted: Vec<usize> = files
+        .iter()
+        .filter_map(|file| M::COLUMNS.iter().position(|c| c == file))
+        .collect();
+    let selected: Vec<String> = wanted.iter().map(|&i| ident(M::COLUMNS[i])).collect();
+    sql.text = format!(
+        "SELECT {} FROM {} WHERE {}",
+        selected.join(", "),
+        ident(M::TABLE),
+        conditions.join(" AND ")
+    );
+    let rows = db.fetch(Access::Read, &sql.text, &sql.params, at).await?;
+    let mut found = Vec::new();
+    if let Some(values) = rows.rows.into_iter().next() {
+        for (&i, value) in wanted.iter().zip(values) {
+            if let Stored::Text(path) = value {
+                found.push((i, path));
+            }
+        }
+    }
+    Ok(found)
+}
 
 /// The columns of an upsert's key: `|o| o.reference`, or a tuple of them.
 pub trait Key<M> {
@@ -591,6 +684,16 @@ enum Change {
 }
 
 impl<M> Set<M> {
+    /// The column and the value it is set to (`None` when cleared), for a plain `set` or
+    /// `clear`; an increment never applies to a file.
+    pub(crate) fn file_target(&self) -> Option<(&'static str, Option<Stored>)> {
+        match &self.change {
+            Change::To(value) => Some((self.column, Some(value.clone()))),
+            Change::Clear => Some((self.column, None)),
+            _ => None,
+        }
+    }
+
     /// Clears a column that is not an `Option`: refused before any SQL is sent (`DB0054`).
     pub(crate) fn clears_required(&self) -> bool {
         matches!(self.change, Change::Clear) && !self.nullable
