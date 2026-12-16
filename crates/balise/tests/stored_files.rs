@@ -17,6 +17,8 @@ use balise_engine::Server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+mod common;
+
 mod shops {
     use balise::prelude::*;
 
@@ -158,10 +160,12 @@ async fn sign_in(sessions: Sessions) -> Result<NoContent> {
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR one logo";
 
 fn storage() -> std::path::PathBuf {
-    std::env::temp_dir().join("balise-stored-file-tests")
+    common::use_temp_storage("stored-file-tests")
 }
 
 fn databases(test: &str) -> Vec<(Engine, String)> {
+    // Every test starts here: the storage is set before anything can store a file.
+    storage();
     let path = std::env::temp_dir().join(format!("balise-stored-files-{test}.sqlite3"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
@@ -180,7 +184,6 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn start() -> SocketAddr {
-    balise_core::file::set_storage(&storage().display().to_string());
     let config = Config::defaults(Environment::Test);
     let router = Router::build(routes(), &config.api_base()).unwrap();
     let server = Arc::new(Server::new(router, &config));
@@ -613,7 +616,6 @@ async fn a_file_deleted_by_a_handler_goes_only_when_the_request_succeeds() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_cannot_be_removed_stays_in_the_trash_until_it_can() {
     let _one = ONE.lock().await;
-    balise_core::file::set_storage(&storage().display().to_string());
     for (engine, url) in databases("retry") {
         let db = test_database(engine, &url).await.unwrap();
         let stuck = stocked(db, "Stuck").await;
