@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use balise_core::error_codes::{DEV0001, DEV0002, DEV0011, DEV0012};
 
-use super::front::{FAILURES, FRONT_READY, INSTALLING};
+use super::front::{FAILURES, FRONT_READY, INSTALLING, STARTING};
 use super::{BUILDING, BUILT, READY, REBUILDING, RESTARTING};
 use crate::Failure;
 use crate::journal::{self, Record};
@@ -101,7 +101,7 @@ pub fn front_now(root: &Path) -> Front {
     front(&records)
 }
 
-/// Where the front end is: what its last line in the journal says.
+/// Where the front end is: what its last line in the journal says; ready when none is left.
 fn front(records: &[&Record]) -> Front {
     for record in records.iter().rev() {
         let Some(event) = record.event() else {
@@ -124,8 +124,13 @@ fn front(records: &[&Record]) -> Front {
         if message.starts_with(INSTALLING) {
             return Front::Starting("the front end is installing its packages");
         }
+        if message.starts_with(STARTING) {
+            return Front::Starting("the front end's dev server is starting");
+        }
     }
-    Front::Starting("the front end's dev server is starting")
+    // No line left of it: the journal rotated, and the front end ran long enough to be
+    // ready. Waiting for a line that is gone would wait for ever.
+    Front::Ready
 }
 
 /// How the last build ended, from the journal.
@@ -393,5 +398,27 @@ mod tests {
         );
         with_front(&root);
         assert!(failure(state(&root, 0, &|| true)).starts_with("DEV0017: "));
+    }
+
+    #[test]
+    fn a_journal_without_a_front_end_line_does_not_block() {
+        let ready = (
+            "info",
+            "",
+            "Ready: http://localhost:3000, the API under /api",
+        );
+        let root = journal(
+            "front-rotated",
+            &[("info", "", "Rebuilding: a.rs changed"), ready],
+        );
+        with_front(&root);
+        assert_eq!(failure(state(&root, 0, &|| true)), "answers");
+        // What `balise page` reads.
+        assert!(matches!(front_now(&root), Front::Ready));
+        let root = journal(
+            "front-starting-line",
+            &[("info", "", "Front end: starting its dev server"), ready],
+        );
+        assert!(matches!(front_now(&root), Front::Starting(_)));
     }
 }

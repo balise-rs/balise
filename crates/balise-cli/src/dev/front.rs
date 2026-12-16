@@ -25,6 +25,7 @@ pub const LINE: &str = "Front end: ";
 ///
 /// [`ready`]: super::ready
 pub const INSTALLING: &str = "Front end: installing its packages";
+pub const STARTING: &str = "Front end: starting its dev server";
 pub const FRONT_READY: &str = "Front end: ready on port ";
 
 /// The codes with which the front end does not run, until a change: pnpm missing or not
@@ -120,6 +121,9 @@ impl Front {
             ));
         }
         self.installed = packages;
+        // A definite line at each start: the journal keeps only its last two files, and a
+        // `ready` line alone could rotate out.
+        say(Event::new(Level::Info, STARTING));
         if let Some(event) = self.start_server() {
             say(event);
         }
@@ -345,16 +349,15 @@ mod tests {
         let pnpm = root.join("pnpm");
         std::fs::write(
             &pnpm,
-            "#!/bin/sh\nif [ \"$1\" = install ]; then echo resolving; sleep 1; echo done; fi\nexit 0\n",
+            "#!/bin/sh\nif [ \"$1\" = install ]; then echo resolving; sleep 2; echo done; fi\nexit 0\n",
         )
         .unwrap();
         std::fs::set_permissions(&pnpm, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         let mut front = Front::new(&root);
         front.program = pnpm;
-        let begun = Instant::now();
-        let mut said: Vec<(Duration, String)> = Vec::new();
-        front.start(&mut |event| said.push((begun.elapsed(), event.message)));
+        let mut said: Vec<(Instant, String)> = Vec::new();
+        front.start(&mut |event| said.push((Instant::now(), event.message)));
         front.stop();
         let at = |start: &str| {
             said.iter()
@@ -364,8 +367,11 @@ mod tests {
         let installing = at(INSTALLING).expect("said before the install");
         let resolving = at("Front end: resolving").expect("a line of pnpm");
         let installed = at("Front end: packages installed").expect("said after");
-        assert!(installing < Duration::from_millis(500), "{said:?}");
-        assert!(resolving < Duration::from_millis(900), "{said:?}");
-        assert!(installed >= Duration::from_millis(900), "{said:?}");
+        // The line of pnpm is said a second before the install ends, whatever the load.
+        assert!(installing <= resolving, "{said:?}");
+        assert!(
+            installed.duration_since(resolving) >= Duration::from_secs(1),
+            "{said:?}"
+        );
     }
 }

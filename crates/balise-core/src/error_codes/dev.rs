@@ -353,6 +353,11 @@ answers, or a page that calls again and again (a hook whose key changes at each 
 A page that never reported did not load: the front end's dev server does not answer
 (`balise logs` says why), or its script failed before Balise's.
 
+The page is not opened at all, with no wait, while the front end's dev server is starting
+(it installs its packages, or does not listen yet) or does not run (`DEV0016`, `DEV0017`,
+`DEV0018`, `DEV0021`): the cause says which. `balise dev status` waits until it listens, or
+says why it does not; `balise page` can be run again after it.
+
 A page that is slow on this machine, and not wrong, gets a longer `page.timeout`.
 "#,
     }

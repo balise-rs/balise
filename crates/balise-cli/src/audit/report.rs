@@ -490,7 +490,8 @@ pub fn seen(records: &[crate::journal::Record], since_ms: u64) -> Vec<Seen> {
     let mut seen: Vec<Seen> = Vec::new();
     // Whether the front end's dev server listens, and whether it failed: a page it does not
     // serve yet answers `HTTP0016`, and its own error says why once.
-    let mut front_ready = false;
+    // Ready until a line says it starts: the journal keeps only its last files.
+    let mut front_ready = true;
     let mut front_failed = false;
     for record in records.iter().filter(|r| r.kind() == "event") {
         let Some(event) = record.event() else {
@@ -502,7 +503,9 @@ pub fn seen(records: &[crate::journal::Record], since_ms: u64) -> Vec<Seen> {
         let message = field("message");
         if message.starts_with(crate::dev::front::FRONT_READY) {
             (front_ready, front_failed) = (true, false);
-        } else if message.starts_with(crate::dev::front::INSTALLING) {
+        } else if message.starts_with(crate::dev::front::INSTALLING)
+            || message.starts_with(crate::dev::front::STARTING)
+        {
             (front_ready, front_failed) = (false, false);
         } else if crate::dev::front::FAILURES.contains(&code.as_str()) {
             (front_ready, front_failed) = (false, true);
@@ -1612,5 +1615,14 @@ mod tests {
             ]),
             [("DEV0018".to_string(), 1), ("HTTP0016".to_string(), 1)]
         );
+    }
+
+    #[test]
+    fn without_a_front_end_line_a_failed_page_is_seen() {
+        let text = r#"{"kind":"event","ms":5,"text":"…","event":{"level":"warn","code":"HTTP0016","message":"m"}}"#;
+        let records = vec![crate::journal::Record {
+            value: balise_core::json::parse(text.as_bytes()).unwrap(),
+        }];
+        assert_eq!(seen(&records, 0).len(), 1);
     }
 }
