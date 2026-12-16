@@ -71,7 +71,7 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
 | `….get(db, id).for_update()` | the row, locked until the end of the request: a `Locked<Order>` |
 | `order.update(db, \|o\| …)` | change fields of a locked row; only what changed is written |
 | `order.delete(db)` | delete a locked row |
-| `Order::create_many(db, new_orders)` | insert many rows, in one query per few thousand values |
+| `Order::create_many(db, new_orders)` | insert many rows, in one query per 500 rows, yielding to the runtime between statements so that a batch of any size never holds the event loop |
 
 - Models are singular (`Order`); tables are plural (`orders`).
 - One row is read two ways, each with its behavior: `get` by id and `.one()` on a query answer `404` when it is missing; `.first()` on a query returns an `Option`, when a missing row is a normal case. There is no `find`, whose meaning differs from one ORM to another, and no `Model::list`: a list is `Order::owned_by(&user).query().page(db, page)`.
@@ -831,7 +831,7 @@ A non-optimal query is not always a slow one: the real risk is a query that take
 2. **Dev instrumentation**, per HTTP request and the tasks it starts, with each SQL query of the application's code fingerprinted by its SQL and its line:
    - N+1 (`PERF0001`): the same query run at least three times from the same line with different values;
    - duplicates (`PERF0003`): the same query with the same values, twice, with no write to its table in between;
-   - writes in a loop (`PERF0004`): the same insert, update or delete run at least three times from the same line, to replace with `create_many` or a bulk update or delete; an update only when every row gets the same values;
+   - writes in a loop (`PERF0004`): the same insert, update or delete run at least three times from the same line (an insert of 10 rows or more is the batch that fixes it, never counted), to replace with `create_many` or a bulk update or delete; an update only when every row gets the same values;
    - an `EXPLAIN` once per new query, translated into plain words (`PERF0005`, "full scan of `orders` for a filter on `status`"), at the `info` level: a candidate, as static findings are. PostgreSQL plans a small table with a full scan whatever its indexes, so the plan is read with `enable_seqscan` off: a full scan left means that no index serves the query. It runs on the request's transaction when it has one, in a savepoint undone at once;
    - a transaction held open without a query (`PERF0006`, see [Lazy transaction per request](#lazy-transaction-per-request)).
 

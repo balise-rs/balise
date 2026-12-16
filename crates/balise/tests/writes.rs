@@ -645,3 +645,43 @@ async fn a_task_spawned_by_a_request_reads_what_the_request_wrote() {
         );
     }
 }
+
+/// A large batch is inserted a few hundred rows per statement, in the order given, and the
+/// future gives the thread back between statements: no step of it grows with the batch. The
+/// steps are counted, not timed, so that a loaded machine cannot make it fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_create_many_keeps_its_order_and_yields_between_statements() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("large-batch") {
+        let db = test_database(engine, &url).await.unwrap();
+        let rows = 4500;
+        let batch = (0..rows).map(|i| new_product(&format!("P{i}"), i as i64));
+        let mut future = Box::pin(Product::create_many(db, batch));
+        let mut polls = 0usize;
+        let created = std::future::poll_fn(|cx| {
+            polls += 1;
+            future.as_mut().poll(cx)
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(created.len(), rows, "{engine:?}");
+        for (i, product) in created.iter().enumerate() {
+            assert_eq!(product.stock, i as i64, "{engine:?}: row {i} out of order");
+        }
+        assert_eq!(Product::query().count(db).await.unwrap(), rows as u64);
+        // 9 statements of at most 500 rows, each followed by a yield.
+        assert!(polls >= 9, "{engine:?}: {polls} polls");
+
+        // Inside the caller's transaction, nothing stays when it fails.
+        let failed: Result<(), balise::Error> = db
+            .transaction(async move |db| {
+                Product::create_many(db, (0..600).map(|i| new_product("T", i))).await?;
+                Product::get(db, ProductId::new()).await?;
+                Ok(())
+            })
+            .await;
+        assert!(failed.is_err());
+        assert_eq!(Product::query().count(db).await.unwrap(), rows as u64);
+    }
+}
