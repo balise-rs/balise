@@ -139,8 +139,17 @@ pub fn supervise(
                         }
                         match draft {
                             Draft::Unchanged => {}
-                            // The draft is not watched: what was written is not a change.
-                            Draft::Rewritten => {}
+                            // What the supervisor wrote is not a change to build; anything
+                            // else that moved meanwhile is.
+                            Draft::Rewritten => {
+                                let other = watch::outside_draft(&watcher.changes());
+                                if !other.is_empty() {
+                                    rebuild = Some(format!(
+                                        "{REBUILDING}{} files changed during the build",
+                                        other.len()
+                                    ));
+                                }
+                            }
                             // The models are ahead of the migrations: like a build that fails,
                             // the last version keeps running.
                             Draft::Failed => continue,

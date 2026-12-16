@@ -67,6 +67,17 @@ impl Watcher {
     }
 }
 
+/// The changes that are not in `migrations/draft/`: what is left to build once the
+/// supervisor has absorbed its own write of the draft.
+pub fn outside_draft(changes: &[PathBuf]) -> Vec<PathBuf> {
+    let draft = Path::new("migrations").join("draft");
+    changes
+        .iter()
+        .filter(|path| !path.starts_with(&draft))
+        .cloned()
+        .collect()
+}
+
 /// When the newest of the watched files changed, in milliseconds since the Unix epoch.
 pub fn newest(root: &Path) -> u64 {
     scan(root)
@@ -82,9 +93,6 @@ fn scan(root: &Path) -> Files {
     let mut paths: Vec<PathBuf> = FILES.iter().map(|name| root.join(name)).collect();
     collect(&root.join("src"), &mut paths);
     collect(&root.join("migrations"), &mut paths);
-    // The draft is written by the supervisor itself, from the build: it is not a source.
-    let draft = root.join("migrations").join("draft");
-    paths.retain(|path| !path.starts_with(&draft));
     for path in paths {
         if let Ok(meta) = std::fs::metadata(&path) {
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -143,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn the_draft_is_not_watched_and_a_snapshot_sees_changes() {
+    fn a_snapshot_sees_changes_and_the_draft_is_told_apart() {
         let root = std::env::temp_dir().join("balise-watch-snapshot-tests");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -151,11 +159,16 @@ mod tests {
         std::fs::write(root.join("src/main.rs"), "a").unwrap();
         let mut watcher = Watcher::new(&root);
         let snapshot = watcher.snapshot();
-        std::fs::write(root.join("migrations/draft/up.sql"), "draft").unwrap();
-        assert!(watcher.changes().is_empty());
         assert!(watcher.unchanged_since(&snapshot));
-        std::fs::write(root.join("migrations/0001_a.sql"), "x").unwrap();
+        std::fs::write(root.join("migrations/draft/up.sql"), "draft").unwrap();
         assert!(!watcher.unchanged_since(&snapshot));
-        assert!(!watcher.snapshot().0.is_empty());
+        let changes = watcher.changes();
+        assert_eq!(changes, [PathBuf::from("migrations/draft/up.sql")]);
+        assert!(outside_draft(&changes).is_empty());
+        std::fs::write(root.join("migrations/draft/up.sql"), "draft, longer").unwrap();
+        std::fs::write(root.join("src/main.rs"), "longer").unwrap();
+        let mut changes = watcher.changes();
+        changes.sort();
+        assert_eq!(outside_draft(&changes), [PathBuf::from("src/main.rs")]);
     }
 }

@@ -304,7 +304,7 @@ pub fn write_draft(
             Ok(current.is_some())
         }
         Some(text) => {
-            // Written only when it changes.
+            // Written only when it changes: `balise dev` rebuilds the app when it does.
             let base = migrations.frozen.last().map(|frozen| frozen.name.as_str());
             let schema = draft_schema(&rewrite.snapshot, base);
             let schema_path = dir.join(SCHEMA_FILE);
