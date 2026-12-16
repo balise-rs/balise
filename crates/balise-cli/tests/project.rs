@@ -909,7 +909,7 @@ fn a_module_is_removed_with_its_settings_and_its_table() {
     assert_eq!(code, 1, "{out}");
     assert!(
         out.starts_with(
-            "CLI0030: The project does not use the `mail` module: it has `http`, `jobs`\n"
+            "CLI0028: The project does not use the `mail` module: it has `http`, `jobs`\n"
         ),
         "{out}"
     );
@@ -923,29 +923,29 @@ fn a_module_used_by_the_code_or_by_another_is_not_removed() {
     let (out, code) = balise(&root, &["remove", "module", "mail"], false);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.starts_with("CLI0032: The `mail` module is used by the code, at src/welcome/mod.rs:"),
+        out.starts_with("CLI0029: The `mail` module is used by the code, at src/welcome/mod.rs:"),
         "{out}"
     );
     assert!(out.contains("src/welcome/mod.rs:9"), "{out}");
     assert_eq!(snapshot(&root), before, "nothing was written");
-    // The database is what `jobs` stands on, and what nothing replaces.
+    // The database is not a module, whatever stands on it.
     let (out, code) = balise(&root, &["remove", "module", "orm"], false);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.starts_with("CLI0031: `orm` cannot be removed while `jobs` use it"),
+        out.starts_with("CLI0030: `orm` cannot be removed: "),
         "{out}"
     );
     let (out, code) = balise(&root, &["remove", "module", "realtime"], false);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.starts_with("CLI0033: `realtime` cannot be removed"),
+        out.starts_with("CLI0030: `realtime` cannot be removed"),
         "{out}"
     );
     let (out, code) = balise(&root, &["remove", "module", "jobs"], false);
     assert_eq!(code, 0, "{out}");
     let (out, code) = balise(&root, &["remove", "module", "orm"], false);
     assert_eq!(code, 1, "{out}");
-    assert!(out.starts_with("CLI0033: `orm` cannot be removed"), "{out}");
+    assert!(out.starts_with("CLI0030: `orm` cannot be removed"), "{out}");
     let (out, code) = balise(&root, &["remove", "module", "nothing"], false);
     assert_eq!(code, 2, "{out}");
 }

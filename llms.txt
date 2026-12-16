@@ -3418,11 +3418,11 @@ session.lifetime = "30d"
 - `CLI0025` Not a production report
 - `CLI0026` A report of another app
 - `CLI0027` No such production finding
-- `CLI0030` A module the project does not use
-- `CLI0031` A module another one needs
-- `CLI0032` A module used by the code
-- `CLI0033` A module that cannot be removed
-- `CLI0034` A manifest that cannot be edited
+- `CLI0028` A module the project does not use
+- `CLI0029` A module another one needs
+- `CLI0029` A module used by the code
+- `CLI0030` A module that cannot be removed
+- `CLI0031` A manifest that cannot be edited
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route

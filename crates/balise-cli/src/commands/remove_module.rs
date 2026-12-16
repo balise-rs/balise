@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use balise_core::error_codes::{CLI0003, CLI0004, CLI0030, CLI0031, CLI0032, CLI0033, CLI0034};
+use balise_core::error_codes::{CLI0003, CLI0004, CLI0028, CLI0029, CLI0030, CLI0031};
 use balise_core::json::Value;
 use balise_orm::diff::Decision;
 
@@ -64,7 +64,7 @@ pub fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         .collect();
     if !uses.is_empty() {
         return Err(Failure::problem(
-            CLI0032,
+            CLI0029,
             &[("module", name), ("uses", &uses.join(", "))],
             &[("module", name)],
         ));
@@ -76,7 +76,7 @@ pub fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let manifest = std::fs::read_to_string(&manifest_path).unwrap_or_default();
     let manifest = modules::without_feature(&manifest, name).map_err(|cause| {
         Failure::problem(
-            CLI0034,
+            CLI0031,
             &[("module", name), ("cause", &cause)],
             &[("module", name)],
         )
@@ -207,18 +207,8 @@ pub fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 /// The module `name`, when the project has it and nothing keeps it.
 fn check_name(root: &Path, name: &str) -> Result<&'static Module, Failure> {
     if let Some(why) = modules::base(name) {
-        // What stands on the database is named first: it goes before anything.
-        let needing = modules::needing_orm(root);
-        if matches!(name, "orm" | "postgres" | "sqlite") && !needing.is_empty() {
-            let needing = quoted(&needing.iter().map(|n| n.to_string()).collect::<Vec<_>>());
-            return Err(Failure::problem(
-                CLI0031,
-                &[("module", name), ("needing", &needing)],
-                &[("needing", &needing)],
-            ));
-        }
         return Err(Failure::problem(
-            CLI0033,
+            CLI0030,
             &[("module", name), ("why", why)],
             &[],
         ));
@@ -241,7 +231,7 @@ fn check_name(root: &Path, name: &str) -> Result<&'static Module, Failure> {
             false => quoted(&enabled.iter().map(|n| n.to_string()).collect::<Vec<_>>()),
         };
         return Err(Failure::problem(
-            CLI0030,
+            CLI0028,
             &[("module", name), ("enabled", &has)],
             &[],
         ));

@@ -302,7 +302,7 @@ last report imported, by the id the import shows: its code, its handler and its 
 its findings.
 "#,
     }
-    CLI0030 {
+    CLI0028 {
         title: "A module the project does not use",
         message: "The project does not use the `{module}` module: it has {enabled}",
         fix: "Nothing to remove. The modules a project has are the `features` of `balise` in its `Cargo.toml`.",
@@ -312,17 +312,7 @@ its findings.
 that is not has nothing to remove, and the command writes nothing.
 "#,
     }
-    CLI0031 {
-        title: "A module another one needs",
-        message: "`{module}` cannot be removed while {needing} use it",
-        fix: "Remove {needing} first, with `balise remove module <name>`, one at a time.",
-        explanation: r#"
-Some modules are built on another: `auth` and `jobs` keep their tables in the database,
-which is the `orm` module. Removing the one they stand on would leave them without it, and
-the project would no longer compile: the command refuses, and names what depends on it.
-"#,
-    }
-    CLI0032 {
+    CLI0029 {
         title: "A module used by the code",
         message: "The `{module}` module is used by the code, at {uses}",
         fix: "Remove these uses first, then run `balise remove module {module}` again: removed now, the code would no longer compile.",
@@ -334,7 +324,7 @@ command lists each line that uses the module's API, and removes nothing until th
 none.
 "#,
     }
-    CLI0033 {
+    CLI0030 {
         title: "A module that cannot be removed",
         message: "`{module}` cannot be removed: {why}",
         fix: "Create a new project without it with `balise new`, and move the code there: the models, the migrations and the routes all depend on it.",
@@ -346,7 +336,7 @@ off. Neither is removed by `balise remove module`; to start without a database, 
 project again with `balise new --no-orm`.
 "#,
     }
-    CLI0034 {
+    CLI0031 {
         title: "A manifest that cannot be edited",
         message: "`Cargo.toml` cannot be edited to turn off `{module}`: {cause}",
         fix: "Write the `features` of `balise` on one line, `features = [\"orm\", \"{module}\"]`, in `[dependencies]`, then run `balise remove module {module}` again; nothing was written.",

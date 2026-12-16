@@ -86,7 +86,7 @@ pub fn find(name: &str) -> Option<&'static Module> {
     MODULES.iter().find(|module| module.name == name)
 }
 
-/// Why a feature of the database cannot be removed, or the modules of `root` that stand on it.
+/// Why a feature of the base of the project cannot be removed.
 pub fn base(name: &str) -> Option<&'static str> {
     match name {
         "orm" | "postgres" | "sqlite" => Some(
@@ -95,14 +95,6 @@ pub fn base(name: &str) -> Option<&'static str> {
         "realtime" => Some("the realtime channels are part of Balise, with no feature to turn off"),
         _ => None,
     }
-}
-
-/// The enabled modules that stand on the database.
-pub fn needing_orm(root: &Path) -> Vec<&'static str> {
-    ["auth", "jobs"]
-        .into_iter()
-        .filter(|name| crate::project::has_feature(root, name))
-        .collect()
 }
 
 /// The modules `root` has, `balise` features that `remove module` knows, in order.
