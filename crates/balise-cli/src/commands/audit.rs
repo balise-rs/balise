@@ -285,9 +285,6 @@ fn settle_timing(root: &Path, context: &mut Context, audit: &mut Audit) -> Optio
         .iter()
         .filter(|item| item.code == "PERF0002" && !audit.recurring.contains(&item.key()))
         .collect();
-    if first.is_empty() {
-        return None;
-    }
     let mut tests: Vec<String> = first
         .iter()
         .filter(|item| !item.test.is_empty())
@@ -296,40 +293,123 @@ fn settle_timing(root: &Path, context: &mut Context, audit: &mut Audit) -> Optio
     tests.sort();
     tests.dedup();
     let again = match tests.is_empty() {
-        true => None,
-        false => audit::run_tests(root, context, None, &tests).ok(),
+        true => Again::NotRun,
+        false => match audit::run_tests(root, context, None, &tests) {
+            Ok(run) => Again::Shown(
+                first
+                    .iter()
+                    .map(|item| item.key())
+                    .filter(|key| report::shows(&run, key))
+                    .collect(),
+            ),
+            Err(_) => Again::Failed,
+        },
     };
-    let gone: Vec<String> = first
-        .iter()
-        .filter(|item| {
-            !again
-                .as_ref()
-                .is_some_and(|run| report::shows(run, &item.key()))
-        })
-        .map(|item| item.key())
-        .collect();
+    let gone = not_blocking(&first, &again);
     let mut notes = Vec::new();
     audit.items.retain(|item| {
         if !gone.contains(&item.key()) {
             return true;
         }
-        notes.push(format!(
-            "{} at {} in {}: {}",
-            item.code, item.location, item.handler, item.message
+        notes.push((
+            item.key(),
+            format!(
+                "{} at {} in {}: {}",
+                item.code, item.location, item.handler, item.message
+            ),
         ));
         false
     });
     let unseen = check::unseen(root, &gone);
     let notes: Vec<String> = notes
         .into_iter()
-        .zip(&gone)
-        .filter(|(_, key)| unseen.contains(key))
-        .map(|(note, _)| note)
+        .filter(|(key, _)| unseen.contains(key))
+        .map(|(_, note)| note)
         .collect();
-    (!notes.is_empty()).then(|| {
-        format!(
-            "note, not blocking (said once): a step of the event loop was slow once and did not show again alone, so the machine's load is the likelier cause. {}",
-            notes.join("; ")
-        )
-    })
+    if notes.is_empty() {
+        return None;
+    }
+    let why = match again {
+        Again::Failed => "the tests could not be run again to confirm it",
+        _ => {
+            "it did not show again when its tests ran alone, so the machine's load is the likelier cause"
+        }
+    };
+    Some(format!(
+        "note, not blocking (said once): a step of the event loop was slow once and {why}. {}",
+        notes.join("; ")
+    ))
+}
+
+/// What running again the tests behind first-sighting timing findings gave.
+#[derive(Debug, PartialEq, Eq)]
+enum Again {
+    /// No finding came from a test: nothing to run.
+    NotRun,
+    /// The tests could not be run.
+    Failed,
+    /// The keys of the findings the run showed again.
+    Shown(Vec<String>),
+}
+
+/// The keys of the first-sighting findings that do not block: those the run did not show
+/// again, those that came from no test, and all of them when the run itself failed.
+fn not_blocking(first: &[&Item], again: &Again) -> Vec<String> {
+    first
+        .iter()
+        .filter(|item| match again {
+            Again::Shown(shown) => item.test.is_empty() || !shown.contains(&item.key()),
+            Again::NotRun | Again::Failed => true,
+        })
+        .map(|item| item.key())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::report::Severity;
+
+    fn timing(location: &str, test: &str) -> Item {
+        Item {
+            code: "PERF0002".into(),
+            severity: Severity::Warning,
+            handler: "tasks::import".into(),
+            location: location.into(),
+            message: "slow".into(),
+            fix: String::new(),
+            requests: 1,
+            time_ms: 12,
+            test: test.into(),
+            scale: false,
+            edit: None,
+        }
+    }
+
+    #[test]
+    fn a_timing_finding_blocks_only_when_it_is_confirmed() {
+        let recurring = timing("src/a.rs:1", "t::a");
+        let reproduced = timing("src/b.rs:2", "t::b");
+        let accident = timing("src/c.rs:3", "t::c");
+        let from_a_request = timing("src/d.rs:4", "");
+        // The last audit had `recurring`: it is not a first sighting, so it is not offered
+        // for a re-run and is never in the list of those that do not block.
+        let first = [&reproduced, &accident, &from_a_request];
+        let again = Again::Shown(vec![reproduced.key()]);
+        assert_eq!(
+            not_blocking(&first, &again),
+            [accident.key(), from_a_request.key()]
+        );
+        assert!(!not_blocking(&first, &again).contains(&recurring.key()));
+        // Nothing to run again: only the last audit decides.
+        assert_eq!(
+            not_blocking(&[&from_a_request], &Again::NotRun),
+            [from_a_request.key()]
+        );
+        // The tests could not run: said so, not blocking.
+        assert_eq!(
+            not_blocking(&[&reproduced], &Again::Failed),
+            [reproduced.key()]
+        );
+    }
 }

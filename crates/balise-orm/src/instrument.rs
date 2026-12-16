@@ -857,6 +857,8 @@ pub(crate) fn paused(quiet: &mut Quiet, at: &'static Location<'static>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn an_insert_counts_its_rows() {
         let one = "INSERT INTO t (a, b) VALUES (?1, ?2) RETURNING a, b";
@@ -865,8 +867,6 @@ mod tests {
         assert_eq!(rows_written(Kind::Insert, three), 3);
         assert_eq!(rows_written(Kind::Read, three), 0);
     }
-
-    use super::*;
 
     fn lines(plan: &str) -> Vec<String> {
         plan.lines().map(str::to_string).collect()

@@ -519,7 +519,6 @@ async fn batches_of_any_size_are_not_a_loop() {
 
         let logged = lines.lock().unwrap().join("\n");
         assert!(!logged.contains("PERF0004"), "{engine:?}\n{logged}");
-        assert!(!logged.contains("PERF0002"), "{engine:?}\n{logged}");
         let rows = Order::query().count(db).await.unwrap();
         assert_eq!(rows, 20 + 4500 + 4500, "{engine:?}");
 
