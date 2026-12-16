@@ -20,7 +20,7 @@ use balise_core::json;
 use crate::database::Connection;
 use crate::diff::{Change, Decision, diff};
 use crate::migration;
-use crate::schema::Engine;
+use crate::schema::{Engine, checksum};
 use crate::snapshot::Snapshot;
 use crate::sql::{self, Step, ident};
 
@@ -745,17 +745,6 @@ pub(crate) fn constraint(cause: &str) -> Option<&'static str> {
 /// A text as an SQL literal.
 pub(crate) fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
-}
-
-/// A checksum of a migration's text: whether it changed, not a protection against tampering.
-fn checksum(text: &str) -> String {
-    // FNV-1a, 64 bits.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
 }
 
 #[cfg(test)]

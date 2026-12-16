@@ -474,8 +474,10 @@ fn unique_key<M: Model>(
     {
         columns.insert(0, owner);
     }
+    // A partial key holds for some rows only: the conflict target cannot name it.
     let found = table.indexes.iter().find(|index| {
         index.unique
+            && index.when.is_none()
             && index.columns.len() == columns.len()
             && columns.iter().all(|c| index.columns.iter().any(|i| i == c))
     });

@@ -159,8 +159,13 @@ impl Change {
                 format!("change column `{table}.{}`: {}", to.name, what.join(", "))
             }
             Change::AddIndex { index, .. } => {
+                let when = index
+                    .when
+                    .as_ref()
+                    .map(|when| format!(" where {when}"))
+                    .unwrap_or_default();
                 format!(
-                    "add {} `{}` ({})",
+                    "add {} `{}` ({}){when}",
                     kind(index),
                     index.name,
                     index.columns.join(", ")
@@ -230,7 +235,12 @@ impl Change {
 }
 
 fn kind(index: &Index) -> &'static str {
-    if index.unique { "unique key" } else { "index" }
+    match (index.unique, index.when.is_some()) {
+        (true, true) => "partial unique key",
+        (true, false) => "unique key",
+        (false, true) => "partial index",
+        (false, false) => "index",
+    }
 }
 
 /// `text` with the whole word `from` replaced by `to`: a column renamed in a `CHECK`.
@@ -497,13 +507,28 @@ pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Di
                 })
                 .collect()
         };
+        // The condition of a partial key, under the new names of the columns.
+        let renamed_when = |when: &Option<String>| {
+            when.as_ref().map(|when| {
+                old_table.columns.iter().fold(when.clone(), |when, column| {
+                    match new_column(&column.name) {
+                        Some(to) if to != column.name => replace_word(
+                            &when,
+                            &crate::sql::ident(&column.name),
+                            &crate::sql::ident(to),
+                        ),
+                        _ => when,
+                    }
+                })
+            })
+        };
         let mut matched = vec![false; new_table.indexes.len()];
         for old_index in &old_table.indexes {
             let columns = renamed_columns_of(&old_index.columns);
-            let same = new_table
-                .indexes
-                .iter()
-                .position(|i| i.columns == columns && i.unique == old_index.unique);
+            let when = renamed_when(&old_index.when);
+            let same = new_table.indexes.iter().position(|i| {
+                i.columns == columns && i.unique == old_index.unique && i.when == when
+            });
             match same {
                 Some(i) => {
                     matched[i] = true;
@@ -832,5 +857,80 @@ mod tests {
         .event;
         assert_eq!(error.code, Some(DB0005));
         assert!(error.message.contains("`customers`"), "{}", error.message);
+    }
+
+    fn photos(columns: &[&str], when: Option<&str>) -> Snapshot {
+        schema(vec![SnapshotTable {
+            indexes: vec![Index::keyed(
+                "photos",
+                columns.iter().map(|c| c.to_string()).collect(),
+                true,
+                when.map(str::to_string),
+            )],
+            ..table(
+                "photos",
+                vec![
+                    column("property_id", "uuid"),
+                    column("is_cover", "boolean"),
+                    column("pinned", "boolean"),
+                ],
+            )
+        }])
+    }
+
+    #[test]
+    fn a_partial_key_is_another_key_than_the_full_one() {
+        let full = photos(&["property_id"], None);
+        let partial = photos(&["property_id"], Some("is_cover = true"));
+        assert_eq!(
+            summaries(&full, &partial, &[]),
+            [
+                "drop unique key `photos_property_id_key`",
+                "add partial unique key `photos_property_id_when_is_cover_true_key` (property_id) where is_cover = true"
+            ]
+        );
+        assert!(
+            diff(&full, &partial, &[])
+                .unwrap()
+                .changes
+                .iter()
+                .any(Change::breaking)
+        );
+    }
+
+    #[test]
+    fn a_changed_condition_replaces_the_key() {
+        let old = photos(&["property_id"], Some("is_cover = true"));
+        let new = photos(&["property_id"], Some("pinned = true"));
+        let changes = summaries(&old, &new, &[]);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert!(
+            changes[0].starts_with("drop partial unique key"),
+            "{changes:?}"
+        );
+        assert!(
+            changes[1].starts_with("add partial unique key"),
+            "{changes:?}"
+        );
+        assert!(summaries(&old, &old, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_condition_follows_a_column_renamed() {
+        let old = photos(&["property_id"], Some("is_cover = true"));
+        let mut new = photos(&["property_id"], Some("cover = true"));
+        new.tables[0].columns.iter_mut().for_each(|c| {
+            if c.name == "is_cover" {
+                c.name = "cover".into();
+            }
+        });
+        let changes = summaries(&old, &new, &[rename("photos.is_cover=cover")]);
+        assert_eq!(
+            changes,
+            [
+                "rename column `photos.is_cover` to `cover`",
+                "rename partial unique key `photos_property_id_when_is_cover_true_key` to `photos_property_id_when_cover_true_key`"
+            ]
+        );
     }
 }

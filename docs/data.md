@@ -436,13 +436,17 @@ Declared in the model:
 | rules | `#[field(min = 1, max = 100)]`, `#[field(length(max = 500))]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse(ends_with("@gmail.com"), message = "must be a work address"))]` |
 | check | `#[field(check = "quantity % 2 = 0")]` |
 | unique | `#[field(unique)]`, or `#[unique(shop, reference)]` on the model |
+| partial unique | `#[unique(property, when(is_cover = true))]`: the key holds for the rows that meet the condition |
 | foreign key | a `BelongsTo<Shop>` field; `#[field(on_delete = cascade)]` or `set_null` (on an `Option<BelongsTo<…>>`), `restrict` by default |
 | default | `#[field(default = OrderStatus::Pending)]`, a Rust value of the field's type |
-| index | `#[index(shop, created_at)]` on the model |
+| index | `#[index(shop, created_at)]` on the model, `#[index(created_at, when(deleted_at = None))]` for some rows only |
 
 - **One vocabulary of rules**, the same as inputs': `min`, `max`, `length(min = …, max = …)`, `email`, `url`. `min`, `max` and `length` are a `CHECK` of the column too (`length(max)` is the size of a `varchar` on PostgreSQL); `email` and `url` are checked by the app only. `refuse` is both: a text that matches is `VAL0006` through a linked input and in `rules.ts`, with its own message, and a `CHECK` of the column on both engines (`lower(contact) NOT LIKE '%@gmail.com'`). A fixed set of values is an enum that derives `Enum`.
 - **`check = "…"`** is the escape hatch, in the project's SQL dialect, checked by the database only: no input, no client (`rules.ts`) and no factory reads it, and a write that breaks it is `DB0030` with the SQL; a rule with a message a customer reads is `refuse`. The words of the expression that are neither SQL nor a function must be columns of the table: another one is a compile error that lists the columns.
 - **Every foreign key gets an index**, unless a key or an index of the model starts with its column: a row's children are found, and a delete is checked, without reading the whole table.
+- **`when(…)` makes a key hold for some rows only**, as the last item of `#[unique(…)]` or `#[index(…)]`: `#[unique(property, when(is_cover = true))]` allows one cover photo per property and any number of others, `#[unique(slug, when(deleted_at = None))]` frees the slug of a deleted row. A condition is `field = value` or `field != value`; the value is `true`, `false`, `None` (the field is empty) or a variant of an enum (`Status::Archived`), typed against the field by the compiler; several conditions, separated by commas, must all hold. `!=` on a field that may be empty keeps the rows where it is empty (`IS DISTINCT FROM`), unlike SQL's `<>`. It is a partial index, `CREATE UNIQUE INDEX … WHERE …`, on both engines, named after its condition (`photos_property_id_when_is_cover_true_key`). A partial key on the fields of a full key, a condition on a field the model does not have, or a value of the wrong type is a compile error. Not in this version: numbers or text as values, `<` and `>`, `or`, raw SQL.
+- A partial key is not a key to upsert on: `Photo::upsert(db, new, |p| p.property)` is `DB0031`, since the database could not tell which rows the key holds for. A foreign key still gets its own index when only a partial key starts with its column.
+- An index name over 63 bytes, which PostgreSQL would cut, is cut by Balise to 54 bytes and a hash of the whole (`…_3fa9c2d1`), so that a violation still finds its key.
 - Names are derived (`orders_user_id_reference_key`, `orders_shop_id_idx`, `orders_quantity_check`); `#[field(constraint = "…")]` names the `CHECK` of a column of an existing database.
 - A default is written into the migration too (`DEFAULT 'pending'`), so that a required column with a default needs no data step.
 
@@ -452,7 +456,7 @@ Constraint names lead back to fields, so every violation becomes a Balise error 
 
 | Violation | Response |
 | --- | --- |
-| unique | `409` `DB0027`: "A `Order` with this `reference` already exists" (the owner is set by the application, no form carries it: it is not named, unless the key is nothing else) |
+| unique | `409` `DB0027`: "A `Order` with this `reference` already exists" (the owner is set by the application, no form carries it: it is not named, unless the key is nothing else). A partial key says when it holds, "A `Photo` with this `property` already exists while `is_cover` is true", and names the fields of its condition that are a boolean or an enum (`is_cover`) as well as the key's |
 | foreign key on insert | `422` `DB0028`: "`shop` of `Order` refers to a `Shop` that does not exist", with the field |
 | foreign key on delete | `409` `DB0029`: "The `Shop` is still referenced by rows of `orders`, through `Order.shop`" |
 | check | `422` `DB0030`: the field and the rule, with the field |
@@ -809,7 +813,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 | `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update the row with the same unique key, `\|o\| (o.shop, o.day)` for several columns; on an owned model, the key includes the field to the owner |
 
 - A bulk update or delete without a filter needs `.unbounded(reason)`, like `.all()`; without either, it fails with `DB0026` before writing. The scope of an owned model is not a filter: emptying one user's rows says why.
-- A unique violation becomes a `409` naming the fields of the key the client sends (`DB0027`), never the owner of an owned model (`owned_by`) unless the key is only that. An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`.
+- A unique violation becomes a `409` naming the fields of the key the client sends (`DB0027`), never the owner of an owned model (`owned_by`) unless the key is only that. An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`. A partial key (`when(…)`) is not one either.
 - An upsert keeps the row's id and `created_at`, and writes every other column of the new row.
 - Inserts return the full row, including values set by the database (`RETURNING`).
 

@@ -425,6 +425,7 @@ let order = Order::create(db, NewOrder { user: user.owner(), … }).await?;   //
 - Someone else's row answers `404`, as if it did not exist.
 - Screens that need every row (admin, jobs) use `.all_owners("reason")`, a [sensitive decision](agent-experience.md#sensitive-decisions). It protects in the app, not in the database: a [guard](#guards) of the route decides who reads the rows, and `balise check` warns of one in a route without a guard (`DEV0022`).
 - A relation to an owned model says whose too: `Shop::get(db, id).with(|s| s.orders.owned_by(&user).limit(20))`, and to one row (`BelongsTo`) `Review::query().with(|r| r.order.owned_by(&user))`. The lines of an order owned through it need nothing: they have the order's owner.
+- A key can hold for some rows only, `#[unique(user, name, when(archived = false))]` (the owner is part of the key as ever), `#[unique(property, when(is_cover = true))]`: one cover photo per property, any number of others. A second row that meets the condition is `409` `DB0027`, which says when the key holds; the key is not one to `upsert` on (`DB0031`). Conditions: `field = value` or `field != value`, with `true`, `false`, `None` or `Status::Archived` ([data.md](data.md#constraints-declared-once)).
 - Details, and models owned through another model: [data.md](data.md#ownership).
 
 ## Guards

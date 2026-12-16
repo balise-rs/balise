@@ -101,16 +101,34 @@ impl Snapshot {
             indexes
                 .into_iter()
                 .map(|index| {
-                    let named =
-                        index.name == Index::new(table, index.columns.clone(), index.unique).name;
+                    let named = index.name
+                        == Index::keyed(
+                            table,
+                            index.columns.clone(),
+                            index.unique,
+                            index.when.clone(),
+                        )
+                        .name;
+                    // The condition follows a column renamed.
+                    let when = index.when.as_ref().map(|when| {
+                        crate::diff::replace_word(
+                            when,
+                            &crate::sql::ident(from),
+                            &crate::sql::ident(to),
+                        )
+                    });
                     let columns: Vec<String> = index
                         .columns
                         .iter()
                         .map(|c| if c == from { to.to_string() } else { c.clone() })
                         .collect();
                     match named {
-                        true => Index::new(table, columns, index.unique),
-                        false => Index { columns, ..index },
+                        true => Index::keyed(table, columns, index.unique, when),
+                        false => Index {
+                            columns,
+                            when,
+                            ..index
+                        },
                     }
                 })
                 .collect(),
@@ -162,6 +180,7 @@ impl Snapshot {
                         name: index_name.to_string(),
                         columns,
                         unique: matches!(get(index, "unique"), Some(Value::Bool(true))),
+                        when: text(index, "when").map(str::to_string),
                         gist: matches!(get(index, "gist"), Some(Value::Bool(true))),
                     });
                 }
@@ -212,6 +231,12 @@ impl Snapshot {
                                 ("unique".into(), Value::Bool(index.unique)),
                             ]
                             .into_iter()
+                            .chain(
+                                index
+                                    .when
+                                    .as_ref()
+                                    .map(|when| ("when".to_string(), Value::String(when.clone()))),
+                            )
                             .chain(index.gist.then(|| ("gist".to_string(), Value::Bool(true))))
                             .collect(),
                         ),
@@ -337,5 +362,48 @@ mod tests {
             Snapshot::from_value(&value).unwrap(),
             Snapshot::empty(Engine::Sqlite)
         );
+    }
+
+    fn photos(when: Option<&str>) -> Snapshot {
+        Snapshot {
+            engine: Engine::Postgres,
+            tables: vec![SnapshotTable {
+                name: "photos".into(),
+                columns: vec![
+                    column("id", "uuid"),
+                    column("property_id", "uuid"),
+                    column("is_cover", "boolean"),
+                ],
+                indexes: vec![Index::keyed(
+                    "photos",
+                    vec!["property_id".into()],
+                    true,
+                    when.map(str::to_string),
+                )],
+            }],
+        }
+    }
+
+    #[test]
+    fn the_condition_of_a_partial_key_is_written_and_read_back() {
+        let snapshot = photos(Some("is_cover = true"));
+        let text = snapshot.to_json();
+        assert!(text.contains(r#""when":"is_cover = true""#), "{text}");
+        let back = Snapshot::from_value(&json::parse(text.as_bytes()).unwrap()).unwrap();
+        assert_eq!(back, snapshot);
+        // A snapshot written before partial keys has none.
+        let old = photos(None).to_json();
+        assert!(!old.contains("when"));
+        let back = Snapshot::from_value(&json::parse(old.as_bytes()).unwrap()).unwrap();
+        assert_eq!(back.tables[0].indexes[0].when, None);
+    }
+
+    #[test]
+    fn a_column_renamed_changes_the_condition_and_the_name_of_the_key() {
+        let renamed =
+            photos(Some("is_cover = true")).with_column_renamed("photos", "is_cover", "cover");
+        let index = &renamed.tables[0].indexes[0];
+        assert_eq!(index.when.as_deref(), Some("cover = true"));
+        assert_eq!(index.name, "photos_property_id_when_cover_true_key");
     }
 }

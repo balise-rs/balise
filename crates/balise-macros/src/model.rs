@@ -151,6 +151,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     };
     // Each field with a column, and its column: what `#[unique]` and `owned_by` name.
     let mut field_columns: Vec<(String, String)> = Vec::new();
+    // The columns of each key that holds for every row, `#[field(unique)]` included.
+    let mut full_unique: Vec<Vec<String>> = Vec::new();
+    // Their types, which the conditions of a partial key are checked against.
+    let mut field_types: Vec<(String, Type)> = Vec::new();
     // `shop: BelongsTo<Shop>` and `coupon: Option<BelongsTo<Coupon>>`: the field, its
     // target, and whether it is optional.
     let mut belongs: Vec<(Ident, Type, bool)> = Vec::new();
@@ -162,10 +166,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     // The fields of a unique key: their fake values are numbered.
     let mut unique_fields: Vec<String> = Vec::new();
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("unique")) {
-        if let Ok(names) = attr
-            .parse_args_with(syn::punctuated::Punctuated::<Ident, syn::Token![,]>::parse_terminated)
-        {
-            unique_fields.extend(names.iter().map(|n| n.unraw().to_string()));
+        if let Ok(key) = attr.parse_args::<KeyAttribute>() {
+            unique_fields.extend(key.fields.iter().map(|n| n.unraw().to_string()));
         }
     }
     for field in fields.iter() {
@@ -338,7 +340,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             unique_names.push(field_name.clone());
         }
         if declared.unique.is_some() {
-            indexes.push(quote!(#private::orm::IndexInfo { columns: &[#column], unique: true }));
+            full_unique.push(vec![column.clone()]);
+            indexes.push(
+                quote!(#private::orm::IndexInfo { columns: &[#column], unique: true, when: &[] }),
+            );
         }
         // The rules are data, which inputs linked to the model read; their types are checked
         // here, on the field.
@@ -407,6 +412,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             .push(quote! { #ident: #private::orm::Column::new(#column, #index, #nullable) });
         column_names.push(column.clone());
         field_columns.push((field_name.clone(), column.clone()));
+        field_types.push((field_name.clone(), ty.clone()));
         // At the field's type: a type Balise cannot store is reported once, there.
         reads.push(quote_spanned! {ty.span()=>
             #ident: #private::orm::field(&mut values, #field_name, <#ty as #private::Shaped>::load)?
@@ -492,23 +498,25 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
-    // `#[unique(shop, reference)]` and `#[index(shop, created_at)]`, by field name.
+    // `#[unique(shop, reference)]` and `#[index(shop, created_at)]`, by field name, then the
+    // rows they hold for: `when(is_cover = true)`.
+    let mut condition_checks = Vec::new();
+    // Each key, to refuse a key declared twice or a partial one that a full key makes useless.
+    let mut seen_keys: Vec<SeenKey> = Vec::new();
     for attr in &input.attrs {
         let unique = attr.path().is_ident("unique");
         if !unique && !attr.path().is_ident("index") {
             continue;
         }
-        let names = attr.parse_args_with(
-            syn::punctuated::Punctuated::<Ident, syn::Token![,]>::parse_terminated,
-        )?;
-        if names.is_empty() {
+        let key: KeyAttribute = attr.parse_args()?;
+        if key.fields.is_empty() {
             return Err(invalid(
                 attr.span(),
                 "it names the fields of the key: `#[unique(shop, reference)]`",
             ));
         }
         let mut columns = Vec::new();
-        for field in &names {
+        for field in &key.fields {
             match column_names_of(&field_columns, field) {
                 Some(column) => columns.push(column),
                 None => {
@@ -519,8 +527,106 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
         }
-        indexes
-            .push(quote!(#private::orm::IndexInfo { columns: &[#(#columns),*], unique: #unique }));
+        let mut when = Vec::new();
+        for condition in &key.when {
+            let Some(column) = column_names_of(&field_columns, &condition.field) else {
+                return Err(invalid(
+                    condition.field.span(),
+                    &format!("`{name}` has no field `{}`", condition.field),
+                ));
+            };
+            let field_name = condition.field.unraw().to_string();
+            let ty = field_types
+                .iter()
+                .find(|(field, _)| *field == field_name)
+                .map(|(_, ty)| ty)
+                .expect("a field with a column has its type");
+            let optional = generic_of(ty, "Option").is_some();
+            let not = condition.not;
+            // The value is written against the field's type: a wrong type or variant is
+            // the compiler's error, on the value.
+            let wrap = |value: TokenStream| match optional {
+                true => quote!(::core::option::Option::Some(#value)),
+                false => value,
+            };
+            let (value, typed) = match &condition.value {
+                ConditionValue::Bool(lit) => {
+                    let value = lit.value;
+                    (
+                        quote!(#private::orm::KeyValue::Bool(#value)),
+                        Some(wrap(quote!(#lit))),
+                    )
+                }
+                ConditionValue::Null(span) => {
+                    if !optional {
+                        return Err(invalid(
+                            *span,
+                            &format!(
+                                "`{field_name}` is not optional, it is never empty: `None` applies to an `Option` field"
+                            ),
+                        ));
+                    }
+                    (quote!(#private::orm::KeyValue::Null), None)
+                }
+                ConditionValue::Variant(path) => {
+                    let mut owner = path.clone();
+                    owner.segments.pop();
+                    owner.segments.pop_punct();
+                    (
+                        quote_spanned! {path.span()=>
+                            #private::orm::KeyValue::Text(
+                                <#owner as #private::Enum>::VALUES[#path as usize]
+                            )
+                        },
+                        Some(wrap(quote!(#path))),
+                    )
+                }
+            };
+            if let Some(typed) = typed {
+                condition_checks.push(quote_spanned! {condition.field.span()=>
+                    let _: #ty = #typed;
+                });
+            }
+            when.push(
+                quote!(#private::orm::KeyCondition { column: #column, not: #not, value: #value }),
+            );
+        }
+        if key.has_when && when.is_empty() {
+            return Err(invalid(
+                attr.span(),
+                "`when()` names a condition: `when(is_cover = true)`",
+            ));
+        }
+        let when_text = key.when_text();
+        if !when.is_empty()
+            && seen_keys
+                .iter()
+                .any(|seen| seen.columns == columns && seen.when == when_text)
+        {
+            return Err(invalid(
+                attr.span(),
+                "another key has the same fields and the same condition",
+            ));
+        }
+        if unique && key.when.is_empty() {
+            full_unique.push(columns.clone());
+        }
+        seen_keys.push(SeenKey {
+            unique,
+            columns: columns.clone(),
+            when: when_text,
+            span: attr.span(),
+        });
+        indexes.push(quote!(#private::orm::IndexInfo { columns: &[#(#columns),*], unique: #unique, when: &[#(#when),*] }));
+    }
+
+    for seen in &seen_keys {
+        if seen.unique && !seen.when.is_empty() && full_unique.contains(&seen.columns) {
+            return Err(invalid(
+                seen.span,
+                "a unique key on these fields without a condition exists: a partial key on them would be redundant",
+            ));
+        }
     }
 
     // A `check` names columns of the table: one it does not have is a mistake of the model.
@@ -894,6 +1000,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             const UNIQUE: &'static [&'static str] = &[#(#unique_names),*];
         }
     };
+    let condition_checks = (!condition_checks.is_empty()).then(|| {
+        quote! {
+            // The value of each condition is of its field's type: checked here, never run.
+            const _: () = {
+                #(#condition_checks)*
+            };
+        }
+    });
     let rule_checks = (!rule_checks.is_empty()).then(|| {
         quote! {
             // The rules of each field apply to its type: checked here, never called.
@@ -971,6 +1085,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         #factory
         #rules_impl
         #rule_checks
+        #condition_checks
 
         #[doc = #columns_doc]
         #[doc(hidden)]
@@ -1170,6 +1285,128 @@ impl FieldDeclaration {
         }
         declared.rules.met(declared.default.as_ref(), field)?;
         Ok(declared)
+    }
+}
+
+/// A key declared on the model.
+struct SeenKey {
+    unique: bool,
+    columns: Vec<String>,
+    when: String,
+    span: Span,
+}
+
+/// What `#[unique(…)]` and `#[index(…)]` hold: the fields of the key, then `when(…)`.
+struct KeyAttribute {
+    fields: Vec<Ident>,
+    has_when: bool,
+    when: Vec<KeyCondition>,
+}
+
+/// `is_cover = true`, `deleted_at != None`, `status = Status::Active`.
+struct KeyCondition {
+    field: Ident,
+    not: bool,
+    value: ConditionValue,
+}
+
+enum ConditionValue {
+    Bool(syn::LitBool),
+    Null(Span),
+    /// `Status::Active`.
+    Variant(syn::Path),
+}
+
+impl KeyAttribute {
+    /// The conditions as text, to tell two keys apart.
+    fn when_text(&self) -> String {
+        self.when
+            .iter()
+            .map(|c| {
+                let value = match &c.value {
+                    ConditionValue::Bool(b) => b.value.to_string(),
+                    ConditionValue::Null(_) => "None".into(),
+                    ConditionValue::Variant(path) => quote!(#path).to_string(),
+                };
+                format!("{}{}{value}", c.field, if c.not { "!=" } else { "=" })
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    }
+}
+
+impl syn::parse::Parse for KeyAttribute {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let mut key = KeyAttribute {
+            fields: Vec::new(),
+            has_when: false,
+            when: Vec::new(),
+        };
+        while !input.is_empty() {
+            let field: Ident = input.parse()?;
+            if field == "when" && input.peek(syn::token::Paren) {
+                if key.has_when {
+                    return Err(invalid(field.span(), "`when(…)` is given once"));
+                }
+                key.has_when = true;
+                let inner;
+                syn::parenthesized!(inner in input);
+                while !inner.is_empty() {
+                    key.when.push(inner.parse()?);
+                    if inner.is_empty() {
+                        break;
+                    }
+                    inner.parse::<syn::Token![,]>()?;
+                }
+                if !input.is_empty() {
+                    return Err(invalid(
+                        input.span(),
+                        "`when(…)` is the last item of the key",
+                    ));
+                }
+                break;
+            }
+            key.fields.push(field);
+            if input.is_empty() {
+                break;
+            }
+            input.parse::<syn::Token![,]>()?;
+        }
+        Ok(key)
+    }
+}
+
+impl syn::parse::Parse for KeyCondition {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let field: Ident = input.parse()?;
+        let not = if input.peek(syn::Token![!=]) {
+            input.parse::<syn::Token![!=]>()?;
+            true
+        } else if input.peek(syn::Token![=]) {
+            input.parse::<syn::Token![=]>()?;
+            false
+        } else {
+            return Err(invalid(
+                input.span(),
+                "a condition compares a field: `is_cover = true`, `status != Status::Archived`",
+            ));
+        };
+        let value = if input.peek(syn::LitBool) {
+            ConditionValue::Bool(input.parse()?)
+        } else {
+            let path: syn::Path = input.parse()?;
+            if path.is_ident("None") {
+                ConditionValue::Null(path.span())
+            } else if path.segments.len() >= 2 {
+                ConditionValue::Variant(path)
+            } else {
+                return Err(invalid(
+                    path.span(),
+                    "a condition compares to `true`, `false`, `None` or a variant of an enum, `Status::Active`",
+                ));
+            }
+        };
+        Ok(KeyCondition { field, not, value })
     }
 }
 

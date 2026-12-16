@@ -41,14 +41,17 @@ balise_orm::__register_model!(
             IndexInfo {
                 columns: &["message_id"],
                 unique: true,
+                when: &[],
             },
             IndexInfo {
                 columns: &["next_attempt_at"],
                 unique: false,
+                when: &[],
             },
             IndexInfo {
                 columns: &["claim"],
                 unique: false,
+                when: &[],
             },
         ],
         file: "balise-mail",

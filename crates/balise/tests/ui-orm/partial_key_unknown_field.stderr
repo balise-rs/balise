@@ -1,0 +1,7 @@
+error: CMP0029: Invalid `Model` declaration: `Photo` has no field `cover`
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/partial_key_unknown_field.rs:11:25
+   |
+11 | #[unique(property, when(cover = true))]
+   |                         ^^^^^

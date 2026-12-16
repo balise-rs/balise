@@ -116,8 +116,8 @@ pub use id::Id;
 #[doc(hidden)]
 pub use id::{internal_id_bits, internal_id_text, load_bits};
 pub use model::{
-    FieldInfo, IndexInfo, LARGE_TABLE, MODELS, Model, ModelInfo, Owned, Ownership, Stamped, field,
-    models, owned, ranked,
+    FieldInfo, IndexInfo, KeyCondition, KeyValue, LARGE_TABLE, MODELS, Model, ModelInfo, Owned,
+    Ownership, Stamped, field, models, owned, ranked,
 };
 pub use owner::Owner;
 pub use query::{

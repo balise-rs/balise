@@ -4,6 +4,7 @@
 use super::*;
 use crate::database::Address;
 use crate::migration::{Parsed, render};
+use crate::schema::Index;
 use crate::snapshot::{SnapshotColumn, SnapshotTable};
 
 /// A migration made as `balise migrate` makes it, from `from` to `to`, with the SQL of each
@@ -418,5 +419,99 @@ async fn a_frozen_migration_that_fails_for_another_reason_stops_the_dev_startup(
             .unwrap_err();
         assert_eq!(error.code, Some(DB0014), "{engine:?}");
         assert_eq!(names(&db).await, ["Corner"], "{engine:?}");
+    }
+}
+
+/// `shops` with a `name` and a `main` flag, and a unique key on the name for the main shops.
+fn flagged(engine: Engine, keyed: bool) -> Snapshot {
+    let (id, text, flag, when) = match engine {
+        Engine::Postgres => ("uuid", "text", "boolean", "main = true"),
+        Engine::Sqlite => ("BLOB", "TEXT", "INTEGER", "main = 1"),
+    };
+    let indexes = if keyed {
+        vec![Index::keyed(
+            "shops",
+            vec!["name".into()],
+            true,
+            Some(when.into()),
+        )]
+    } else {
+        Vec::new()
+    };
+    Snapshot {
+        engine,
+        tables: vec![SnapshotTable {
+            name: "shops".into(),
+            columns: vec![
+                column("id", id, false),
+                column("name", text, false),
+                column("main", flag, false),
+            ],
+            indexes,
+        }],
+    }
+}
+
+fn insert_flagged(engine: Engine, name: &str, main: bool) -> String {
+    let (id, flag) = match engine {
+        Engine::Postgres => ("gen_random_uuid()", main.to_string()),
+        Engine::Sqlite => ("randomblob(16)", i64::from(main).to_string()),
+    };
+    format!("INSERT INTO shops (id, name, main) VALUES ({id}, '{name}', {flag});")
+}
+
+#[tokio::test]
+async fn a_partial_key_is_added_to_a_table_that_holds_rows_it_allows() {
+    let _postgres = POSTGRES.lock().await;
+    for db in databases("partial_added").await {
+        let engine = db.engine();
+        let v1 = flagged(engine, false);
+        let v2 = flagged(engine, true);
+        let first = made("0001_create_shops", &Snapshot::empty(engine), &v1, &[], &[]);
+        migrate(&db, &migrations(&[first]), false).await.unwrap();
+        // The same name twice, but only one of them is the main one: the key allows it.
+        db.batch(&insert_flagged(engine, "Corner", true))
+            .await
+            .unwrap();
+        db.batch(&insert_flagged(engine, "Corner", false))
+            .await
+            .unwrap();
+        let second = made("0002_key_main_shops", &v1, &v2, &[], &[]);
+        migrate(&db, &migrations(&[first, second]), false)
+            .await
+            .unwrap();
+        // The key holds now, for the main ones only.
+        db.batch(&insert_flagged(engine, "Corner", false))
+            .await
+            .unwrap();
+        assert!(
+            db.batch(&insert_flagged(engine, "Corner", true))
+                .await
+                .is_err(),
+            "{engine:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_partial_key_is_refused_by_rows_that_break_it() {
+    let _postgres = POSTGRES.lock().await;
+    for db in databases("partial_refused").await {
+        let engine = db.engine();
+        let v1 = flagged(engine, false);
+        let v2 = flagged(engine, true);
+        let first = made("0001_create_shops", &Snapshot::empty(engine), &v1, &[], &[]);
+        migrate(&db, &migrations(&[first]), false).await.unwrap();
+        db.batch(&insert_flagged(engine, "Corner", true))
+            .await
+            .unwrap();
+        db.batch(&insert_flagged(engine, "Corner", true))
+            .await
+            .unwrap();
+        let second = made("0002_key_main_shops", &v1, &v2, &[], &[]);
+        let error = migrate(&db, &migrations(&[first, second]), false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Some(DB0014), "{engine:?}: {}", error.message);
     }
 }

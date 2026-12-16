@@ -357,8 +357,13 @@ fn create_index(table: &str, index: &Index) -> String {
     let unique = if index.unique { "UNIQUE " } else { "" };
     let columns: Vec<String> = index.columns.iter().map(|c| ident(c)).collect();
     let using = if index.gist { " USING GIST" } else { "" };
+    let when = index
+        .when
+        .as_ref()
+        .map(|when| format!(" WHERE {when}"))
+        .unwrap_or_default();
     format!(
-        "CREATE {unique}INDEX {} ON {}{using} ({});",
+        "CREATE {unique}INDEX {} ON {}{using} ({}){when};",
         ident(&index.name),
         ident(table),
         columns.join(", ")
@@ -1070,5 +1075,42 @@ DROP TABLE shops;"
             .find("-- internal table of Balise; any remaining rows (such as unsent mail) are dropped\nDROP TABLE balise_outbox;")
             .unwrap();
         assert!(rename < comment, "{sql}");
+    }
+
+    #[test]
+    fn a_partial_key_is_created_with_its_condition_on_both_engines() {
+        for (engine, id, boolean, when) in [
+            (Engine::Postgres, "uuid", "boolean", "is_cover = true"),
+            (Engine::Sqlite, "BLOB", "INTEGER", "is_cover = 1"),
+        ] {
+            let after = Snapshot {
+                engine,
+                tables: vec![SnapshotTable {
+                    indexes: vec![Index::keyed(
+                        "photos",
+                        vec!["property_id".into()],
+                        true,
+                        Some(when.into()),
+                    )],
+                    ..table(
+                        "photos",
+                        vec![
+                            column("id", id),
+                            column("property_id", id),
+                            column("is_cover", boolean),
+                        ],
+                    )
+                }],
+            };
+            let before = Snapshot::empty(engine);
+            let text = migrate(&before, &after, &[]);
+            assert!(
+                text.contains(&format!(
+                    "CREATE UNIQUE INDEX photos_property_id_when_is_cover_{}_key ON photos (property_id) WHERE {when};",
+                    if engine == Engine::Postgres { "true" } else { "1" }
+                )),
+                "{text}"
+            );
+        }
     }
 }

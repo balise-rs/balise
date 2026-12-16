@@ -35,14 +35,17 @@ balise_orm::__register_model!(
             IndexInfo {
                 columns: &["run_at"],
                 unique: false,
+                when: &[],
             },
             IndexInfo {
                 columns: &["claim"],
                 unique: false,
+                when: &[],
             },
             IndexInfo {
                 columns: &["job"],
                 unique: false,
+                when: &[],
             },
         ],
         file: "balise-jobs",

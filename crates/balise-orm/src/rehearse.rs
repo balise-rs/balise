@@ -386,7 +386,7 @@ fn refused(kind: &str, cause: &str, line: usize) -> Event {
             "A row is left with `NULL` in a column that becomes required: the data step of that column fills every row, `UPDATE … SET … WHERE … IS NULL` last for what the others leave."
         }
         "unique" => {
-            "Rows hold the same value where a unique key now needs one each: the data step makes them distinct before the key, or the key goes."
+            "Rows hold the same value where a unique key now needs one each (among the rows that meet its condition, for a partial key): the data step makes them distinct before the key, or the key goes."
         }
         "foreign key" => {
             "A row refers to a row that does not exist: the data step points it to one that does, or sets it to `NULL` where the column allows it."

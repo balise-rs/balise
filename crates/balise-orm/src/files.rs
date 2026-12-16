@@ -52,10 +52,12 @@ crate::__register_model!(
             IndexInfo {
                 columns: &["path"],
                 unique: true,
+                when: &[],
             },
             IndexInfo {
                 columns: &["next_attempt_at"],
                 unique: false,
+                when: &[],
             },
         ],
         file: "balise-orm",
