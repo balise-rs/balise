@@ -44,8 +44,14 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         let same = |item: &&Item, eq: fn(&str, &str) -> bool| {
             let names = std::iter::once(item.name.as_str())
                 .chain(item.members.iter().map(|m| m.trim_end_matches('!')));
+            // `#[unique(a, b)]` is `unique::columns`: the attribute names it as much as its option.
+            let attribute = item
+                .name
+                .strip_suffix("::columns")
+                .filter(|_| item.kind == "option");
             names
                 .flat_map(|full| [full, full.rsplit("::").next().unwrap_or_default()])
+                .chain(attribute)
                 .any(|candidate| eq(candidate, &name))
         };
         // Whatever its case: a type first, `Body` before `.body()`, then as written.
@@ -176,10 +182,18 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
 }
 
 /// The name without what surrounds it in code: `#[derive(Input)]` is `Input`,
-/// `balise::spawn()` is `spawn`, `#[field(check = "…")]` is `check`.
+/// `balise::spawn()` is `spawn`, `#[field(check = "…")]` is `check`, `#[model(public)]` is `public`.
 fn bare(query: &str) -> String {
     let mut name = query.trim();
-    for prefix in ["#[", "derive(", "balise::", "field(", "input("] {
+    for prefix in [
+        "#[",
+        "derive(",
+        "balise::",
+        "field(",
+        "input(",
+        "model(",
+        "relation(",
+    ] {
         name = name.strip_prefix(prefix).unwrap_or(name);
     }
     // An option as written in code, `check = "…"` or `length(min = 1)`: its name.
@@ -622,14 +636,43 @@ mod tests {
     }
 
     #[test]
-    fn owned_through_finds_the_model_derive() {
-        for query in ["owned_through", "owned through"] {
+    fn each_option_of_model_relation_unique_and_index_has_its_entry_first() {
+        let words = [
+            ("owned_by", "#[model(owned_by = User)]"),
+            ("owned_through", "#[model(owned_through = order)]"),
+            ("table", "#[model(table = \"…\")]"),
+            ("prefix", "#[model(prefix = \"…\")]"),
+            ("public", "#[model(public)]"),
+            ("expected_rows", "#[model(expected_rows = \"250k\")]"),
+            ("by", "#[relation(by = field)]"),
+            ("unique", "#[unique(a, b)]"),
+            ("index", "#[index(a, b)]"),
+        ];
+        for (query, entry) in words {
             let (result, text) = search(query);
-            assert_eq!(result, "related", "{query}");
-            assert!(
-                text.contains("\n1. #[derive(Model)] · in the prelude\n"),
-                "{query}: {text}"
-            );
+            assert_eq!(result, "found", "{query}");
+            let options: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains(" · option"))
+                .collect();
+            // `unique` keeps `#[field(unique)]` beside `#[unique(a, b)]`.
+            let wanted = format!("{entry} · option");
+            let found = match query {
+                "unique" => options.iter().any(|line| line.starts_with(&wanted)),
+                _ => options
+                    .first()
+                    .is_some_and(|line| line.starts_with(&wanted)),
+            };
+            assert!(found, "{query}: {text}");
+        }
+        // As written in code.
+        for query in [
+            "#[model(table = \"x\")]",
+            "#[relation(by = shop)]",
+            "#[unique(a, b)]",
+        ] {
+            let (result, _) = search(query);
+            assert_eq!(result, "found", "{query}");
         }
     }
 

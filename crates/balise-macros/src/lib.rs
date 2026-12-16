@@ -454,6 +454,42 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 /// - `#[field(sql_type = "…")]`: on PostgreSQL, a type Balise does not map (`inet`, `citext`,
 ///   `interval`…): the field is a `String`, written and read as text.
 ///   Search words: postgres type, inet, citext, column type.
+/// - `#[model(table = "…")]`: the table's name, when the model's name does not give it
+///   (`Order` is `orders`), such as the table of an existing database. The migration and
+///   every query use it.
+///   Search words: table name, rename table, legacy table.
+/// - `#[model(prefix = "…")]`: the prefix of the model's ids (`order_01jb8x…`), lowercase
+///   letters and `_`, starting and ending with a letter; anything else is a compile error
+///   (`CMP0029`). It is in the ids only, never in the database schema.
+///   Search words: id prefix, prefix of ids.
+/// - `#[model(owned_by = User)]`: the rows belong to a user, through a `BelongsTo<User>` field.
+///   Every read says whose: `Order::owned_by(owner)`, or `Order::all_owners(reason)`; the
+///   owner's column is part of every query and of the unique keys. A model with a
+///   `BelongsTo<User>` field and no owner declared is `CMP0029`.
+///   Search words: owner, tenant, ownership, multi-tenant, per user.
+/// - `#[model(owned_through = order)]`: the rows have the owner of their parent, the model of
+///   the `BelongsTo` field it names (`order: BelongsTo<Order>`): `OrderLine::owned_by(&user)`.
+///   Loading a relation to an owned model says whose rows (`CMP0039`). No column of its own.
+///   Search words: owner through parent, nested ownership, tenant.
+/// - `#[model(public)]`: the rows have no owner: `Shop::get(db, id)` and `Shop::query()` read
+///   them without `.owned_by(…)`. It is about the ORM only, nothing is exposed over HTTP.
+///   With `owned_by`, everyone reads and the owner writes: `#[model(public, owned_by = User)]`.
+///   Search words: public model, no owner, shared rows.
+/// - `#[model(expected_rows = "250k")]`: the order of magnitude of the table's size, `"500"`,
+///   `"250k"`, `"1.5M"`, `"2G"`; a text that is not a number of rows is a compile error. It
+///   changes nothing in the schema: `balise check` and `balise audit --scale` read it to
+///   judge queries on the table (`PERF0007`, `PERF0005`).
+///   Search words: row count, table size, scale.
+/// - `#[relation(by = field)]`: on a `HasMany`, the field of the other model that refers to
+///   this one, when it has several to it. No column, nothing in the database.
+///   Search words: which foreign key, ambiguous relation, has many by.
+/// - `#[unique(a, b)]`: on the model, a `UNIQUE` index over the fields; no two rows hold the
+///   same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile
+///   error. For one field, `#[field(unique)]`.
+///   Search words: composite key, unique together, composite unique, unique constraint, multi column.
+/// - `#[index(a, b)]`: on the model, a non-unique index over the fields, in that order, in
+///   the migration. `balise fix` writes the one a query needs (`PERF0007`).
+///   Search words: composite index, multi column index, foreign key index, speed up query.
 ///
 /// Methods it writes:
 ///

@@ -107,6 +107,16 @@ fn every_option_of_the_derives_has_an_entry() {
             vec!["FIELD_ATTRIBUTES"],
         ),
         (
+            "balise-macros/src/model.rs",
+            "model",
+            vec!["MODEL_ATTRIBUTES"],
+        ),
+        (
+            "balise-macros/src/model.rs",
+            "relation",
+            vec!["RELATION_ATTRIBUTES"],
+        ),
+        (
             "balise-macros/src/input.rs",
             "input",
             vec!["FIELD_ATTRIBUTES", "STRUCT_ATTRIBUTES"],
@@ -150,7 +160,7 @@ fn every_option_of_the_derives_has_an_entry() {
             );
         }
     }
-    assert!(checked >= 24, "only {checked} options found");
+    assert!(checked >= 30, "only {checked} options found");
     let mut names: Vec<&str> = entries
         .iter()
         .filter(|e| e.kind == "option")
@@ -458,7 +468,8 @@ fn options(doc: &str) -> Vec<Entry> {
     found
         .into_iter()
         .map(|(code, doc, aliases)| {
-            // `#[field(check = "…")]`: `field`, then the first word after the parenthesis.
+            // `#[field(check = "…")]`: `field`, then the first word after the parenthesis;
+            // for `#[unique(a, b)]` and `#[index(a, b)]` it is a field, so the option is `columns`.
             let attribute = code
                 .strip_prefix("#[")
                 .and_then(|rest| rest.split_once('('))
@@ -468,6 +479,10 @@ fn options(doc: &str) -> Vec<Entry> {
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
+            let option = match attribute.0 {
+                "unique" | "index" => "columns".to_string(),
+                _ => option,
+            };
             let name = format!("{}::{option}", attribute.0);
             Entry {
                 path: format!("balise::{name}"),
@@ -933,4 +948,40 @@ fn render(entries: &[Entry]) -> String {
         })
         .collect();
     format!("[\n{}\n]\n", lines.join(",\n"))
+}
+
+/// `#[unique(a, b)]` and `#[index(a, b)]` take a list of fields, which no constant lists: their
+/// entries exist, the macros still read both attributes, and `Model` declares no attribute
+/// without an entry.
+#[test]
+fn the_attributes_of_model_have_an_entry() {
+    let entries = entries();
+    for name in ["unique::columns", "index::columns"] {
+        assert!(
+            entries.iter().any(|e| e.kind == "option" && e.name == name),
+            "`{name}` has no entry: add its bullet under `Options it reads:` of `Model` in crates/balise-macros/src/lib.rs"
+        );
+    }
+    let model = std::fs::read_to_string(crates().join("balise-macros/src/model.rs")).unwrap();
+    for attribute in ["unique", "index"] {
+        assert!(
+            model.contains(&format!("is_ident(\"{attribute}\")")),
+            "model.rs no longer reads `#[{attribute}(…)]`: remove its entry"
+        );
+    }
+    let lib = std::fs::read_to_string(crates().join("balise-macros/src/lib.rs")).unwrap();
+    let declared = lib
+        .split("#[proc_macro_derive(Model, attributes(")
+        .nth(1)
+        .and_then(|rest| rest.split("))]").next())
+        .expect("the attributes of `derive(Model)`");
+    for attribute in declared.split(',').map(str::trim) {
+        let covered = entries
+            .iter()
+            .any(|e| e.kind == "option" && e.name.starts_with(&format!("{attribute}::")));
+        assert!(
+            covered,
+            "`#[{attribute}(…)]` is an attribute of `derive(Model)` and has no entry: add a bullet under `Options it reads:` in crates/balise-macros/src/lib.rs"
+        );
+    }
 }
