@@ -202,15 +202,22 @@ pub(crate) fn audited(
             escapes: escapes::find_reached(root, routes.as_ref()),
             last: last.as_ref(),
             baseline,
+            sources: audit::sources_digest(root),
         },
     );
-    // A known finding fixed leaves the baseline.
+    // A known finding fixed leaves the baseline; one not reproduced stays: nothing changed.
     let warnings: Vec<String> = audit
         .items
         .iter()
         .chain(&audit.known)
         .filter(|item| item.severity == Severity::Warning)
         .map(Item::baseline_key)
+        .chain(
+            audit
+                .changes
+                .iter()
+                .flat_map(|changes| changes.vanished_keys.iter().cloned()),
+        )
         .collect();
     baseline::known(root, Source::Audit, &warnings, true);
     let now = SystemTime::now()
@@ -245,7 +252,16 @@ fn hook(context: &mut Context) -> Result<Report, Failure> {
     };
     let said = match check::hook_problems(&checked, &said) {
         Some(problems) => Some(problems),
-        None => audited(&root, context, None, false)?.hook(HOOK_SHOWN),
+        None => {
+            let mut audit = audited(&root, context, None, false)?;
+            let timing = settle_timing(&root, context, &mut audit);
+            let said = audit.hook(HOOK_SHOWN);
+            match (said, timing) {
+                (said, None) => said,
+                (None, Some(note)) => Some(format!("balise audit: {note}\n")),
+                (Some(said), Some(note)) => Some(format!("{said}\n{note}\n")),
+            }
+        }
     };
     let text = match (said, decisions) {
         (None, None) => return Ok(check::silent(0)),
@@ -256,4 +272,64 @@ fn hook(context: &mut Context) -> Result<Report, Failure> {
     let _ = write!(context.output, "{text}");
     let _ = context.output.flush();
     Ok(check::silent(2))
+}
+
+/// A timing finding (`PERF0002`) depends on the load of the machine, so it blocks only when
+/// it is not an accident: the last audit had it too, or, on a first sighting, the tests that
+/// raised it, run again alone and one at a time, show it again. A finding that did not come
+/// from a test cannot be run again: only the last audit decides. The others leave the report
+/// and become a note, said once.
+fn settle_timing(root: &Path, context: &mut Context, audit: &mut Audit) -> Option<String> {
+    let first: Vec<&Item> = audit
+        .items
+        .iter()
+        .filter(|item| item.code == "PERF0002" && !audit.recurring.contains(&item.key()))
+        .collect();
+    if first.is_empty() {
+        return None;
+    }
+    let mut tests: Vec<String> = first
+        .iter()
+        .filter(|item| !item.test.is_empty())
+        .map(|item| item.test.clone())
+        .collect();
+    tests.sort();
+    tests.dedup();
+    let again = match tests.is_empty() {
+        true => None,
+        false => audit::run_tests(root, context, None, &tests).ok(),
+    };
+    let gone: Vec<String> = first
+        .iter()
+        .filter(|item| {
+            !again
+                .as_ref()
+                .is_some_and(|run| report::shows(run, &item.key()))
+        })
+        .map(|item| item.key())
+        .collect();
+    let mut notes = Vec::new();
+    audit.items.retain(|item| {
+        if !gone.contains(&item.key()) {
+            return true;
+        }
+        notes.push(format!(
+            "{} at {} in {}: {}",
+            item.code, item.location, item.handler, item.message
+        ));
+        false
+    });
+    let unseen = check::unseen(root, &gone);
+    let notes: Vec<String> = notes
+        .into_iter()
+        .zip(&gone)
+        .filter(|(_, key)| unseen.contains(key))
+        .map(|(note, _)| note)
+        .collect();
+    (!notes.is_empty()).then(|| {
+        format!(
+            "note, not blocking (said once): a step of the event loop was slow once and did not show again alone, so the machine's load is the likelier cause. {}",
+            notes.join("; ")
+        )
+    })
 }
