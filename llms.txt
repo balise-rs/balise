@@ -3419,7 +3419,6 @@ session.lifetime = "30d"
 - `CLI0026` A report of another app
 - `CLI0027` No such production finding
 - `CLI0028` A module the project does not use
-- `CLI0029` A module another one needs
 - `CLI0029` A module used by the code
 - `CLI0030` A module that cannot be removed
 - `CLI0031` A manifest that cannot be edited
