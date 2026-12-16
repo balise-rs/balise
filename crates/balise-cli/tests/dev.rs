@@ -389,9 +389,14 @@ createServer((req, res) => {
         wait(Duration::from_secs(60), "the front end", &logs, || {
             get(port, "/orders/7").is_some_and(|r| r.ends_with("\r\n\r\nfront /orders/7"))
         });
+        // The journal says it listens, so that `balise dev start` waits for it.
+        wait(Duration::from_secs(5), "its readiness", &logs, || {
+            logs.text().contains("Front end: ready on port ")
+        });
     } else {
         // Without pnpm, the API runs, and the page says why it is not there.
         assert!(logs.text().contains("DEV0016"), "{}", logs.text());
+        assert!(!logs.text().contains("Front end: ready"), "{}", logs.text());
         let page = get(port, "/orders/7").unwrap();
         assert!(page.starts_with("HTTP/1.1 502"), "{page}");
         assert!(page.contains("HTTP0016"), "{page}");
