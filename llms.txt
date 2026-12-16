@@ -400,6 +400,8 @@ The rules of a field, in `#[input(…)]`:
   with their own message (`equals`, `starts_with`, `ends_with`, `contains`, ignoring ASCII
   case);
 - `one_of("a", "b")`: the values a text may take;
+- on the struct, `at_least_one(url, content)`: one of several `Option<…>` fields is
+  required;
 - `default = …`: the value when the field is absent;
 - `fake = …`: the value `Input::fake()` gives the field, instead of drawing one;
 - `secret`: the value is never repeated in messages or logs;
@@ -420,7 +422,7 @@ the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it i
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
 without the rules.
 
-Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(default)]`, `#[input(fake)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
+Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(at_least_one)]`, `#[input(default)]`, `#[input(fake)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
 Methods it writes:
 
@@ -483,6 +485,12 @@ the field is a text in the form of a URL. Anything else is `422`, `VAL0006`. The
 `#[input(one_of("a", "b"))]` · option of `#[derive(Input)]`
 
 the values a text may take. Any other is `422`, `VAL0006`. For a fixed set the app also uses in code, derive `Enum` instead.
+
+### #[input(at_least_one(url, content))]`, on the struct: one of these `Option<…>` fields
+
+`#[input(at_least_one(url, content))]`, on the struct: one of these `Option<…>` fields` · option of `#[derive(Input)]`
+
+ must be given. Given is not absent, not `null`, not `""` and not an empty list; whitespace is a value. When none is, each of the fields without another error is `422`, `VAL0006` in `VAL0001`, rule `at_least_one` with the params `{fields}`, the wire names of the group, and says `is required unless `content` is given`, naming the others. It can be repeated for several groups. The fields have no default and are not `Patch` nor files. The generated client checks it too (`rules.ts`), and `Input::fake()` meets it. one field.
 
 ### #[input(default = …)]
 

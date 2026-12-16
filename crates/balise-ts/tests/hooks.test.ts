@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
-import { configure, orders, shops } from "./client/index.ts";
+import { configure, imports, orders, shops } from "./client/index.ts";
 import type { OrderId } from "./client/index.ts";
 import { BaliseProvider, useChannel, useForm, useInfiniteQuery, useMutation, useQuery } from "./client/react.ts";
 
@@ -231,6 +231,24 @@ test("a form checks its values with the API's rules before sending, then as they
   assert.equal(result.current.errors.quantity, undefined);
   assert.equal(result.current.field("quantity").value, "2");
   assert.equal(result.current.values.quantity, 2);
+});
+
+test("a group of fields one of which is required shows its error under each field, and leaves them as one is given", async () => {
+  const sent = serve(() => [201, { id: 1 }]);
+  const { result } = renderHook(() => useForm(imports.create), { wrapper });
+  act(() => result.current.submit());
+  assert.equal(result.current.errors.listingUrl?.rule, "at_least_one");
+  assert.equal(result.current.errors.listingUrl?.message, "is required unless `content` is given");
+  assert.equal(result.current.errors.content?.message, "is required unless `listing_url` is given");
+  assert.equal(sent.length, 0);
+  // An empty field is sent as absent, so typing then clearing is not a value.
+  act(() => result.current.field("content").onChange(typed("x")));
+  act(() => result.current.field("content").onChange(typed("")));
+  act(() => result.current.submit());
+  assert.equal(result.current.errors.listingUrl?.rule, "at_least_one");
+  act(() => result.current.field("content").onChange(typed("pasted")));
+  assert.equal(result.current.errors.listingUrl, undefined);
+  assert.equal(result.current.errors.content, undefined);
 });
 
 test("a form sends its values, with the route's path parameters, then says it is done", async () => {

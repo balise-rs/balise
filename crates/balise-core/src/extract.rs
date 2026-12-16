@@ -38,6 +38,7 @@ pub const RULES: &[(&str, &str)] = &[
     ("file_type", "FILE0002"),
     ("file_count", "FILE0003"),
     ("conflicts_with", "VAL0006"),
+    ("at_least_one", "VAL0006"),
     ("wrong_page_mode", "VAL0006"),
     ("invalid_cursor", "VAL0006"),
 ];
@@ -633,6 +634,7 @@ mod tests {
             rules::email(&"a".to_string()).unwrap_err(),
             rules::url(&"a".to_string()).unwrap_err(),
             rules::one_of(&"a".to_string(), &["b"]).unwrap_err(),
+            rules::at_least_one("a", &["a", "b"]),
         ];
         errors.extend(broken.into_iter().map(|b| super::FieldError::rule("x", b)));
         errors.push(super::FieldError::invalid("g", "bad"));

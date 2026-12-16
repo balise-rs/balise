@@ -21,6 +21,11 @@ export const rules = {
     lines: { kind: "list", required: true, of: "LineInput" },
     stock: { kind: "text", of: "{}LineInput" },
   },
+  ImportListing: {
+    listingUrl: { kind: "text", url: true, atLeastOne: [{ fields: ["listing_url", "content"], keys: ["listingUrl", "content"] }] },
+    content: { kind: "text", atLeastOne: [{ fields: ["listing_url", "content"], keys: ["listingUrl", "content"] }, { fields: ["content", "notes"], keys: ["content", "notes"] }] },
+    notes: { kind: "list", atLeastOne: [{ fields: ["content", "notes"], keys: ["content", "notes"] }] },
+  },
   LineInput: {
     sku: { kind: "text", required: true, length: { min: 1 } },
     quantity: { kind: "number", required: true, min: 1 },

@@ -73,6 +73,7 @@ export type Rule =
   | "file_type"
   | "file_count"
   | "conflicts_with"
+  | "at_least_one"
   | "wrong_page_mode"
   | "invalid_cursor";
 
@@ -144,6 +145,9 @@ export interface FieldRules {
     values: readonly string[];
     message: string;
   }[];
+  /** The groups of fields, one of which must be given, this field is in: the names on the wire
+   * (the `fields` param of the error) and as the client names them (`keys`, to read the value). */
+  atLeastOne?: readonly { fields: readonly string[]; keys: readonly string[] }[];
   /** The rules of the input this field holds. */
   of?: string;
 }
@@ -615,6 +619,23 @@ function check(
       }
     }
   }
+  // The groups of fields one of which must be given, after the fields' own rules: a field with an
+  // error keeps it. "Given" is not absent, `null`, `""` nor `[]`, whitespace being a value.
+  for (const [field, rule] of Object.entries(fields)) {
+    for (const { fields: names, keys } of rule.atLeastOne ?? []) {
+      if (keys.some((key) => isGiven(source[key]))) continue;
+      const path = `${prefix}${field}`;
+      if (errors[path] !== undefined) continue;
+      const wire = names[keys.indexOf(field)];
+      const others = names.filter((name) => name !== wire).map((name) => `\`${name}\``);
+      const list = others.length > 1 ? `${others.slice(0, -1).join(", ")} or ${others[others.length - 1]}` : others.join("");
+      errors[path] = fieldError("VAL0006", "at_least_one", { fields: [...names] }, `is required unless ${list} is given`);
+    }
+  }
+}
+
+function isGiven(value: unknown): boolean {
+  return !(value === undefined || value === null || value === "" || (Array.isArray(value) && value.length === 0));
 }
 
 /** The rule a value breaks, with the parameters the API gives for it: the same rule, the same params. */

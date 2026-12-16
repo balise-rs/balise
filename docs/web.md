@@ -40,7 +40,7 @@ From every route, `Input`, `Output` and channel, Balise generates, in `frontend/
 - a TypeScript type for each `Input`, `Output` and `Enum`, with the fields a client may leave out marked optional: an `Option`, a `Patch`, a field with a default. A struct that derives both `Input` and `Output` and may leave fields out is two types, `Address` and `AddressInput`. An id is a type of its own, `OrderId`; an enum is a union of its values, and the list of them;
 - a typed function per route, grouped by resource and named after its handler, `orders.create`, and an object per channel, `orders.shopOrders`, to subscribe to;
 - each route's limits: body size, page sizes, and for each file field its size, types and count, checked before sending;
-- the validation rules of each `Input` (`min`, `max`, `length`, `email`, `url`, `one_of`), the model's included, and `validate`, which applies them with the codes, rules, params and messages of the API.
+- the validation rules of each `Input` (`min`, `max`, `length`, `email`, `url`, `one_of`, `at_least_one`), the model's included, and `validate`, which applies them with the codes, rules, params and messages of the API.
 ```ts
 import { orders } from "@/balise";
 
@@ -135,6 +135,7 @@ A field error is `{ code, rule, params, message }`: `rule` names what failed (`r
 | `length` | `min`, `max` (numbers, either may be absent), `unit`: `characters` or `items` | `VAL0006` |
 | `email`, `url` | none | `VAL0006` |
 | `one_of` | `values`, a list of texts | `VAL0006` |
+| `at_least_one` | `fields`, the wire names of the group of fields, one of which must be given | `VAL0006` |
 | `refuse` | `by` (`equals`, `starts_with`, `ends_with`, `contains`), `values`; `message` is the app's own text, which is its key | `VAL0006` |
 | `unknown_field` | `closest`, when there is a close name | `VAL0007` |
 | `invalid_geometry` | `reason` | `VAL0009` |

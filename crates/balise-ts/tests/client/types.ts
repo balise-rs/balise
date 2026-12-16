@@ -34,6 +34,13 @@ export interface CreateShop {
   stock?: Record<string, LineInput> | null;
 }
 
+/** src/imports/mod.rs:20 */
+export interface ImportListing {
+  listingUrl?: string | null;
+  content?: string | null;
+  notes?: string[] | null;
+}
+
 /** src/shops/mod.rs:12 */
 export interface LineInput {
   sku: string;
