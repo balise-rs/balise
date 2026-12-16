@@ -569,6 +569,61 @@ fn migrations_follow_the_models() {
     assert!(out.starts_with("CLI0002: "), "{out}");
 }
 
+/// A draft written on older models, left on disk when a migration comes in (a `git pull`
+/// while `balise dev` builds), is named as a leftover, and `balise migrate` clears it.
+#[test]
+fn a_leftover_draft_is_named_and_cleared_by_migrate() {
+    let root = new_project("leftover", &["--no-example", "--db", "sqlite"]);
+    with_models(&root, "sqlite", "    pub name: String,\n");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    with_models(
+        &root,
+        "sqlite",
+        "    pub name: String,\n    pub note: Option<String>,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = root.join("migrations/draft");
+    let schema = std::fs::read_to_string(draft.join("schema.json")).unwrap();
+    assert!(schema.contains("\"base\": \"0001_"), "{schema}");
+    let sql = std::fs::read_to_string(draft.join("up.sql")).unwrap();
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!draft.exists());
+
+    // The draft of the models before 0002, back on disk: with its base, then without, as
+    // drafts written before it was recorded.
+    for with_base in [true, false] {
+        std::fs::create_dir_all(&draft).unwrap();
+        std::fs::write(draft.join("up.sql"), &sql).unwrap();
+        // Without the base, a draft of the models before 0002: its schema is 0001's.
+        let first = std::fs::read_dir(root.join("migrations"))
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("0001_"))
+            .unwrap()
+            .path();
+        let old = match with_base {
+            true => schema.clone(),
+            false => std::fs::read_to_string(first.join("schema.json")).unwrap(),
+        };
+        std::fs::write(draft.join("schema.json"), old).unwrap();
+        let (out, code) = balise(&root, &["check"], false);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("DB0004  The models differ from the last migration: ")
+                && out.contains("The draft looks left over from a build on older models"),
+            "{with_base}: {out}"
+        );
+        let (out, code) = balise(&root, &["migrate"], false);
+        assert_eq!(code, 0, "{out}");
+        assert!(!draft.exists(), "{with_base}: {out}");
+        let (out, _) = balise(&root, &["check"], false);
+        assert!(!out.contains("DB0004"), "{with_base}: {out}");
+    }
+}
+
 /// A draft is rehearsed on rows before it is frozen: a data step that leaves rows out fails
 /// there, not at the deploy.
 #[test]

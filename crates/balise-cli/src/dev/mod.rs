@@ -105,6 +105,9 @@ pub fn supervise(
         }
         if let Some(reason) = rebuild.take() {
             say(out, Event::new(Level::Info, reason));
+            // The sources the build starts from: if they move before it ends, the binary
+            // does not match the disk, and nothing is generated from it.
+            let sources = watcher.snapshot();
             match build::build(root)? {
                 Built::Ok { seconds, warnings } => {
                     let warnings = warnings.map(|w| format!(", {w}")).unwrap_or_default();
@@ -120,6 +123,14 @@ pub fn supervise(
                             format!("{BUILT}{seconds:.1} s{warnings}{restart}"),
                         ),
                     );
+                    if !watcher.unchanged_since(&sources) {
+                        // The draft and the client would come from the old models, read
+                        // against the new migrations. The previous app keeps running, as
+                        // after a build that fails.
+                        watcher.changes();
+                        rebuild = Some(format!("{REBUILDING}files changed during the build"));
+                        continue;
+                    }
                     // Read at each build: `Cargo.toml` may have just enabled the module.
                     if project::has_orm(root) {
                         let (events, draft) = rewrite_draft(root, &binary);
@@ -128,10 +139,16 @@ pub fn supervise(
                         }
                         match draft {
                             Draft::Unchanged => {}
-                            // A dev build reads the draft when the app starts: what was
-                            // written is not a change to build.
+                            // What the supervisor wrote is not a change to build; anything
+                            // else that moved meanwhile is.
                             Draft::Rewritten => {
-                                watcher.changes();
+                                let other = watch::outside_draft(&watcher.changes());
+                                if !other.is_empty() {
+                                    rebuild = Some(format!(
+                                        "{REBUILDING}{} files changed during the build",
+                                        other.len()
+                                    ));
+                                }
                             }
                             // The models are ahead of the migrations: like a build that fails,
                             // the last version keeps running.

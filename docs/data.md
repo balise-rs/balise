@@ -167,7 +167,7 @@ Balise cannot see production from dev, so "deployed" is recorded, not guessed.
 
 The app applies the migrations when it starts, before it serves:
 
-- It first checks that the models are those of the last migration, and stops otherwise (`DB0004`): code ahead of its migrations would query columns that do not exist.
+- It first checks that the models are those of the last migration, and stops otherwise (`DB0004`): code ahead of its migrations would query columns that do not exist. The draft's `schema.json` records the migration it starts from (`base`); a draft written before a migration came in is named a leftover, and `balise migrate` replaces it.
 - Each database records what it applied: `balise_migrations` holds the name and checksum of each frozen migration, `balise_schema` the schema it is at. A frozen migration changed after it was applied (`DB0012`), or a history that is not the project's (`DB0013`), stops the startup outside dev.
 - Each migration runs in one transaction with its record, under a PostgreSQL advisory lock, so several instances starting together do not race. It is announced first, with the rows of the tables it alters ("Applying the migration `0002_add_shops_city` (1,240 rows in `shops`)").
 - A database ahead of the version that starts (a newer one applied a migration this one does not know) is left as it is: during a rolling deploy, the previous version still starts.
