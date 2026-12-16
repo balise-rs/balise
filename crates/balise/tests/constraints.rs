@@ -780,3 +780,121 @@ async fn a_violation_on_a_nested_input_is_named_from_its_field() {
         assert_eq!(answered(error, &request), ["reference"], "{engine:?}");
     }
 }
+
+/// A field with two `refuse` rules: a direct write that breaks one is answered with its
+/// declared message, as an input linked to the model answers it.
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Contact {
+    pub id: ContactId,
+    #[field(
+        refuse(ends_with("@gmail.com"), message = "must be a work address"),
+        refuse(starts_with("spam"), message = "is not welcome")
+    )]
+    pub address: String,
+}
+
+#[derive(Input, Debug)]
+#[input(model = Contact)]
+pub struct CreateContact {
+    pub address: String,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_refuse_answers_with_its_declared_message() {
+    let _one = ONE.lock().await;
+    let work = r#""address":{"code":"VAL0006","rule":"refuse","params":{"by":"ends_with","values":["@gmail.com"]},"message":"must be a work address"}"#;
+    let welcome = r#""address":{"code":"VAL0006","rule":"refuse","params":{"by":"starts_with","values":["spam"]},"message":"is not welcome"}"#;
+    for (engine, url) in databases("refuse") {
+        let db = test_database(engine, &url).await.unwrap();
+
+        // The input path and the column give one answer.
+        let input = read::<CreateContact>(r#"{"address":"bob@work.com"}"#).await;
+        let direct = Contact::create(
+            db,
+            NewContact {
+                address: "bob@GMAIL.com".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!((direct.status(), direct.code()), (422, "DB0030"));
+        assert_eq!(
+            direct.message(),
+            r#"`address` of `Contact` breaks its rule: `refuse(ends_with("@gmail.com"), message = "must be a work address")`"#,
+            "{engine:?}"
+        );
+        assert_eq!(answered(direct, &input), ["address"], "{engine:?}");
+
+        let body = |error: Error| String::from_utf8(error.into_response("r", true).body).unwrap();
+        let error = Contact::create(
+            db,
+            NewContact {
+                address: "bob@gmail.com".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        let text = body(error);
+        assert!(text.contains(work), "{engine:?}: {text}");
+        assert!(!text.contains("LIKE"), "{engine:?}: {text}");
+
+        // Each rule has its own message.
+        let error = Contact::create(
+            db,
+            NewContact {
+                address: "spam@work.com".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        let text = body(error);
+        assert!(text.contains(welcome), "{engine:?}: {text}");
+
+        // The first rule in declaration order, when two match.
+        let error = Contact::create(
+            db,
+            NewContact {
+                address: "spam@gmail.com".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(body(error).contains(work), "{engine:?}");
+
+        // An update says the same, and several rows are searched.
+        let ok = Contact::create(
+            db,
+            NewContact {
+                address: "ann@work.com".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let id = ok.id;
+        let error = db
+            .transaction(async move |db| {
+                let row = Contact::get(db, id).for_update().await?;
+                row.update(db, |c| c.address = "ann@gmail.com".into())
+                    .await?;
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(body(error).contains(work), "{engine:?}");
+        let error = Contact::create_many(
+            db,
+            vec![
+                NewContact {
+                    address: "a@work.com".into(),
+                },
+                NewContact {
+                    address: "spam2@work.com".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap_err();
+        assert!(body(error).contains(welcome), "{engine:?}");
+    }
+}

@@ -416,7 +416,8 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   or message. A text field only. One rule in all its places: a linked input refuses the
 ///   value, `422`, `VAL0006` on the field with the message; the client checks it (`rules.ts`);
 ///   `Model::fake()` and the seed draw values it lets through; the column gets a `CHECK` on
-///   PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`. A
+///   PostgreSQL and SQLite, so a write that breaks it directly is `422`, `DB0030`, with the same
+///   `VAL0006` field error and message as the input gives. A
 ///   `fake = …` that it refuses is a compile error (`CMP0046`), or `DB0050` when the factory
 ///   makes its first row.
 ///   Search words: message, own message, field error, custom message, refuse, forbidden

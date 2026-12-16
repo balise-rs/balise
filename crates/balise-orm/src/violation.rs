@@ -11,14 +11,14 @@ use std::panic::Location;
 use balise_core::error::Error;
 use balise_core::error_codes::{DB0027, DB0028, DB0029, DB0030};
 use balise_core::extract::{FieldError, Params};
-use balise_core::input::Broken;
-#[cfg(feature = "sqlite")]
+use balise_core::input::{Broken, Rule};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 use balise_core::shape::Stored;
 
 #[cfg(feature = "sqlite")]
 use crate::database::Link;
 use crate::db::located;
-use crate::model::Ownership;
+use crate::model::{Ownership, models};
 use crate::schema::{Engine, Table, tables};
 use crate::sql::named_check;
 #[cfg(feature = "sqlite")]
@@ -33,8 +33,11 @@ pub(crate) enum Violation {
         table: Option<String>,
         columns: Vec<String>,
     },
+    /// `written` is what the statement gave to each column as text, read by the database
+    /// layer, which a `refuse` rule is checked against: the databases name no value.
     Check {
         constraint: String,
+        written: Vec<(String, String)>,
     },
     /// The foreign key `constraint`, broken by a reference to no row, or by deleting a row
     /// still referenced. SQLite names none; Balise finds it.
@@ -57,7 +60,10 @@ pub(crate) fn postgres(error: &tokio_postgres::error::DbError) -> Option<Violati
             columns: Vec::new(),
         })
     } else if *code == SqlState::CHECK_VIOLATION {
-        constraint.map(|constraint| Violation::Check { constraint })
+        constraint.map(|constraint| Violation::Check {
+            constraint,
+            written: Vec::new(),
+        })
     } else if *code == SqlState::FOREIGN_KEY_VIOLATION {
         Some(Violation::ForeignKey {
             constraint,
@@ -95,6 +101,7 @@ pub(crate) fn sqlite(code: i32, message: &str) -> Option<Violation> {
         }
         CHECK => Some(Violation::Check {
             constraint: detail?.to_string(),
+            written: Vec::new(),
         }),
         FOREIGN_KEY => Some(Violation::ForeignKey {
             constraint: None,
@@ -106,7 +113,7 @@ pub(crate) fn sqlite(code: i32, message: &str) -> Option<Violation> {
 
 /// The table a statement writes: `INSERT INTO orders …`, `UPDATE orders …`, `DELETE FROM
 /// orders …`.
-#[cfg(feature = "sqlite")]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn written_table(sql: &str) -> Option<(&'static str, String)> {
     let sql = sql.trim_start();
     let (kind, rest) = ["INSERT INTO ", "UPDATE ", "DELETE FROM "]
@@ -118,6 +125,72 @@ fn written_table(sql: &str) -> Option<(&'static str, String)> {
         .trim_matches('"')
         .to_string();
     Some((kind.trim(), table))
+}
+
+/// What an `INSERT` or an `UPDATE` gives to each column, one entry per column and row: the
+/// column, then the value of the statement's parameter it is set from (`?1`, `$1`,
+/// `$1::text::inet`). A value that is not a bare parameter (`quantity + ?2`, `NULL`) is left
+/// out.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn assignments(sql: &str, params: &[Stored]) -> Vec<(String, Stored)> {
+    let Some((kind, _)) = written_table(sql) else {
+        return Vec::new();
+    };
+    let parameter = |value: &str| {
+        let digits = value.strip_prefix(['?', '$'])?;
+        let end = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let index: usize = digits[..end].parse().ok()?;
+        params.get(index.checked_sub(1)?).cloned()
+    };
+    let mut found = Vec::new();
+    match kind {
+        "INSERT INTO" => {
+            // The columns, then one row of parameters after another, in their order.
+            let (Some(open), Some(close)) = (sql.find('('), sql.find(')')) else {
+                return found;
+            };
+            let columns: Vec<String> = sql[open + 1..close]
+                .split(',')
+                .map(|c| c.trim().trim_matches('"').to_string())
+                .collect();
+            for row in params.chunks(columns.len()) {
+                for (column, value) in columns.iter().zip(row) {
+                    found.push((column.clone(), value.clone()));
+                }
+            }
+        }
+        "UPDATE" => {
+            // `SET column = ?3, …`: the value of each column set.
+            let Some((_, set)) = sql.split_once(" SET ") else {
+                return found;
+            };
+            let set = set.split(" WHERE ").next().unwrap_or(set);
+            for assignment in set.split(", ") {
+                if let Some((column, value)) = assignment.split_once(" = ")
+                    && let Some(value) = parameter(value)
+                {
+                    found.push((column.trim_matches('"').to_string(), value));
+                }
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// The texts a write gives to the columns, for the `refuse` rules of a column a `CHECK`
+/// refused.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) fn written_texts(sql: &str, params: &[Stored]) -> Vec<(String, String)> {
+    assignments(sql, params)
+        .into_iter()
+        .filter_map(|(column, value)| match value {
+            Stored::Text(text) => Some((column, text)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// On SQLite, which foreign key a statement broke, found by reading on its connection: a
@@ -141,61 +214,20 @@ pub(crate) async fn find_foreign_key(
         deleting: false,
     };
     match kind {
-        "INSERT INTO" => {
-            // The columns, then one row of parameters after another, in their order.
-            let open = sql.find('(')?;
-            let close = open + sql[open..].find(')')?;
-            let columns: Vec<String> = sql[open + 1..close]
-                .split(',')
-                .map(|c| c.trim().trim_matches('"').to_string())
-                .collect();
+        "INSERT INTO" | "UPDATE" => {
             let own = schema.iter().find(|t| t.name == table)?;
-            for row in params.chunks(columns.len()) {
-                for (column, value) in columns.iter().zip(row) {
-                    let reference = own
-                        .columns
-                        .iter()
-                        .find(|c| c.name == column)
-                        .and_then(|c| c.references);
-                    if let Some(parent) = reference
-                        && *value != Stored::Null
-                    {
-                        let probe = format!("SELECT 1 FROM {} WHERE id = ?1", ident(parent));
-                        if !exists(probe, vec![value.clone()]).await {
-                            return Some(broken(column));
-                        }
-                    }
-                }
-            }
-            None
-        }
-        "UPDATE" => {
-            // `SET column = ?3, …`: the value of each column set.
-            let set = sql.split_once(" SET ")?.1;
-            let set = set.split(" WHERE ").next()?;
-            let own = schema.iter().find(|t| t.name == table)?;
-            for assignment in set.split(", ") {
-                let Some((column, value)) = assignment.split_once(" = ") else {
-                    continue;
-                };
-                let column = column.trim_matches('"');
-                let Some(index) = value
-                    .strip_prefix('?')
-                    .and_then(|n| n.parse::<usize>().ok())
-                else {
-                    continue;
-                };
+            for (column, value) in assignments(sql, params) {
                 let reference = own
                     .columns
                     .iter()
                     .find(|c| c.name == column)
                     .and_then(|c| c.references);
-                if let (Some(parent), Some(value)) = (reference, params.get(index - 1))
-                    && *value != Stored::Null
+                if let Some(parent) = reference
+                    && value != Stored::Null
                 {
                     let probe = format!("SELECT 1 FROM {} WHERE id = ?1", ident(parent));
-                    if !exists(probe, vec![value.clone()]).await {
-                        return Some(broken(column));
+                    if !exists(probe, vec![value]).await {
+                        return Some(broken(&column));
                     }
                 }
             }
@@ -290,7 +322,10 @@ pub(crate) fn error(
                 .with_fields(errors)
                 .with_model(owner.model)
         }
-        Violation::Check { constraint } => {
+        Violation::Check {
+            constraint,
+            written,
+        } => {
             let (owner, column) = schema.iter().find_map(|t| {
                 t.columns
                     .iter()
@@ -301,7 +336,32 @@ pub(crate) fn error(
                     .map(|c| (t, c))
             })?;
             let check = column.check.clone().unwrap_or_default();
-            let rule = format!("must meet `{check}`");
+            // A `refuse` the written text breaks is answered as the input answers it: the
+            // first rule, in declaration order, with its declared message.
+            let refused = models()
+                .iter()
+                .filter(|model| model.table == owner.name)
+                .flat_map(|model| (model.fields)())
+                .filter(|field| field.column == column.name)
+                .flat_map(|field| field.rules)
+                .filter(|rule| matches!(rule, Rule::Refuse { .. }))
+                .find_map(|rule| {
+                    written
+                        .iter()
+                        .filter(|(name, _)| name == column.name)
+                        .find_map(|(_, text)| rule.check(text).err())
+                        .map(|broken| (rule.declared(), broken))
+                });
+            let (check, broken) = match refused {
+                Some((declared, broken)) => (declared, broken),
+                None => {
+                    let rule = format!("must meet `{check}`");
+                    (
+                        check.clone(),
+                        Broken::new("check", Params::new().text("check", &check), rule),
+                    )
+                }
+            };
             Error::coded(
                 422,
                 DB0030,
@@ -311,10 +371,7 @@ pub(crate) fn error(
                     ("check", &check),
                 ],
             )
-            .with_fields(vec![FieldError::rule(
-                column.field,
-                Broken::new("check", Params::new().text("check", &check), rule),
-            )])
+            .with_fields(vec![FieldError::rule(column.field, broken)])
             .with_model(owner.model)
         }
         Violation::ForeignKey {
@@ -398,7 +455,8 @@ mod tests {
         assert_eq!(
             sqlite(275, "CHECK constraint failed: orders_quantity_check"),
             Some(Violation::Check {
-                constraint: "orders_quantity_check".into()
+                constraint: "orders_quantity_check".into(),
+                written: Vec::new(),
             })
         );
         assert_eq!(sqlite(1, "no such table: x"), None);
@@ -415,5 +473,34 @@ mod tests {
             Some(("DELETE FROM", "order".to_string()))
         );
         assert_eq!(written_table("SELECT 1"), None);
+    }
+
+    #[test]
+    fn the_texts_a_write_gives_are_read_from_its_statement() {
+        let text = |t: &str| Stored::Text(t.into());
+        let insert = "INSERT INTO contacts (id, address) VALUES (?1, ?2), (?3, ?4)";
+        let params = [
+            text("a"),
+            text("x@gmail.com"),
+            text("b"),
+            text("y@work.com"),
+        ];
+        assert_eq!(
+            written_texts(insert, &params),
+            [
+                ("id".to_string(), "a".to_string()),
+                ("address".to_string(), "x@gmail.com".to_string()),
+                ("id".to_string(), "b".to_string()),
+                ("address".to_string(), "y@work.com".to_string()),
+            ]
+        );
+        let update = "UPDATE contacts SET \"address\" = $2::text::inet, hits = hits + $3, \
+                      note = NULL WHERE id = $1";
+        let params = [text("a"), text("x@gmail.com"), Stored::Integer(1)];
+        assert_eq!(
+            written_texts(update, &params),
+            [("address".to_string(), "x@gmail.com".to_string())]
+        );
+        assert_eq!(written_texts("SELECT 1", &[]), []);
     }
 }
