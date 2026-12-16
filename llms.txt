@@ -3418,6 +3418,11 @@ session.lifetime = "30d"
 - `CLI0025` Not a production report
 - `CLI0026` A report of another app
 - `CLI0027` No such production finding
+- `CLI0030` A module the project does not use
+- `CLI0031` A module another one needs
+- `CLI0032` A module used by the code
+- `CLI0033` A module that cannot be removed
+- `CLI0034` A manifest that cannot be edited
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route
@@ -3692,7 +3697,7 @@ session.lifetime = "30d"
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
 - `balise generate resource <name>`: Generate a resource to fill in, `balise generate resource shops`: its routes, inputs and outputs, model and tests, its rows in the dev dataset, and its pages in the front end.
 - `balise add npm|crate <package>[@version] | postgis`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.
-- `balise remove resource <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration.
+- `balise remove resource <name> | module <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration. Or a module, `balise remove module mail`: its feature, its settings, its tables and its blocks of `AGENTS.md`.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise audit`: Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.

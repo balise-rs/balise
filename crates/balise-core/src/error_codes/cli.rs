@@ -302,4 +302,59 @@ last report imported, by the id the import shows: its code, its handler and its 
 its findings.
 "#,
     }
+    CLI0030 {
+        title: "A module the project does not use",
+        message: "The project does not use the `{module}` module: it has {enabled}",
+        fix: "Nothing to remove. The modules a project has are the `features` of `balise` in its `Cargo.toml`.",
+        explanation: r#"
+`balise remove module <name>` turns off an optional module: `mail`, `http`, `jobs` or
+`auth`. A module is on when its name is in the `features` of the `balise` dependency. One
+that is not has nothing to remove, and the command writes nothing.
+"#,
+    }
+    CLI0031 {
+        title: "A module another one needs",
+        message: "`{module}` cannot be removed while {needing} use it",
+        fix: "Remove {needing} first, with `balise remove module <name>`, one at a time.",
+        explanation: r#"
+Some modules are built on another: `auth` and `jobs` keep their tables in the database,
+which is the `orm` module. Removing the one they stand on would leave them without it, and
+the project would no longer compile: the command refuses, and names what depends on it.
+"#,
+    }
+    CLI0032 {
+        title: "A module used by the code",
+        message: "The `{module}` module is used by the code, at {uses}",
+        fix: "Remove these uses first, then run `balise remove module {module}` again: removed now, the code would no longer compile.",
+        explanation: r#"
+`balise remove module` takes the module out of the manifest, its settings out of
+`balise.toml`, and its tables out of the draft migration. It does not rewrite the code of
+the app: a handler that takes `mailer: Mailer`, or a job, would no longer compile. The
+command lists each line that uses the module's API, and removes nothing until there is
+none.
+"#,
+    }
+    CLI0033 {
+        title: "A module that cannot be removed",
+        message: "`{module}` cannot be removed: {why}",
+        fix: "Create a new project without it with `balise new`, and move the code there: the models, the migrations and the routes all depend on it.",
+        explanation: r#"
+`orm` and its drivers, `postgres` and `sqlite`, are the base of every model, migration and
+query of a project: removing them would remove the database layer of the app, not one
+module of it. The realtime channels are part of Balise itself and have no feature to turn
+off. Neither is removed by `balise remove module`; to start without a database, create the
+project again with `balise new --no-orm`.
+"#,
+    }
+    CLI0034 {
+        title: "A manifest that cannot be edited",
+        message: "`Cargo.toml` cannot be edited to turn off `{module}`: {cause}",
+        fix: "Write the `features` of `balise` on one line, `features = [\"orm\", \"{module}\"]`, in `[dependencies]`, then run `balise remove module {module}` again; nothing was written.",
+        explanation: r#"
+`balise remove module` takes the module's name out of the `features` of the `balise`
+dependency, and leaves the rest of the manifest as it is. It reads the array on one line, in
+`balise = { version = "…", features = [...] }` or after `[dependencies.balise]`. Any other
+layout, an array over several lines for instance, is refused, rather than edited by guess.
+"#,
+    }
 }
