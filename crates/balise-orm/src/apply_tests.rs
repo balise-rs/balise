@@ -329,3 +329,94 @@ async fn a_required_column_of_a_table_the_draft_creates_rebuilds_the_dev_databas
         db.rows("SELECT city FROM shops").await.unwrap();
     }
 }
+
+/// `shops` with an optional `kind` that only `allowed` may fill.
+fn kinds(engine: Engine, allowed: &str) -> Snapshot {
+    let mut snapshot = shops(engine, &[("name", false), ("kind", true)]);
+    let kind = snapshot.tables[0]
+        .columns
+        .iter_mut()
+        .find(|column| column.name == "kind")
+        .unwrap();
+    kind.check = Some(format!("kind IN ({allowed})"));
+    snapshot
+}
+
+fn insert_kind(engine: Engine, name: &str, kind: &str) -> String {
+    let id = match engine {
+        Engine::Postgres => "gen_random_uuid()",
+        Engine::Sqlite => "randomblob(16)",
+    };
+    format!("INSERT INTO shops (id, name, kind) VALUES ({id}, '{name}', '{kind}');")
+}
+
+/// A dev database made under the draft, which allowed `x`, and the migration frozen since,
+/// which does not. Applied on `kind_of_rows`.
+async fn drafted(test: &str, kind_of_rows: &str) -> Vec<(Connection, Migrations)> {
+    let mut out = Vec::new();
+    for db in databases(test).await {
+        let engine = db.engine();
+        let empty = Snapshot::empty(engine);
+        let v1 = shops(engine, &[("name", false)]);
+        let first = made("0001_create_shops", &empty, &v1, &[], &[]);
+        let wide = kinds(engine, "'a', 'x'");
+        let draft = made("draft", &v1, &wide, &[], &[]);
+        migrate(&db, &migrations(&[first, draft]), true)
+            .await
+            .unwrap();
+        db.batch(&insert_kind(engine, "Corner", kind_of_rows))
+            .await
+            .unwrap();
+        let narrow = kinds(engine, "'a'");
+        let second = made("0002_add_shops_kind", &v1, &narrow, &[], &[]);
+        out.push((db, migrations(&[first, second])));
+    }
+    out
+}
+
+#[tokio::test]
+async fn a_frozen_migration_that_refuses_draft_rows_rebuilds_the_dev_database() {
+    let _postgres = POSTGRES.lock().await;
+    for (db, project) in drafted("frozen_refuses", "x").await {
+        let engine = db.engine();
+        // Production never wipes: the rows stay, the history does not match.
+        let error = migrate(&db, &project, false).await.unwrap_err();
+        assert!(error.code.is_some(), "{engine:?}");
+        assert_eq!(names(&db).await, ["Corner"], "{engine:?}");
+
+        migrate(&db, &project, true).await.unwrap();
+        assert!(names(&db).await.is_empty(), "{engine:?}");
+        let applied = db
+            .rows("SELECT name FROM balise_migrations ORDER BY name")
+            .await
+            .unwrap();
+        assert_eq!(applied.len(), 2, "{engine:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_frozen_migration_that_fails_for_another_reason_stops_the_dev_startup() {
+    let _postgres = POSTGRES.lock().await;
+    for (db, _) in drafted("frozen_breaks", "a").await {
+        let engine = db.engine();
+        let v1 = shops(engine, &[("name", false)]);
+        let first = made("0001_create_shops", &Snapshot::empty(engine), &v1, &[], &[]);
+        let mut target = kinds(engine, "'a'");
+        target.tables[0].columns.push(column("city", "TEXT", false));
+        if engine == Engine::Postgres {
+            target.tables[0].columns.last_mut().unwrap().sql = "text".into();
+        }
+        let second = made(
+            "0002_add_shops_kind",
+            &v1,
+            &target,
+            &[],
+            &[("shops.city", "UPDATE shops SET city = nowhere;")],
+        );
+        let error = migrate(&db, &migrations(&[first, second]), true)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Some(DB0014), "{engine:?}");
+        assert_eq!(names(&db).await, ["Corner"], "{engine:?}");
+    }
+}

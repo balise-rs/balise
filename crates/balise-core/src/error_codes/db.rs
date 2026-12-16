@@ -228,7 +228,13 @@ step or the SQL written by hand, or rows that the new constraint refuses:
     UPDATE shops SET city = 'Paris';    -- a NULL left here fails `SET NOT NULL`
 
 In dev the database keeps its rows: fix the step and save, and `balise dev` applies it
-again.
+again. A frozen migration is the exception: when the dev rows, written under the draft, break
+one of its constraints (`NOT NULL`, `UNIQUE`, `FOREIGN KEY`, `CHECK`), `balise dev` rebuilds
+the dev database, says which migration and constraint, and loads the `dev` seed again. A frozen
+migration that still fails with `DB0014` fails for its own SQL, not for dev rows: while it is
+unreleased, fix it; once released, repair it with a new draft. If the dev database is beyond
+repair, delete it: the file `storage/database.sqlite3` on SQLite, or `balise dev stop
+--volumes` on PostgreSQL, then start again.
 "#,
     }
     DB0015 {
