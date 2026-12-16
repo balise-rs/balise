@@ -209,9 +209,25 @@ async fn migrate_locked(db: &Connection, migrations: &Migrations, dev: bool) -> 
             apply_as_written(db, frozen, &record).await?;
         } else if dev {
             let decisions = migration::parse(frozen.sql).decisions;
-            if let Some(reason) = forward(db, frozen, &recorded.schema, &decisions, &record).await?
-            {
-                return rebuild(db, migrations, &recorded.schema, &reason).await;
+            match forward(db, frozen, &recorded.schema, &decisions, &record).await {
+                Ok(None) => {}
+                Ok(Some(reason)) => {
+                    return rebuild(db, migrations, &recorded.schema, &reason).await;
+                }
+                // The migration is frozen, so its step cannot be fixed: the rows that
+                // break a constraint of it were written under the draft, and are dev-only.
+                Err(event) if event.code == Some(DB0014) => {
+                    let Some(kind) = constraint(&event.message) else {
+                        return Err(event);
+                    };
+                    let reason = format!(
+                        "{} is frozen, and the rows written under the draft break its {kind} constraint ({})",
+                        shown(frozen.name),
+                        event.message
+                    );
+                    return rebuild(db, migrations, &recorded.schema, &reason).await;
+                }
+                Err(event) => return Err(event),
             }
         } else {
             return Err(Event::coded(
@@ -710,6 +726,20 @@ pub(crate) async fn run(db: &Connection, name: &str, sql: &str) -> Result<(), Ev
         let _ = db.batch("PRAGMA foreign_keys = ON;").await;
     }
     Ok(())
+}
+
+/// The constraint a failure broke: `not null`, `unique`, `foreign key`, `check`.
+pub(crate) fn constraint(cause: &str) -> Option<&'static str> {
+    let kinds = [
+        ("not null", "(23502)", "NOT NULL constraint failed"),
+        ("unique", "(23505)", "UNIQUE constraint failed"),
+        ("foreign key", "(23503)", "FOREIGN KEY constraint failed"),
+        ("check", "(23514)", "CHECK constraint failed"),
+    ];
+    kinds
+        .iter()
+        .find(|(_, postgres, sqlite)| cause.ends_with(postgres) || cause.contains(sqlite))
+        .map(|(kind, _, _)| *kind)
 }
 
 /// A text as an SQL literal.

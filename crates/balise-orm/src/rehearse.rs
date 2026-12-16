@@ -20,7 +20,7 @@ use balise_core::error_codes::DB0047;
 use balise_core::event::{Event, Level};
 use balise_core::json::{Number, Value};
 
-use crate::apply::{self, Migrations};
+use crate::apply::{self, Migrations, constraint};
 use crate::database::Connection;
 use crate::schema::Engine;
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
@@ -377,20 +377,6 @@ async fn run_draft(db: &Connection, sql: &str) -> Result<Option<(usize, String)>
         let _ = db.batch("PRAGMA foreign_keys = ON;").await;
     }
     result
-}
-
-/// The constraint a failure broke: `not null`, `unique`, `foreign key`, `check`.
-fn constraint(cause: &str) -> Option<&'static str> {
-    let kinds = [
-        ("not null", "(23502)", "NOT NULL constraint failed"),
-        ("unique", "(23505)", "UNIQUE constraint failed"),
-        ("foreign key", "(23503)", "FOREIGN KEY constraint failed"),
-        ("check", "(23514)", "CHECK constraint failed"),
-    ];
-    kinds
-        .iter()
-        .find(|(_, postgres, sqlite)| cause.ends_with(postgres) || cause.contains(sqlite))
-        .map(|(kind, _, _)| *kind)
 }
 
 /// `DB0047`: the constraint `kind` refused the rows, at `line` of the draft.
