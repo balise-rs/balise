@@ -32,6 +32,9 @@ pub(crate) const QUIET_THRESHOLD: Duration = Duration::from_millis(100);
 /// How many times the same query from the same line makes a loop.
 const LOOP: usize = 3;
 
+/// An insert of this many rows or more is the batch that fixes a loop, never part of one.
+const BATCH: usize = 10;
+
 /// A query a request ran.
 pub(crate) struct Record {
     sql: String,
@@ -41,6 +44,8 @@ pub(crate) struct Record {
     kind: Kind,
     table: String,
     elapsed: Duration,
+    /// How many rows an insert writes: the rows of its `VALUES`.
+    rows: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +81,7 @@ pub(crate) async fn ran(
         kind,
         table: table.clone(),
         elapsed,
+        rows: rows_written(kind, sql),
     });
     if matches!(kind, Kind::Read | Kind::Update | Kind::Delete) && first_time(sql) {
         explain(database, owner, sql, params, at).await;
@@ -95,6 +101,9 @@ pub(crate) fn findings(records: &[Record]) {
     for (index, record) in records.iter().enumerate() {
         let key = (record.sql.as_str(), record.at);
         if loops.contains(&key) {
+            continue;
+        }
+        if record.kind == Kind::Insert && record.rows >= BATCH {
             continue;
         }
         let same: Vec<&Record> = records[index..]
@@ -124,6 +133,14 @@ pub(crate) fn findings(records: &[Record]) {
         }
     }
     duplicates(records, &loops);
+}
+
+/// How many rows an insert writes: one per tuple of its `VALUES`.
+fn rows_written(kind: Kind, sql: &str) -> usize {
+    match (kind, sql.split_once(" VALUES ")) {
+        (Kind::Insert, Some((_, values))) => values.matches("), (").count() + 1,
+        _ => 0,
+    }
 }
 
 /// `PERF0003`: the same rows read again, nothing written to their table in between.
@@ -840,6 +857,15 @@ pub(crate) fn paused(quiet: &mut Quiet, at: &'static Location<'static>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_insert_counts_its_rows() {
+        let one = "INSERT INTO t (a, b) VALUES (?1, ?2) RETURNING a, b";
+        let three = "INSERT INTO t (a, b) VALUES (?1, ?2), (?3, ?4), (?5, ?6) RETURNING a, b";
+        assert_eq!(rows_written(Kind::Insert, one), 1);
+        assert_eq!(rows_written(Kind::Insert, three), 3);
+        assert_eq!(rows_written(Kind::Read, three), 0);
+    }
+
     use super::*;
 
     fn lines(plan: &str) -> Vec<String> {

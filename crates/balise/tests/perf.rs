@@ -128,6 +128,34 @@ mod orders {
         Ok(NoContent)
     }
 
+    /// An import of 4500 rows, in batches of every size: one insert each, not a loop.
+    #[post("/batches")]
+    async fn batches(db: Db) -> Result<NoContent> {
+        let user = User::query().limit(1).all(db).await?.remove(0);
+        for size in [2000, 2000, 500] {
+            let rows: Vec<NewOrder> = (0..size).map(|_| new_order(&user)).collect();
+            Order::create_many(db, rows).await?;
+        }
+        for _ in 0..9 {
+            let rows: Vec<NewOrder> = (0..500).map(|_| new_order(&user)).collect();
+            Order::create_many(db, rows).await?;
+        }
+        Ok(NoContent)
+    }
+
+    pub const SMALL_LINE: u32 = line!() + 8;
+
+    /// Three rows per iteration: too few to be a batch.
+    #[post("/small")]
+    async fn small(db: Db) -> Result<NoContent> {
+        let user = User::query().limit(1).all(db).await?.remove(0);
+        for _ in 0..3 {
+            let rows: Vec<NewOrder> = (0..3).map(|_| new_order(&user)).collect();
+            Order::create_many(db, rows).await?;
+        }
+        Ok(NoContent)
+    }
+
     fn new_order(user: &User) -> NewOrder {
         NewOrder {
             user: user.id.into(),
@@ -476,6 +504,37 @@ async fn inserts_in_a_loop_are_one_insert_of_many() {
         );
         // Once: `create_many` is one insert.
         assert_eq!(logged.matches("PERF0004  ").count(), 1, "{logged}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batches_of_any_size_are_not_a_loop() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("batches") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        call(&app, "POST", "/batches").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("PERF0004"), "{engine:?}\n{logged}");
+        assert!(!logged.contains("PERF0002"), "{engine:?}\n{logged}");
+        let rows = Order::query().count(db).await.unwrap();
+        assert_eq!(rows, 20 + 4500 + 4500, "{engine:?}");
+
+        // A few rows per iteration is still a loop of inserts.
+        call(&app, "POST", "/small").await;
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(
+            logged
+                .contains("PERF0004  Writes in a loop: the same insert ran 3 times in one request")
+                && logged.contains(&format!(
+                    "at crates/balise/tests/perf.rs:{}",
+                    orders::SMALL_LINE
+                )),
+            "{engine:?}\n{logged}"
+        );
     }
 }
 

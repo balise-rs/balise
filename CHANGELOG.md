@@ -18,6 +18,9 @@ What changed in each version of Balise, newest first, written for the people who
 - `balise search` has an entry for each option of `#[model(…)]`, `#[relation(by = …)]`, `#[unique(…)]` and `#[index(…)]`, as it has for `#[field(…)]` and `#[input(…)]`: `balise search owned_by`, `table`, `prefix`, `public`, `owned_through`, `expected_rows`, `by`, `unique`, `index` (#39). `#[unique(a, b)]` and `#[index(a, b)]` are `unique::columns` and `index::columns`, found by `unique` and `index` too. `#[model(table = "x")]` is searched as written.
 - Nothing is removed or reworded: `code`, `message` and `fields` are as before. Known gap: the reason of `VAL0009` is still English.
 
+- A batched import no longer reports `PERF0004` or `PERF0002` (#122). An insert of 10 rows or more in one statement is never counted as a write in a loop; `create_many` inserts 500 rows per statement, builds its rows and reads them back a few hundred at a time and yields in between, so a batch of any size stays under the threshold. Rows inserted one at a time, or `create_many` of fewer than 10 rows per iteration, are still reported.
+- `balise audit` keeps a digest of the project's sources in `last.json`: a finding gone with the sources unchanged is shown as "not reproduced", never "fixed", and a known one stays in `perf-baseline.toml`. The end-of-task hook blocks on `PERF0002` only if the previous audit had it too or, on a first sighting, it shows again when the tests that raised it run again alone, one at a time; otherwise it is a note, said once. The JSON of the audit lists `not_reproduced` under `changes`.
+
 ### New error codes
 
 12 codes are new, none was removed or renamed: `JOB` 9 (`JOB0001`–`JOB0009`), `CMP` 3 (`CMP0060`–`CMP0062`).

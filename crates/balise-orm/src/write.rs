@@ -220,11 +220,23 @@ pub trait Write: Model {
         new: impl IntoIterator<Item = N>,
     ) -> impl Future<Output = Result<Vec<Self>, Error>> + Send {
         let at = Location::caller();
-        let rows: Vec<Vec<Stored>> = new
-            .into_iter()
-            .map(|new| new.into_model().to_row())
-            .collect();
-        insert::<Self>(db, rows, at)
+        // Only the models are collected here, a move each: their rows are built in the
+        // future, a few hundred between two yields, so that no step of a large batch holds
+        // the thread.
+        let models: Vec<Self> = new.into_iter().map(|new| new.into_model()).collect();
+        async move {
+            let mut written = Vec::with_capacity(models.len());
+            let mut models = models.into_iter().peekable();
+            while models.peek().is_some() {
+                let rows: Vec<Vec<Stored>> = models
+                    .by_ref()
+                    .take(ROWS_PER_STATEMENT)
+                    .map(|model| model.to_row())
+                    .collect();
+                written.extend(insert::<Self>(db, rows, at).await?);
+            }
+            Ok(written)
+        }
     }
 
     /// Inserts a row, or updates the row with the same values in a unique key the model
@@ -427,20 +439,31 @@ pub(crate) fn columns<M: Model>(engine: Engine) -> String {
 /// How many values one statement holds at most: SQLite allows 32766.
 pub(crate) const VALUES_PER_STATEMENT: usize = 32_000;
 
-/// Inserts rows, a statement per few thousand values, and reads them back.
+/// How many rows one statement holds at most, so that building it and reading its rows back
+/// stays a short step, whatever the size of the batch.
+pub(crate) const ROWS_PER_STATEMENT: usize = 500;
+
+/// Rows read back between two yields.
+const ROWS_PER_YIELD: usize = 256;
+
+/// Inserts rows, a statement per few hundred rows, and reads them back.
 pub(crate) async fn insert<M: Model>(
     db: Db,
     rows: Vec<Vec<Stored>>,
     at: &'static Location<'static>,
 ) -> Result<Vec<M>, Error> {
-    let per_statement = (VALUES_PER_STATEMENT / M::COLUMNS.len()).max(1);
+    let per_statement = (VALUES_PER_STATEMENT / M::COLUMNS.len()).clamp(1, ROWS_PER_STATEMENT);
     let mut written = Vec::with_capacity(rows.len());
     for chunk in rows.chunks(per_statement) {
         let sql = insert_sql::<M>(db.engine(), chunk, true);
         let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
-        for values in rows.rows {
+        for (index, values) in rows.rows.into_iter().enumerate() {
+            if index > 0 && index % ROWS_PER_YIELD == 0 {
+                yield_now().await;
+            }
             written.push(read_row(values, at)?);
         }
+        yield_now().await;
     }
     Ok(written)
 }
@@ -682,4 +705,10 @@ pub(crate) fn assignments<M: Model>(sql: &mut Sql, changes: Vec<Set<M>>) -> Stri
         sets.push(format!("{} = {now}", ident(M::COLUMNS[i])));
     }
     sets.join(", ")
+}
+
+/// Gives the thread back to the runtime once.
+async fn yield_now() {
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    tokio::task::yield_now().await;
 }
