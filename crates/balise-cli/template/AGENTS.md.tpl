@@ -223,7 +223,7 @@ It lists the lines of this file that still name the module: edit them by hand.
   logo: File`, then `input.logo.store("shops/logos").await?`, a `StoredFile` the model holds,
   `pub logo: Option<StoredFile>`. A route that returns it sends the file, behind its guards;
   an `Output` never holds it{{/if}}{{#if orm_front}}, a page shows it with
-  `<img src={shops.logo.url({ params: { id } })} />`{{/if}}{{#if orm}}. Replacing it, `old.delete().await?`.
+  `<img src={shops.logo.url({ params: { id } })} />`{{/if}}{{#if orm}}. Replacing or clearing it with an update trashes the old file after the commit: no `old.delete()` needed.
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
   `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
   `.order_by(|s| s.created_at.desc())` (by a value of another table, never in Rust after reading

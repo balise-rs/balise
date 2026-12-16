@@ -1653,11 +1653,47 @@ impl<M: Model, B> Query<M, B> {
                     at,
                 ));
             }
+            // The file columns this writes: the files they hold go to the trash.
+            let files = crate::files::file_columns(M::TABLE);
+            let targets: Vec<(&'static str, Option<Stored>)> = changes
+                .iter()
+                .filter(|set| files.contains(&set.column))
+                .filter_map(|set| set.file_target())
+                .collect();
+            let mut select = Sql::of::<M>(db.engine());
+            let select_filter = match targets.is_empty() {
+                true => String::new(),
+                false => self.where_clause(&mut select, None),
+            };
             let mut sql = Sql::of::<M>(db.engine());
             let sets = assignments::<M>(&mut sql, changes);
             let filter = self.where_clause(&mut sql, None);
             sql.text = format!("UPDATE {} SET {sets}{filter}", ident(M::TABLE));
-            db.run(&sql.text, &sql.params, at).await
+            let adopted: Vec<String> = targets
+                .iter()
+                .filter_map(|(_, new)| match new {
+                    Some(Stored::Text(path)) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+            crate::files::replacing(db, !targets.is_empty(), adopted, move |db| async move {
+                let mut paths = Vec::new();
+                for (column, new) in &targets {
+                    paths.extend(
+                        crate::files::replaced_by(
+                            db,
+                            M::TABLE,
+                            column,
+                            &select_filter,
+                            select.params.clone(),
+                            new.as_ref(),
+                        )
+                        .await?,
+                    );
+                }
+                Ok((db.run(&sql.text, &sql.params, at).await?, paths))
+            })
+            .await
         }
     }
 

@@ -60,6 +60,16 @@ mod shops {
         pub file: StoredFile,
     }
 
+    /// A badge by code: upserted, its file replaced.
+    #[derive(Model, Debug)]
+    #[model(public)]
+    #[unique(code)]
+    pub struct Badge {
+        pub id: BadgeId,
+        pub code: String,
+        pub file: Option<StoredFile>,
+    }
+
     #[derive(Input)]
     struct UploadLogo {
         #[input(max_size = "1KB", types("image/png"))]
@@ -101,6 +111,19 @@ mod shops {
     async fn upload(id: Path<ShopId>, db: Db, input: Body<UploadLogo>) -> Result<NoContent> {
         let shop = Shop::get(db, id).for_update().await?;
         let stored = input.logo.store("shops/logos").await?;
+        shop.update(db, |s| s.logo = Some(stored)).await?;
+        Ok(NoContent)
+    }
+
+    /// Still deletes the old file by hand before the update, as before the update did it.
+    #[put("/shops/{id}/logo-by-hand")]
+    async fn upload_by_hand(
+        id: Path<ShopId>,
+        db: Db,
+        input: Body<UploadLogo>,
+    ) -> Result<NoContent> {
+        let shop = Shop::get(db, id).for_update().await?;
+        let stored = input.logo.store("shops/logos").await?;
         if let Some(old) = &shop.logo {
             old.delete().await?;
         }
@@ -108,12 +131,39 @@ mod shops {
         Ok(NoContent)
     }
 
+    /// Replaces the logo, then fails: the row and the old file stay.
+    #[put("/shops/{id}/logo-failing")]
+    async fn upload_then_fail(
+        id: Path<ShopId>,
+        db: Db,
+        input: Body<UploadLogo>,
+    ) -> Result<NoContent> {
+        let shop = Shop::get(db, id).for_update().await?;
+        let stored = input.logo.store("shops/logos").await?;
+        shop.update(db, |s| s.logo = Some(stored)).await?;
+        Err(ShopError::NoLogo.into())
+    }
+
+    /// Changes the name only.
+    #[put("/shops/{id}/name")]
+    async fn rename(id: Path<ShopId>, db: Db) -> Result<NoContent> {
+        let shop = Shop::get(db, id).for_update().await?;
+        shop.update(db, |s| s.name = format!("{}!", s.name)).await?;
+        Ok(NoContent)
+    }
+
+    /// Writes the same logo again.
+    #[put("/shops/{id}/same-logo")]
+    async fn same_logo(id: Path<ShopId>, db: Db) -> Result<NoContent> {
+        let shop = Shop::get(db, id).for_update().await?;
+        let logo = shop.logo.clone();
+        shop.update(db, |s| s.logo = logo).await?;
+        Ok(NoContent)
+    }
+
     #[delete("/shops/{id}/logo")]
     async fn remove(id: Path<ShopId>, db: Db) -> Result<NoContent> {
         let shop = Shop::get(db, id).for_update().await?;
-        if let Some(logo) = &shop.logo {
-            logo.delete().await?;
-        }
         shop.update(db, |s| s.logo = None).await?;
         Ok(NoContent)
     }
@@ -148,7 +198,7 @@ mod shops {
     }
 }
 
-use shops::{Caption, NewCaption, NewPhoto, NewPin, NewShop, Photo, Pin, Shop};
+use shops::{Badge, Caption, NewBadge, NewCaption, NewPhoto, NewPin, NewShop, Photo, Pin, Shop};
 
 #[post("/sign-in")]
 async fn sign_in(sessions: Sessions) -> Result<NoContent> {
@@ -549,6 +599,16 @@ async fn the_files_of_a_deleted_row_go_with_it_after_the_commit() {
     }
 }
 
+/// The paths in the trash.
+async fn trash(db: Db) -> Vec<String> {
+    db.sql::<Path>("SELECT path FROM balise_file_trash", ())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.0)
+        .collect()
+}
+
 /// A path of the trash.
 struct Path(String);
 
@@ -676,5 +736,226 @@ impl Row for Attempts {
             balise::__private::orm::row_column(names, &mut values, "attempts")?,
             balise::__private::orm::row_column(names, &mut values, "error")?,
         ))
+    }
+}
+
+async fn shop_with(db: Db, name: &str, logo: Option<StoredFile>) -> Shop {
+    Shop::create(
+        db,
+        NewShop {
+            name: name.into(),
+            logo,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn put(address: SocketAddr, cookie: &str, route: &str, shop: &Shop) -> u16 {
+    let head = format!("PUT /api/shops/{}/{route}", shop.id);
+    send(address, &head, &[cookie], b"").await.status
+}
+
+async fn upload_to(address: SocketAddr, cookie: &str, route: &str, shop: &Shop) -> u16 {
+    let mut body = b"--b\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"logo.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
+    body.extend_from_slice(PNG);
+    body.extend_from_slice(b"\r\n--b--\r\n");
+    let head = format!("PUT /api/shops/{}/{route}", shop.id);
+    let content_type = "Content-Type: multipart/form-data; boundary=b";
+    send(address, &head, &[content_type, cookie], &body)
+        .await
+        .status
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_trashes_the_file_it_replaces_or_clears() {
+    let _one = ONE.lock().await;
+    let address = start().await;
+    for (engine, url) in databases("update") {
+        let db = test_database(engine, &url).await.unwrap();
+        let cookie = session(address).await;
+        let old = StoredFile::sample("old.png");
+        let shop = shop_with(db, "Replaced", Some(old.clone())).await;
+
+        // Another column, or the same file written back: nothing to trash.
+        assert_eq!(put(address, &cookie, "name", &shop).await, 204);
+        assert_eq!(put(address, &cookie, "same-logo", &shop).await, 204);
+        assert!(trash(db).await.is_empty(), "{engine:?}");
+        assert!(exists(&old));
+
+        // A failed request keeps the row and the file, and the trash is empty.
+        assert_eq!(
+            upload_to(address, &cookie, "logo-failing", &shop).await,
+            404
+        );
+        drain(db).await;
+        assert!(exists(&old), "{engine:?}");
+        assert_eq!(
+            Shop::get(db, shop.id).await.unwrap().logo,
+            Some(old.clone())
+        );
+
+        // Replaced, without any call to `delete`.
+        assert_eq!(upload_to(address, &cookie, "logo", &shop).await, 204);
+        drain(db).await;
+        assert!(!exists(&old), "{engine:?}");
+        let new = Shop::get(db, shop.id).await.unwrap().logo.unwrap();
+        assert!(exists(&new), "{engine:?}");
+
+        // Cleared.
+        let head = format!("DELETE /api/shops/{}/logo", shop.id);
+        assert_eq!(send(address, &head, &[&cookie], b"").await.status, 204);
+        drain(db).await;
+        assert!(!exists(&new), "{engine:?}");
+        assert!(trash(db).await.is_empty(), "{engine:?}");
+
+        // A handler that still deletes by hand: one trash row, no error.
+        let again = shop_with(db, "By hand", Some(StoredFile::sample("hand.png"))).await;
+        let before = again.logo.clone().unwrap();
+        assert_eq!(
+            upload_to(address, &cookie, "logo-by-hand", &again).await,
+            204
+        );
+        drain(db).await;
+        assert!(!exists(&before), "{engine:?}");
+        assert!(trash(db).await.is_empty(), "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_still_held_by_another_row_is_kept() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("shared") {
+        let db = test_database(engine, &url).await.unwrap();
+        let file = StoredFile::sample("shared.png");
+        let first = shop_with(db, "First", Some(file.clone())).await;
+        shop_with(db, "Second", Some(file.clone())).await;
+        let id = first.id;
+        db.transaction(async move |db| {
+            Shop::get(db, id)
+                .for_update()
+                .await?
+                .update(db, |s| s.logo = None)
+                .await
+        })
+        .await
+        .unwrap();
+        drain(db).await;
+        assert!(exists(&file), "{engine:?}: still held by the second");
+
+        // A swap in one transaction keeps both.
+        let a = shop_with(db, "A", Some(StoredFile::sample("a.png"))).await;
+        let b = shop_with(db, "B", Some(StoredFile::sample("b.png"))).await;
+        let (a_file, b_file) = (a.logo.clone().unwrap(), b.logo.clone().unwrap());
+        let (ida, idb) = (a.id, b.id);
+        let (x, y) = (a_file.clone(), b_file.clone());
+        db.transaction(async move |db| {
+            Shop::get(db, ida)
+                .for_update()
+                .await?
+                .update(db, |s| s.logo = None)
+                .await?;
+            Shop::get(db, idb)
+                .for_update()
+                .await?
+                .update(db, |s| s.logo = Some(x))
+                .await?;
+            Shop::get(db, ida)
+                .for_update()
+                .await?
+                .update(db, |s| s.logo = Some(y))
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        drain(db).await;
+        assert!(exists(&a_file) && exists(&b_file), "{engine:?}");
+        assert!(trash(db).await.is_empty(), "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bulk_update_trashes_the_files_of_the_rows_it_changes() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("bulk-update") {
+        let db = test_database(engine, &url).await.unwrap();
+        let (a, b, c) = (
+            StoredFile::sample("a.png"),
+            StoredFile::sample("b.png"),
+            StoredFile::sample("c.png"),
+        );
+        shop_with(db, "Bulk", Some(a.clone())).await;
+        shop_with(db, "Bulk", Some(b.clone())).await;
+        shop_with(db, "Bulk", None).await;
+        shop_with(db, "Other", Some(c.clone())).await;
+
+        // Set: the row that already holds the new file is untouched.
+        let kept = b.clone();
+        let changed = Shop::query()
+            .filter(|s| s.name.eq("Bulk"))
+            .update(db, |s| s.logo.set(kept.clone()))
+            .await
+            .unwrap();
+        assert_eq!(changed, 3, "{engine:?}");
+        assert!(trash(db).await.is_empty(), "outside a request, at once");
+        assert!(!exists(&a), "{engine:?}");
+        assert!(exists(&b) && exists(&c), "{engine:?}");
+
+        // Cleared.
+        Shop::query()
+            .filter(|s| s.name.eq("Bulk"))
+            .update(db, |s| s.logo.clear())
+            .await
+            .unwrap();
+        assert!(!exists(&b), "{engine:?}");
+        assert!(exists(&c), "{engine:?}: not matched");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upsert_and_a_cascade_model_trash_the_file_they_replace() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("upsert") {
+        let db = test_database(engine, &url).await.unwrap();
+        let shop = shop_with(db, "Photos", None).await;
+        let old = StoredFile::sample("p1.png");
+        let photo = Photo::create(
+            db,
+            NewPhoto {
+                shop: shop.id.into(),
+                file: old.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let new = StoredFile::sample("p2.png");
+        let (id, next) = (photo.id, new.clone());
+        db.transaction(async move |db| {
+            Photo::get(db, id)
+                .for_update()
+                .await?
+                .update(db, |p| p.file = next)
+                .await
+        })
+        .await
+        .unwrap();
+        drain(db).await;
+        assert!(!exists(&old) && exists(&new), "{engine:?}");
+
+        // An upsert: the first inserts, the second replaces the file, the third keeps it.
+        let (one, two) = (StoredFile::sample("b1.png"), StoredFile::sample("b2.png"));
+        let badge = |file: &StoredFile| NewBadge {
+            code: "gold".into(),
+            file: Some(file.clone()),
+        };
+        Badge::upsert(db, badge(&one), |b| b.code).await.unwrap();
+        assert!(trash(db).await.is_empty() && exists(&one), "{engine:?}");
+        Badge::upsert(db, badge(&one), |b| b.code).await.unwrap();
+        drain(db).await;
+        assert!(exists(&one), "{engine:?}: the same file");
+        Badge::upsert(db, badge(&two), |b| b.code).await.unwrap();
+        drain(db).await;
+        assert!(!exists(&one) && exists(&two), "{engine:?}");
     }
 }
