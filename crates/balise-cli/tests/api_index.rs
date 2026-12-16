@@ -127,10 +127,11 @@ fn every_option_of_the_derives_has_an_entry() {
         let source = std::fs::read_to_string(crates().join(file)).unwrap();
         let mut declared: Vec<String> = Vec::new();
         for constant in constants {
-            let line = source
-                .lines()
-                .find(|line| line.starts_with(&format!("const {constant}: &str = ")))
+            // The constant, whether rustfmt put its text on the same line or the next.
+            let start = source
+                .find(&format!("const {constant}: &str ="))
                 .unwrap_or_else(|| panic!("`const {constant}` is not in {file}"));
+            let line = source[start..].split(";\n").next().unwrap_or_default();
             // Each option is code in the list: `min`, `length(min = …, max = …)`, `one_of(…)`.
             declared.extend(line.split('`').skip(1).step_by(2).map(|code| {
                 code.chars()

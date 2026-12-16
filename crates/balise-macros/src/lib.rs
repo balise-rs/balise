@@ -463,8 +463,9 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   (`CMP0029`). It is in the ids only, never in the database schema.
 ///   Search words: id prefix, prefix of ids.
 /// - `#[model(owned_by = User)]`: the rows belong to a user, through a `BelongsTo<User>` field.
-///   Every read says whose: `Order::owned_by(owner)`, or `Order::all_owners(reason)`; the
-///   owner's column is part of every query and of the unique keys. A model with a
+///   Every read says whose: `Order::owned_by(owner)`, or `Order::all_owners(reason)`; every
+///   query filters on the owner's column; a unique key per owner names it, `#[unique(user,
+///   reference)]`. A model with a
 ///   `BelongsTo<User>` field and no owner declared is `CMP0029`.
 ///   Search words: owner, tenant, ownership, multi-tenant, per user.
 /// - `#[model(owned_through = order)]`: the rows have the owner of their parent, the model of
