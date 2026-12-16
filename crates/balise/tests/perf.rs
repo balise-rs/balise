@@ -5,6 +5,8 @@
 //! without a query; and a task that captured the request's `db`. On SQLite, and on PostgreSQL
 //! when `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use balise::__private::orm::{Engine, test_database};
@@ -322,12 +324,7 @@ fn logs() -> Arc<Mutex<Vec<String>>> {
 }
 
 fn server() -> Arc<Server> {
-    balise_core::file::set_storage(
-        &std::env::temp_dir()
-            .join("balise-perf-tests")
-            .display()
-            .to_string(),
-    );
+    common::use_temp_storage("perf-tests");
     let config = Config::defaults(Environment::Test);
     let router = Router::build(routes(), &config.api_base()).unwrap();
     Arc::new(Server::new(router, &config))
