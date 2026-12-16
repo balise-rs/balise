@@ -15,6 +15,9 @@ fn a_stored_file_is_written_outside_the_crate() {
 
     assert!(storage.starts_with(std::env::temp_dir()), "{storage:?}");
     assert!(!storage.starts_with(crate_dir), "{storage:?}");
-    assert!(!crate_dir.join("storage").exists());
+
+    let file = sample.absolute();
+    assert!(file.starts_with(&storage), "{file:?}");
+    assert!(!file.starts_with(crate_dir), "{file:?}");
     drop(sample);
 }
