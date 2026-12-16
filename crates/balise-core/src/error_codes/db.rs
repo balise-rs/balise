@@ -523,7 +523,12 @@ What reaches a client, and what does not:
       #[field(refuse(ends_with("@gmail.com", "@yahoo.com"), message = "must be a work address"))]
       contact: String,
 
-A write that breaks a `refuse` directly, without an input, is this error too.
+A write that breaks a `refuse` directly, without an input, is this error too: its message
+quotes the rule as declared (`refuse(ends_with("@gmail.com"), message = "…")`), and the error
+of the field is the one an input gives, `VAL0006`, rule `refuse`, with the same params and the
+declared message. When several rules refuse the value, the first one declared answers. Balise
+reads the value from the statement it wrote; a write it cannot read (hand-written SQL), or a
+value no `refuse` matches (a `min`, a `length`, a `check = "…"`), shows the SQL of the column.
 
 A factory makes values that meet the rules of each field, not a `check` that ties several
 fields together. Declare on the model what the factory gives a field of such a check, once
