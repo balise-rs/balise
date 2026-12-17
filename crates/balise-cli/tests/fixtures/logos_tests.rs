@@ -35,6 +35,17 @@ async fn the_limits_of_a_route_are_tested_with_its_files(app: TestApp) {
     assert_eq!(request.send().await.error().code(), "FILE0003");
 }
 
+#[balise::test]
+async fn a_test_checks_whether_a_stored_file_exists(app: TestApp) {
+    let file = balise::StoredFile::sample("logo.png");
+    assert!(app.file_exists(&file));
+    std::fs::remove_file(file.absolute()).unwrap();
+    assert!(!app.file_exists(&file));
+    // A directory in its place is not a file.
+    std::fs::create_dir(file.absolute()).unwrap();
+    assert!(!app.file_exists(&file));
+}
+
 #[test]
 #[should_panic(expected = "`logo.svg` has no extension of a type Balise checks: .png, .jpg")]
 fn an_unknown_extension_says_the_known_ones() {

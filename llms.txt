@@ -2898,6 +2898,19 @@ let calls = app.http_calls();
 assert_eq!(calls[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
 ```
 
+### test::TestApp::file_exists
+
+`pub fn file_exists(&self, file: &balise_core::file::StoredFile) -> bool` · method of `test::TestApp`
+
+Whether a stored file is still on the app's disk: a regular file at its path in
+`storage.dir`. A directory in its place, or nothing, is `false`. Once `send()` returns,
+the files of the rows its request deleted or replaced are already gone.
+
+```
+app.delete("/photos/ph_1").send().await.assert_status(204);
+assert!(!app.file_exists(&photo));
+```
+
 ### test::TestApp::sign_in_as
 
 `pub async fn sign_in_as<U: balise_orm::Model>(&self, user: &U)` · method of `test::TestApp`
