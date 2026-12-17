@@ -916,6 +916,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_index_name_of_before_is_renamed_without_breaking() {
+        let new = photos(&["property_id", "is_cover"], None);
+        let mut old = new.clone();
+        let short = old.tables[0].indexes[0].name.clone();
+        let long = "photos_property_id_is_cover_key_with_a_name_that_was_once_kept_whole";
+        assert!(long.len() > 63 && short.len() <= 63);
+        old.tables[0].indexes[0].name = long.into();
+        let changes = diff(&old, &new, &[]).unwrap().changes;
+        assert_eq!(
+            changes.iter().map(Change::summary).collect::<Vec<_>>(),
+            [format!("rename unique key `{long}` to `{short}`")]
+        );
+        assert!(!changes.iter().any(Change::breaking));
+    }
+
+    #[test]
     fn a_condition_follows_a_column_renamed() {
         let old = photos(&["property_id"], Some("is_cover = true"));
         let mut new = photos(&["property_id"], Some("cover = true"));
