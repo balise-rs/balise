@@ -115,7 +115,8 @@ impl Index {
 
     /// An index that may be partial, `orders_user_id_when_is_cover_true_key`: named after its
     /// condition too, so that two keys on the same columns are two names. A name beyond what
-    /// PostgreSQL keeps is cut and ends with a hash of the whole, so that it stays one name.
+    /// PostgreSQL keeps is cut and ends with a hash of the whole, so that it stays one name: for
+    /// a partial key only, the name of a full key is left as it always was.
     pub fn keyed(table: &str, columns: Vec<String>, unique: bool, when: Option<String>) -> Index {
         let kind = if unique { "key" } else { "idx" };
         let condition = when
@@ -123,7 +124,7 @@ impl Index {
             .map(|when| format!("_when_{}", words(when)))
             .unwrap_or_default();
         let mut name = format!("{table}_{}{condition}_{kind}", columns.join("_"));
-        if name.len() > NAME_LIMIT {
+        if when.is_some() && name.len() > NAME_LIMIT {
             let hash = &checksum(&name)[..8];
             let mut end = NAME_LIMIT - hash.len() - 1;
             while !name.is_char_boundary(end) {
@@ -850,6 +851,16 @@ mod tests {
         assert_eq!(
             Index::new("orders", vec!["shop_id".into()], false).name,
             "orders_shop_id_idx"
+        );
+        // A full key keeps its long name, as before.
+        let full = Index::new(
+            "a_table_with_a_rather_long_name",
+            vec!["a_very_long_column_name".into(), "another_long_name".into()],
+            true,
+        );
+        assert_eq!(
+            full.name,
+            "a_table_with_a_rather_long_name_a_very_long_column_name_another_long_name_key"
         );
     }
 
