@@ -552,7 +552,10 @@ async fn a_deadlock_names_the_other_lock() {
 }
 
 async fn start() -> std::net::SocketAddr {
-    let config = Config::default();
+    start_with(Config::default()).await
+}
+
+async fn start_with(config: Config) -> std::net::SocketAddr {
     let server = Server::new(
         Router::build(routes(), &config.api_base()).unwrap(),
         &config,
@@ -709,6 +712,12 @@ async fn a_task_commits_its_progress_and_keeps_it_when_it_fails_later() {
         let (ended, over) = tokio::sync::oneshot::channel();
         balise::spawn(async move |db: Db| {
             Product::create(db, new_product("Batch 1", 1)).await?;
+            // Queued on SQLite until the transaction ends: it runs at the checkpoint.
+            db.independent()
+                .create(NewAttempt {
+                    email: "checkpoint@example.com".to_string(),
+                })
+                .await?;
             db.after_commit(async {
                 HOOK.store(true, Ordering::SeqCst);
                 Ok(())
@@ -760,9 +769,11 @@ async fn commit_is_refused_in_a_request_and_in_a_transaction_and_free_outside() 
     let _one = ONE.lock().await;
     for (engine, url) in databases("commit-refused") {
         test_database(engine, &url).await.unwrap();
-        let address = start().await;
+        // A test configuration shows the code of an error in the response.
+        let address = start_with(Config::defaults(balise_core::config::Environment::Test)).await;
         let response = request(address, "POST", "/products/commit").await;
         assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+        assert!(response.contains("DB0055"), "{response}");
         let db = test_database(engine, &url).await.unwrap();
         assert!(
             !Product::query()

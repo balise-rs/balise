@@ -145,6 +145,24 @@ mod orders {
         Ok(NoContent)
     }
 
+    pub static IMPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// An import in a task: batches of 20 rows, a commit after each.
+    #[post("/import")]
+    async fn import(_db: Db) -> Result<NoContent> {
+        balise::spawn(async move |db: Db| {
+            let user = User::query().limit(1).all(db).await?.remove(0);
+            for _ in 0..6 {
+                let rows: Vec<NewOrder> = (0..20).map(|_| new_order(&user)).collect();
+                Order::create_many(db, rows).await?;
+                db.commit().await?;
+            }
+            IMPORTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        Ok(NoContent)
+    }
+
     pub const SMALL_LINE: u32 = line!() + 8;
 
     /// Three rows per iteration: too few to be a batch.
@@ -562,6 +580,39 @@ async fn a_filter_no_index_serves_is_a_full_scan() {
             "{engine:?}\n{logged}"
         );
         assert!(!logged.contains("warning"), "{engine:?}\n{logged}");
+    }
+}
+
+/// A task that commits after each batch of an import is not a write in a loop, and holds the
+/// event loop no longer than a batch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_importing_in_batches_with_commits_raises_no_finding() {
+    use std::sync::atomic::Ordering;
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("import") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        orders::IMPORTED.store(false, Ordering::SeqCst);
+        call(&server(), "POST", "/import").await;
+        for _ in 0..200 {
+            if orders::IMPORTED.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            orders::IMPORTED.load(Ordering::SeqCst),
+            "{engine:?}: the task did not end"
+        );
+        assert_eq!(
+            Order::query().count(db).await.unwrap(),
+            20 + 120,
+            "{engine:?}"
+        );
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("PERF0004"), "{engine:?}\n{logged}");
+        assert!(!logged.contains("PERF0002"), "{engine:?}\n{logged}");
     }
 }
 
