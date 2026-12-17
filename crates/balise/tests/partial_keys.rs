@@ -3,6 +3,8 @@
 //! URL of a database the tests may empty (`just test-postgres`). In a test binary of its own:
 //! the models of a binary are its tables.
 
+mod common;
+
 use balise::prelude::*;
 use balise::{__private::orm::Engine, __private::orm::test_database};
 
@@ -54,7 +56,7 @@ pub struct Badge {
 }
 
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-partial-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("partial-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

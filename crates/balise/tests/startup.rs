@@ -2,6 +2,8 @@
 //! task does, on SQLite and, with `BALISE_TEST_POSTGRES`, on PostgreSQL (`just
 //! test-postgres`). In a test binary of its own: the models of a binary are its tables.
 
+mod common;
+
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -108,7 +110,7 @@ fn panicking() -> Startup {
 }
 
 fn databases() -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join("balise-startup.sqlite3");
+    let path = common::temp_sqlite("startup");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

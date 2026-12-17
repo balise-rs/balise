@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 /// stores a file before any `set_storage` would write into the crate directory. Calling this
 /// first (it is idempotent) makes the place independent of the order of the tests. The
 /// directory is under the system's temporary directory, unique to `name` and to the process.
+#[allow(dead_code)]
 pub fn use_temp_storage(name: &str) -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -17,4 +18,14 @@ pub fn use_temp_storage(name: &str) -> PathBuf {
         dir
     })
     .clone()
+}
+
+/// The file of a SQLite test database, unique to `name` and to the process.
+///
+/// Every test deletes its database when it starts, so two test runs at once (two worktrees
+/// sharing the temporary directory, or two `cargo test` of one checkout) would delete each
+/// other's databases if the name were the same.
+#[allow(dead_code)]
+pub fn temp_sqlite(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("balise-{name}-{}.sqlite3", std::process::id()))
 }

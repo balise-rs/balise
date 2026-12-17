@@ -608,7 +608,8 @@ mod tests {
     /// Every test names the storage before anything reads it: the first reader would fix the
     /// default, `storage/` of the crate.
     fn use_temp_storage() {
-        let storage = std::env::temp_dir().join("balise-core-tests");
+        let storage =
+            std::env::temp_dir().join(format!("balise-core-tests-{}", std::process::id()));
         file::set_storage(&storage.display().to_string());
     }
 

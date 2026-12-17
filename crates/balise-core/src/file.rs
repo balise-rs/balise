@@ -818,7 +818,7 @@ mod io {
         async fn a_delete_waits_for_the_success_of_the_request_that_asks_it() {
             super::super::set_storage(
                 &std::env::temp_dir()
-                    .join("balise-core-file-tests")
+                    .join(format!("balise-core-file-tests-{}", std::process::id()))
                     .display()
                     .to_string(),
             );

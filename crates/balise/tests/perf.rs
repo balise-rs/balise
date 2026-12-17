@@ -306,7 +306,7 @@ mod orders {
 }
 
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-perf-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("perf-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
