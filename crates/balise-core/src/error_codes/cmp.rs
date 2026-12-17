@@ -1031,4 +1031,28 @@ every cron. Examples: `*/15 * * * *` every 15 minutes, `0 3 * * *` every day at 
 `30 8 * * mon-fri` on weekdays at 08:30, `0 0 1 * *` on the first of each month.
 "#,
     }
+    CMP0063 {
+        title: "A bound that does not fit its field's type",
+        message: "`{field}` has `{rule} = {bound}`, which {reason}",
+        fix: "Write a bound inside the range of the type, or a whole number for an integer, or change the field's type to one that holds it (`u16`, `i64`, `f64`).",
+        explanation: r#"
+`min` and `max` are compared with the value of the field, so they must be numbers the type
+can hold. A bound outside its range, or written with a decimal point on an integer, is
+refused when it compiles:
+
+    #[input(min = 300)]          // `u8` holds 0 to 255
+    pub level: u8,
+
+    #[field(min = 1.5)]          // `i64` holds whole numbers only; `5.0` is refused too
+    pub stock: i64,
+
+Ranges: `u8` 0 to 255, `u16` 0 to 65535, `u32` 0 to 4294967295, `u64` and `usize` 0 to
+18446744073709551615, `i8` -128 to 127, `i16` -32768 to 32767, `i32` -2147483648 to
+2147483647, `i64` and `isize` -9223372036854775808 to 9223372036854775807. `usize` and
+`isize` are read as 64 bits. A float field (`f64`) takes any number.
+
+`Option<…>` is looked through. A type alias or a path is not read here: the Rust compiler
+reports a bound that does not fit it.
+"#,
+    }
 }
