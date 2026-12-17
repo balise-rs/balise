@@ -4,6 +4,8 @@
 //! under it, in the description of each. On SQLite, and on PostgreSQL when
 //! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use balise::__private::orm::{Engine, test_database};
@@ -124,7 +126,7 @@ use orders::OrderView;
 use users::{NewUser, User};
 
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-guards-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("guards-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

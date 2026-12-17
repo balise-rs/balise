@@ -4,6 +4,8 @@
 //! empty (`just test-postgres`). In a test binary of its own: the models of a binary are its
 //! tables.
 
+mod common;
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -245,7 +247,7 @@ fn write(text: &str, kind: Kind) -> Write {
 
 /// The databases to run on: a fresh SQLite file, and PostgreSQL when given.
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-jobs-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("jobs-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

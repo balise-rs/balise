@@ -4,6 +4,8 @@
 //! only. On SQLite, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a
 //! database the tests may empty; the mail server is a fake one, on this machine.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use balise::__private::orm::{Engine, test_database};
@@ -60,7 +62,7 @@ struct Waiting {
 
 /// The databases to run on: a fresh SQLite file, and PostgreSQL when given.
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-mails-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("mails-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
