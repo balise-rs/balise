@@ -14,7 +14,7 @@ error: CMP0063: `count` has `max = -1`, which is outside the range of `u32` (0 t
 11 |     #[input(max = -1)]
    |             ^^^
 
-error: CMP0063: `stock` has `min = 1.5`, which is a fraction, and `i64` holds whole numbers only
+error: CMP0063: `stock` has `min = 1.5`, which is written with a decimal point, and `i64` holds whole numbers only
          fix: Write a bound inside the range of the type, or a whole number for an integer, or change the field's type to one that holds it (`u16`, `i64`, `f64`).
          more: balise explain CMP0063
   --> tests/ui/rules_bound_out_of_type.rs:17:13
@@ -22,7 +22,7 @@ error: CMP0063: `stock` has `min = 1.5`, which is a fraction, and `i64` holds wh
 17 |     #[input(min = 1.5)]
    |             ^^^
 
-error: CMP0063: `whole` has `min = 5.0`, which is a fraction, and `i32` holds whole numbers only
+error: CMP0063: `whole` has `min = 5.0`, which is written with a decimal point, and `i32` holds whole numbers only
          fix: Write a bound inside the range of the type, or a whole number for an integer, or change the field's type to one that holds it (`u16`, `i64`, `f64`).
          more: balise explain CMP0063
   --> tests/ui/rules_bound_out_of_type.rs:23:13

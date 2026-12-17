@@ -958,7 +958,7 @@ impl FieldRules {
             for (ident, lit) in self.min.iter().chain(self.max.iter()) {
                 let reason = match lit {
                     Lit::Float(_) => Some(format!(
-                        "is a fraction, and `{name_ty}` holds whole numbers only"
+                        "is written with a decimal point, and `{name_ty}` holds whole numbers only"
                     )),
                     Lit::Int(int) => match int.base10_parse::<i128>() {
                         Ok(n) if (low..=high).contains(&n) => None,

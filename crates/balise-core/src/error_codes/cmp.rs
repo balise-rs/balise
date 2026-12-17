@@ -1037,8 +1037,8 @@ every cron. Examples: `*/15 * * * *` every 15 minutes, `0 3 * * *` every day at 
         fix: "Write a bound inside the range of the type, or a whole number for an integer, or change the field's type to one that holds it (`u16`, `i64`, `f64`).",
         explanation: r#"
 `min` and `max` are compared with the value of the field, so they must be numbers the type
-can hold. A bound outside its range, or a fraction on an integer, is refused when it
-compiles:
+can hold. A bound outside its range, or written with a decimal point on an integer, is
+refused when it compiles:
 
     #[input(min = 300)]          // `u8` holds 0 to 255
     pub level: u8,
