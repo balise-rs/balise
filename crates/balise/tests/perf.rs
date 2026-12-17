@@ -5,6 +5,8 @@
 //! without a query; and a task that captured the request's `db`. On SQLite, and on PostgreSQL
 //! when `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use balise::__private::orm::{Engine, test_database};
@@ -140,6 +142,24 @@ mod orders {
             let rows: Vec<NewOrder> = (0..500).map(|_| new_order(&user)).collect();
             Order::create_many(db, rows).await?;
         }
+        Ok(NoContent)
+    }
+
+    pub static IMPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// An import in a task: batches of 20 rows, a commit after each.
+    #[post("/import")]
+    async fn import(_db: Db) -> Result<NoContent> {
+        balise::spawn(async move |db: Db| {
+            let user = User::query().limit(1).all(db).await?.remove(0);
+            for _ in 0..6 {
+                let rows: Vec<NewOrder> = (0..20).map(|_| new_order(&user)).collect();
+                Order::create_many(db, rows).await?;
+                db.commit().await?;
+            }
+            IMPORTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
         Ok(NoContent)
     }
 
@@ -322,12 +342,7 @@ fn logs() -> Arc<Mutex<Vec<String>>> {
 }
 
 fn server() -> Arc<Server> {
-    balise_core::file::set_storage(
-        &std::env::temp_dir()
-            .join("balise-perf-tests")
-            .display()
-            .to_string(),
-    );
+    common::use_temp_storage("perf-tests");
     let config = Config::defaults(Environment::Test);
     let router = Router::build(routes(), &config.api_base()).unwrap();
     Arc::new(Server::new(router, &config))
@@ -565,6 +580,39 @@ async fn a_filter_no_index_serves_is_a_full_scan() {
             "{engine:?}\n{logged}"
         );
         assert!(!logged.contains("warning"), "{engine:?}\n{logged}");
+    }
+}
+
+/// A task that commits after each batch of an import is not a write in a loop, and holds the
+/// event loop no longer than a batch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_importing_in_batches_with_commits_raises_no_finding() {
+    use std::sync::atomic::Ordering;
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("import") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        orders::IMPORTED.store(false, Ordering::SeqCst);
+        call(&server(), "POST", "/import").await;
+        for _ in 0..200 {
+            if orders::IMPORTED.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            orders::IMPORTED.load(Ordering::SeqCst),
+            "{engine:?}: the task did not end"
+        );
+        assert_eq!(
+            Order::query().count(db).await.unwrap(),
+            20 + 120,
+            "{engine:?}"
+        );
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("PERF0004"), "{engine:?}\n{logged}");
+        assert!(!logged.contains("PERF0002"), "{engine:?}\n{logged}");
     }
 }
 

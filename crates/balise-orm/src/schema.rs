@@ -12,7 +12,7 @@ use balise_core::input::{Match, Rule};
 use balise_core::json::Value;
 use balise_core::shape::{Shape, Stored};
 
-use crate::model::{FieldInfo, ModelInfo, Ownership, models};
+use crate::model::{FieldInfo, IndexInfo, KeyValue, ModelInfo, Ownership, models};
 use crate::sql::ident;
 
 /// The project's database engine: `engine` in the `[database]` table of `balise.toml`.
@@ -95,19 +95,48 @@ pub struct Index {
     pub name: String,
     pub columns: Vec<String>,
     pub unique: bool,
+    /// The SQL condition of a partial key, in the engine's dialect: `is_cover = true`. The
+    /// key holds only for the rows that meet it.
+    pub when: Option<String>,
     /// A `GIST` index, which spatial queries use: on a `Point` or a `Polygon`.
     pub gist: bool,
 }
+
+/// The longest name PostgreSQL keeps; it cuts a longer one, and then a violation names an
+/// index that the schema does not know.
+const NAME_LIMIT: usize = 63;
 
 impl Index {
     /// An index named as PostgreSQL would: `orders_user_id_reference_key` for a unique key,
     /// `orders_shop_id_idx` otherwise.
     pub fn new(table: &str, columns: Vec<String>, unique: bool) -> Index {
+        Index::keyed(table, columns, unique, None)
+    }
+
+    /// An index that may be partial, `orders_user_id_when_is_cover_true_key`: named after its
+    /// condition too, so that two keys on the same columns are two names. A name beyond what
+    /// PostgreSQL keeps is cut and ends with a hash of the whole, so that it stays one name: for
+    /// a partial key only, the name of a full key is left as it always was.
+    pub fn keyed(table: &str, columns: Vec<String>, unique: bool, when: Option<String>) -> Index {
         let kind = if unique { "key" } else { "idx" };
+        let condition = when
+            .as_deref()
+            .map(|when| format!("_when_{}", words(when)))
+            .unwrap_or_default();
+        let mut name = format!("{table}_{}{condition}_{kind}", columns.join("_"));
+        if when.is_some() && name.len() > NAME_LIMIT {
+            let hash = &checksum(&name)[..8];
+            let mut end = NAME_LIMIT - hash.len() - 1;
+            while !name.is_char_boundary(end) {
+                end -= 1;
+            }
+            name = format!("{}_{hash}", &name[..end]);
+        }
         Index {
-            name: format!("{table}_{}_{kind}", columns.join("_")),
+            name,
             columns,
             unique,
+            when,
             gist: false,
         }
     }
@@ -119,6 +148,70 @@ impl Index {
             ..Index::new(table, vec![column.to_string()], false)
         }
     }
+}
+
+/// A checksum of a migration's text: whether it changed, not a protection against tampering.
+pub(crate) fn checksum(text: &str) -> String {
+    // FNV-1a, 64 bits.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// The words of a condition, for a name: `is_cover = true` is `is_cover_true`.
+fn words(when: &str) -> String {
+    when.replace("!=", " not ")
+        .replace(" IS DISTINCT FROM ", " not ")
+        .replace(" IS NOT NULL", " not null")
+        .replace(" IS NOT ", " not ")
+        .replace(" IS NULL", " null")
+        .to_lowercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+/// The condition of a partial key as `engine` writes it: `is_cover = true` on PostgreSQL,
+/// `is_cover = 1` on SQLite. A `!=` on a column that may be empty keeps the rows where it is.
+pub(crate) fn condition_sql(
+    columns: &[Column],
+    index: &IndexInfo,
+    engine: Engine,
+) -> Option<String> {
+    let postgres = engine == Engine::Postgres;
+    let parts: Vec<String> = index
+        .when
+        .iter()
+        .map(|condition| {
+            let column = crate::sql::ident(condition.column);
+            let nullable = columns
+                .iter()
+                .any(|c| c.name == condition.column && c.nullable);
+            let value = match condition.value {
+                KeyValue::Null => {
+                    return format!(
+                        "{column} IS {}NULL",
+                        if condition.not { "NOT " } else { "" }
+                    );
+                }
+                KeyValue::Bool(b) if postgres => b.to_string(),
+                KeyValue::Bool(b) => i64::from(b).to_string(),
+                KeyValue::Text(text) => format!("'{}'", text.replace('\'', "''")),
+            };
+            let operator = match (condition.not, nullable, postgres) {
+                (false, _, _) => "=",
+                (true, false, _) => "!=",
+                (true, true, true) => "IS DISTINCT FROM",
+                (true, true, false) => "IS NOT",
+            };
+            format!("{column} {operator} {value}")
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" AND "))
 }
 
 /// The tables of every model, sorted by name, for `engine`.
@@ -140,14 +233,18 @@ fn table(model: &ModelInfo, engine: Engine) -> Result<Table, Event> {
         .indexes
         .iter()
         .map(|index| {
-            let columns = index.columns.iter().map(|c| c.to_string()).collect();
-            Index::new(model.table, columns, index.unique)
+            let key = index.columns.iter().map(|c| c.to_string()).collect();
+            let when = condition_sql(&columns, index, engine);
+            Index::keyed(model.table, key, index.unique, when)
         })
         .collect();
     // A foreign key is followed both ways: to find a row's children, and to check, when a
     // row is deleted, that none is left. A key that starts with it serves as its index.
     for column in columns.iter().filter(|column| column.references.is_some()) {
-        if !indexes.iter().any(|index| index.columns[0] == column.name) {
+        if !indexes
+            .iter()
+            .any(|index| index.columns[0] == column.name && index.when.is_none())
+        {
             indexes.push(Index::new(model.table, vec![column.name.into()], false));
         }
     }
@@ -513,6 +610,12 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
                             ("unique".into(), Value::Bool(index.unique)),
                         ]
                         .into_iter()
+                        .chain(
+                            index
+                                .when
+                                .as_ref()
+                                .map(|when| ("when".to_string(), text(when))),
+                        )
                         .chain(index.gist.then(|| ("gist".to_string(), Value::Bool(true))))
                         .collect(),
                     )
@@ -714,6 +817,65 @@ mod tests {
                 Engine::Sqlite
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn an_index_name_beyond_the_limit_of_postgres_is_cut_with_a_hash() {
+        let columns = vec![
+            "a_very_long_column_name".to_string(),
+            "another_long_name".into(),
+        ];
+        let long = Index::keyed(
+            "a_table_with_a_rather_long_name",
+            columns.clone(),
+            true,
+            Some("is_cover = true".into()),
+        );
+        assert_eq!(long.name.len(), NAME_LIMIT, "{}", long.name);
+        // Stable, and told apart from a name that differs after the cut.
+        let again = Index::keyed(
+            "a_table_with_a_rather_long_name",
+            columns.clone(),
+            true,
+            Some("is_cover = true".into()),
+        );
+        let other = Index::keyed(
+            "a_table_with_a_rather_long_name",
+            columns,
+            true,
+            Some("is_cover = false".into()),
+        );
+        assert_eq!(long.name, again.name);
+        assert_ne!(long.name, other.name);
+        assert_eq!(
+            Index::new("orders", vec!["shop_id".into()], false).name,
+            "orders_shop_id_idx"
+        );
+        // A full key keeps its long name, as before.
+        let full = Index::new(
+            "a_table_with_a_rather_long_name",
+            vec!["a_very_long_column_name".into(), "another_long_name".into()],
+            true,
+        );
+        assert_eq!(
+            full.name,
+            "a_table_with_a_rather_long_name_a_very_long_column_name_another_long_name_key"
+        );
+    }
+
+    #[test]
+    fn a_condition_is_named_by_its_words() {
+        let named = |when: &str| Index::keyed("t", vec!["a".into()], true, Some(when.into())).name;
+        assert_eq!(named("deleted_at IS NULL"), "t_a_when_deleted_at_null_key");
+        assert_eq!(
+            named("deleted_at IS NOT NULL"),
+            "t_a_when_deleted_at_not_null_key"
+        );
+        assert_eq!(named("status != 'draft'"), "t_a_when_status_not_draft_key");
+        assert_eq!(
+            named("status IS DISTINCT FROM 'draft' AND flag = true"),
+            "t_a_when_status_not_draft_and_flag_true_key"
         );
     }
 }

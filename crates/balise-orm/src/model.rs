@@ -164,6 +164,27 @@ pub struct FieldInfo {
 pub struct IndexInfo {
     pub columns: &'static [&'static str],
     pub unique: bool,
+    /// `when(is_cover = true)`: the key holds only for the rows that meet every condition.
+    pub when: &'static [KeyCondition],
+}
+
+/// A condition of a partial key: `is_cover = true`, `deleted_at = None`, `status != Archived`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyCondition {
+    /// The column the field is stored in.
+    pub column: &'static str,
+    pub not: bool,
+    pub value: KeyValue,
+}
+
+/// The value a condition compares a column to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyValue {
+    Bool(bool),
+    /// `None`: the column is empty.
+    Null,
+    /// A variant of an enum, as it is stored.
+    Text(&'static str),
 }
 
 #[doc(hidden)]

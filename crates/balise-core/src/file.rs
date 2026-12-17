@@ -684,7 +684,7 @@ mod io {
 
         /// Deletes it once the request commits, only if it succeeds; at once outside a
         /// request. One already gone is no error; a removal that fails is logged and tried
-        /// again (`FILE0011`). Update the row that holds it: `shop.logo = None`.
+        /// again (`FILE0011`). The row that holds it is updated as usual; an ORM update that replaces or clears the file trashes it itself, so call this only for a file no update touches.
         pub async fn delete(&self) -> Result<(), Error> {
             if !crate::after::deferring() {
                 return self.remove_now().await;

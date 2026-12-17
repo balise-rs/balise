@@ -1,6 +1,8 @@
 //! A panic fails its request or task only; `/health` and `/ready` answer orchestrators; a
 //! shutdown waits for what is in progress, for `shutdown.timeout` at most.
 
+mod common;
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -82,8 +84,7 @@ async fn panics_health_and_shutdown() {
         color: false,
         sink: Sink::Memory(lines.clone()),
     });
-    let storage = std::env::temp_dir().join("balise-lifecycle-tests");
-    balise_core::file::set_storage(&storage.display().to_string());
+    common::use_temp_storage("lifecycle-tests");
     balise_core::panic::install("lifecycle", env!("CARGO_MANIFEST_DIR"));
     let logged = || lines.lock().unwrap().join("\n");
 

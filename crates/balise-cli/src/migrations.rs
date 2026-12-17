@@ -22,6 +22,8 @@ const SCHEMA_FILE: &str = "schema.json";
 
 /// A frozen migration.
 pub struct Frozen {
+    /// Its directory's name: `0003_add_note`.
+    pub name: String,
     /// The schema after it.
     pub snapshot: Snapshot,
 }
@@ -31,6 +33,9 @@ pub struct Draft {
     pub text: String,
     /// The models' schema when it was written.
     pub snapshot: Snapshot,
+    /// The last frozen migration when it was written: the migration it starts from. Drafts
+    /// written before it was recorded have none.
+    pub base: Option<String>,
 }
 
 /// What `migrations/` holds.
@@ -47,6 +52,49 @@ impl Migrations {
             .map(|frozen| frozen.snapshot.clone())
             .unwrap_or_else(|| Snapshot::empty(engine))
     }
+
+    /// The last frozen migration's name, when the draft was written for an earlier state of
+    /// `migrations/`: a build on older models, then a pull of a migration. The draft then
+    /// undoes it, or starts from a migration that is no longer the last.
+    pub fn stale_draft(&self) -> Option<&str> {
+        let draft = self.draft.as_ref()?;
+        let (last, before) = match self.frozen.as_slice() {
+            [.., before, last] => (last, Some(&before.snapshot)),
+            [last] => (last, None),
+            [] => return None,
+        };
+        let stale = match &draft.base {
+            Some(base) => *base != last.name,
+            None => {
+                draft.snapshot != last.snapshot
+                    && match before {
+                        Some(before) => draft.snapshot == *before,
+                        None => draft.snapshot.tables.is_empty(),
+                    }
+            }
+        };
+        stale.then_some(last.name.as_str())
+    }
+}
+
+/// The text of a draft's `schema.json`: the models' schema, and the migration it starts from.
+fn draft_schema(snapshot: &Snapshot, base: Option<&str>) -> String {
+    let text = snapshot.to_json();
+    let Some(base) = base else { return text };
+    let mut field = String::new();
+    json::write_string(&mut field, base);
+    match text.strip_prefix("{\n") {
+        Some(rest) => format!("{{\n  \"base\": {field},\n{rest}"),
+        None => text,
+    }
+}
+
+/// The migration a draft's `schema.json` says it starts from, if it does.
+fn draft_base(text: &str) -> Option<String> {
+    let value = json::parse(text.as_bytes()).ok()?;
+    crate::value::get(&value, "base")
+        .and_then(crate::commands::routes::as_text)
+        .map(str::to_string)
 }
 
 /// Reads `migrations/` of the project at `root`; none yet is no migration.
@@ -78,6 +126,7 @@ pub fn read(root: &Path) -> Result<Migrations, Failure> {
             migrations.draft = Some(Draft {
                 snapshot: read_snapshot(root, &name)?,
                 text: read_text(root, &name, SQL_FILE)?,
+                base: draft_base(&read_text(root, &name, SCHEMA_FILE)?),
             });
             continue;
         }
@@ -108,6 +157,7 @@ pub fn read(root: &Path) -> Result<Migrations, Failure> {
         read_text(root, &name, SQL_FILE)?;
         migrations.frozen.push(Frozen {
             snapshot: read_snapshot(root, &name)?,
+            name,
         });
     }
     Ok(migrations)
@@ -254,8 +304,9 @@ pub fn write_draft(
             Ok(current.is_some())
         }
         Some(text) => {
-            // Written only when it changes: `balise dev` rebuilds the app when they do.
-            let schema = rewrite.snapshot.to_json();
+            // Written only when it changes: `balise dev` rebuilds the app when it does.
+            let base = migrations.frozen.last().map(|frozen| frozen.name.as_str());
+            let schema = draft_schema(&rewrite.snapshot, base);
             let schema_path = dir.join(SCHEMA_FILE);
             let same_schema = std::fs::read_to_string(&schema_path).is_ok_and(|s| s == schema);
             if current == Some(text.as_str()) && same_schema {

@@ -14,6 +14,7 @@ mod front;
 pub mod queries;
 mod raw_sql;
 pub mod render;
+mod settings;
 pub(crate) mod source;
 
 use std::path::Path;
@@ -181,6 +182,7 @@ pub fn run(root: &Path, ci: bool, typescript: &Runner) -> Result<Checked, Failur
         },
         false => None,
     };
+    diagnostics.extend(settings::unknown(root, app.as_ref()));
     let ask = |args: &[&str]| {
         app.as_ref().map(|app| {
             app.ask("check", args)
@@ -514,7 +516,10 @@ fn migrations(root: &Path, ci: bool, schema: &Value) -> Vec<Diagnostic> {
             crate::migrations::DRAFT
         );
         if rewrite.text.as_deref() != current {
-            let changes = drift(&found, &rewrite);
+            let mut changes = drift(&found, &rewrite);
+            if let Some(last) = found.stale_draft() {
+                changes.push_str(&format!(". The draft looks left over from a build on older models: it was written before `{last}`"));
+            }
             found_here.push(Diagnostic::coded(
                 Severity::Error,
                 DB0004,

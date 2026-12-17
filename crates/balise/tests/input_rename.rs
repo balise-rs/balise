@@ -1,6 +1,8 @@
 //! `#[input(rename = "…")]`: reads a field under another key in JSON, query strings,
 //! multipart bodies and upstream responses, while links to models stay on the Rust field name.
 
+mod common;
+
 use std::sync::Arc;
 
 use balise::__private::describe::{self, Types};
@@ -535,8 +537,7 @@ async fn test_app_patch_and_database_errors_use_the_wire_name() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn multipart_reads_renamed_text_and_file_parts() {
-    let storage = std::env::temp_dir().join("balise-input-rename-uploads");
-    balise_core::file::set_storage(&storage.display().to_string());
+    common::use_temp_storage("input-rename-uploads");
     let config = Config::defaults(Environment::Dev);
     let limits = RouteLimits::resolve(routes(), &config, "").unwrap();
     let router = Router::build(routes(), &config.api_base()).unwrap();

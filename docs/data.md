@@ -159,15 +159,15 @@ Balise cannot see production from dev, so "deployed" is recorded, not guessed.
 - **Guard rails**: `balise check --ci` fails while a draft remains, and a release build refuses to embed one. Staging and production only ever apply frozen migrations.
 - **`balise dev` regenerates the draft** after each build, and logs a summary of what changed ("draft rewritten: add column `orders.note`"). Forgetting `balise migrate` does not exist in the dev loop; the command remains to give a decision (`--rename`, `--drop`), outside `balise dev`, and to freeze. The decisions given are recorded in the draft, so a regeneration keeps them.
 - **The app embeds the migrations**, as it embeds `balise.toml`, and a project with `migrations/` has a `build.rs` that makes cargo notice a new one (`CMP0030` without it). A dev build reads them from `migrations/` when the app starts instead: the draft that `balise dev` rewrites after a build needs no other build, and the generated `build.rs` does not watch the folder for it.
-- **In dev, the database moves forward, it is not rebuilt.** It records the snapshot it is at; when the draft changes, the diff from that state to the models is applied: adding a column keeps every row. A data step of the draft runs on the existing rows, so it is tried on real dev data. A step left to write stops the startup only when its table has rows (`DB0007`), and a step that fails leaves the database as it was (`DB0014`): it is fixed, never wiped by a rebuild that would hide the mistake.
-- **It is rebuilt only when it cannot move forward**: its frozen migrations are not the project's (after switching branches, or a freeze made elsewhere), the draft has SQL written by hand, a rename the draft does not record, or a required column of a table the draft creates while the dev database already has rows in it: the draft starts from the last frozen migration, where the table does not exist, so it has no step to fill them. The message says why, and that its rows are lost; the seeds will fill it again.
+- **In dev, the database moves forward, it is not rebuilt.** It records the snapshot it is at; when the draft changes, the diff from that state to the models is applied: adding a column keeps every row. A data step of the draft runs on the existing rows, so it is tried on real dev data. A step left to write stops the startup only when its table has rows (`DB0007`), and a step that fails leaves the database as it was (`DB0014`): it is fixed, never wiped by a rebuild that would hide the mistake. A frozen migration whose own SQL fails stops the startup the same way.
+- **It is rebuilt only when it cannot move forward**: its frozen migrations are not the project's (after switching branches, or a freeze made elsewhere), the draft has SQL written by hand, a rename the draft does not record, or a required column of a table the draft creates while the dev database already has rows in it: the draft starts from the last frozen migration, where the table does not exist, so it has no step to fill them. It is also rebuilt when a frozen migration that is new to the dev database (after a merge) refuses the rows written under the draft, on a `NOT NULL`, `UNIQUE`, `FOREIGN KEY` or `CHECK` constraint: that migration cannot be fixed, and the rows exist only in dev. The message says why, and that its rows are lost; the seeds will fill it again.
 - **While the draft cannot be written** (a question to answer), the last version of the app keeps running, as when a build fails.
 
 ### Applying migrations
 
 The app applies the migrations when it starts, before it serves:
 
-- It first checks that the models are those of the last migration, and stops otherwise (`DB0004`): code ahead of its migrations would query columns that do not exist.
+- It first checks that the models are those of the last migration, and stops otherwise (`DB0004`): code ahead of its migrations would query columns that do not exist. The draft's `schema.json` records the migration it starts from (`base`); a draft written before a migration came in is named a leftover, and `balise migrate` replaces it.
 - Each database records what it applied: `balise_migrations` holds the name and checksum of each frozen migration, `balise_schema` the schema it is at. A frozen migration changed after it was applied (`DB0012`), or a history that is not the project's (`DB0013`), stops the startup outside dev.
 - Each migration runs in one transaction with its record, under a PostgreSQL advisory lock, so several instances starting together do not race. It is announced first, with the rows of the tables it alters ("Applying the migration `0002_add_shops_city` (1,240 rows in `shops`)").
 - A database ahead of the version that starts (a newer one applied a migration this one does not know) is left as it is: during a rolling deploy, the previous version still starts.
@@ -436,13 +436,17 @@ Declared in the model:
 | rules | `#[field(min = 1, max = 100)]`, `#[field(length(max = 500))]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse(ends_with("@gmail.com"), message = "must be a work address"))]` |
 | check | `#[field(check = "quantity % 2 = 0")]` |
 | unique | `#[field(unique)]`, or `#[unique(shop, reference)]` on the model |
+| partial unique | `#[unique(property, when(is_cover = true))]`: the key holds for the rows that meet the condition |
 | foreign key | a `BelongsTo<Shop>` field; `#[field(on_delete = cascade)]` or `set_null` (on an `Option<BelongsTo<…>>`), `restrict` by default |
 | default | `#[field(default = OrderStatus::Pending)]`, a Rust value of the field's type |
-| index | `#[index(shop, created_at)]` on the model |
+| index | `#[index(shop, created_at)]` on the model, `#[index(created_at, when(deleted_at = None))]` for some rows only |
 
 - **One vocabulary of rules**, the same as inputs': `min`, `max`, `length(min = …, max = …)`, `email`, `url`. `min`, `max` and `length` are a `CHECK` of the column too (`length(max)` is the size of a `varchar` on PostgreSQL); `email` and `url` are checked by the app only. `refuse` is both: a text that matches is `VAL0006` through a linked input and in `rules.ts`, with its own message, and a `CHECK` of the column on both engines (`lower(contact) NOT LIKE '%@gmail.com'`). A fixed set of values is an enum that derives `Enum`.
 - **`check = "…"`** is the escape hatch, in the project's SQL dialect, checked by the database only: no input, no client (`rules.ts`) and no factory reads it, and a write that breaks it is `DB0030` with the SQL; a rule with a message a customer reads is `refuse`. The words of the expression that are neither SQL nor a function must be columns of the table: another one is a compile error that lists the columns.
 - **Every foreign key gets an index**, unless a key or an index of the model starts with its column: a row's children are found, and a delete is checked, without reading the whole table.
+- **`when(…)` makes a key hold for some rows only**, as the last item of `#[unique(…)]` or `#[index(…)]`: `#[unique(property, when(is_cover = true))]` allows one cover photo per property and any number of others, `#[unique(slug, when(deleted_at = None))]` frees the slug of a deleted row. A condition is `field = value` or `field != value`; the value is `true`, `false`, `None` (the field is empty) or a variant of an enum (`Status::Archived`), typed against the field by the compiler; several conditions, separated by commas, must all hold. `!=` on a field that may be empty keeps the rows where it is empty (`IS DISTINCT FROM`), unlike SQL's `<>`. It is a partial index, `CREATE UNIQUE INDEX … WHERE …`, on both engines, named after its condition (`photos_property_id_when_is_cover_true_key`). A partial key on the fields of a full key, a condition on a field the model does not have, or a value of the wrong type is a compile error. Not in this version: numbers or text as values, `<` and `>`, `or`, raw SQL.
+- A partial key is not a key to upsert on: `Photo::upsert(db, new, |p| p.property)` is `DB0031`, since the database could not tell which rows the key holds for. A foreign key still gets its own index when only a partial key starts with its column.
+- The name of a partial key over 63 bytes, which PostgreSQL would cut, is cut by Balise to 54 bytes and a hash of the whole (`…_3fa9c2d1`), so that a violation still finds its key. The names of full keys and indexes are left as they were.
 - Names are derived (`orders_user_id_reference_key`, `orders_shop_id_idx`, `orders_quantity_check`); `#[field(constraint = "…")]` names the `CHECK` of a column of an existing database.
 - A default is written into the migration too (`DEFAULT 'pending'`), so that a required column with a default needs no data step.
 
@@ -452,7 +456,7 @@ Constraint names lead back to fields, so every violation becomes a Balise error 
 
 | Violation | Response |
 | --- | --- |
-| unique | `409` `DB0027`: "A `Order` with this `reference` already exists" (the owner is set by the application, no form carries it: it is not named, unless the key is nothing else) |
+| unique | `409` `DB0027`: "A `Order` with this `reference` already exists" (the owner is set by the application, no form carries it: it is not named, unless the key is nothing else). A partial key says when it holds, "A `Photo` with this `property` already exists while `is_cover` is true", and names the fields of its condition that are a boolean or an enum (`is_cover`) as well as the key's |
 | foreign key on insert | `422` `DB0028`: "`shop` of `Order` refers to a `Shop` that does not exist", with the field |
 | foreign key on delete | `409` `DB0029`: "The `Shop` is still referenced by rows of `orders`, through `Order.shop`" |
 | check | `422` `DB0030`: the field and the rule, with the field |
@@ -731,6 +735,29 @@ let order = order.update(db, |o| input.apply_to(o)).await?;
 - The output gives `updated_at` with the row; after a save, `useForm` holds the row the route returned, so the same person saves twice without a refusal ([web.md](web.md#forms)). On a 409, `useForm` keeps what was typed and, with `read: orders.get`, gives the row as it is now in `form.conflict`: the person decides ([web.md](web.md#forms)).
 - Only rows that several people edit from a form need it. A row of one owner does not, nor a row written by code under its lock, which reads it as it is.
 
+### Committing progress
+
+A long import written as one transaction shows nothing until it ends, loses everything if it fails, and on SQLite holds the only writer for its whole length. In a task, a job or a `#[balise::startup]` function, `db.commit().await?` commits what was written so far and goes on: the next write opens a new transaction.
+
+```rust
+balise::spawn(async move |db: Db| {
+    let mut done = 0;
+    for batch in rows.chunks(500) {
+        Product::create_many(db, batch.to_vec()).await?;
+        done += batch.len();
+        progress.update(db, |p| p.done = done).await?;   // the progress row, in the same batch
+        db.commit().await?;
+    }
+    Ok(())
+});
+```
+
+- Each batch is atomic: its rows and the progress row commit together. A request reads the progress while the task runs; a failure keeps the earlier batches and rolls back the current one. On SQLite the writer is free between batches, so a request waits for at most one batch.
+- `db.commit()` is refused in a request (`DB0055`: a request stays all-or-nothing) and inside `db.transaction` (`DB0056`). Outside a request or task, where each write already commits at once, it does nothing.
+- What waited for the commit runs at it: `db.after_commit` work, mail and job wake-ups, the inserts of `db.independent()` on SQLite, and the removal of a file an update replaced. `balise::spawn` children and realtime messages are not released: they start when the task returns `Ok`.
+- A row locked with `.for_update()` before a commit is no longer locked after it (on PostgreSQL the lock ends with the transaction): read and lock it again if the next batch changes it.
+- A job that committed and then fails is retried with its earlier batches kept, so a job that commits must be resumable: its progress row says where it stopped, or its work is safe to repeat. A task in memory is lost on a restart; resume it from a `#[balise::startup]` function that reads the progress row, so it is not left "running" forever. The lease of a job is its `timeout` plus a margin: a long job raises its `timeout` attribute.
+
 ### Writes that survive the request
 
 Some writes must be kept even when the request fails: failed sign-in attempts, rate-limit counters, an audit log. `db.independent()` gives a handle whose inserts are not part of the request's transaction:
@@ -809,7 +836,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 | `Order::upsert(db, new_order, \|o\| o.reference)` | insert, or update the row with the same unique key, `\|o\| (o.shop, o.day)` for several columns; on an owned model, the key includes the field to the owner |
 
 - A bulk update or delete without a filter needs `.unbounded(reason)`, like `.all()`; without either, it fails with `DB0026` before writing. The scope of an owned model is not a filter: emptying one user's rows says why.
-- A unique violation becomes a `409` naming the fields of the key the client sends (`DB0027`), never the owner of an owned model (`owned_by`) unless the key is only that. An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`.
+- A unique violation becomes a `409` naming the fields of the key the client sends (`DB0027`), never the owner of an owned model (`owned_by`) unless the key is only that. An upsert on columns that are no unique key of the model is `DB0031`: the key is declared, `#[unique(user, reference)]`. A partial key (`when(…)`) is not one either.
 - An upsert keeps the row's id and `created_at`, and writes every other column of the new row.
 - Inserts return the full row, including values set by the database (`RETURNING`).
 
@@ -817,7 +844,7 @@ One verb, `update`, with a closure over `&mut Order`, on a locked row. Balise co
 
 The foreign key declares what happens on delete: `#[field(on_delete = cascade)]` on a `BelongsTo` field, with `restrict`, `cascade` or `set_null` (on an `Option<BelongsTo<…>>`). The default is `restrict`: deleting a shop that still has orders fails with `DB0029`, which names the table and the field, instead of erasing data silently. The answer is `409`, the same on PostgreSQL and SQLite; with `cascade` the children go with it, with `set_null` their field is emptied.
 
-The `StoredFile`s of the rows deleted go with them, those of the children a cascade deletes too, at any depth, and only once the request commits: `Shop::delete`, a bulk `delete` and the cascades they cause write the paths of these files to `balise_file_trash` in the request's transaction, and a worker removes the files after the commit. A request that fails or rolls back keeps its rows and their files; a crash after the commit leaves the paths, which the next worker removes (at least once, as the mails of the outbox). Rows emptied by `set_null`, and a file replaced or cleared by an update (`shop.logo = None`), keep their files: delete them with `StoredFile::delete()`, which waits for the commit the same way. A `DELETE` written in raw SQL is not covered, and neither is a child with a file inserted by another request between the moment the paths are read and the delete.
+The `StoredFile`s of the rows deleted go with them, those of the children a cascade deletes too, at any depth, and only once the request commits: `Shop::delete`, a bulk `delete` and the cascades they cause write the paths of these files to `balise_file_trash` in the request's transaction, and a worker removes the files after the commit. A request that fails or rolls back keeps its rows and their files; a crash after the commit leaves the paths, which the next worker removes (at least once, as the mails of the outbox). Rows emptied by `set_null` keep their files. A file replaced or cleared by an update (`shop.logo = None`, a bulk `update` with `.set(…)` or `.clear()`, an `upsert`) goes the same way, unless another row still holds the path; `StoredFile::delete()` stays for a file no update touches, and waits for the commit the same way. Files orphaned by updates before this version stay on the disk (no sweep yet). A `DELETE` written in raw SQL is not covered, and neither is a child with a file inserted by another request between the moment the paths are read and the delete.
 
 The table `balise_file_trash` and its worker exist only in an app where a model has a `StoredFile` field, and its draft migration gains the table with that model's.
 

@@ -49,6 +49,7 @@ balise_orm::__register_model!(
         indexes: &[IndexInfo {
             columns: &["job"],
             unique: true,
+            when: &[],
         }],
         file: "balise-jobs",
         line: 0,

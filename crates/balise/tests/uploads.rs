@@ -1,6 +1,8 @@
 //! Files arrive as multipart bodies, checked and streamed to disk; bodies are read last and
 //! within each route's limits; paginated routes read their page sizes.
 
+mod common;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,11 +94,11 @@ timeout = "300ms"
 "#;
 
 fn storage() -> std::path::PathBuf {
-    std::env::temp_dir().join("balise-upload-tests")
+    common::use_temp_storage("upload-tests")
 }
 
 async fn start() -> SocketAddr {
-    balise_core::file::set_storage(&storage().display().to_string());
+    storage();
     let config = Config::defaults(Environment::Dev);
     let limits = RouteLimits::resolve(routes(), &config, BUDGETS).unwrap();
     let router = Router::build(routes(), &config.api_base()).unwrap();

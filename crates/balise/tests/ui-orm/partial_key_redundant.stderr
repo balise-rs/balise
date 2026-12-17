@@ -1,0 +1,7 @@
+error: CMP0029: Invalid `Model` declaration: a unique key on these fields without a condition exists: a partial key on them would be redundant
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/partial_key_redundant.rs:12:1
+   |
+12 | #[unique(property, when(is_cover = true))]
+   | ^

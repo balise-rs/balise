@@ -22,10 +22,12 @@ balise_orm::__register_model!(
             IndexInfo {
                 columns: &["token_hash"],
                 unique: true,
+                when: &[],
             },
             IndexInfo {
                 columns: &["user_id"],
                 unique: false,
+                when: &[],
             },
         ],
         file: "balise-auth",
@@ -46,10 +48,12 @@ balise_orm::__register_model!(
             IndexInfo {
                 columns: &["identifier_hash", "at"],
                 unique: false,
+                when: &[],
             },
             IndexInfo {
                 columns: &["at"],
                 unique: false,
+                when: &[],
             },
         ],
         file: "balise-auth",
@@ -70,10 +74,12 @@ balise_orm::__register_model!(
             IndexInfo {
                 columns: &["token_hash"],
                 unique: true,
+                when: &[],
             },
             IndexInfo {
                 columns: &["user_id"],
                 unique: false,
+                when: &[],
             },
         ],
         file: "balise-auth",
@@ -94,10 +100,12 @@ balise_orm::__register_model!(
             IndexInfo {
                 columns: &["token_hash"],
                 unique: true,
+                when: &[],
             },
             IndexInfo {
                 columns: &["user_id", "purpose"],
                 unique: false,
+                when: &[],
             },
         ],
         file: "balise-auth",

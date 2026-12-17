@@ -963,6 +963,23 @@ fn the_attributes_of_model_have_an_entry() {
             "`{name}` has no entry: add its bullet under `Options it reads:` of `Model` in crates/balise-macros/src/lib.rs"
         );
     }
+    // A key that holds for some rows only is found by what an agent would ask.
+    for name in ["unique::columns", "index::columns"] {
+        let entry = entries.iter().find(|e| e.name == name).unwrap();
+        assert!(
+            entry.doc.contains("when("),
+            "`{name}` does not say `when(…)`"
+        );
+    }
+    let unique = entries
+        .iter()
+        .find(|e| e.name == "unique::columns")
+        .unwrap();
+    assert!(
+        unique.aliases.iter().any(|a| a == "only one")
+            && unique.aliases.iter().any(|a| a == "soft delete"),
+        "`unique::columns` lacks the search words of a partial key"
+    );
     let model = std::fs::read_to_string(crates().join("balise-macros/src/model.rs")).unwrap();
     for attribute in ["unique", "index"] {
         assert!(

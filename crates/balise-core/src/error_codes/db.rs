@@ -53,7 +53,7 @@ In dev, `balise dev` starts PostgreSQL in its container and gives the app its UR
     DB0004 {
         title: "Models ahead of their migrations",
         message: "The models differ from the last migration: {changes}",
-        fix: "Run `balise migrate`, which writes the draft migration for these changes (`balise dev` does it after each build).",
+        fix: "Run `balise migrate`, which writes the draft migration for these changes (`balise dev` does it after each build). When the draft is a leftover, it replaces it; deleting `migrations/draft/` first does the same.",
         explanation: r#"
 The models are the source of the schema; the migrations in `migrations/` bring a database to
 it. Each migration keeps the schema after it, in its `schema.json`, and the models are
@@ -64,6 +64,13 @@ its queries would read columns that the database does not have.
 
 `balise dev` rewrites the draft after each build, so this happens outside it: in
 `balise check`, in CI, or when the app starts.
+
+The draft may also be a leftover: written from the models of an older build, before a
+migration came in (a `git pull`, a merge). It then undoes that migration, and the message
+says the draft looks left over. `balise migrate` writes the draft again from the models, and
+keeps the decisions and the SQL written by hand that still apply; deleting `migrations/draft/`
+and running `balise migrate` starts it afresh. `balise dev` does not write a draft or the
+client from a build that the sources have left behind: it builds again.
 "#,
     }
     DB0005 {
@@ -221,7 +228,13 @@ step or the SQL written by hand, or rows that the new constraint refuses:
     UPDATE shops SET city = 'Paris';    -- a NULL left here fails `SET NOT NULL`
 
 In dev the database keeps its rows: fix the step and save, and `balise dev` applies it
-again.
+again. A frozen migration is the exception: when the dev rows, written under the draft, break
+one of its constraints (`NOT NULL`, `UNIQUE`, `FOREIGN KEY`, `CHECK`), `balise dev` rebuilds
+the dev database, says which migration and constraint, and loads the `dev` seed again. A frozen
+migration that still fails with `DB0014` fails for its own SQL, not for dev rows: while it is
+unreleased, fix it; once released, repair it with a new draft. If the dev database is beyond
+repair, delete it: the file `storage/database.sqlite3` on SQLite, or `balise dev stop
+--volumes` on PostgreSQL, then start again.
 "#,
     }
     DB0015 {
@@ -431,7 +444,7 @@ When it is, the reason says so, and the audit lists it:
     }
     DB0027 {
         title: "A unique key already taken",
-        message: "A `{model}` with this {fields} already exists",
+        message: "A `{model}` with this {fields} already exists{when}",
         fix: "Choose another {fields}, or change the existing row: `{model}::upsert(db, new, |row| …)` inserts or updates on the key.",
         explanation: r#"
 A unique key, `#[field(unique)]` or `#[unique(…)]` on the model, keeps two rows from having
@@ -440,8 +453,14 @@ in the message, which a log keeps. On an owned model, the owner is part of the k
 named, since the application sets it and no form carries it: the error names the fields the
 client sends (only the owner, when the key is nothing else).
 
-Each of those fields is a field error with the rule `unique` and the params `model` and
-`fields` (the names of the key's fields), for an app that shows its own text.
+Each of those fields is a field error with the rule `unique` and the params `model`,
+`fields` (the names of the key's fields) and `when` (empty, or ` while `is_cover` is true`),
+for an app that shows its own text.
+
+A key that holds only for some rows, `#[unique(property, when(is_cover = true))]`, refuses a
+second row only when both meet the condition: a second photo of the property that is not
+the cover is accepted. The message says when the key holds, and the fields of the condition
+that a form shows (`is_cover`, a boolean or an enum) carry the error as the key's fields do.
 
 In a request whose input holds another input, the field is named from the field that holds
 it, as a validation error is (`listing.url`), when that input is linked to the model with
@@ -566,6 +585,10 @@ database finds that row through the key, which the model declares.
 
 On a model owned by its users, the key includes the field that leads to the owner, so that
 an upsert never touches another owner's row.
+
+A key that holds only for some rows, `#[unique(property, when(is_cover = true))]`, is not a
+key to upsert on: no argument says which of the rows it holds for, so the database could not
+tell whether the row exists. Insert, or read the row by its condition and update it.
 "#,
     }
     DB0032 {
@@ -905,6 +928,38 @@ Only the column of an `Option` field can be empty. `.clear()` on another field i
 before any SQL is sent, so nothing is written; a database would refuse it too, with no way
 to tell which field was meant. Make the field optional, `pub read_at: Option<DateTime>`, then
 migrate, or give the field a value with `.set(value)` instead.
+"#,
+    }
+    DB0055 {
+        title: "A request cannot commit part of its writes",
+        message: "`db.commit()` was called in {what}, whose writes are one transaction: nothing was committed",
+        fix: "Move the long work to `balise::spawn` or a job, which may call `db.commit()` between batches.",
+        explanation: r#"
+A request's writes are one transaction, committed when the handler returns `Ok`: a request
+that fails leaves nothing behind. `db.commit()` would break that, so it is refused here.
+
+A long import, a bulk recomputation, belongs to a task (`balise::spawn`), a job, or a
+`#[balise::startup]` function. There, `db.commit().await?` commits what was written so far and
+the next write starts a new transaction:
+
+    for batch in rows.chunks(500) {
+        Product::create_many(db, batch).await?;
+        progress.update(db, |p| p.done.add(500)).await?;
+        db.commit().await?;
+    }
+"#,
+    }
+    DB0056 {
+        title: "A transaction cannot commit in the middle",
+        message: "`db.commit()` was called inside `db.transaction`: nothing was committed",
+        fix: "Call `db.commit()` outside `db.transaction`, between two transactions, or drop it.",
+        explanation: r#"
+`db.transaction(|db| …)` makes its writes all-or-nothing. Committing in the middle of it
+would keep some and lose the others, which is what the transaction is there to prevent.
+Commit before or after the call:
+
+    db.transaction(|db| async move { /* one batch, atomic */ Ok(()) }).await?;
+    db.commit().await?;
 "#,
     }
 }

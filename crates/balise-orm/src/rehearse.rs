@@ -20,7 +20,7 @@ use balise_core::error_codes::DB0047;
 use balise_core::event::{Event, Level};
 use balise_core::json::{Number, Value};
 
-use crate::apply::{self, Migrations};
+use crate::apply::{self, Migrations, constraint};
 use crate::database::Connection;
 use crate::schema::Engine;
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
@@ -379,20 +379,6 @@ async fn run_draft(db: &Connection, sql: &str) -> Result<Option<(usize, String)>
     result
 }
 
-/// The constraint a failure broke: `not null`, `unique`, `foreign key`, `check`.
-fn constraint(cause: &str) -> Option<&'static str> {
-    let kinds = [
-        ("not null", "(23502)", "NOT NULL constraint failed"),
-        ("unique", "(23505)", "UNIQUE constraint failed"),
-        ("foreign key", "(23503)", "FOREIGN KEY constraint failed"),
-        ("check", "(23514)", "CHECK constraint failed"),
-    ];
-    kinds
-        .iter()
-        .find(|(_, postgres, sqlite)| cause.ends_with(postgres) || cause.contains(sqlite))
-        .map(|(kind, _, _)| *kind)
-}
-
 /// `DB0047`: the constraint `kind` refused the rows, at `line` of the draft.
 fn refused(kind: &str, cause: &str, line: usize) -> Event {
     let fix = match kind {
@@ -400,7 +386,7 @@ fn refused(kind: &str, cause: &str, line: usize) -> Event {
             "A row is left with `NULL` in a column that becomes required: the data step of that column fills every row, `UPDATE … SET … WHERE … IS NULL` last for what the others leave."
         }
         "unique" => {
-            "Rows hold the same value where a unique key now needs one each: the data step makes them distinct before the key, or the key goes."
+            "Rows hold the same value where a unique key now needs one each (among the rows that meet its condition, for a partial key): the data step makes them distinct before the key, or the key goes."
         }
         "foreign key" => {
             "A row refers to a row that does not exist: the data step points it to one that does, or sets it to `NULL` where the column allows it."
