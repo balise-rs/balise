@@ -1,14 +1,15 @@
 //! `jobs`, a command of a dev build for `balise jobs`: the queue of the dev database, and
-//! `retry` for the jobs given up.
+//! `retry` for the jobs given up and
+//! `cancel`.
 
 #![allow(clippy::result_large_err)]
 
 use balise_core::config::{Config, Files};
-use balise_core::error_codes::JOB0007;
+use balise_core::error_codes::{JOB0007, JOB0010, JOB0011};
 use balise_core::event::{Event, Level};
 use balise_core::json::{Number, Value};
 
-use crate::queue::{self, Listed, RowId};
+use crate::queue::{self, Cancelled, Listed, RowId};
 
 balise_core::__register_app_command!(
     JOBS_COMMAND,
@@ -22,7 +23,8 @@ fn text(text: &str) -> Value {
     Value::String(text.to_string())
 }
 
-/// `jobs [--failed] [--job NAME]`, `jobs retry <id>` and `jobs retry --all-failed`, on a
+/// `jobs [--failed] [--job NAME]`, `jobs retry <id>`, `jobs retry --all-failed` and
+/// `jobs cancel <id>`, on a
 /// runtime of its own.
 fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Event> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -44,7 +46,7 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
                     ("option", "balise jobs"),
                     (
                         "expected",
-                        "`--failed`, `--job <name>`, `retry <id>` or `retry --all-failed`",
+                        "`--failed`, `--job <name>`, `retry <id>`, `retry --all-failed` or `cancel <id>`",
                     ),
                 ],
             )
@@ -69,6 +71,20 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
                         ("id".into(), text(id)),
                     ])),
                     false => Err(Event::coded(Level::Error, JOB0007, &[("id", id)])),
+                }
+            }
+            ["cancel", id] => {
+                let cancelled = match RowId::parse(id) {
+                    Some(row) => queue::cancel(db, row).await.map_err(|e| e.event())?,
+                    None => Cancelled::Gone,
+                };
+                match cancelled {
+                    Cancelled::Removed => Ok(Value::Object(vec![
+                        ("cancelled".into(), Value::Number(Number::Unsigned(1))),
+                        ("id".into(), text(id)),
+                    ])),
+                    Cancelled::Held => Err(Event::coded(Level::Error, JOB0011, &[("id", id)])),
+                    Cancelled::Gone => Err(Event::coded(Level::Error, JOB0010, &[("id", id)])),
                 }
             }
             other => {

@@ -597,9 +597,18 @@ jobs.enqueue_at(ReadListing { listing: id }, when).await?;                 // at
 - **At least once for the rest of the world**: what a job does to the app's database is done once, but a call to an outside service (a mail, a payment) may have happened before the attempt failed, or before a worker died. Make it safe to repeat: an idempotency key, or a check of what the service already holds.
 - **Commit as it goes.** A job (or task, or startup function) that loops over many rows calls `db.commit().await?` after each batch and records its progress in a row written in the same batch: what it did stays when it fails, and a retry resumes where the progress row says. See [Committing progress](data.md#committing-progress).
 - **Split long work.** An attempt is one transaction, and a job that takes minutes holds it open. Make each step its own job, enqueued by the one before: a step that failed restarts alone, not the whole pipeline.
+- **`enqueue`, `enqueue_in` and `enqueue_at` return the job's id** (`String`, `job_…`). Store it where the job's subject lives, and `jobs.cancel(&id)` removes the job while it waits: queued, waiting for its time, waiting for a retry, or given up. It deletes in the request's transaction, so a request that fails cancels nothing. An id that is unknown, malformed or already done is `JOB0010` (`404`; a job that ran leaves nothing in the table); a job a worker is running now is `JOB0011` (`409`): a cancel does not stop an attempt, so a job whose subject may be deleted checks that it still exists and returns `Ok(())` early. In dev, `balise jobs cancel <id>` does the same.
+
+```rust
+// a reminder dropped when its subject is deleted: `reminder_job` is a column of the model
+let id = jobs.enqueue_in(Remind { booking: booking.id }, Duration::from_secs(86_400)).await?;
+// …later, in the handler that deletes the booking
+jobs.cancel(&booking.reminder_job).await?;
+```
+
 - **The jobs given up** are read by `jobs.failed()` (`Vec<FailedJob>`, `Output`, with `id`, `job`, `error`, `attempts`) and put back with `jobs.retry(&id)`, which refuses an id that is not a job given up (`JOB0007`, `404`). Both are the same in every build: a "Retry" button in production is a route the app writes. In dev, `balise jobs` lists the queue, `--failed` the jobs given up, and `balise jobs retry <id>` (or `--all-failed`) puts them back.
 - **Tests**: `send()` has run the jobs its request queued, and the jobs they queue, when it returns, as it settles the tasks it spawned: read their effects right after. `app.jobs().run().await` runs what waits (`enqueue_in`, a job that failed and waits for its retry) without waiting, a failing job until it is given up; `app.jobs().pending().await` and `.failed().await` read what is left (`job`, `payload`, `attempts`, `error`). The worker itself does not run in tests. Test the body of a job by calling its function: `read_listing(args, db, http, jobs).await?`.
-- Not here: a limit of jobs at once per function, a rate limit, a unique job, cancelling a queued job.
+- Not here: a limit of jobs at once per function, a rate limit, a unique job.
 
 #### Jobs on a schedule
 
