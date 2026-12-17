@@ -32,7 +32,7 @@ fn model(model: &ModelInfo) -> Value {
         model
             .indexes
             .iter()
-            .any(|index| index.unique && index.columns == [column])
+            .any(|index| index.unique && index.when.is_empty() && index.columns == [column])
     };
     let fields = (model.fields)()
         .into_iter()

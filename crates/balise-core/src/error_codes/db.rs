@@ -444,7 +444,7 @@ When it is, the reason says so, and the audit lists it:
     }
     DB0027 {
         title: "A unique key already taken",
-        message: "A `{model}` with this {fields} already exists",
+        message: "A `{model}` with this {fields} already exists{when}",
         fix: "Choose another {fields}, or change the existing row: `{model}::upsert(db, new, |row| …)` inserts or updates on the key.",
         explanation: r#"
 A unique key, `#[field(unique)]` or `#[unique(…)]` on the model, keeps two rows from having
@@ -453,8 +453,14 @@ in the message, which a log keeps. On an owned model, the owner is part of the k
 named, since the application sets it and no form carries it: the error names the fields the
 client sends (only the owner, when the key is nothing else).
 
-Each of those fields is a field error with the rule `unique` and the params `model` and
-`fields` (the names of the key's fields), for an app that shows its own text.
+Each of those fields is a field error with the rule `unique` and the params `model`,
+`fields` (the names of the key's fields) and `when` (empty, or ` while `is_cover` is true`),
+for an app that shows its own text.
+
+A key that holds only for some rows, `#[unique(property, when(is_cover = true))]`, refuses a
+second row only when both meet the condition: a second photo of the property that is not
+the cover is accepted. The message says when the key holds, and the fields of the condition
+that a form shows (`is_cover`, a boolean or an enum) carry the error as the key's fields do.
 
 In a request whose input holds another input, the field is named from the field that holds
 it, as a validation error is (`listing.url`), when that input is linked to the model with
@@ -579,6 +585,10 @@ database finds that row through the key, which the model declares.
 
 On a model owned by its users, the key includes the field that leads to the owner, so that
 an upsert never touches another owner's row.
+
+A key that holds only for some rows, `#[unique(property, when(is_cover = true))]`, is not a
+key to upsert on: no argument says which of the rows it holds for, so the database could not
+tell whether the row exists. Insert, or read the row by its condition and update it.
 "#,
     }
     DB0032 {

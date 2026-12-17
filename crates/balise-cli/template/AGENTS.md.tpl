@@ -272,7 +272,8 @@ It lists the lines of this file that still name the module: edit them by hand.
 - Rules and constraints go on the model's fields, once: `#[field(min = 1, max = 100)]`,
   `length(max = 500)`, `email`, `unique`, `default = …`, `on_delete = cascade`
   (the default, `restrict`, refuses to delete a parent with children: `409` `DB0029`),
-  `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model. An input with
+  `check = "…"`; `#[unique(a, b)]` and `#[index(a, b)]` on the model, and `when(is_cover = true)` as the
+  last item of either when the key holds for some rows only (one cover per property). An input with
   `#[input(model = Shop)]` inherits the rules of the fields of the same name; it can add
   rules, never loosen them. A violation is an error naming the field (`409`, `422`).
 - One of several optional fields: `#[input(at_least_one(url, content))]` on the `Input`

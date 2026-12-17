@@ -1,0 +1,7 @@
+error: CMP0029: Invalid `Model` declaration: `is_cover` is not optional, it is never empty: `None` applies to an `Option` field
+         fix: Follow the form of `balise explain CMP0029`: a struct with named fields, `id` first, and only the attributes it lists.
+         more: balise explain CMP0029
+  --> tests/ui-orm/partial_key_none_on_required.rs:11:36
+   |
+11 | #[unique(property, when(is_cover = None))]
+   |                                    ^^^^

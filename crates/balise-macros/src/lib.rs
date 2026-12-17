@@ -497,11 +497,18 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   Search words: which foreign key, ambiguous relation, has many by.
 /// - `#[unique(a, b)]`: on the model, a `UNIQUE` index over the fields; no two rows hold the
 ///   same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile
-///   error. For one field, `#[field(unique)]`.
-///   Search words: composite key, unique together, composite unique, unique constraint, multi column.
+///   error. For one field, `#[field(unique)]`. The key can hold for some rows only, with
+///   `when(…)` as its last item: `#[unique(property, when(is_cover = true))]` is one cover
+///   photo per property, any number of others. Conditions are separated by commas and all
+///   must hold; each is `field = value` or `field != value`, with `true`, `false`, `None`
+///   (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a
+///   partial `UNIQUE` index on both engines, and not a key to `upsert` on (`DB0031`).
+///   Search words: composite key, unique together, composite unique, unique constraint, multi column, partial unique, conditional unique, unique where, only one, one per, one cover, soft delete.
 /// - `#[index(a, b)]`: on the model, a non-unique index over the fields, in that order, in
-///   the migration. `balise fix` writes the one a query needs (`PERF0007`).
-///   Search words: composite index, multi column index, foreign key index, speed up query.
+///   the migration. `balise fix` writes the one a query needs (`PERF0007`). It takes the same
+///   `when(…)` as `#[unique]`, `#[index(created_at, when(deleted_at = None))]`, for a smaller
+///   index over the rows a query reads.
+///   Search words: composite index, multi column index, foreign key index, speed up query, partial index.
 ///
 /// Methods it writes:
 ///

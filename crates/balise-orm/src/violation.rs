@@ -18,8 +18,8 @@ use balise_core::shape::Stored;
 #[cfg(feature = "sqlite")]
 use crate::database::Link;
 use crate::db::located;
-use crate::model::{Ownership, models};
-use crate::schema::{Engine, Table, tables};
+use crate::model::{KeyValue, Ownership, models};
+use crate::schema::{Engine, Index, Table, condition_sql, tables};
 use crate::sql::named_check;
 #[cfg(feature = "sqlite")]
 use crate::sql::{constraint, ident};
@@ -261,6 +261,38 @@ pub(crate) async fn find_foreign_key(
     }
 }
 
+/// What a partial key says of the rows it holds for: ` while `is_cover` is true`, empty for a
+/// full key, and the fields of its conditions that a form shows (not those that are empty).
+fn key_condition<'a>(table: &'a Table, index: &Index, engine: Engine) -> (String, Vec<&'a str>) {
+    let Some(when) = &index.when else {
+        return (String::new(), Vec::new());
+    };
+    let info = models()
+        .iter()
+        .filter(|model| model.table == table.name)
+        .flat_map(|model| model.indexes)
+        .find(|info| {
+            info.columns == index.columns.as_slice()
+                && condition_sql(&table.columns, info, engine).as_ref() == Some(when)
+        });
+    let mut phrases = Vec::new();
+    let mut fields = Vec::new();
+    for condition in info.map(|info| info.when).unwrap_or_default() {
+        let field = field_of(table, condition.column);
+        let is = if condition.not { "is not" } else { "is" };
+        let value = match condition.value {
+            KeyValue::Bool(b) => b.to_string(),
+            KeyValue::Text(text) => text.to_string(),
+            KeyValue::Null => "empty".to_string(),
+        };
+        phrases.push(format!("`{field}` {is} {value}"));
+        if !matches!(condition.value, KeyValue::Null) {
+            fields.push(field);
+        }
+    }
+    (format!(" while {}", phrases.join(" and ")), fields)
+}
+
 /// The error of a violation, naming the model and the field; `None` when the constraint is
 /// none of the models'.
 pub(crate) fn error(
@@ -309,12 +341,28 @@ pub(crate) fn error(
                     .collect();
             }
             let fields: Vec<String> = shown.iter().map(|field| format!("`{field}`")).collect();
-            let args = [("model", owner.model), ("fields", &fields.join(" and "))];
+            // A partial key says when it holds: the fields of its condition that a form
+            // can show are named too, as the checkbox of `is_cover`.
+            let (when, conditions) = key_condition(owner, index, engine);
+            let args = [
+                ("model", owner.model),
+                ("fields", &fields.join(" and ")),
+                ("when", &when),
+            ];
+            let mut named: Vec<&str> = shown.clone();
+            for field in &conditions {
+                if !named.contains(field) {
+                    named.push(field);
+                }
+            }
             // Each field of the key, as a form shows it next to its input.
-            let params = Params::new()
+            let mut params = Params::new()
                 .text("model", owner.model)
                 .texts("fields", &shown);
-            let errors = shown
+            if !when.is_empty() {
+                params = params.text("when", when.trim_start());
+            }
+            let errors = named
                 .iter()
                 .map(|field| FieldError::coded(field, DB0027, "unique", params.clone(), &args))
                 .collect();

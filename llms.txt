@@ -1757,13 +1757,13 @@ on a `HasMany`, the field of the other model that refers to this one, when it ha
 
 `#[unique(a, b)]` · option of `#[derive(Model)]`
 
-on the model, a `UNIQUE` index over the fields; no two rows hold the same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile error. For one field, `#[field(unique)]`.
+on the model, a `UNIQUE` index over the fields; no two rows hold the same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile error. For one field, `#[field(unique)]`. The key can hold for some rows only, with `when(…)` as its last item: `#[unique(property, when(is_cover = true))]` is one cover photo per property, any number of others. Conditions are separated by commas and all must hold; each is `field = value` or `field != value`, with `true`, `false`, `None` (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a partial `UNIQUE` index on both engines, and not a key to `upsert` on (`DB0031`).
 
 ### #[index(a, b)]
 
 `#[index(a, b)]` · option of `#[derive(Model)]`
 
-on the model, a non-unique index over the fields, in that order, in the migration. `balise fix` writes the one a query needs (`PERF0007`).
+on the model, a non-unique index over the fields, in that order, in the migration. `balise fix` writes the one a query needs (`PERF0007`). It takes the same `when(…)` as `#[unique]`, `#[index(created_at, when(deleted_at = None))]`, for a smaller index over the rows a query reads.
 
 ### Model::fake
 
