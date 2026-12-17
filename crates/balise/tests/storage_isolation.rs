@@ -53,3 +53,34 @@ fn a_test_binary_that_stores_files_names_the_storage_first() {
         "these test binaries store files without `common::use_temp_storage`: {offenders:?}"
     );
 }
+
+#[test]
+fn leftovers_of_earlier_runs_are_removed_when_old_and_kept_when_recent() {
+    let dir = std::env::temp_dir().join(format!("balise-stale-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let own = std::process::id();
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600);
+    let make = |name: String, old: bool| {
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        if old {
+            file.set_modified(hours_ago).unwrap();
+        }
+        path
+    };
+    let old_db = make("balise-x-1.sqlite3".into(), true);
+    let old_wal = make("balise-x-1.sqlite3-wal".into(), true);
+    let fresh_db = make("balise-x-2.sqlite3".into(), false);
+    let own_db = make(format!("balise-x-{own}.sqlite3"), true);
+    let other = make("balise-notes.txt".into(), true);
+    let old_dir = dir.join("balise-files-3");
+    std::fs::create_dir(&old_dir).unwrap();
+
+    common::remove_stale(&dir, std::time::Duration::from_secs(3600));
+
+    assert!(!old_db.exists() && !old_wal.exists());
+    assert!(fresh_db.exists() && own_db.exists() && other.exists());
+    assert!(old_dir.exists(), "a directory modified just now is kept");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
