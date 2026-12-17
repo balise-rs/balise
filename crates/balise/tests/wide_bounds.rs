@@ -153,3 +153,18 @@ fn the_check_keeps_the_bound_as_written_so_a_frozen_migration_is_current() {
         assert!(diff::diff(&frozen, &new, &[]).unwrap().changes.is_empty());
     }
 }
+
+/// Bounds at the edge of a type's range are accepted; an alias is not read by the macro.
+type Small = u8;
+
+#[derive(Input, Debug)]
+pub struct Edges {
+    #[input(max = 255)]
+    pub top: u8,
+    #[input(min = -128)]
+    pub bottom: i8,
+    #[input(min = 0, max = 65_535)]
+    pub wide: Option<u16>,
+    #[input(max = 255)]
+    pub alias: Small,
+}

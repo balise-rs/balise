@@ -6,6 +6,7 @@ What changed in each version of Balise, newest first, written for the people who
 
 ### What's new
 
+- A `min` or `max` that does not fit the field's type is a coded compile error, `CMP0063`, with a fix and `balise explain` (#117): `#[input(min = 300)]` on a `u8`, or `min = 1.5` (or `5.0`) on an integer. `Option<…>` is looked through; a type alias keeps the Rust compiler's error.
 - A unique key that holds for some rows only (#111): `#[unique(property, when(is_cover = true))]` allows one cover photo per property and any number of others; `#[unique(slug, when(deleted_at = None))]` frees the slug of a deleted row. `when(…)` is the last item of `#[unique(…)]` or `#[index(…)]`; its conditions, separated by commas, must all hold; each is `field = value` or `field != value` with `true`, `false`, `None` or a variant of an enum (`Status::Archived`), checked against the field's type by the compiler. It is a partial index on both engines (`CREATE UNIQUE INDEX … WHERE …`), carried in `schema.json` as `"when"` (snapshots without it load as before) and followed by a column renamed. A second row that meets the condition is `409` `DB0027`: "A `Photo` with this `property` already exists while `is_cover` is true", with a field error on the key's fields and on the boolean or enum fields of the condition (params gain `when` for a partial key). A partial key is not a key to `upsert` on (`DB0031`). Adding one to a table is a breaking change like any unique key, and fails to apply where rows already break it: fix them in a data step first. `!=` on an optional field keeps the rows where it is empty. Not in this version: numbers or text as values, `<`, `>`, `or`, raw SQL. No new error code.
 - The name of a partial key over 63 bytes, which PostgreSQL would cut without telling, is cut by Balise to 54 bytes and a hash of the whole name, so that a violation finds its key. The names of full keys and indexes are unchanged.
 - In dev, a frozen migration that the dev rows refuse no longer stops `balise dev` with `DB0014` (#86). When a migration that arrives frozen (after a merge) breaks a `NOT NULL`, `UNIQUE`, `FOREIGN KEY` or `CHECK` constraint on rows written under the draft, the dev database is rebuilt, as it is when its migrations changed: the warning names the migration and the constraint, says its rows are lost, and the `dev` seed loads again. Production, a draft that fails, and a frozen migration that fails for another reason are unchanged (`DB0013`, `DB0014`). The explanation of `DB0014` says so, and how to delete the dev database by hand.
@@ -35,7 +36,7 @@ What changed in each version of Balise, newest first, written for the people who
 
 ### New error codes
 
-18 codes are new, none was removed or renamed: `DB` 2 (`DB0055`, `DB0056`), `JOB` 9 (`JOB0001`–`JOB0009`), `CMP` 3 (`CMP0060`–`CMP0062`), `CLI` 4 (`CLI0028`–`CLI0031`).
+19 codes are new, none was removed or renamed: `DB` 2 (`DB0055`, `DB0056`), `JOB` 9 (`JOB0001`–`JOB0009`), `CMP` 4 (`CMP0060`–`CMP0063`), `CLI` 4 (`CLI0028`–`CLI0031`).
 
 ## 0.1.0-beta.2
 

@@ -3504,6 +3504,7 @@ session.lifetime = "30d"
 - `CMP0060` A job Balise cannot run
 - `CMP0061` A job payload Balise cannot store
 - `CMP0062` A schedule Balise cannot read
+- `CMP0063` A bound that does not fit its field's type
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

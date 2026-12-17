@@ -1,0 +1,7 @@
+error: CMP0063: `quantity` has `max = 70000`, which is outside the range of `u16` (0 to 65535)
+         fix: Write a bound inside the range of the type, or a whole number for an integer, or change the field's type to one that holds it (`u16`, `i64`, `f64`).
+         more: balise explain CMP0063
+ --> tests/ui-orm/model_bound_out_of_type.rs:6:13
+  |
+6 |     #[field(max = 70000)]
+  |             ^^^
