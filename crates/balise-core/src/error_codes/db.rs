@@ -930,4 +930,36 @@ to tell which field was meant. Make the field optional, `pub read_at: Option<Dat
 migrate, or give the field a value with `.set(value)` instead.
 "#,
     }
+    DB0055 {
+        title: "A request cannot commit part of its writes",
+        message: "`db.commit()` was called in {what}, whose writes are one transaction: nothing was committed",
+        fix: "Move the long work to `balise::spawn` or a job, which may call `db.commit()` between batches.",
+        explanation: r#"
+A request's writes are one transaction, committed when the handler returns `Ok`: a request
+that fails leaves nothing behind. `db.commit()` would break that, so it is refused here.
+
+A long import, a bulk recomputation, belongs to a task (`balise::spawn`), a job, or a
+`#[balise::startup]` function. There, `db.commit().await?` commits what was written so far and
+the next write starts a new transaction:
+
+    for batch in rows.chunks(500) {
+        Product::create_many(db, batch).await?;
+        progress.update(db, |p| p.done.add(500)).await?;
+        db.commit().await?;
+    }
+"#,
+    }
+    DB0056 {
+        title: "A transaction cannot commit in the middle",
+        message: "`db.commit()` was called inside `db.transaction`: nothing was committed",
+        fix: "Call `db.commit()` outside `db.transaction`, between two transactions, or drop it.",
+        explanation: r#"
+`db.transaction(|db| …)` makes its writes all-or-nothing. Committing in the middle of it
+would keep some and lose the others, which is what the transaction is there to prevent.
+Commit before or after the call:
+
+    db.transaction(|db| async move { /* one batch, atomic */ Ok(()) }).await?;
+    db.commit().await?;
+"#,
+    }
 }

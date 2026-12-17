@@ -118,6 +118,14 @@ async fn spawned(db: Db) -> Result<NoContent> {
     Ok(NoContent)
 }
 
+/// A request cannot commit in the middle (`DB0055`).
+#[post("/products/commit")]
+async fn commits_in_a_request(db: Db) -> Result<NoContent> {
+    Product::create(db, new_product("Half", 1)).await?;
+    db.commit().await?;
+    Ok(NoContent)
+}
+
 #[post("/products/{id}/sell")]
 async fn sell(id: Path<ProductId>, db: Db) -> Result<ProductView> {
     let product = Product::get(db, id).for_update().await?;
@@ -683,5 +691,102 @@ async fn a_large_create_many_keeps_its_order_and_yields_between_statements() {
             .await;
         assert!(failed.is_err());
         assert_eq!(Product::query().count(db).await.unwrap(), rows as u64);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_commits_its_progress_and_keeps_it_when_it_fails_later() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HOOK: AtomicBool = AtomicBool::new(false);
+    static LATE_HOOK: AtomicBool = AtomicBool::new(false);
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("commit") {
+        let db = test_database(engine, &url).await.unwrap();
+        HOOK.store(false, Ordering::SeqCst);
+        LATE_HOOK.store(false, Ordering::SeqCst);
+        let (committed, seen) = tokio::sync::oneshot::channel();
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let (ended, over) = tokio::sync::oneshot::channel();
+        balise::spawn(async move |db: Db| {
+            Product::create(db, new_product("Batch 1", 1)).await?;
+            db.after_commit(async {
+                HOOK.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+            db.commit().await?;
+            let _ = committed.send(());
+            let _ = wait.await;
+            Product::create(db, new_product("Batch 2", 1)).await?;
+            db.after_commit(async {
+                LATE_HOOK.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+            let _ = ended.send(());
+            Err(balise::Error::from(std::io::Error::other("stops")))
+        });
+        seen.await.unwrap();
+        // The first batch is visible while the task still runs, and its hook has run.
+        let exists = |name: &'static str| async move {
+            Product::query()
+                .filter(move |p| p.name.eq(name))
+                .exists(db)
+                .await
+                .unwrap()
+        };
+        assert!(exists("Batch 1").await, "{engine:?}");
+        assert!(
+            HOOK.load(Ordering::SeqCst),
+            "{engine:?}: hook at the checkpoint"
+        );
+        // A request writes between two batches.
+        Product::create(db, new_product("Between", 1))
+            .await
+            .unwrap();
+        let _ = go.send(());
+        over.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(exists("Batch 1").await, "{engine:?}");
+        assert!(exists("Between").await, "{engine:?}");
+        assert!(
+            !exists("Batch 2").await,
+            "{engine:?}: the last batch rolls back"
+        );
+        assert!(!LATE_HOOK.load(Ordering::SeqCst), "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_is_refused_in_a_request_and_in_a_transaction_and_free_outside() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("commit-refused") {
+        test_database(engine, &url).await.unwrap();
+        let address = start().await;
+        let response = request(address, "POST", "/products/commit").await;
+        assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+        let db = test_database(engine, &url).await.unwrap();
+        assert!(
+            !Product::query()
+                .filter(|p| p.name.eq("Half"))
+                .exists(db)
+                .await
+                .unwrap()
+        );
+
+        db.commit().await.unwrap();
+        let inside = db
+            .transaction(async move |db| {
+                Product::create(db, new_product("In", 1)).await?;
+                db.commit().await
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(inside.code(), "DB0056", "{engine:?}");
+        assert!(
+            !Product::query()
+                .filter(|p| p.name.eq("In"))
+                .exists(db)
+                .await
+                .unwrap()
+        );
     }
 }

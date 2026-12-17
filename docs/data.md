@@ -735,6 +735,29 @@ let order = order.update(db, |o| input.apply_to(o)).await?;
 - The output gives `updated_at` with the row; after a save, `useForm` holds the row the route returned, so the same person saves twice without a refusal ([web.md](web.md#forms)). On a 409, `useForm` keeps what was typed and, with `read: orders.get`, gives the row as it is now in `form.conflict`: the person decides ([web.md](web.md#forms)).
 - Only rows that several people edit from a form need it. A row of one owner does not, nor a row written by code under its lock, which reads it as it is.
 
+### Committing progress
+
+A long import written as one transaction shows nothing until it ends, loses everything if it fails, and on SQLite holds the only writer for its whole length. In a task, a job or a `#[balise::startup]` function, `db.commit().await?` commits what was written so far and goes on: the next write opens a new transaction.
+
+```rust
+balise::spawn(async move |db: Db| {
+    let mut done = 0;
+    for batch in rows.chunks(500) {
+        Product::create_many(db, batch.to_vec()).await?;
+        done += batch.len();
+        progress.update(db, |p| p.done = done).await?;   // the progress row, in the same batch
+        db.commit().await?;
+    }
+    Ok(())
+});
+```
+
+- Each batch is atomic: its rows and the progress row commit together. A request reads the progress while the task runs; a failure keeps the earlier batches and rolls back the current one. On SQLite the writer is free between batches, so a request waits for at most one batch.
+- `db.commit()` is refused in a request (`DB0055`: a request stays all-or-nothing) and inside `db.transaction` (`DB0056`). Outside a request or task, where each write already commits at once, it does nothing.
+- What waited for the commit runs at it: `db.after_commit` work, mail and job wake-ups, the inserts of `db.independent()` on SQLite, and the removal of a file an update replaced. `balise::spawn` children and realtime messages are not released: they start when the task returns `Ok`.
+- A row locked with `.for_update()` before a commit is no longer locked after it (on PostgreSQL the lock ends with the transaction): read and lock it again if the next batch changes it.
+- A job that committed and then fails is retried with its earlier batches kept, so a job that commits must be resumable: its progress row says where it stopped, or its work is safe to repeat. A task in memory is lost on a restart; resume it from a `#[balise::startup]` function that reads the progress row, so it is not left "running" forever. The lease of a job is its `timeout` plus a margin: a long job raises its `timeout` attribute.
+
 ### Writes that survive the request
 
 Some writes must be kept even when the request fails: failed sign-in attempts, rate-limit counters, an audit log. `db.independent()` gives a handle whose inserts are not part of the request's transaction:

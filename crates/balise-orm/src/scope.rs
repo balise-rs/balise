@@ -326,6 +326,47 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
     result
 }
 
+/// Commits what the scope `id` wrote so far and goes on: what waited for the commit runs now,
+/// and the next write begins a new transaction. A commit that fails is `DB0024`.
+pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Result<(), Error> {
+    let _ = at;
+    let Some(scope) = get(id) else {
+        return Ok(());
+    };
+    let transaction = {
+        let mut state = scope.state.lock().await;
+        #[cfg(feature = "dev")]
+        crate::instrument::resumed(&mut state.quiet, scope.what, None);
+        let transaction = state.transaction.take();
+        #[cfg(feature = "dev")]
+        crate::instrument::paused(&mut state.quiet, at);
+        transaction
+    };
+    let committed = match transaction {
+        Some(transaction) => match transaction.end(true).await {
+            Ok(()) => true,
+            Err(failure) => {
+                return Err(
+                    Error::coded(500, DB0024, &[("what", scope.what)]).with_cause(failure.cause)
+                );
+            }
+        },
+        None => true,
+    };
+    let after_commit =
+        std::mem::take(&mut *scope.after_commit.lock().unwrap_or_else(|e| e.into_inner()));
+    if committed {
+        for (work, at) in after_commit {
+            if let Err(error) = work.await {
+                report(error, "after_commit_at", at);
+            }
+        }
+    }
+    let queued = std::mem::take(&mut *scope.queued.lock().unwrap_or_else(|e| e.into_inner()));
+    crate::db::run_queued(queued).await;
+    Ok(())
+}
+
 /// Logs the error of work the application gave, with where it gave it.
 pub(crate) fn report(error: Error, field: &str, at: &'static Location<'static>) {
     let mut event = error.event();

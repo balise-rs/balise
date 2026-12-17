@@ -309,7 +309,10 @@ It lists the lines of this file that still name the module: edit them by hand.
 - A request's writes are one transaction, committed when the handler returns `Ok` and rolled
   back on an error. A task (`balise::spawn(async move |db: Db| …)`) has its own; never
   capture the request's `db` in it. A task starts once its request has committed, and not at
-  all if the request fails: it reads what the request wrote, with no wait.
+  all if the request fails: it reads what the request wrote, with no wait. A long import is
+  a task, a job or a `#[balise::startup]` function that writes a batch and a progress row, then
+  calls `db.commit().await?`: the progress is visible and a failure keeps the earlier batches
+  (refused in a request and inside `db.transaction`; make a job that commits resumable).
 - In dev, a request line ending with `; warning PERF0001` names a slow pattern of its
   queries, shown in full above it once: a query in a loop, the same rows read twice, a write
   per row, a transaction waiting without a query. Apply its fix, at its line. A `PERF0005`
