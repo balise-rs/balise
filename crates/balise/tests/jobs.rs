@@ -152,7 +152,8 @@ async fn nightly(db: Db, jobs: Jobs) -> Result<()> {
     jobs.enqueue(Next {
         text: "after nightly".into(),
     })
-    .await
+    .await?;
+    Ok(())
 }
 
 #[balise::job(schedule = "30 8 * * mon-fri", attempts = 2)]
@@ -193,6 +194,31 @@ async fn write_failing(text: Path<String>, jobs: Jobs) -> Result<NoContent> {
 async fn write_later(text: Path<String>, jobs: Jobs) -> Result<NoContent> {
     jobs.enqueue_in(write(&text, Kind::Plain), Duration::from_secs(3600))
         .await?;
+    Ok(NoContent)
+}
+
+#[post("/queue-later/{text}")]
+async fn queue_later(text: Path<String>, jobs: Jobs) -> Result<Queued> {
+    let id = jobs
+        .enqueue_in(write(&text, Kind::Plain), Duration::from_secs(3600))
+        .await?;
+    Ok(Queued { id })
+}
+
+#[derive(Output)]
+struct Queued {
+    id: String,
+}
+
+#[post("/cancel-then-fail/{id}")]
+async fn cancel_then_fail(id: Path<String>, jobs: Jobs) -> Result<NoContent> {
+    jobs.cancel(&id).await?;
+    Err(RouteError::Refused.into())
+}
+
+#[post("/cancel/{id}")]
+async fn cancel_route(id: Path<String>, jobs: Jobs) -> Result<NoContent> {
+    jobs.cancel(&id).await?;
     Ok(NoContent)
 }
 
@@ -487,6 +513,118 @@ async fn a_job_is_given_up_after_its_last_attempt_and_can_be_retried() {
             1,
             "{engine:?}: given up again"
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_waits_or_was_given_up_can_be_cancelled_but_not_one_that_runs() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("cancel") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server();
+
+        // The id that enqueue returns cancels the job.
+        let queued = call(&app, "POST", "/queue-later/one").await;
+        assert_eq!(queued.status, 200, "{engine:?}");
+        let body = String::from_utf8(queued.body).unwrap();
+        let id = body
+            .split("\"id\":\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(id.starts_with("job_"), "{id}");
+        assert_eq!(pending(db).await.unwrap().len(), 1);
+
+        // A request that fails cancels nothing.
+        let refused = call(&app, "POST", &format!("/cancel-then-fail/{id}")).await;
+        assert_eq!(
+            refused.status,
+            409,
+            "{}",
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+
+        assert_eq!(
+            call(&app, "POST", &format!("/cancel/{id}")).await.status,
+            204
+        );
+        assert!(pending(db).await.unwrap().is_empty());
+        assert_eq!(run_all(db).await.unwrap(), 0);
+        assert!(notes(db).await.is_empty());
+
+        // Twice, unknown and malformed: JOB0010.
+        for path in [
+            format!("/cancel/{id}"),
+            "/cancel/job_nonsense".into(),
+            "/cancel/nonsense".into(),
+        ] {
+            let gone = call(&app, "POST", &path).await;
+            assert_eq!(gone.status, 404, "{path}");
+            assert!(String::from_utf8(gone.body).unwrap().contains("JOB0010"));
+        }
+
+        // A job that ran is gone from the table.
+        insert_raw(
+            db,
+            "jobs::write_note",
+            r#"{"text":"ran","kind":"plain","tags":[],"count":1}"#,
+        )
+        .await;
+        let queued_id = {
+            let held = take_without_running(db).await.unwrap();
+            assert_eq!(held.len(), 1);
+            held[0].clone()
+        };
+        // Held by a worker: JOB0011 (409), the job is kept.
+        let held = call(&app, "POST", &format!("/cancel/{queued_id}")).await;
+        assert_eq!(held.status, 409, "{engine:?}");
+        assert!(String::from_utf8(held.body).unwrap().contains("JOB0011"));
+        assert_eq!(pending(db).await.unwrap().len(), 1);
+        // The worker died: the lease ends and the job can go.
+        expire_leases(db).await.unwrap();
+        assert_eq!(
+            call(&app, "POST", &format!("/cancel/{queued_id}"))
+                .await
+                .status,
+            204
+        );
+        assert!(pending(db).await.unwrap().is_empty());
+
+        insert_raw(
+            db,
+            "jobs::write_note",
+            r#"{"text":"ran","kind":"plain","tags":[],"count":1}"#,
+        )
+        .await;
+        let ran = take_without_running(db).await.unwrap()[0].clone();
+        expire_leases(db).await.unwrap();
+        run_all(db).await.unwrap();
+        assert_eq!(notes(db).await, ["ran"]);
+        let done = call(&app, "POST", &format!("/cancel/{ran}")).await;
+        assert_eq!(done.status, 404);
+        assert!(String::from_utf8(done.body).unwrap().contains("JOB0010"));
+
+        // A job given up leaves `failed()` when cancelled.
+        insert_raw(db, "jobs::doomed", "{}").await;
+        run_all(db).await.unwrap();
+        assert_eq!(failed(db).await.unwrap().len(), 1);
+        let listed = String::from_utf8(call(&app, "GET", "/failed").await.body).unwrap();
+        let dead = listed
+            .split("\"id\":\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert_eq!(
+            call(&app, "POST", &format!("/cancel/{dead}")).await.status,
+            204
+        );
+        assert!(failed(db).await.unwrap().is_empty(), "{engine:?}");
     }
 }
 

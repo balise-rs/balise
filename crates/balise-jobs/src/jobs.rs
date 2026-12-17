@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use balise_core::error::Error;
-use balise_core::error_codes::JOB0007;
+use balise_core::error_codes::{JOB0007, JOB0010, JOB0011};
 use balise_core::handler::{FromRequest, Request};
 use balise_core::job::{JobArgs, JobOf};
 use balise_core::output::Output;
@@ -11,7 +11,7 @@ use balise_core::task::FromTask;
 use balise_core::time::DateTime;
 use balise_orm::Db;
 
-use crate::queue::{self, RowId};
+use crate::queue::{self, Cancelled, RowId};
 use crate::worker;
 
 /// Queues jobs, and reads those given up: a handler or job parameter, `jobs: Jobs`.
@@ -32,6 +32,7 @@ use crate::worker;
     "enqueue",
     "background",
     "retry",
+    "cancel",
     "worker",
     "delay",
     "schedule",
@@ -45,28 +46,46 @@ pub struct Jobs {
 
 impl Jobs {
     /// Queues the job that takes `payload`, to run as soon as the request or job commits.
-    pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<(), Error> {
+    /// Returns the job's id, to store if the job may have to be [cancelled](Self::cancel).
+    pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<String, Error> {
         self.enqueue_at(payload, DateTime::now()).await
     }
 
-    /// Queues the job to run once `wait` has passed.
+    /// Queues the job to run once `wait` has passed. Returns its id, as `enqueue` does.
     pub async fn enqueue_in<P: JobArgs + JobOf>(
         &self,
         payload: P,
         wait: Duration,
-    ) -> Result<(), Error> {
+    ) -> Result<String, Error> {
         self.enqueue_at(payload, DateTime::now() + wait).await
     }
 
-    /// Queues the job to run at `when`, or at once when it is past.
+    /// Queues the job to run at `when`, or at once when it is past. Returns its id, as
+    /// `enqueue` does.
     pub async fn enqueue_at<P: JobArgs + JobOf>(
         &self,
         payload: P,
         when: DateTime,
-    ) -> Result<(), Error> {
-        queue::write(self.db, P::NAME, payload.to_json(), when).await?;
+    ) -> Result<String, Error> {
+        let id = queue::write(self.db, P::NAME, payload.to_json(), when).await?;
         balise_core::after::on_success(worker::wake);
-        Ok(())
+        Ok(id)
+    }
+
+    /// Removes a job from the queue, in the transaction of the request or job: one that
+    /// waits (queued, for its time, for a retry) or that was given up. Refused, `JOB0010`
+    /// (404), for an id that is unknown, malformed or already done, and `JOB0011` (409) for
+    /// a job a worker is running now: a cancel does not stop an attempt.
+    pub async fn cancel(&self, id: &str) -> Result<(), Error> {
+        let cancelled = match RowId::parse(id) {
+            Some(row) => queue::cancel(self.db, row).await?,
+            None => Cancelled::Gone,
+        };
+        match cancelled {
+            Cancelled::Removed => Ok(()),
+            Cancelled::Held => Err(Error::coded(409, JOB0011, &[("id", id)])),
+            Cancelled::Gone => Err(Error::coded(404, JOB0010, &[("id", id)])),
+        }
     }
 
     /// The jobs given up after their last attempt, the latest first, with the error of
