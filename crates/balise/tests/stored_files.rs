@@ -959,3 +959,46 @@ async fn an_upsert_and_a_cascade_model_trash_the_file_they_replace() {
         assert!(!exists(&one) && exists(&two), "{engine:?}");
     }
 }
+
+/// A file replaced before `db.commit()` goes with that commit; one replaced after it, in a task
+/// that then fails, stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_replaced_before_a_checkpoint_go_and_those_after_a_failure_stay() {
+    let _one = ONE.lock().await;
+    let _address = start().await;
+    for (engine, url) in databases("checkpoint") {
+        let db = test_database(engine, &url).await.unwrap();
+        let first_old = StoredFile::sample("first-old.png");
+        let second_old = StoredFile::sample("second-old.png");
+        let first = shop_with(db, "First", Some(first_old.clone())).await;
+        let second = shop_with(db, "Second", Some(second_old.clone())).await;
+        let (done, over) = tokio::sync::oneshot::channel();
+        let (first_id, second_id) = (first.id, second.id);
+        balise::spawn(async move |db: Db| {
+            let shop = Shop::get(db, first_id).for_update().await?;
+            shop.update(db, |s| s.logo = Some(StoredFile::sample("first-new.png")))
+                .await?;
+            db.commit().await?;
+            let shop = Shop::get(db, second_id).for_update().await?;
+            shop.update(db, |s| s.logo = Some(StoredFile::sample("second-new.png")))
+                .await?;
+            let _ = done.send(());
+            Err(balise::Error::from(std::io::Error::other("stops")))
+        });
+        over.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drain(db).await;
+        assert!(
+            !exists(&first_old),
+            "{engine:?}: replaced before the commit"
+        );
+        assert!(
+            exists(&second_old),
+            "{engine:?}: replaced in the failed part"
+        );
+        assert_eq!(
+            Shop::get(db, second.id).await.unwrap().logo,
+            Some(second_old.clone())
+        );
+    }
+}

@@ -526,6 +526,56 @@ impl Db {
         result
     }
 
+    /// Commits what the task, job or startup function wrote so far, and goes on: the next
+    /// write starts a new transaction. A long import commits a batch at a time, so progress
+    /// is visible to requests and a failure keeps the earlier batches.
+    ///
+    /// ```ignore
+    /// for batch in rows.chunks(500) {
+    ///     Product::create_many(db, batch).await?;
+    ///     db.commit().await?;
+    /// }
+    /// ```
+    ///
+    /// Refused in a request (`DB0055`) and inside `db.transaction` (`DB0056`); outside a
+    /// scope, where every write already commits at once, it does nothing. `after_commit`
+    /// work given so far runs now; `balise::spawn` children and realtime messages still wait
+    /// for the task's `Ok`. A row locked before the commit is no longer locked after it.
+    #[doc(alias("checkpoint", "flush", "batch", "progress"))]
+    #[track_caller]
+    pub fn commit(self) -> impl Future<Output = Result<(), Error>> + Send {
+        let at = Location::caller();
+        async move {
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            {
+                if self.scope == 0 {
+                    return Ok(());
+                }
+                let Some(scope) = scope::get(self.scope) else {
+                    return Ok(());
+                };
+                if scope.what == "this request" {
+                    return Err(Error::coded(
+                        500,
+                        balise_core::error_codes::DB0055,
+                        &[("what", scope.what)],
+                    ));
+                }
+                let inside =
+                    scope.what == "this transaction" || scope.state.lock().await.savepoints > 0;
+                if inside {
+                    return Err(Error::coded(500, balise_core::error_codes::DB0056, &[]));
+                }
+                scope::checkpoint(self.scope, at).await
+            }
+            #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+            {
+                let _ = at;
+                Ok(())
+            }
+        }
+    }
+
     /// Runs `work` once the transaction of the request or task commits: a message to send, a
     /// cache to clear. It is dropped if the request fails, and runs at the end of the request
     /// if it wrote nothing. Its error is logged with this line.
