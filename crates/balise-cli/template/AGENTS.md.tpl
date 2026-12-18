@@ -423,9 +423,11 @@ It lists the lines of this file that still name the module: edit them by hand.
     `update.mutate({ params: { id }, body: { quantity: 2 } })`; `update.isPending`,
     `update.error`;
   - a form: `const form = useForm(orders.update, { params: { id }, values, onSuccess })`,
-    `<form onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
+    `<form noValidate onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
     `form.errors.quantity?.message` under it, `form.error` for one of no field,
-    `form.isPending`. It checks the API's rules before sending, and puts the API's
+    `form.isPending`. `noValidate` is needed: without it the browser checks `type="url"`,
+    `type="email"`, `required`, `min`… first and refuses to submit, so `submit` never runs
+    and no message shows. It checks the API's rules before sending, and puts the API's
     refusals under their fields: write no validation of your own. A save refused as a
     concurrent edit (`DB0049`) keeps what was typed; with `read: orders.get` in its options
     `form.conflict` is `{ current, mine }`, then `form.keepMine()` or `form.takeCurrent()`:
