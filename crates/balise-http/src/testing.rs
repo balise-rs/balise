@@ -333,6 +333,15 @@ mod tests {
     }
 
     #[test]
+    fn a_fake_without_a_method_answers_every_method() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, U, Answer::Timeout));
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            assert!(is_timeout(faked.find(&key(U), method)), "{method}");
+        }
+    }
+
+    #[test]
     fn the_last_fake_of_a_url_answers() {
         let mut faked = Faked::default();
         faked.declare(fake(None, U, Answer::Unreachable));
