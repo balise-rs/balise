@@ -36,7 +36,7 @@ function QuantityForm({ order }: { order: OrderView }) {
   });
 
   return (
-    <form onSubmit={form.submit}>
+    <form noValidate onSubmit={form.submit}>
       <label>
         Quantity
         <input type="number" {...form.field("quantity")} />

@@ -13,7 +13,7 @@ export function OrderForm() {
   return (
     <main>
       <h1>New order</h1>
-      <form onSubmit={form.submit}>
+      <form noValidate onSubmit={form.submit}>
         <label>
           Quantity
           <input type="number" {...form.field("quantity")} />
