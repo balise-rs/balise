@@ -74,7 +74,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     };
 
     // `#[output(from = Order)]`: `order.into()` copies the fields of the same name, a loaded
-    // relation as its view: `shop: ShopView` from `shop: BelongsTo<Shop>`.
+    // relation as its view: `shop: ShopView` from `shop: BelongsTo<Shop>`, `lines: Vec<LineView>`
+    // from `lines: HasMany<Line>`.
     let from = from.map(|source| {
         // The computed fields read the row before the others take theirs out of it.
         let lets = fields.iter().zip(&computed).filter_map(|(field, expr)| {

@@ -250,6 +250,29 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 /// `HasMany` is one too, `#[output(from = |order| order.lines.loaded().len() as u64)]`: a
 /// display value, cut by the `.limit(n)` that loaded the relation; the exact one is set by
 /// the handler from the grouped query (AGENTS.md, Relations).
+///
+/// A relation the query loaded becomes its view: `shop: ShopView` from `BelongsTo<Shop>`,
+/// `lines: Vec<LineView>` from `HasMany<Line>`, `Option<ShopView>` from `Option<BelongsTo<Shop>>`,
+/// with no conversion by hand. Load it with the row, `.with(|o| o.lines.limit(20))`: a relation
+/// not loaded panics (`DB0032`). The lines of an order owned through it (`owned_through = order`)
+/// need no scope of their own:
+///
+/// ```ignore
+/// #[derive(Model)] #[model(owned_by = User)]
+/// pub struct Order { pub id: OrderId, pub user: BelongsTo<User>, pub lines: HasMany<Line>, … }
+///
+/// #[derive(Model)] #[model(owned_through = order)]
+/// pub struct Line { pub id: LineId, pub order: BelongsTo<Order>, pub quantity: u32 }
+///
+/// #[derive(Output)] #[output(from = Line)]
+/// pub struct LineView { pub id: LineId, pub quantity: u32 }
+///
+/// #[derive(Output)] #[output(from = Order)]
+/// pub struct OrderView { pub id: OrderId, pub lines: Vec<LineView> }
+///
+/// Order::owned_by(&user).get(db, id)
+///     .with(|o| o.lines.order_by(|l| l.quantity.desc()).limit(50)).await?.into()
+/// ```
 #[doc(alias(
     "response",
     "serialize",
@@ -262,7 +285,10 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
     "hasmany_count",
     "has_many_count",
     "line_count",
-    "total_quantity"
+    "total_quantity",
+    "hasmany_view",
+    "list_of_views",
+    "nested_output"
 ))]
 #[proc_macro_derive(Output, attributes(output))]
 pub fn derive_output(item: TokenStream) -> TokenStream {
