@@ -206,8 +206,8 @@ It lists the lines of this file that still name the module: edit them by hand.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
   `.send().await?` and `response.status()`. In tests nothing reaches the network:
-  `app.fake_http(url).json(json!({ … }))`, `.status(503).empty()`, `.timeout()`, and
-  `app.http_calls()`; a call with no fake fails with `UPS0008`. An `AppError` may be a `502`,
+  `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")` limits it),
+  `.status(503).empty()`, `.timeout()`, and `app.http_calls()`; a call with no fake fails with `UPS0008`. An `AppError` may be a `502`,
   `503` or `504` for a service the route depends on. JSON kept as text is read by
   `from_json_text(&text)?` on any `Input`.
 <!-- /balise:module http -->
