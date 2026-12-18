@@ -463,6 +463,9 @@ It lists the lines of this file that still name the module: edit them by hand.
 - A route whose input holds files is sent a form: `.field("caption", "New")`, and
   `.file("logo", TestFile::sample("logo.png"))` for each file, whose content is of the type
   its extension names; `.size(3 * 1024 * 1024)` for a route's limits.
+- `app.file_exists(&photo)` says whether a stored file is still on the disk (a regular file; a
+  directory in its place is `false`). After `send()`, the files of deleted or replaced rows are
+  already gone: assert `!app.file_exists(&photo)`, never a path built from the storage.
 {{#if orm}}- With `db: Db`, a test has a database of its own, with the schema of the migrations and
   no rows, dropped when it ends; `app: TestApp` and `db: Db` together share it.
 - Factories build valid rows of fake values, realistic for each field's name: a test only
