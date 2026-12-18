@@ -316,6 +316,9 @@ pub(crate) fn uploads() -> PathBuf {
 ///
 /// A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
 /// not of the field's types `415` (`FILE0002`), before the handler runs.
+///
+/// A `File` field must declare `max_size` and `types`, and a `Vec<File>` also `max_count`:
+/// without them it does not compile (`CMP0017`).
 #[doc(alias("upload", "attachment", "multipart"))]
 pub struct File {
     path: PathBuf,

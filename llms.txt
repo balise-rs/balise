@@ -407,8 +407,8 @@ The rules of a field, in `#[input(…)]`:
 - `secret`: the value is never repeated in messages or logs;
 - `rename = "banId"`: reads the field under that JSON key, query parameter or form part
   instead of its Rust name;
-- on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
-  `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
+- on a `File` field, all required: `max_size = "2MB"`, `types("image/png", "image/jpeg")`,
+  and `max_count = …` on a `Vec<File>`; a missing one is `CMP0017`. The route's body limit and timeout grow by the files'
   sizes on their own: `budgets.toml` needs nothing for them.
 
 Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
@@ -520,19 +520,19 @@ reads the field under that name in JSON, a query string or a multipart body, ins
 
 `#[input(max_size = "2MB")]` · option of `#[derive(Input)]`
 
-on a `File` field, the largest file; a larger one is `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client rejects a file that is too large before sending it.
+on a `File` field, the largest file, required (without it, `CMP0017`); a larger one is `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client rejects a file that is too large before sending it.
 
 ### #[input(types("image/png", "image/jpeg"))]
 
 `#[input(types("image/png", "image/jpeg"))]` · option of `#[derive(Input)]`
 
-on a `File` field, the accepted types, checked against the file's content; another is `415`, `FILE0002`. The generated client knows them.
+on a `File` field, the accepted types, required (without them, `CMP0017`), checked against the file's content; another is `415`, `FILE0002`. The generated client knows them.
 
 ### #[input(max_count = …)]
 
 `#[input(max_count = …)]` · option of `#[derive(Input)]`
 
-on a `Vec<File>`, how many files at most; more is `413`, `FILE0003`.
+on a `Vec<File>`, how many files at most; required (without it, `CMP0017`); more is `413`, `FILE0003`.
 
 ### #[input(model = Order)]
 
@@ -669,6 +669,9 @@ request unless it is stored with `File::store`.
 
 A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
 not of the field's types `415` (`FILE0002`), before the handler runs.
+
+A `File` field must declare `max_size` and `types`, and a `Vec<File>` also `max_count`:
+without them it does not compile (`CMP0017`).
 
 ### File::name
 
