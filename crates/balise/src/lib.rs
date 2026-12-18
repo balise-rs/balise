@@ -94,11 +94,13 @@ pub use balise_macros::{JobArgs, job};
 
 // Section: data. Models, the database, relations and owners.
 pub use balise_core::geo::{Point, Polygon};
-pub use balise_core::index::{Grouped, IndexBy, Indexed};
 #[cfg(feature = "orm")]
 pub use balise_macros::{Model, Row};
 #[cfg(feature = "orm")]
 pub use balise_orm::{BelongsTo, Db, HasMany, Id, Owner};
+
+// Section: query. Data loaded in bulk for a page, then taken by key: `.index_by(key)`, `.group_by(key)`; `take` needs `let mut`.
+pub use balise_core::index::{Grouped, IndexBy, Indexed};
 
 // Section: test.
 pub use balise_macros::test;
@@ -130,10 +132,8 @@ pub mod query {
         GetPage, HasOwners, IsBounded, Load, Mix, Mixed, One, Operand, Ordered, PageIds, Params,
         Public, Query, RawUnscoped, Read, Row, Rows, Sort, Summable, Unbounded, Whole,
     };
-    // Section: data. The relations a query loads, in the same module: `balise::query::ToMany`.
-    pub use balise_orm::{Through, ToMany, ToOne};
-    // Section: query. The relation of a sort, `.order_by(|p| p.visits.min(…).asc())`.
-    pub use balise_orm::{Extreme, Related};
+    // Section: data. The relations a query loads and the relation of a sort, `.order_by(|p| p.visits.min(…).asc())`, in the same module: `balise::query::ToMany`.
+    pub use balise_orm::{Extreme, Related, Through, ToMany, ToOne};
     // Section: geo. The filters and sorts of `Point` and `Polygon` columns, in the same module.
     pub use balise_orm::{Areal, Distance, Measured, Measuring, Placed};
     // Section: write. The writes of rows, in the same module: `balise::query::Locked`.

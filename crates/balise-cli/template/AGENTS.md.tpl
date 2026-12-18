@@ -262,7 +262,7 @@ It lists the lines of this file that still name the module: edit them by hand.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
   `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and
-  `take(user.id)` in `.map(…)`. `users` is a page, or a list read with `.limit(n)`: a `Vec` has
+  `take(user.id)` in `.map(…)` (`take` removes the value and needs `&mut`: `let mut orders = …`). `users` is a page, or a list read with `.limit(n)`: a `Vec` has
   `.ids()` too. That `.unbounded` is no decision for the user: the page or the list
   bounds it. Do not swap it for a `.with(…limit(n))` that truncates what you count.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`;

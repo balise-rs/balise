@@ -246,7 +246,7 @@ async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
 }
 ```
 
-`page.ids()` is also on a `Vec` read with `.limit(n)`, which bounds what goes with it as a page does. A list ordered by a value of another table is still a page: `Property::owned_by(&user).query().order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc()).page(db, page)` sorts the properties by their next visit in SQL, the ones without come last, and its cursor holds that value ([data.md](data.md#queries)). Never read the rows to sort them in Rust.
+`take` removes the value from the grouped one, so it is bound with `let mut`. `page.ids()` is also on a `Vec` read with `.limit(n)`, which bounds what goes with it as a page does. A list ordered by a value of another table is still a page: `Property::owned_by(&user).query().order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc()).page(db, page)` sorts the properties by their next visit in SQL, the ones without come last, and its cursor holds that value ([data.md](data.md#queries)). Never read the rows to sort them in Rust.
 
 A field of the model that is a relation becomes the view of what it loaded: `ShopView` for a `BelongsTo<Shop>`, `Vec<LineView>` for a `HasMany<Line>`, `Option<ShopView>` for an `Option<BelongsTo<Shop>>`. Load it with the row (`Order::owned_by(&user).get(db, id).with(|o| o.shop)`): a relation not loaded panics with `DB0032` ([data.md](data.md#loaded-data)).
  
