@@ -250,8 +250,9 @@ It lists the lines of this file that still name the module: edit them by hand.
   `HasMany` is bounded like a query: `.with(|s| s.orders.order_by(…).limit(20))`, or
   `.unbounded("reason")`; to an owned model, it says whose: `s.orders.owned_by(owner)`.
   Reading a relation not loaded panics (`DB0032`): it never runs a query. A view with
-  `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, or, loaded or not,
-  into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
+  `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, a loaded `HasMany`
+  such as `lines` into a `Vec<LineView>` field (no loop written by hand), or, loaded or not, a
+  relation into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
   field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`, not a conversion written by hand.
   A count or a sum over a `HasMany` is such a field,
   `#[output(from = |order| order.lines.loaded().len() as u64)] line_count: u64`, a display
