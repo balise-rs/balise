@@ -387,6 +387,19 @@ impl TestApp {
         balise_http::testing::calls(&self.http)
     }
 
+    /// Whether a stored file is still on the app's disk: a regular file at its path in
+    /// `storage.dir`. A directory in its place, or nothing, is `false`. Once `send()` returns,
+    /// the files of the rows its request deleted or replaced are already gone.
+    ///
+    /// ```ignore
+    /// app.delete("/photos/ph_1").send().await.assert_status(204);
+    /// assert!(!app.file_exists(&photo));
+    /// ```
+    #[doc(alias("exists", "is_deleted", "assert_file", "storage"))]
+    pub fn file_exists(&self, file: &balise_core::file::StoredFile) -> bool {
+        std::fs::metadata(file.absolute()).is_ok_and(|m| m.is_file())
+    }
+
     /// Signs in as `user`, a row of the app's user model, without its password: the next
     /// requests carry its session, as after the sign-in route.
     ///

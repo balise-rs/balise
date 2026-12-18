@@ -1311,21 +1311,32 @@ work that is fine to lose.
 
 ### Jobs::enqueue
 
-`pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<(), Error>` · method of `Jobs`
+`pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<String, Error>` · method of `Jobs`
 
 Queues the job that takes `payload`, to run as soon as the request or job commits.
+Returns the job's id, to store if the job may have to be [cancelled](Self::cancel).
 
 ### Jobs::enqueue_in
 
-`pub async fn enqueue_in<P: JobArgs + JobOf>(&self, payload: P, wait: Duration) -> Result<(), Error>` · method of `Jobs`
+`pub async fn enqueue_in<P: JobArgs + JobOf>(&self, payload: P, wait: Duration) -> Result<String, Error>` · method of `Jobs`
 
-Queues the job to run once `wait` has passed.
+Queues the job to run once `wait` has passed. Returns its id, as `enqueue` does.
 
 ### Jobs::enqueue_at
 
-`pub async fn enqueue_at<P: JobArgs + JobOf>(&self, payload: P, when: DateTime) -> Result<(), Error>` · method of `Jobs`
+`pub async fn enqueue_at<P: JobArgs + JobOf>(&self, payload: P, when: DateTime) -> Result<String, Error>` · method of `Jobs`
 
-Queues the job to run at `when`, or at once when it is past.
+Queues the job to run at `when`, or at once when it is past. Returns its id, as
+`enqueue` does.
+
+### Jobs::cancel
+
+`pub async fn cancel(&self, id: &str) -> Result<(), Error>` · method of `Jobs`
+
+Removes a job from the queue, in the transaction of the request or job: one that
+waits (queued, for its time, for a retry) or that was given up. Refused, `JOB0010`
+(404), for an id that is unknown, malformed or already done, and `JOB0011` (409) for
+a job a worker is running now: a cancel does not stop an attempt.
 
 ### Jobs::failed
 
@@ -2887,6 +2898,19 @@ let calls = app.http_calls();
 assert_eq!(calls[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
 ```
 
+### test::TestApp::file_exists
+
+`pub fn file_exists(&self, file: &balise_core::file::StoredFile) -> bool` · method of `test::TestApp`
+
+Whether a stored file is still on the app's disk: a regular file at its path in
+`storage.dir`. A directory in its place, or nothing, is `false`. Once `send()` returns,
+the files of the rows its request deleted or replaced are already gone.
+
+```
+app.delete("/photos/ph_1").send().await.assert_status(204);
+assert!(!app.file_exists(&photo));
+```
+
 ### test::TestApp::sign_in_as
 
 `pub async fn sign_in_as<U: balise_orm::Model>(&self, user: &U)` · method of `test::TestApp`
@@ -3504,6 +3528,7 @@ session.lifetime = "30d"
 - `CMP0060` A job Balise cannot run
 - `CMP0061` A job payload Balise cannot store
 - `CMP0062` A schedule Balise cannot read
+- `CMP0063` A bound that does not fit its field's type
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -3648,6 +3673,8 @@ session.lifetime = "30d"
 - `JOB0007` Not a job given up
 - `JOB0008` The jobs module is not enabled
 - `JOB0009` An unknown time zone for the schedules
+- `JOB0010` Not a job to cancel
+- `JOB0011` A job a worker is running
 - `MAIL0001` Not an email address
 - `MAIL0002` A mail not sent yet
 - `MAIL0003` A mail given up
@@ -3727,7 +3754,7 @@ session.lifetime = "30d"
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
-- `balise jobs [retry <id>]`: Show the job queue of the dev database, or put a job given up back in it: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`.
+- `balise jobs [retry <id> | cancel <id>]`: Show the job queue of the dev database, put a job given up back in it, or remove one: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`, `balise jobs cancel <id>`.
 - `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.
 - `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.

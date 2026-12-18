@@ -3,6 +3,8 @@
 //! empty (`just test-postgres`). In a test binary of its own: the models of a binary are its
 //! tables.
 
+mod common;
+
 use std::time::Duration;
 
 use balise::__private::orm::{Engine, Unbounded, test_database};
@@ -63,7 +65,7 @@ pub struct Category {
 }
 
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-related-sort-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("related-sort-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

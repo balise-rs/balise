@@ -1,4 +1,4 @@
-//! `balise jobs`: the queue of the dev database, the jobs given up, and `retry`. The app
+//! `balise jobs`: the queue of the dev database, the jobs given up, `retry` and `cancel`. The app
 //! answers itself, built with `dev`, since only it reads its database.
 
 use balise_core::error_codes::{CLI0003, CLI0004, JOB0008};
@@ -11,8 +11,8 @@ use crate::{Command, Context, Failure, Report, app, project};
 
 pub const COMMAND: Command = Command {
     name: "jobs",
-    summary: "Show the job queue of the dev database, or put a job given up back in it: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`.",
-    arguments: "[retry <id>]",
+    summary: "Show the job queue of the dev database, put a job given up back in it, or remove one: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`, `balise jobs cancel <id>`.",
+    arguments: "[retry <id> | cancel <id>]",
     options: &[
         Opt::flag("--failed", "only the jobs given up, with their error"),
         Opt::value(
@@ -27,13 +27,13 @@ pub const COMMAND: Command = Command {
     tool: Some(&[
         Arg::one_of(
             "action",
-            &["retry"],
+            &["retry", "cancel"],
             false,
-            "`retry` puts a job given up back in the queue; leave it out to list the queue",
+            "`retry` puts a job given up back in the queue, `cancel` removes a job that waits or was given up; leave it out to list the queue",
         ),
         Arg::optional(
             "id",
-            "with `retry`: the job's id, `job_…` (or `--all-failed`)",
+            "with `retry` or `cancel`: the job's id, `job_…` (or `--all-failed` with `retry`)",
         ),
     ]),
     exclusive: &[],
@@ -85,13 +85,47 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 ));
             }
         },
+        [action, rest @ ..] if action == "cancel" => match (rest, parsed.has("--all-failed")) {
+            ([id], false) => args.extend(["cancel".into(), id.clone()]),
+            ([], false) => {
+                return Err(Failure::usage(
+                    CLI0003,
+                    &[
+                        ("command", "jobs cancel"),
+                        ("missing", "the id of the job to cancel"),
+                    ],
+                    &[(
+                        "example",
+                        "balise jobs cancel job_01jb8xk3m2f7q9t0v5n6c4d2ha",
+                    )],
+                ));
+            }
+            _ => {
+                let value = match parsed.has("--all-failed") {
+                    true => "--all-failed".to_string(),
+                    false => rest.join(" "),
+                };
+                return Err(Failure::usage(
+                    CLI0004,
+                    &[
+                        ("value", &value),
+                        ("option", "balise jobs cancel"),
+                        ("expected", "one id"),
+                    ],
+                    &[],
+                ));
+            }
+        },
         [other, ..] => {
             return Err(Failure::usage(
                 CLI0004,
                 &[
                     ("value", other),
                     ("option", "balise jobs"),
-                    ("expected", "`retry <id>`, or no argument to list the queue"),
+                    (
+                        "expected",
+                        "`retry <id>`, `cancel <id>`, or no argument to list the queue",
+                    ),
                 ],
                 &[],
             ));
@@ -106,7 +140,13 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             1 => "1 job is back in the queue, with all its attempts".to_string(),
             n => format!("{n} jobs are back in the queue, with all their attempts"),
         })],
-        _ => render(&value, p),
+        _ => match get(&value, "cancelled") {
+            Some(Value::Number(Number::Unsigned(_))) => vec![p.success(&format!(
+                "{} is cancelled",
+                text(&value, "id").unwrap_or_default()
+            ))],
+            _ => render(&value, p),
+        },
     };
     if let Some(note) = answer.note {
         out.push(format!("note: {note}"));
@@ -147,8 +187,13 @@ fn render(value: &Value, p: Painter) -> Vec<String> {
         if let Some(error) = text(job, "error") {
             lines.push(format!("    error: {error}"));
         }
-        if state == "failed" {
-            lines.push(format!("    retry: balise jobs retry {}", field("id")));
+        match state.as_str() {
+            "failed" => {
+                lines.push(format!("    retry: balise jobs retry {}", field("id")));
+                lines.push(format!("    cancel: balise jobs cancel {}", field("id")));
+            }
+            "queued" => lines.push(format!("    cancel: balise jobs cancel {}", field("id"))),
+            _ => {}
         }
     }
     if !jobs.is_empty() {
@@ -199,6 +244,14 @@ mod tests {
         );
         assert!(lines.contains("error: EXT0001: down"), "{lines}");
         assert!(lines.contains("retry: balise jobs retry job_b"), "{lines}");
+        assert!(
+            lines.contains("cancel: balise jobs cancel job_a"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("cancel: balise jobs cancel job_b"),
+            "{lines}"
+        );
         assert!(
             lines.ends_with("1 queued · 0 running · 1 given up"),
             "{lines}"

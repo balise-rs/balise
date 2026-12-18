@@ -70,7 +70,9 @@ pub async fn expire_leases(db: Db) -> Result<(), Error> {
 /// Queues a job as an older version of the app, or another one, might have: any name, any
 /// payload, due now.
 pub async fn insert_raw(db: Db, job: &str, payload: &str) -> Result<(), Error> {
-    queue::write(db, job, payload.to_string(), DateTime::now()).await
+    queue::write(db, job, payload.to_string(), DateTime::now())
+        .await
+        .map(|_| ())
 }
 
 /// Starts the worker, as the app's startup does.

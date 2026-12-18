@@ -3,7 +3,7 @@
 //! The generated code reads each field through `Fields`, checks its rules, and gathers every
 //! error before answering, so that a client can fix all of them at once.
 
-use balise_core::error_codes::{CMP0008, CMP0017, CMP0046};
+use balise_core::error_codes::{CMP0008, CMP0017, CMP0046, CMP0063};
 use balise_core::input::Match;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
@@ -688,6 +688,42 @@ pub(crate) fn is_float(ty: &syn::Type) -> bool {
     }
 }
 
+/// The name and the range of the integer type of a field, also inside `Option` and `Patch`:
+/// `None` for any other type (a float, a text, an alias or a path, which rustc reports).
+/// `usize` and `isize` are 64 bits.
+fn integer_range(ty: &syn::Type) -> Option<(String, i128, i128)> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let last = path.path.segments.last()?;
+    match &last.arguments {
+        syn::PathArguments::None => {
+            let name = last.ident.to_string();
+            let (low, high) = match name.as_str() {
+                "u8" => (0, u8::MAX as i128),
+                "u16" => (0, u16::MAX as i128),
+                "u32" => (0, u32::MAX as i128),
+                "u64" | "usize" => (0, u64::MAX as i128),
+                "i8" => (i8::MIN as i128, i8::MAX as i128),
+                "i16" => (i16::MIN as i128, i16::MAX as i128),
+                "i32" => (i32::MIN as i128, i32::MAX as i128),
+                "i64" | "isize" => (i64::MIN as i128, i64::MAX as i128),
+                _ => return None,
+            };
+            Some((name, low, high))
+        }
+        syn::PathArguments::AngleBracketed(args)
+            if last.ident == "Option" || last.ident == "Patch" =>
+        {
+            match args.args.first() {
+                Some(syn::GenericArgument::Type(inner)) => integer_range(inner),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// `0` as `0.0` on a field that holds an `f64`, so that a bound or a default is written as
 /// for any number.
 pub(crate) fn float_if(lit: Lit, float: bool) -> Lit {
@@ -916,6 +952,37 @@ impl FieldRules {
             Lit::Float(float) => float.base10_digits().to_string(),
             _ => String::new(),
         };
+        // A bound the field's type cannot hold: the range is checked before the bounds are
+        // compared with each other, so `min = 300, max = 5` on a `u8` reports the range.
+        if let Some((name_ty, low, high)) = integer_range(&field.ty) {
+            for (ident, lit) in self.min.iter().chain(self.max.iter()) {
+                let reason = match lit {
+                    Lit::Float(_) => Some(format!(
+                        "is written with a decimal point, and `{name_ty}` holds whole numbers only"
+                    )),
+                    Lit::Int(int) => match int.base10_parse::<i128>() {
+                        Ok(n) if (low..=high).contains(&n) => None,
+                        _ => Some(format!(
+                            "is outside the range of `{name_ty}` ({low} to {high})"
+                        )),
+                    },
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    return Err(error(
+                        ident.span(),
+                        CMP0063,
+                        &[
+                            ("field", &name),
+                            ("rule", &ident.to_string()),
+                            ("bound", &digits(lit)),
+                            ("reason", &reason),
+                        ],
+                        &[],
+                    ));
+                }
+            }
+        }
         if let (Some((_, lo)), Some((ident, hi))) = (&self.min, &self.max)
             && above(lo, hi)
         {

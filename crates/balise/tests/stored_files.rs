@@ -216,7 +216,7 @@ fn storage() -> std::path::PathBuf {
 fn databases(test: &str) -> Vec<(Engine, String)> {
     // Every test starts here: the storage is set before anything can store a file.
     storage();
-    let path = std::env::temp_dir().join(format!("balise-stored-files-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("stored-files-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

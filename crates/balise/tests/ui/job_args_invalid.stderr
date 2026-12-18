@@ -170,8 +170,8 @@ note: required by a bound in `balise::Jobs::enqueue`
   --> $WORKSPACE/crates/balise-jobs/src/jobs.rs
    |
    | impl Jobs {
-   |     /// Queues the job that takes `payload`, to run as soon as the request or job commits.
-   |     pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<(), Error> {
+...
+   |     pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<String, Error> {
    |                             ^^^^^^^ required by this bound in `Jobs::enqueue`
    = note: this error originates in the derive macro `JobArgs` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -194,6 +194,6 @@ note: required by a bound in `balise::Jobs::enqueue`
   --> $WORKSPACE/crates/balise-jobs/src/jobs.rs
    |
    | impl Jobs {
-   |     /// Queues the job that takes `payload`, to run as soon as the request or job commits.
-   |     pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<(), Error> {
+...
+   |     pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<String, Error> {
    |                                       ^^^^^ required by this bound in `Jobs::enqueue`

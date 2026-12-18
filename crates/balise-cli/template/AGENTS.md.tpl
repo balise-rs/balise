@@ -177,7 +177,8 @@ It lists the lines of this file that still name the module: edit them by hand.
   refresh_all(db: Db, jobs: Jobs) -> Result<()>`, no payload, one run per period whatever the number
   of instances, the runs missed while the app was down made up for by one; a test calls its
   function. `jobs.failed()` and `jobs.retry(&id)` serve a "Retry"
-  button in a route of the app. In tests, `send()` has run the jobs it queued; `app.jobs().run().await`
+  button in a route of the app. `enqueue` returns the job's id: store it, and `jobs.cancel(&id)`
+  removes the job while it waits (`JOB0011` if a worker runs it now). In tests, `send()` has run the jobs it queued; `app.jobs().run().await`
   runs the delayed ones and the retries without waiting, `.pending()` and `.failed()` read what is
   left. Call a job's function directly to test its body.
 <!-- /balise:module jobs -->
@@ -462,6 +463,9 @@ It lists the lines of this file that still name the module: edit them by hand.
 - A route whose input holds files is sent a form: `.field("caption", "New")`, and
   `.file("logo", TestFile::sample("logo.png"))` for each file, whose content is of the type
   its extension names; `.size(3 * 1024 * 1024)` for a route's limits.
+- `app.file_exists(&photo)` says whether a stored file is still on the disk (a regular file; a
+  directory in its place is `false`). After `send()`, the files of deleted or replaced rows are
+  already gone: assert `!app.file_exists(&photo)`, never a path built from the storage.
 {{#if orm}}- With `db: Db`, a test has a database of its own, with the schema of the migrations and
   no rows, dropped when it ends; `app: TestApp` and `db: Db` together share it.
 - Factories build valid rows of fake values, realistic for each field's name: a test only
@@ -535,7 +539,8 @@ Investigate through Balise, never inside its dependencies:
 {{#if orm}}<!-- balise:module jobs -->
 - `balise jobs`: the job queue of the dev database, `--failed` for the jobs given up with their
   error, `--job <name>` for one function; `balise jobs retry <id>` (or `--all-failed`) puts a job
-  given up back in the queue, after you fixed what it failed on;
+  given up back in the queue, after you fixed what it failed on; `balise jobs cancel <id>` removes
+  a job that waits or was given up;
 <!-- /balise:module jobs -->
 {{/if}}{{#if mail}}<!-- balise:module mail -->
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their

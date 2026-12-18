@@ -3,6 +3,8 @@
 //! docs by a test of `balise-cli`. In a test binary of its own: the models of a binary are
 //! its tables.
 
+mod common;
+
 use balise::__private::orm::{Engine, test_database};
 use balise::prelude::*;
 
@@ -72,7 +74,7 @@ async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_list_counts_and_sums_the_lines_of_its_orders() {
-    let path = std::env::temp_dir().join("balise-list-counts.sqlite3");
+    let path = common::temp_sqlite("list-counts");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

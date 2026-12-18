@@ -91,7 +91,7 @@ rolls back its writes: only one attempt commits.
         fix: "List the jobs given up with `balise jobs --failed`, or `jobs.failed()` in the app, and retry one of their ids.",
         explanation: r#"
 Only a job that was given up (`JOB0003`) can be retried. A job still queued runs by itself,
-and one that succeeded is gone from the table.
+and one that succeeded is gone from the table. To remove a job instead, see `JOB0010`.
 "#,
     }
     JOB0008 {
@@ -121,6 +121,28 @@ the night the clock goes from 02:00 to 03:00) runs once, at the time the gap mov
 (03:30); a time that the clock repeats (`30 1` the night it goes back) runs once, the first
 time it happens, so a daily job never runs twice in a day. An hourly job runs every hour of the
 clock, and has no run in the repeated hour's second pass.
+"#,
+    }
+    JOB0010 {
+        title: "Not a job to cancel",
+        message: "`{id}` is not a job in the queue: nothing to cancel",
+        fix: "List the jobs with `balise jobs`, and cancel one of their ids; in the app, store the id that `enqueue` returned and give it to `jobs.cancel(&id)`.",
+        explanation: r#"
+A job can be cancelled while it waits in the queue: queued, waiting for its time, waiting for
+a retry, or given up (`JOB0003`). The id is not one of those: it is malformed, it never
+existed, or the job already ran. A job that succeeds is deleted from the table, which keeps
+nothing of it, so a job done and an unknown id look the same.
+"#,
+    }
+    JOB0011 {
+        title: "A job a worker is running",
+        message: "The job `{id}` is being run by a worker: it cannot be cancelled now",
+        fix: "Wait for the attempt to end, then cancel the job again if it failed and waits for a retry. To stop the effects of the attempt, make the job check that what it works on still exists, and return `Ok` early when it does not.",
+        explanation: r#"
+A worker holds a job while it runs it, for a lease (see `JOB0006`). Deleting the row would not
+stop the attempt, which would go on with its external effects and then find its job gone, so
+a cancel is refused until the attempt ends. If the worker died, the lease ends by itself and
+the job can be cancelled after it.
 "#,
     }
 }

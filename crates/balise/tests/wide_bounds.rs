@@ -1,6 +1,8 @@
 //! Bounds wider than `i32`, negative, above `i64::MAX`, or fractional: the rules as data, the
 //! checks, the `CHECK` of the column on SQLite and PostgreSQL, and the factory.
 
+mod common;
+
 use balise::__private::{Fields, Input, ModelRules};
 use balise::prelude::*;
 use balise::{__private::orm::Engine, __private::orm::test_database};
@@ -91,7 +93,7 @@ fn wide_bounds_are_described_as_whole_numbers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn wide_bounds_are_constraints_and_factories_meet_them() {
     let _one = ONE.lock().await;
-    let path = std::env::temp_dir().join("balise-wide-bounds.sqlite3");
+    let path = common::temp_sqlite("wide-bounds");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
@@ -152,4 +154,19 @@ fn the_check_keeps_the_bound_as_written_so_a_frozen_migration_is_current() {
                 .unwrap();
         assert!(diff::diff(&frozen, &new, &[]).unwrap().changes.is_empty());
     }
+}
+
+/// Bounds at the edge of a type's range are accepted; an alias is not read by the macro.
+type Small = u8;
+
+#[derive(Input, Debug)]
+pub struct Edges {
+    #[input(max = 255)]
+    pub top: u8,
+    #[input(min = -128)]
+    pub bottom: i8,
+    #[input(min = 0, max = 65_535)]
+    pub wide: Option<u16>,
+    #[input(max = 255)]
+    pub alias: Small,
 }

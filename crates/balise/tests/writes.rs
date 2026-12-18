@@ -2,6 +2,8 @@
 //! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty (`just
 //! test-postgres`). In a test binary of its own: the models of a binary are its tables.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,7 +150,7 @@ fn new_product(name: &str, stock: i64) -> NewProduct {
 /// The databases to run on: a fresh SQLite file, and PostgreSQL when given. `Db` is the one
 /// last opened, so each is opened when its turn comes.
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-writes-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("writes-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

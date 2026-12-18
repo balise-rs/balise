@@ -19,22 +19,33 @@ freshness *args:
 publish version remote="public":
     cargo run --quiet -p release -- {{version}} {{remote}}
 
-# The tests of the database on PostgreSQL too, in a container removed afterwards, with TLS
-# by the image's own certificate, `pg_stat_statements` for `./app report`, and PostGIS for geographic types
+# The tests of the database on PostgreSQL too, in a container removed afterwards (also when the
+# run is interrupted), with TLS by the image's own certificate, `pg_stat_statements` for
+# `./app report`, and PostGIS for geographic types. Each run has its own container and port, so
+# several runs (one per worktree) can go at once
 test-postgres *args:
     #!/usr/bin/env bash
     set -u
     # The PostGIS image of `balise new --db postgis`: one pin, in the template
     image=$(sed -n 's/^ *image: \(postgis\/postgis:[^ ]*\)$/\1/p' crates/balise-cli/template/compose.yaml.tpl)
     test -n "$image" || { echo "no PostGIS image in compose.yaml.tpl" >&2; exit 1; }
-    docker run --rm -d --name balise-test-postgres -e POSTGRES_PASSWORD=balise -p 127.0.0.1:55432:5432 "$image" \
+    name=balise-test-postgres-$$
+    trap 'docker rm -f "$name" > /dev/null 2>&1' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    # An empty host port: Docker picks a free one
+    docker run --rm -d --name "$name" -e POSTGRES_PASSWORD=balise -p 127.0.0.1::5432 "$image" \
         -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
-        -c shared_preload_libraries=pg_stat_statements > /dev/null
-    until docker exec balise-test-postgres pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; do sleep 0.5; done
-    BALISE_TEST_POSTGRES=postgres://postgres:balise@127.0.0.1:55432/postgres cargo test -p balise-orm -p balise -- {{args}}
-    status=$?
-    docker rm -f balise-test-postgres > /dev/null
-    exit $status
+        -c shared_preload_libraries=pg_stat_statements > /dev/null || exit 1
+    port=$(docker port "$name" 5432/tcp | sed -n 's/.*://p' | head -1)
+    test -n "$port" || { echo "no host port for $name" >&2; docker logs "$name" >&2; exit 1; }
+    ready=
+    for _ in $(seq 240); do
+        if docker exec "$name" pg_isready -U postgres -h 127.0.0.1 > /dev/null 2>&1; then ready=1; break; fi
+        sleep 0.5
+    done
+    test -n "$ready" || { echo "PostgreSQL is not ready in $name" >&2; docker logs "$name" >&2; exit 1; }
+    BALISE_TEST_POSTGRES=postgres://postgres:balise@127.0.0.1:$port/postgres cargo test -p balise-orm -p balise -- {{args}}
 
 # The tests of the front end too: the hooks of React, and a project's front end built. Needs
 # Node and pnpm

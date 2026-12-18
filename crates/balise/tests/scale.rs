@@ -3,6 +3,8 @@
 //! their tables. On SQLite, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a
 //! database the tests may empty.
 
+mod common;
+
 use balise::__private::orm::{Engine, test_database};
 use balise::prelude::*;
 use balise_core::config::load::Files;
@@ -36,7 +38,7 @@ pub struct Order {
 }
 
 fn databases() -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join("balise-scale.sqlite3");
+    let path = common::temp_sqlite("scale");
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

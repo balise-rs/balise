@@ -189,7 +189,7 @@ fn errors(result: Result<impl std::fmt::Debug, FieldErrors>) -> Vec<String> {
 
 /// The databases to run on: a fresh SQLite file, and PostgreSQL when given.
 fn databases(test: &str) -> Vec<(Engine, String)> {
-    let path = std::env::temp_dir().join(format!("balise-input-rename-{test}.sqlite3"));
+    let path = common::temp_sqlite(&format!("input-rename-{test}"));
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }

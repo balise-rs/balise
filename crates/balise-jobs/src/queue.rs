@@ -127,13 +127,15 @@ pub(crate) async fn write(
     job: &str,
     payload: String,
     run_at: DateTime,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
+    let id = RowId::new();
+    let text = id.text();
     db.execute(
         "INSERT INTO balise_jobs (id, job, payload, attempts, run_at, created_at) VALUES ($1, $2, $3, 0, $4, $5)",
-        (RowId::new(), job.to_string(), payload, run_at, DateTime::now()),
+        (id, job.to_string(), payload, run_at, DateTime::now()),
     )
     .await?;
-    Ok(())
+    Ok(text)
 }
 
 /// A job claimed by this worker.
@@ -323,6 +325,40 @@ pub(crate) async fn retry(db: Db, id: RowId) -> Result<bool, Error> {
         )
         .await?;
     Ok(changed == 1)
+}
+
+/// What a cancel found.
+pub(crate) enum Cancelled {
+    /// The job is deleted.
+    Removed,
+    /// A worker holds it: it runs.
+    Held,
+    /// No such job: unknown, or already done.
+    Gone,
+}
+
+/// Deletes a job that waits or was given up. The check and the delete are one statement, so
+/// a worker that claims the job meanwhile wins.
+pub(crate) async fn cancel(db: Db, id: RowId) -> Result<Cancelled, Error> {
+    let deleted = db
+        .execute(
+            "DELETE FROM balise_jobs WHERE id = $1 AND (failed_at IS NOT NULL OR claimed_until IS NULL OR claimed_until < $2)",
+            (RowId(id.0), DateTime::now()),
+        )
+        .await?;
+    if deleted == 1 {
+        return Ok(Cancelled::Removed);
+    }
+    let held: Vec<Listed> = db
+        .sql(
+            "SELECT id, job, payload, attempts, run_at, claimed_until, failed_at, error, created_at FROM balise_jobs WHERE id = $1",
+            (id,),
+        )
+        .await?;
+    Ok(match held.is_empty() {
+        true => Cancelled::Gone,
+        false => Cancelled::Held,
+    })
 }
 
 /// Puts every job given up back in the queue: how many.

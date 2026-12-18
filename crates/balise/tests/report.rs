@@ -3,6 +3,8 @@
 //! `BALISE_TEST_POSTGRES` holds a URL (`just test-postgres`). In a test binary of its own: the
 //! models of a binary are its tables.
 
+mod common;
+
 use balise::__private::orm::Engine;
 use balise::prelude::*;
 use balise_core::config::load::Files;
@@ -63,7 +65,7 @@ async fn configs() -> Vec<(Engine, Config)> {
         config.set_module(balise_orm::URL, url);
         config
     };
-    let file = std::env::temp_dir().join("balise-report-test.sqlite3");
+    let file = common::temp_sqlite("report-test");
     let _ = std::fs::remove_file(&file);
     let mut configs = vec![(
         Engine::Sqlite,
