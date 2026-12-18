@@ -12,7 +12,7 @@ export function {{Model}}Form() {
   return (
     <main>
       <h1>New {{model_words}}</h1>
-      <form onSubmit={form.submit}>
+      <form noValidate onSubmit={form.submit}>
         <label>
           Name
           <input {...form.field("name")} />
