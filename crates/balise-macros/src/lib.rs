@@ -101,9 +101,9 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `secret`: the value is never repeated in messages or logs;
 /// - `rename = "banId"`: reads the field under that JSON key, query parameter or form part
 ///   instead of its Rust name;
-/// - on a `File` field: `max_size = "2MB"`, `types("image/png", "image/jpeg")`, and
-///   `max_count = …` on a `Vec<File>`. The route's body limit and timeout grow by the files'
-///   sizes on their own: `budgets.toml` needs nothing for them.
+/// - on a `File` field, all required: `max_size = "2MB"`, `types("image/png", "image/jpeg")`,
+///   and `max_count = …` on a `Vec<File>`; a missing one is `CMP0017`. The route's body limit
+///   and timeout grow by the files' sizes on their own: `budgets.toml` needs nothing for them.
 ///
 /// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 /// them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
@@ -180,17 +180,18 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   still match by the Rust field name. Names that are not Rust identifiers (`"ban-id"`,
 ///   `"@type"`) are accepted. On `Input` only: `Output`, `Model` and `Enum` have no `rename`.
 ///   Search words: camelCase, JSON key, wire name, external API, webhook, field name.
-/// - `#[input(max_size = "2MB")]`: on a `File` field, the largest file; a larger one is
-///   `413`, `FILE0001`. The route's body limit and timeout grow by it. The generated client
-///   rejects a file that is too large before sending it.
+/// - `#[input(max_size = "2MB")]`: on a `File` field, the largest file, required
+///   (without it, `CMP0017`); a larger one is `413`, `FILE0001`. The route's body limit and
+///   timeout grow by it. The generated client rejects a file that is too large before sending
+///   it.
 ///   Search words: file size, upload limit.
 /// - `#[input(types("image/png", "image/jpeg"))]`: on a `File` field, the accepted types,
-///   checked against the file's content; another is `415`, `FILE0002`. The generated client
-///   knows them.
+///   required (without them, `CMP0017`), checked against the file's content; another is
+///   `415`, `FILE0002`. The generated client knows them.
 ///   Search words: file type, mime type, content type.
-/// - `#[input(max_count = …)]`: on a `Vec<File>`, how many files at most; more is `413`,
-///   `FILE0003`.
-///   Search words: number of files, vec of files.
+/// - `#[input(max_count = …)]`: on a `Vec<File>`, how many files at most; required
+///   (without it, `CMP0017`); more is `413`, `FILE0003`.
+///   Search words: number of files, vec of files, `Vec<File>`, vec file.
 /// - `#[input(model = Order)]`: on the struct, links it to a model: the model's rules apply to
 ///   the fields of the same name, and the input can add rules, never loosen them (`RUN0011`).
 ///   Naming a struct that is not a model is `CMP0036`.

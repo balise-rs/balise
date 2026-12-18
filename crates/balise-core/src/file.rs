@@ -311,8 +311,9 @@ pub(crate) fn uploads() -> PathBuf {
     storage().join(".uploads")
 }
 
-/// A file received by a `File` field, already on disk. It is deleted at the end of the
-/// request unless it is stored with [`File::store`].
+/// A file received by a `File` field, already on disk. A `File` field must declare `max_size`
+/// and `types`, and a `Vec<File>` also `max_count`, or it does not compile (`CMP0017`). It is
+/// deleted at the end of the request unless it is stored with [`File::store`].
 ///
 /// A file larger than its field allows is answered `413` (`FILE0001`), one whose content is
 /// not of the field's types `415` (`FILE0002`), before the handler runs.
