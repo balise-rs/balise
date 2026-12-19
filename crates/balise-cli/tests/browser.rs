@@ -56,6 +56,17 @@ fn a_page_is_rendered_signed_in_or_not() {
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     std::fs::write(root.join("balise.toml"), format!("port = 3458\n\n{config}")).unwrap();
 
+    // What a page can only show once the browser is given a size, a scheme and a safe area.
+    let styles = root.join("frontend/src/styles.css");
+    let css = std::fs::read_to_string(&styles).unwrap();
+    std::fs::write(
+        &styles,
+        format!(
+            "{css}\nbody {{ padding-top: env(safe-area-inset-top); }}\n@media (prefers-color-scheme: dark) {{ body {{ background-color: rgb(1, 2, 3); }} }}\n@media (max-width: 500px) {{ h1 {{ font-size: 11px; }} }}\n"
+        ),
+    )
+    .unwrap();
+
     let (mut out, mut code) = balise(&root, &["dev", "start"]);
     // A first build, on a slow machine, takes longer than the 90 s `dev start` waits: it
     // says so, and `dev status` waits for it again.
@@ -120,6 +131,52 @@ fn a_page_is_rendered_signed_in_or_not() {
                 &root,
                 &["page", "/orders/new", "--as", "ann", "--fill", "Colour=red"],
             ),
+            // A phone, in the dark, in Tokyo: measured, read and photographed.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders",
+                    "--as",
+                    "ann",
+                    "--phone",
+                    "--theme",
+                    "dark",
+                    "--timezone",
+                    "Asia/Tokyo",
+                    "--inspect",
+                    "body",
+                    "--inspect",
+                    "h1",
+                    "--style",
+                    "background-color",
+                    "--screenshot",
+                ],
+            ),
+            // The same page by default: a desktop, light, with no safe area.
+            balise(
+                &root,
+                &["page", "/orders", "--as", "ann", "--inspect", "body"],
+            ),
+            // A size that overrides the preset, a safe area given whole, a selector that matches
+            // nothing and a time zone nobody knows.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders",
+                    "--as",
+                    "ann",
+                    "--phone",
+                    "--width",
+                    "430",
+                    "--safe-area",
+                    "top=59",
+                    "--inspect",
+                    "#no-such-element",
+                ],
+            ),
+            balise(&root, &["page", "/", "--timezone", "Mars/Base"]),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
@@ -137,11 +194,15 @@ fn a_page_is_rendered_signed_in_or_not() {
         (listed, listed_code),
         (left, left_code),
         (missing, missing_code),
+        (phone, phone_code),
+        (desktop, desktop_code),
+        (none, none_code),
+        (mars, mars_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
     assert!(
-        signed_in.starts_with("/orders, signed in as ann\n\nText:\n"),
+        signed_in.starts_with("/orders, signed in as ann — 1280×800 px, light, "),
         "{signed_in}"
     );
     assert!(signed_in.contains("  Orders\n"), "{signed_in}");
@@ -164,7 +225,10 @@ fn a_page_is_rendered_signed_in_or_not() {
     assert!(form.contains("\n  Note: (empty)\n"), "{form}");
 
     assert_eq!(visitor_code, 0, "{visitor}");
-    assert!(visitor.starts_with("/, as a visitor\n"), "{visitor}");
+    assert!(
+        visitor.starts_with("/, as a visitor — 1280×800 px, light, "),
+        "{visitor}"
+    );
     assert!(visitor.contains("  Sign in"), "{visitor}");
     assert!(
         visitor.contains("GET /api/auth/me → 401 AUTH0004, `balise trace req_"),
@@ -207,4 +271,43 @@ fn a_page_is_rendered_signed_in_or_not() {
     assert_eq!(missing_code, 1, "{missing}");
     assert!(missing.contains("DEV0031"), "{missing}");
     assert!(missing.contains("quantity"), "{missing}");
+
+    assert_eq!(phone_code, 0, "{phone}");
+    assert!(
+        phone.starts_with(
+            "/orders, signed in as ann — 390×844 px, dark, Asia/Tokyo, safe area 47 0 34 0\nscreenshot: .balise/dev/screenshots/orders-390x844-dark.png (390×844)\n"
+        ),
+        "{phone}"
+    );
+    // The safe area reached the page's `env()`, the scheme its media query, the width its own.
+    assert!(
+        phone.contains("  body (1 match): x 8, y 8, 359×")
+            && phone.contains("padding: 47px 0px 0px;"),
+        "{phone}"
+    );
+    assert!(phone.contains("background-color: rgb(1, 2, 3)"), "{phone}");
+    assert!(phone.contains("font-size: 11px"), "{phone}");
+    let shot = root.join(".balise/dev/screenshots/orders-390x844-dark.png");
+    let png = std::fs::read(&shot).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(png[16..24], [0, 0, 1, 134, 0, 0, 3, 76]);
+
+    assert_eq!(desktop_code, 0, "{desktop}");
+    assert!(!desktop.contains("safe area"), "{desktop}");
+    assert!(!desktop.contains("screenshot:"), "{desktop}");
+    assert!(desktop.contains("padding: 0px"), "{desktop}");
+    assert!(!desktop.contains("rgb(1, 2, 3)"), "{desktop}");
+
+    assert_eq!(none_code, 1, "{none}");
+    assert!(none.contains("DEV0041"), "{none}");
+    assert!(
+        none.contains("`--inspect \"#no-such-element\"` matches nothing"),
+        "{none}"
+    );
+    assert!(none.contains("— 430×844 px, light, "), "{none}");
+    assert!(none.contains("safe area 59 0 0 0"), "{none}");
+
+    assert_eq!(mars_code, 2, "{mars}");
+    assert!(mars.contains("CLI0004"), "{mars}");
+    assert!(mars.contains("--timezone"), "{mars}");
 }

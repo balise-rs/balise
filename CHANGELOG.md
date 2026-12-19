@@ -6,6 +6,7 @@ What changed in each version of Balise, newest first, written for the people who
 
 ### What's new
 
+- `balise page` renders as a device and takes a screenshot (#71): `--phone` (390×844 with a safe area of 47 at the top and 34 at the bottom), `--width` and `--height` (200 to 4000), `--theme dark`, `--timezone Europe/Paris` and `--safe-area top=47,bottom=34`. Without them the window is 1280×800, light, in this machine's time zone (the browser's container is in UTC), and the first line of every report says the size, scheme, time zone and safe area the page measured, so a report always says what it was rendered with; what `--phone` sets is replaced by what `--width`, `--height` or `--safe-area` give. `--inspect <selector>` (and `--style height,top`) gives the box and computed style of the first 5 matches, and `--screenshot` writes a PNG of the window to `.balise/dev/screenshots/` and says its path. The CLI now drives the browser through its DevTools protocol for these (a client of its own, no new dependency). New codes: `DEV0041` (`--inspect` matched nothing, or is not a selector), `DEV0042` (the browser refused a command, or the connection failed), `DEV0043` (the browser cannot emulate a safe area). Not in this version: a screenshot of the whole page, only the window.
 - A form no longer stays silent behind the browser's own validation (#104): with `type="url"`, `type="email"`, `required`, `min`, `max` or `pattern`, the browser checks them before `onSubmit`, so with an invalid value the submit never reaches `form.submit` and no message shows. The forms `balise new` and `balise generate resource` write, the template's pages and the docs carry `<form noValidate onSubmit={form.submit}>`, and the generated `AGENTS.md` and the `useForm` comment say to add it. A form of your own needs `noValidate` for the same reason. Documentation and templates only; no API or error code changes.
 - The docs of `#[output(from = …)]` say that a loaded `HasMany` becomes a `Vec` of views (#107): `lines: Vec<LineView>` from `lines: HasMany<Line>`, with no loop written by hand, as `BelongsTo` already became its view. The `Output` entry of `balise explain api` and `balise search` now shows it, with an example of an order whose lines are owned through it (`owned_through = order`). Documentation only; no API, error code or migration changes.
 - `.index_by(key)`, `.group_by(key)`, `Indexed` and `Grouped` are in the `query` section of `balise explain api` (#99): `balise explain api query --grep group` finds them; they left the `data` section. The docs now say that `take` removes the value and needs `&mut`, so the value is bound with `let mut`. Docs only; no API or error code changes.
@@ -45,7 +46,7 @@ What changed in each version of Balise, newest first, written for the people who
 
 ### New error codes
 
-21 codes are new, none was removed or renamed: `DB` 2 (`DB0055`, `DB0056`), `JOB` 11 (`JOB0001`–`JOB0011`), `CMP` 4 (`CMP0060`–`CMP0063`), `CLI` 4 (`CLI0028`–`CLI0031`).
+24 codes are new, none was removed or renamed: `DB` 2 (`DB0055`, `DB0056`), `JOB` 11 (`JOB0001`–`JOB0011`), `CMP` 4 (`CMP0060`–`CMP0063`), `CLI` 4 (`CLI0028`–`CLI0031`), `DEV` 3 (`DEV0041`–`DEV0043`).
 
 ## 0.1.0-beta.2
 
