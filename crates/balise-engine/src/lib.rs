@@ -766,6 +766,7 @@ pub(crate) fn current_request() -> Option<RequestContext> {
         .try_with(|(request_id, route)| RequestContext {
             request_id: request_id.clone(),
             handler: route.handler_name(),
+            route: format!("{} {}", route.method.as_str(), route.path),
         })
         .ok()
 }
