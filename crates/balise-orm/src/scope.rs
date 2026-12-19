@@ -329,6 +329,7 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
 /// Commits what the scope `id` wrote so far and goes on: what waited for the commit runs now,
 /// and the next write begins a new transaction. A commit that fails is `DB0024`.
 pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Result<(), Error> {
+    #[cfg(not(feature = "dev"))]
     let _ = at;
     let Some(scope) = get(id) else {
         return Ok(());
@@ -340,6 +341,8 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
         let mut state = scope.state.lock().await;
         #[cfg(feature = "dev")]
         crate::instrument::resumed(&mut state.quiet, scope.what, None);
+        #[cfg(feature = "dev")]
+        scope.record(crate::instrument::commit_marker(at));
         let committed = match state.transaction.take() {
             Some(transaction) => match transaction.end(true).await {
                 Ok(()) => true,

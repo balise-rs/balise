@@ -363,7 +363,16 @@ impl Db {
         {
             let (Statement::Fetch(sql, params) | Statement::Execute(sql, params)) = statement;
             let elapsed = started.elapsed();
-            crate::instrument::ran(&database, self.scope, sql, params, at, elapsed).await;
+            crate::instrument::ran(
+                &database,
+                self.scope,
+                sql,
+                params,
+                at,
+                elapsed,
+                access == Access::Lock,
+            )
+            .await;
         }
         Ok(outcome)
     }
