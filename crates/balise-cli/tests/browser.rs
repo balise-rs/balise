@@ -35,12 +35,13 @@ fn a_page_is_rendered_signed_in_or_not() {
         .join("../..")
         .canonicalize()
         .unwrap();
+    let name = support::unique("rendered");
     let cwd = support::temp("balise-browser-tests");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let args = [
         "new",
-        "rendered",
+        &name,
         "--db",
         "sqlite",
         "--front",
@@ -51,10 +52,19 @@ fn a_page_is_rendered_signed_in_or_not() {
     ];
     let (out, code) = balise(&cwd, &args);
     assert_eq!(code, 0, "{out}");
-    let root = cwd.join("rendered");
+    let root = cwd.join(&name);
     // A port of its own, as `balise dev` reads it.
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
-    std::fs::write(root.join("balise.toml"), format!("port = 3458\n\n{config}")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    std::fs::write(
+        root.join("balise.toml"),
+        format!("port = {port}\n\n{config}"),
+    )
+    .unwrap();
 
     // What a page can only show once the browser is given a size, a scheme and a safe area.
     let styles = root.join("frontend/src/styles.css");
@@ -221,7 +231,7 @@ fn a_page_is_rendered_signed_in_or_not() {
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
     let _ = Command::new("docker")
-        .args(["rmi", "rendered-app"])
+        .args(["rmi", &format!("{name}-app")])
         .output();
     assert_eq!(code, 0, "{out}");
     let [
