@@ -251,6 +251,35 @@
     return out;
   }
 
+  // The elements that exist to draw something (a map, a canvas, a video) and have no size: the
+  // page renders, raises no error, and shows nothing. Only layout size counts, so a `scale(0)`
+  // transition is not a collapse; what is hidden on purpose, or inside something collapsed
+  // on purpose, is left out.
+  const DRAWN = ".maplibregl-map, .mapboxgl-map, .leaflet-container, .ol-viewport, .gm-style, canvas, video";
+  const sized = (el) => ({ name: nameOf(el), width: el.offsetWidth, height: el.offsetHeight });
+  const none = (el) => el.offsetWidth === 0 || el.offsetHeight === 0;
+
+  function collapsed() {
+    const out = [];
+    for (const el of document.querySelectorAll(DRAWN)) {
+      if (out.length >= SHOWN * 4) break;
+      if (!none(el) || el.getClientRects().length === 0) continue;
+      if (getComputedStyle(el).visibility === "hidden") continue;
+      if (el.closest("[hidden],[inert],[aria-hidden='true']")) continue;
+      let skip = false;
+      let parent = null;
+      for (let up = el.parentElement; up; up = up.parentElement) {
+        if (none(up) && getComputedStyle(up).overflow !== "visible") skip = true;
+        if (up.matches(DRAWN) && none(up)) skip = true;
+        if (!parent && up.getClientRects().length) parent = up;
+      }
+      if (skip) continue;
+      const style = getComputedStyle(el);
+      out.push({ ...sized(el), display: style.display, position: style.position, parent: parent && sized(parent) });
+    }
+    return { collapsed: out };
+  }
+
   // The fields of the page's forms, with what they hold: a password is never sent.
   function fields() {
     const out = [];
@@ -454,6 +483,7 @@
         fields: fields(),
         environment: environment(),
         ...elements(),
+        ...collapsed(),
         errors,
         calls,
         channels: [...channels].map(([channel, state]) => ({ channel, state })),

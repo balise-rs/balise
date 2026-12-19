@@ -67,6 +67,25 @@ fn a_page_is_rendered_signed_in_or_not() {
     )
     .unwrap();
 
+    // What a page can have with no size: one canvas that draws nothing, and four boxes that
+    // are empty on purpose, which the report leaves out.
+    let index = root.join("frontend/index.html");
+    let html = std::fs::read_to_string(&index).unwrap();
+    let fixtures = concat!(
+        r#"<div id="shell" style="width:300px"><canvas id="lost" style="display:block;width:300px;height:0"></canvas></div>"#,
+        r#"<canvas id="hidden" style="display:none"></canvas>"#,
+        r#"<div style="height:0;overflow:hidden"><canvas id="folded" style="display:block;width:10px;height:0"></canvas></div>"#,
+        r#"<svg width="0" height="0"></svg><img alt="" width="1" height="1" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">"#,
+    );
+    std::fs::write(
+        &index,
+        html.replace(
+            r#"<div id="root"></div>"#,
+            &format!(r#"<div id="root"></div>{fixtures}"#),
+        ),
+    )
+    .unwrap();
+
     let (mut out, mut code) = balise(&root, &["dev", "start"]);
     // A first build, on a slow machine, takes longer than the 90 s `dev start` waits: it
     // says so, and `dev status` waits for it again.
@@ -207,6 +226,13 @@ fn a_page_is_rendered_signed_in_or_not() {
     );
     assert!(signed_in.contains("  Orders\n"), "{signed_in}");
     assert!(signed_in.contains("Console errors: none"), "{signed_in}");
+    // The canvas with no size is said once, the boxes empty on purpose are not.
+    assert!(
+        signed_in.contains("\nNo size (1):\n  canvas#lost is 300×0 px, in div#shell (300×0 px); "),
+        "{signed_in}"
+    );
+    assert!(!signed_in.contains("canvas#hidden"), "{signed_in}");
+    assert!(!signed_in.contains("canvas#folded"), "{signed_in}");
     assert!(
         signed_in.contains("\n  GET /api/orders → 200"),
         "{signed_in}"

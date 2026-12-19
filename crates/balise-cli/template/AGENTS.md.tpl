@@ -408,8 +408,9 @@ It lists the lines of this file that still name the module: edit them by hand.
   To see a page as a user sees it, `balise page /orders --as <user>` renders it in a
   headless browser, signed in as a user of the dev database (`--as` left out: a visitor):
   its text, its links with where they lead, the values of its fields, its console errors
-  at their line, its calls with their status, and the channels it listens to. Run it after
-  a change of a page, before saying it works; a detail page is opened by a link of the list.
+  at their line, its calls with their status, and the channels it listens to; a map,
+  canvas or video that has no size is listed under `No size`: read it before saying a screen
+  works. Run it after a change of a page, before saying it works; a detail page is opened by a link of the list.
   To type and press as a person does, add `--fill "Quantity=2"` and `--click "Create"`,
   as many as needed, run in order once the page has settled: the report is of the page
   they lead to, with the calls they made and the errors the page shows under its fields

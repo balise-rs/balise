@@ -312,6 +312,7 @@ async fn keep(port: u16, body: &[u8]) -> Response<Full<Bytes>> {
         ("fields".into(), kept("fields")),
         ("environment".into(), kept("environment")),
         ("elements".into(), kept("elements")),
+        ("collapsed".into(), kept("collapsed")),
         ("inspect_candidates".into(), kept("inspect_candidates")),
         ("errors".into(), Value::Array(errors)),
         ("calls".into(), kept("calls")),
@@ -517,7 +518,7 @@ mod tests {
 
         // What the page saw.
         let report = format!(
-            r#"{{"token":"{visitor}","page":"/orders","settled":true,"text":"Orders","environment":{{"width":390,"height":844,"dark":true}},"elements":[{{"selector":"nav","count":0}}],"inspect_candidates":["root"],"actions":[{{"kind":"click","text":"Create"}}],"visited":["/","/orders"],"errors":[{{"message":"boom","stack":""}}],"calls":[{{"method":"GET","path":"/api/orders","status":200}}]}}"#
+            r#"{{"token":"{visitor}","page":"/orders","settled":true,"text":"Orders","environment":{{"width":390,"height":844,"dark":true}},"elements":[{{"selector":"nav","count":0}}],"collapsed":[{{"name":"div.map","width":1280,"height":0}}],"inspect_candidates":["root"],"actions":[{{"kind":"click","text":"Create"}}],"visited":["/","/orders"],"errors":[{{"message":"boom","stack":""}}],"calls":[{{"method":"GET","path":"/api/orders","status":200}}]}}"#
         );
         assert_eq!(
             keep(1, report.as_bytes()).await.status(),
@@ -528,6 +529,7 @@ mod tests {
         assert!(matches!(field(&kept[0], "actions"), Some(Value::Array(a)) if a.len() == 1));
         assert!(matches!(field(&kept[0], "visited"), Some(Value::Array(v)) if v.len() == 2));
         assert!(matches!(field(&kept[0], "elements"), Some(Value::Array(e)) if e.len() == 1));
+        assert!(matches!(field(&kept[0], "collapsed"), Some(Value::Array(e)) if e.len() == 1));
         assert!(matches!(
             field(&kept[0], "environment"),
             Some(Value::Object(_))
