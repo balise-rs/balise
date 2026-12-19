@@ -1705,6 +1705,43 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
     }
 }
 
+/// The home page's link is optional, and a route under a guarded parent is not guarded twice.
+#[test]
+fn a_resource_adapts_to_a_front_end_that_changed() {
+    let root = new_project(
+        "generate_changed_front",
+        &["--db", "sqlite", "--auth", "username", "--front", "react"],
+    );
+    let home = root.join("frontend/src/pages/Home.tsx");
+    std::fs::remove_file(&home).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "notes", "--owned"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("Home.tsx"), "{out}");
+    assert!(!home.exists());
+    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    assert!(
+        app.contains("<RequireUser><NoteList /></RequireUser>"),
+        "{app}"
+    );
+
+    // The routes go under a parent that needs a user.
+    let anchor = "{/* balise:generate routes */}";
+    let guarded = app.replace(
+        anchor,
+        &format!("<Route element={{<RequireUser><Outlet /></RequireUser>}}>\n{anchor}\n</Route>"),
+    );
+    std::fs::write(root.join("frontend/src/App.tsx"), guarded).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "tasks", "--owned"], false);
+    assert_eq!(code, 0, "{out}");
+    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    assert!(app.contains("element={<TaskList />}"), "{app}");
+    assert!(!app.contains("<RequireUser><TaskList />"), "{app}");
+
+    // It still leaves with its removal.
+    let (out, code) = balise(&root, &["remove", "resource", "tasks"], false);
+    assert_eq!(code, 0, "{out}");
+}
+
 /// In an app with users, a resource says whose rows it holds: each user's, or everyone's,
 /// written by a signed-in user. Each compiles, passes its tests, and leaves its index.
 #[test]
