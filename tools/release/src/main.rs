@@ -4,8 +4,8 @@
 //! existing tag and not tagged yet; nothing uncommitted, nothing stashed; the manifests at
 //! that version; a `CHANGELOG.md` section for it; a successful `cargo publish --dry-run`.
 //! After a confirmation, tags the current commit, pushes the branch and the tag to the
-//! remote, then publishes the crates, and offers to run the agent evaluation of the version
-//! published.
+//! remote, and to `origin` too when it is another remote (the repository's own forge), then
+//! publishes the crates, and offers to run the agent evaluation of the version published.
 
 use std::cmp::Ordering;
 use std::io::Write;
@@ -81,15 +81,19 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
     git(&["remote", "get-url", remote]).map_err(|_| {
         format!("no remote named `{remote}`: add it with `git remote add {remote} <url>`")
     })?;
+    let has_origin = remote != "origin" && git(&["remote", "get-url", "origin"]).is_ok();
+    let remotes = pushed_to(remote, has_origin);
     let local = git(&["tag", "--list", "v*"])?;
-    let remote_tags = git(&["ls-remote", "--tags", remote])?;
     let mut tags: Vec<String> = local.lines().map(str::to_string).collect();
-    tags.extend(
-        remote_tags
-            .lines()
-            .filter_map(|line| line.split("refs/tags/").nth(1))
-            .map(|tag| tag.trim_end_matches("^{}").to_string()),
-    );
+    for each in &remotes {
+        let remote_tags = git(&["ls-remote", "--tags", each])?;
+        tags.extend(
+            remote_tags
+                .lines()
+                .filter_map(|line| line.split("refs/tags/").nth(1))
+                .map(|tag| tag.trim_end_matches("^{}").to_string()),
+        );
+    }
     if tags.contains(&tag) {
         return Err(format!("the tag {tag} already exists"));
     }
@@ -108,7 +112,12 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
 
     println!("\nRelease notes of {text} (CHANGELOG.md):\n\n{notes}");
     print!(
-        "\nPublish {text} to crates.io, from {branch} to `{remote}`? It cannot be undone. [y/N]: "
+        "\nPublish {text} to crates.io, from {branch} to {}? It cannot be undone. [y/N]: ",
+        remotes
+            .iter()
+            .map(|r| format!("`{r}`"))
+            .collect::<Vec<_>>()
+            .join(" and ")
     );
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
@@ -129,18 +138,25 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
         ],
     )?;
     let resume = |done: &str| format!("{done}; finish by hand from there");
-    step(&format!("Pushing {branch} and {tag} to {remote}"));
-    run(
-        "git",
-        &["push", remote, &format!("HEAD:refs/heads/{branch}")],
-    )
-    .map_err(|e| {
-        resume(&format!(
-            "{e}\nthe tag {tag} exists locally, nothing was pushed"
-        ))
-    })?;
-    run("git", &["push", remote, &tag])
-        .map_err(|e| resume(&format!("{e}\n{branch} is pushed, the tag is not")))?;
+    let mut pushed: Vec<&str> = Vec::new();
+    for each in &remotes {
+        step(&format!("Pushing {branch} and {tag} to {each}"));
+        let before = match pushed.as_slice() {
+            [] => "nothing was pushed".to_string(),
+            done => format!("{branch} and {tag} are pushed to {}", done.join(" and ")),
+        };
+        run("git", &["push", each, &format!("HEAD:refs/heads/{branch}")]).map_err(|e| {
+            resume(&format!(
+                "{e}\nthe tag {tag} exists locally; {before}, not to {each}"
+            ))
+        })?;
+        run("git", &["push", each, &tag]).map_err(|e| {
+            resume(&format!(
+                "{e}\n{branch} is pushed to {each}, the tag is not; {before}"
+            ))
+        })?;
+        pushed.push(each);
+    }
     step("Publishing");
     run("cargo", &["publish", "--workspace"]).map_err(|e| {
         resume(&format!(
@@ -174,6 +190,16 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The remotes a release is pushed to: the one asked for, then `origin`, the repository's
+/// own forge, when it exists and is another remote, so that both keep the branch and the tag.
+fn pushed_to(remote: &str, has_origin: bool) -> Vec<&str> {
+    let mut remotes = vec![remote];
+    if has_origin && remote != "origin" {
+        remotes.push("origin");
+    }
+    remotes
 }
 
 fn step(name: &str) {
@@ -331,6 +357,13 @@ mod tests {
 
     fn v(text: &str) -> Version {
         Version::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_release_goes_to_origin_too() {
+        assert_eq!(pushed_to("public", true), ["public", "origin"]);
+        assert_eq!(pushed_to("public", false), ["public"]);
+        assert_eq!(pushed_to("origin", true), ["origin"]);
     }
 
     #[test]

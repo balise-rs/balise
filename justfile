@@ -15,7 +15,8 @@ check:
 freshness *args:
     cargo run --quiet -p freshness -- {{args}}
 
-# Check, tag the current commit, push it and publish the crates: `just publish 0.1.0-beta.1`
+# Check, tag the current commit, push it with the tag to the remote (`public` by default) and to
+# `origin`, then publish the crates: `just publish 0.1.0-beta.1`
 publish version remote="public":
     cargo run --quiet -p release -- {{version}} {{remote}}
 
