@@ -583,4 +583,23 @@ refused it, so that the page would have been rendered with no safe area while th
 said otherwise. Balise stops instead of ignoring the option.
 "#,
     }
+    DEV0044 {
+        title: "The dev database is still recovering",
+        message: "The `db` container is still not healthy after 120 s",
+        fix: "PostgreSQL is replaying its write-ahead log after an unclean stop: run the command again, or watch it with `docker compose logs db`. If it does not end, `balise dev stop --volumes` recreates the database (its data is lost).",
+        explanation: r#"
+After a stop that did not let PostgreSQL finish, the database replays its write-ahead log
+before it accepts connections ("database system was not properly shut down; automatic
+recovery in progress"). It takes 10 to 60 s, longer on a loaded machine. Balise waits for it
+up to 120 s, then stops with this error.
+
+The usual cause is a stop that Docker killed once `stop_grace_period` (10 s by default)
+passed, while PostgreSQL was ending with a checkpoint. A project created before this version
+should give the `db` service of its `compose.yaml` `stop_grace_period: 60s`, and
+`start_period: 120s` in its `healthcheck`, as `balise new` now writes them.
+
+`docker inspect <project>-db-1 --format '{{.State.Health.Status}}'` shows the state of the
+container, and `docker compose logs db` the progress of the recovery.
+"#,
+    }
 }

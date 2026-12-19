@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use balise_core::config::SETTINGS;
 use balise_core::config::load::variable_name;
-use balise_core::error_codes::{DEV0004, DEV0005, DEV0006, DEV0007, DEV0040};
+use balise_core::error_codes::{DEV0004, DEV0005, DEV0006, DEV0007, DEV0040, DEV0044};
 use balise_core::router::HEALTH_PATHS;
 
 use balise_core::json;
@@ -40,6 +40,10 @@ const BROWSER_PORT: &str = "9222";
 const REMOVAL_LIMIT: Duration = Duration::from_secs(30);
 const REMOVAL_POLL: Duration = Duration::from_millis(500);
 
+/// How long a command waits for a database that recovers from an unclean stop (PostgreSQL
+/// replays its write-ahead log for 10 to 60 s), polled at `REMOVAL_POLL`.
+const RECOVERY_LIMIT: Duration = Duration::from_secs(120);
+
 /// How much of compose's standard error a failure keeps: its last lines, bounded.
 const TAIL_LINES: usize = 20;
 const TAIL_BYTES: usize = 4096;
@@ -55,6 +59,7 @@ pub struct Compose {
     built: bool,
     /// How often, and how long, to look at a container that is being removed.
     patience: (Duration, Duration),
+    recovery_limit: Duration,
 }
 
 /// The state of a service of `compose.yaml`, read from `docker compose ps`.
@@ -112,6 +117,7 @@ impl Compose {
                 .collect(),
             built: false,
             patience: (REMOVAL_POLL, REMOVAL_LIMIT),
+            recovery_limit: RECOVERY_LIMIT,
         })
     }
 
@@ -126,6 +132,7 @@ impl Compose {
     #[cfg(test)]
     fn with_patience(mut self, poll: Duration, limit: Duration) -> Compose {
         self.patience = (poll, limit);
+        self.recovery_limit = limit;
         self
     }
 
@@ -436,13 +443,55 @@ impl Compose {
         // A stop that has not returned is still removing the container: `up` then fails
         // with an error of Docker's that says nothing about waiting.
         self.wait_removed(machine, DATABASE)?;
-        match self.run(&["up", "--detach", "--wait", DATABASE], true) {
+        match self.up_database(machine) {
             // The removal began between the look and `up`: once more, after it.
             Err(_) if self.is_removing(machine, DATABASE) => {
                 self.wait_removed(machine, DATABASE)?;
-                self.run(&["up", "--detach", "--wait", DATABASE], true)
+                self.up_database(machine)
             }
             other => other,
+        }
+    }
+
+    /// `up --wait` on the database, then, when it failed because the container is still
+    /// recovering, the wait for the end of the recovery.
+    fn up_database(&self, machine: &dyn Machine) -> Result<(), Failure> {
+        match self.run(&["up", "--detach", "--wait", DATABASE], true) {
+            Err(error) => self.wait_recovered(machine, error),
+            ok => ok,
+        }
+    }
+
+    /// After a failed `up`: while the database container runs without being healthy yet,
+    /// PostgreSQL is replaying its log after an unclean stop, and Docker goes on probing it.
+    /// Waits until it is healthy; `DEV0044` after the limit. A container that is not running
+    /// is a real failure: `error`, Docker's own, is returned.
+    fn wait_recovered(&self, machine: &dyn Machine, error: Failure) -> Result<(), Failure> {
+        let poll = self.patience.0;
+        let started = Instant::now();
+        let mut said = false;
+        loop {
+            let Some(text) = self.states(machine, DATABASE) else {
+                return Err(error);
+            };
+            if said && text.lines().any(is_healthy) {
+                return Ok(());
+            }
+            // Healthy before any wait is a container `up` failed on for another reason.
+            if !text.lines().any(is_recovering) {
+                return Err(error);
+            }
+            if started.elapsed() >= self.recovery_limit {
+                return Err(Failure::problem(DEV0044, &[], &[]));
+            }
+            if !said {
+                said = true;
+                eprintln!(
+                    "The dev database is recovering from an unclean shutdown; waiting for it (up to {} s)…",
+                    self.recovery_limit.as_secs()
+                );
+            }
+            std::thread::sleep(poll);
         }
     }
 
@@ -813,6 +862,15 @@ fn is_removing(line: &str) -> bool {
     compact.contains(r#""State":"removing""#)
 }
 
+/// Whether a line of `docker compose ps --format json` is a container running whose health
+/// is not settled: starting, or unhealthy (Docker keeps probing it).
+fn is_recovering(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains(r#""State":"running""#)
+        && (compact.contains(r#""Health":"starting""#)
+            || compact.contains(r#""Health":"unhealthy""#))
+}
+
 /// Whether a line of `docker compose ps --format json` is a container running and healthy.
 fn is_healthy(line: &str) -> bool {
     let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
@@ -1101,6 +1159,53 @@ mod tests {
         let error = compose.database_up(&machine).unwrap_err();
         assert_ne!(error.code.code(), "DEV0040", "{}", error.report());
         assert!(*machine.asked.lock().unwrap() >= 4);
+    }
+
+    #[test]
+    fn a_database_that_recovers_is_waited_for() {
+        let unhealthy = r#"{"Service":"db","State":"running","Health":"unhealthy"}"#;
+        let healthy = r#"{"Service":"db","State":"running","Health":"healthy"}"#;
+        let machine = Sequence {
+            states: vec![unhealthy, unhealthy, unhealthy, unhealthy, healthy],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-recovering", &machine);
+        // `up` fails for real (no compose file here); the recovery then ends.
+        compose.database_up(&machine).unwrap();
+        assert!(*machine.asked.lock().unwrap() >= 5);
+    }
+
+    #[test]
+    fn a_database_that_never_recovers_is_its_own_error() {
+        let machine = Sequence {
+            states: vec![r#"{"Service":"db","State":"running","Health":"starting"}"#],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-never", &machine);
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_eq!(error.code.code(), "DEV0044", "{}", error.report());
+    }
+
+    #[test]
+    fn a_database_that_exited_keeps_docker_s_error() {
+        let machine = Sequence {
+            states: vec![r#"{"Service":"db","State":"exited","Health":""}"#],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-exited", &machine);
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_ne!(error.code.code(), "DEV0044", "{}", error.report());
+    }
+
+    #[test]
+    fn only_a_running_unsettled_database_is_recovering() {
+        assert!(is_recovering(r#"{"State":"running","Health":"starting"}"#));
+        assert!(is_recovering(
+            r#"{"State": "running", "Health": "unhealthy"}"#
+        ));
+        assert!(!is_recovering(r#"{"State":"running","Health":"healthy"}"#));
+        assert!(!is_recovering(r#"{"State":"exited","Health":"unhealthy"}"#));
+        assert!(!is_recovering(r#"{"State":"running","Health":""}"#));
     }
 
     #[test]
