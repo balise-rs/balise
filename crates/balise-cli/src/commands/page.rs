@@ -240,7 +240,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     }
     for (key, items) in [("inspect", &window.inspect), ("style", &window.style)] {
         if !items.is_empty() {
-            let list = items.iter().cloned().map(Value::String).collect();
+            let list = items.iter().cloned().map(Value::Text).collect();
             request.push((key.to_string(), Value::Array(list)));
         }
     }
@@ -329,7 +329,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             add_note(fields, note);
         }
         if let Some(source) = &window.zone_source {
-            fields.push(("timezone_from".into(), Value::String(source.clone())));
+            fields.push(("timezone_from".into(), Value::Text(source.clone())));
         }
     }
     match shot {
@@ -559,7 +559,7 @@ impl Window {
         }
         let fail = |method: &str, error: &CdpError| refused_by_browser(method, error);
         let unsigned = |n: u32| Value::Number(Number::Unsigned(u64::from(n)));
-        let text = |s: &str| Value::String(s.to_string());
+        let text = |s: &str| Value::Text(s.to_string());
         run(
             cdp,
             "Emulation.setDeviceMetricsOverride",
@@ -627,14 +627,14 @@ impl Window {
     /// Whether the browser knows the time zone, by the `Intl` the page will read it with.
     fn zone_is_known(&self, cdp: &mut Cdp) -> Result<bool, CdpError> {
         let mut name = String::new();
-        balise_core::json::write_value(&mut name, &Value::String(self.timezone.clone()));
+        balise_core::json::write_value(&mut name, &Value::Text(self.timezone.clone()));
         let expression = format!(
             "(() => {{ try {{ new Intl.DateTimeFormat('en', {{ timeZone: {name} }}); return true; }} catch (error) {{ return false; }} }})()"
         );
         let answer = cdp.call(
             "Runtime.evaluate",
             Value::Object(vec![
-                ("expression".into(), Value::String(expression)),
+                ("expression".into(), Value::Text(expression)),
                 ("returnByValue".into(), Value::Bool(true)),
             ]),
         )?;
@@ -650,7 +650,7 @@ impl Window {
         let answer = cdp
             .call(
                 method,
-                Value::Object(vec![("format".into(), Value::String("png".into()))]),
+                Value::Object(vec![("format".into(), Value::Text("png".into()))]),
             )
             .map_err(|e| refused_by_browser(method, &e))?;
         let bytes = text(&answer, "data").and_then(cdp::base64_decode);
@@ -676,7 +676,7 @@ impl Window {
             .map_err(|error| unexpected(&format!("cannot write {}: {error}", file.display())))?;
         let size = |n: u32| Value::Number(Number::Unsigned(u64::from(n)));
         Ok(Value::Object(vec![
-            ("path".into(), Value::String(relative)),
+            ("path".into(), Value::Text(relative)),
             ("width".into(), size(width)),
             ("height".into(), size(height)),
         ]))
@@ -797,8 +797,8 @@ fn zone_from(tz: Option<String>, localtime: &Path, timezone_file: &Path) -> Opti
 /// Adds a note to the report's `notes`.
 fn add_note(fields: &mut Vec<(String, Value)>, note: String) {
     match fields.iter_mut().find(|(key, _)| key == "notes") {
-        Some((_, Value::Array(notes))) => notes.push(Value::String(note)),
-        _ => fields.push(("notes".into(), Value::Array(vec![Value::String(note)]))),
+        Some((_, Value::Array(notes))) => notes.push(Value::Text(note)),
+        _ => fields.push(("notes".into(), Value::Array(vec![Value::Text(note)]))),
     }
 }
 
@@ -812,7 +812,7 @@ fn missed_selector(found: &Value, path: &str, user: Option<&str>) -> Option<Fail
     let have: Vec<String> = list(found, "inspect_candidates")
         .iter()
         .filter_map(|name| match name {
-            Value::String(name) => Some(format!("`{name}`")),
+            Value::Text(name) => Some(format!("`{name}`")),
             _ => None,
         })
         .collect();
@@ -1221,7 +1221,7 @@ fn elements_block(group: &Value) -> String {
             .iter()
             .filter_map(|pair| match pair {
                 Value::Array(pair) => match pair.as_slice() {
-                    [Value::String(name), Value::String(value)] => Some(format!("{name}: {value}")),
+                    [Value::Text(name), Value::Text(value)] => Some(format!("{name}: {value}")),
                     _ => None,
                 },
                 _ => None,

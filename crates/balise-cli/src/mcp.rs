@@ -667,19 +667,19 @@ mod tests {
         assert_eq!(
             theme,
             &Value::Array(vec![
-                Value::String("light".into()),
-                Value::String("dark".into())
+                Value::Text("light".into()),
+                Value::Text("dark".into())
             ])
         );
         let given = vec![
-            ("path".to_string(), Value::String("/orders".into())),
+            ("path".to_string(), Value::Text("/orders".into())),
             ("phone".to_string(), Value::Bool(true)),
-            ("theme".to_string(), Value::String("dark".into())),
+            ("theme".to_string(), Value::Text("dark".into())),
             (
                 "safe_area".to_string(),
-                Value::String("top=47,bottom=34".into()),
+                Value::Text("top=47,bottom=34".into()),
             ),
-            ("inspect".to_string(), Value::String(".phone-shell".into())),
+            ("inspect".to_string(), Value::Text(".phone-shell".into())),
             ("screenshot".to_string(), Value::Bool(true)),
         ];
         assert_eq!(
