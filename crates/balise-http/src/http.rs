@@ -211,6 +211,7 @@ impl HttpRequest {
                     &[
                         ("method", &call.method),
                         ("target", &target.without_query()),
+                        ("detail", ""),
                     ],
                 )),
                 Err(reason) => outcome(String::new(), Err(Failure::Invalid(reason.into()))),

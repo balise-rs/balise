@@ -36,3 +36,34 @@ async fn a_call_nothing_fakes_fails(app: TestApp) -> Result<()> {
     assert_eq!(res.error().code(), "UPS0008");
     Ok(())
 }
+
+#[balise::test]
+async fn one_endpoint_answers_by_its_query(app: TestApp) -> Result<()> {
+    const GEO: &str = "https://api.geo.example/communes";
+    app.fake_http(GEO)
+        .query("codePostal", "75001")
+        .json(json!({ "towns": [{ "name": "Paris" }] }));
+    app.fake_http(GEO)
+        .query("lat", "48.8")
+        .query("lon", "2.3")
+        .json(json!({ "towns": [{ "name": "Lutetia" }] }));
+    let res = app.get("/towns").send().await;
+    res.assert_status(200);
+    res.assert_json_includes(json!({ "by_code": "Paris", "by_point": "Lutetia" }));
+    let calls = app.http_calls();
+    assert_eq!(calls[0].query("codePostal"), Some("75001"));
+    assert_eq!(calls[1].query("lat"), Some("48.8"));
+    assert_eq!(calls[1].query("codePostal"), None);
+    Ok(())
+}
+
+#[balise::test]
+async fn a_call_with_other_parameters_names_them(app: TestApp) -> Result<()> {
+    app.fake_http("https://api.geo.example/communes")
+        .query("codePostal", "69001")
+        .json(json!({ "towns": [] }));
+    let res = app.get("/towns").send().await;
+    res.assert_status(500);
+    assert_eq!(res.error().code(), "UPS0008");
+    Ok(())
+}

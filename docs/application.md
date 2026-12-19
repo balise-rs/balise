@@ -386,7 +386,7 @@ async fn rates(http: Http) -> Result<RatesView> {
 - A service that fails is an error with its code, which `?` answers: `UPS0001` unreachable (`502`), `UPS0002` an error status (`502`), `UPS0009` a `3xx` that is not followed (`502`, see `http.max_redirects`), `UPS0005` credentials refused, `401` or `403` (`502`, never the `401` that would sign the user out), `UPS0004` an answer `T` cannot read (`502`), `UPS0006` an answer over `http.max_response` (`502`), `UPS0003` too slow (`504`), `UPS0007` a URL that cannot be called (`500`). In production the body of a `5xx` is the generic `HTTP0500` with that status, and the logs hold the code, the service's host and the cause; messages hold the host only, never the URL, whose query may hold a key. To answer with a code and a message of the app's own, map the error: `.await.map_err(|_| RatesError::Unavailable)?`, `RatesError` an `AppError` with `status = 503`.
 - Settings, the `[http]` table of `balise.toml` or `BALISE_HTTP_…`: `http.timeout` (`10s`, a whole call), `http.connect_timeout` (`5s`), `http.max_response` (`5MB`, an answer is read into memory), `http.max_redirects` (`0`, the default: no redirect is followed, and the `3xx` is `UPS0009`; a redirect with a `Location` is followed up to it, a `300` or `304` or a `3xx` without `Location` never, and once a redirect leaves for another host, or falls from `https` to `http`, every header but `Accept` and `Content-Type` is dropped, so no key follows). A route is also bound by `limits.timeout`. A call opens a connection, with TLS by rustls and the roots of Mozilla, and no retry is made: a call that may be repeated is repeated by the route.
 - A rate that does not change every second is kept: in `State<Shared<T>>` with the time it was read, and read again when it is older than the hour. Do not call the service for each request.
-- In a test, nothing reaches the network. `app.fake_http(url)` says what a service answers, for the URL without its query, ending with `.json(json!({ … }))`, `.text("…")`, `.bytes("image/jpeg", &bytes)` (an answer with its content type; a body over the call's limit is `UPS0006`), `.empty()`, `.timeout()` or `.unreachable()`; `.status(503)` before them sets the status, `.method("POST")` the method, `.header(name, value)` an answer's header. The newest fake that matches a call answers it: a fake without `.method(…)` replaces the older fakes of the URL, whatever their method, and one with a method replaces those of that method only. The scheme and host case and a default port (`:443`, `:80`) do not tell two URLs apart. `app.http_calls()` gives each call the app made, with `method()`, `url()`, `header(name)` and `body()`. A call no fake answers fails with `UPS0008`. A fake answers every method (`get`, `post`, `put`, `patch`, `delete`) unless `.method("POST")` limits it, to answer one method differently from the others; the body a call sent is `app.http_calls()[0].body()`, an `Option<&str>`.
+- In a test, nothing reaches the network. `app.fake_http(url)` says what a service answers, for the URL without its query (a `?` in it panics), ending with `.json(json!({ … }))`, `.text("…")`, `.bytes("image/jpeg", &bytes)` (an answer with its content type; a body over the call's limit is `UPS0006`), `.empty()`, `.timeout()` or `.unreachable()`; `.status(503)` before them sets the status, `.method("POST")` the method, `.header(name, value)` an answer's header. `.query("codePostal", "75001")` (once per parameter, any `ToString` value) makes a fake answer only the calls whose decoded query has that pair; a call may send more, and a fake without `.query(…)` answers every call of the URL. `.once()` makes a fake answer one call: the `.once()` fakes of a URL answer in the order declared, then a fake without it answers the calls left. Among the fakes that match a call, the `.once()` ones answer first, then the one that asks for the most parameters, the newest among equals, so a fallback declared later does not shadow a specific fake. A fake replaces the older ones of the same URL and query set: one without `.method(…)` those of any method, one with a method those of that method only; it keeps the `.once()` fakes still waiting. The scheme and host case and a default port (`:443`, `:80`) do not tell two URLs apart. `app.http_calls()` gives each call the app made, with `method()`, `url()`, `query(name)` (decoded, the first value of that name), `header(name)` and `body()`. A call no fake answers fails with `UPS0008`, which names the parameters the call sent (never their values) and those the fakes ask for; a call after the `.once()` fakes are used up and no other fake is left fails with `UPS0010`. A fake answers every method (`get`, `post`, `put`, `patch`, `delete`) unless `.method("POST")` limits it, to answer one method differently from the others; the body a call sent is `app.http_calls()[0].body()`, an `Option<&str>`.
 - A task spawned by a request answers from the same fakes, and its calls are in `app.http_calls()`.
 
 ```rust
@@ -397,6 +397,23 @@ async fn converts_with_the_rates(app: TestApp) {
     let res = app.get("/rates").send().await;
     res.assert_status(200);
     assert_eq!(app.http_calls()[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
+    assert_eq!(app.http_calls()[0].query("base"), Some("EUR"));
+}
+
+#[balise::test]
+async fn one_endpoint_by_town_code_then_by_point(app: TestApp) {
+    let communes = "https://api.geo.example/communes";
+    app.fake_http(communes).query("codePostal", "75001").json(json!({ "towns": [{ "name": "Paris" }] }));
+    app.fake_http(communes).query("lat", "48.8").query("lon", "2.3").json(json!({ "towns": [{ "name": "Paris" }] }));
+    app.get("/towns").send().await.assert_status(200);
+}
+
+#[balise::test]
+async fn retries_after_a_503(app: TestApp) {
+    let rates = "https://api.frankfurter.dev/v1/latest";
+    app.fake_http(rates).once().status(503).empty();                // the 1st call
+    app.fake_http(rates).json(json!({ "base": "EUR", "date": "2026-12-03", "rates": { "USD": 1.08 } })); // the 2nd and later
+    app.get("/rates-with-retry").send().await.assert_status(200);
 }
 
 #[balise::test]

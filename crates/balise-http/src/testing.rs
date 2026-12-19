@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use balise_core::error::Error;
-use balise_core::error_codes::UPS0008;
+use balise_core::error_codes::{UPS0008, UPS0010};
 use balise_core::json;
 use balise_core::registry::Scope;
 use balise_core::task::TaskFuture;
@@ -27,6 +27,11 @@ pub struct Faked {
 struct Fake {
     method: Option<String>,
     url: String,
+    /// The pairs a call's query must hold, sorted: more of them is more specific.
+    query: Vec<(String, String)>,
+    /// Answers one call, then is spent: the answers of a URL come in the order declared.
+    once: bool,
+    spent: bool,
     answer: Answer,
 }
 
@@ -72,6 +77,7 @@ pub async fn scoped<T>(shared: Shared, future: impl Future<Output = T>) -> T {
 pub struct HttpCall {
     method: String,
     url: String,
+    query: Vec<(String, String)>,
     headers: Vec<(String, String)>,
     body: Option<String>,
 }
@@ -92,6 +98,15 @@ impl HttpCall {
         self.headers
             .iter()
             .find(|(known, _)| known.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// A parameter of the query the app sent, decoded: `call.query("base")` is
+    /// `Some("EUR")` for `?base=EUR`. The first one when the name is repeated.
+    pub fn query(&self, name: &str) -> Option<&str> {
+        self.query
+            .iter()
+            .find(|(known, _)| known == name)
             .map(|(_, value)| value.as_str())
     }
 
@@ -116,6 +131,8 @@ pub struct FakeHttp {
     shared: Shared,
     url: String,
     method: Option<String>,
+    query: Vec<(String, String)>,
+    once: bool,
     status: u16,
     headers: Vec<(String, String)>,
 }
@@ -126,10 +143,17 @@ impl FakeHttp {
         let target = url::parse(url).unwrap_or_else(|reason| {
             panic!("`fake_http` needs a URL that can be called: {reason}")
         });
+        if url.contains('?') {
+            panic!(
+                "`fake_http` needs a URL without its query: ask for a parameter with `.query(\"name\", \"value\")`"
+            );
+        }
         FakeHttp {
             shared,
             url: target.match_key(),
             method: None,
+            query: Vec::new(),
+            once: false,
             status: 200,
             headers: Vec::new(),
         }
@@ -138,6 +162,35 @@ impl FakeHttp {
     /// Answers only this method, `"POST"`; any method by default.
     pub fn method(mut self, method: &str) -> FakeHttp {
         self.method = Some(method.to_ascii_uppercase());
+        self
+    }
+
+    /// Answers only a call whose query has this parameter, decoded: a call may send more
+    /// parameters than the fakes ask for. Without any `.query(…)`, the fake answers every
+    /// call of the URL, and a fake that asks for more wins over one that asks for less:
+    ///
+    /// ```ignore
+    /// app.fake_http("https://api.geo.example/communes").query("codePostal", "75001").json(json!([ … ]));
+    /// app.fake_http("https://api.geo.example/communes").json(json!([]));
+    /// ```
+    pub fn query(mut self, name: &str, value: impl ToString) -> FakeHttp {
+        self.query.push((name.to_string(), value.to_string()));
+        self.query.sort();
+        self.query.dedup();
+        self
+    }
+
+    /// Answers one call only, then is used up. The `.once()` fakes of a URL answer its
+    /// calls in the order declared, before any fake without `.once()`, which answers the
+    /// calls left; once all are used up and no other fake is left, a call fails as `UPS0010`:
+    ///
+    /// ```ignore
+    /// app.fake_http(url).once().status(503).empty();      // the 1st call
+    /// app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
+    /// app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
+    /// ```
+    pub fn once(mut self) -> FakeHttp {
+        self.once = true;
         self
     }
 
@@ -204,29 +257,109 @@ impl FakeHttp {
         faked.declare(Fake {
             method: self.method.clone(),
             url: self.url.clone(),
+            query: self.query.clone(),
+            once: self.once,
+            spent: false,
             answer,
         });
     }
 }
 
+/// What a call finds among the fakes.
+enum Found {
+    Answer(Answer),
+    /// Its `.once()` fakes all answered, and no other is left: how many did.
+    Spent(usize),
+    /// No fake asks for it: the names the fakes of the URL ask for, one list per fake.
+    Nothing(Vec<Vec<String>>),
+}
+
 impl Faked {
     /// The newest answer to a call wins: a test changes what a service says. A fake
-    /// replaces the older ones it answers for: those of its method, or of any method when
-    /// it has none.
+    /// replaces the older ones of its URL and its query it answers for: those of its
+    /// method, or of any method when it has none, but not the `.once()` fakes still
+    /// waiting: the fake declared after them answers the calls they leave. A `.once()`
+    /// fake replaces nothing, it waits in line.
     fn declare(&mut self, fake: Fake) {
-        self.fakes.retain(|old| {
-            !(old.url == fake.url && (fake.method.is_none() || old.method == fake.method))
-        });
+        if !fake.once {
+            self.fakes.retain(|old| {
+                !(old.url == fake.url
+                    && (old.spent || !old.once)
+                    && old.query == fake.query
+                    && (fake.method.is_none() || old.method == fake.method))
+            });
+        }
         self.fakes.push(fake);
     }
 
-    /// The newest fake that matches the call.
-    fn find(&self, key: &str, method: &str) -> Option<Answer> {
-        self.fakes
+    /// The fake that answers a call. The `.once()` fakes first, the oldest, which it
+    /// uses up; then the one without that asks for the most, the newest among equals.
+    fn find(&mut self, key: &str, method: &str, query: &[(String, String)]) -> Found {
+        let matches = |fake: &Fake| {
+            fake.url == key
+                && fake.method.as_deref().is_none_or(|m| m == method)
+                && fake.query.iter().all(|pair| query.contains(pair))
+        };
+        let pending = self
+            .fakes
             .iter()
-            .rev()
-            .find(|fake| fake.url == key && fake.method.as_deref().is_none_or(|m| m == method))
-            .map(|fake| fake.answer.clone())
+            .position(|fake| fake.once && !fake.spent && matches(fake));
+        if let Some(index) = pending {
+            self.fakes[index].spent = true;
+            return Found::Answer(self.fakes[index].answer.clone());
+        }
+        let persistent = self
+            .fakes
+            .iter()
+            .enumerate()
+            .filter(|(_, fake)| !fake.once && matches(fake))
+            .max_by_key(|(index, fake)| (fake.query.len(), *index));
+        if let Some((_, fake)) = persistent {
+            return Found::Answer(fake.answer.clone());
+        }
+        let spent = self
+            .fakes
+            .iter()
+            .filter(|fake| fake.spent && matches(fake))
+            .count();
+        if spent > 0 {
+            return Found::Spent(spent);
+        }
+        Found::Nothing(
+            self.fakes
+                .iter()
+                .filter(|fake| fake.url == key && !fake.query.is_empty())
+                .map(|fake| fake.query.iter().map(|(name, _)| name.clone()).collect())
+                .collect(),
+        )
+    }
+}
+
+/// `codePostal`, or `lat and lon`: names joined for a message.
+fn join_names(names: &[String]) -> String {
+    let mut names = names.to_vec();
+    names.dedup();
+    names.join(" and ")
+}
+
+/// What a call that no fake answers sent, and what the fakes of its URL ask for: names
+/// only, a value may be a key.
+fn describe(query: &[(String, String)], asked: &[Vec<String>]) -> String {
+    let mut sent: Vec<String> = query.iter().map(|(name, _)| name.clone()).collect();
+    sent.dedup();
+    let mut parts = Vec::new();
+    if !sent.is_empty() {
+        parts.push(format!("it sent {}", sent.join(", ")));
+    }
+    let mut asks: Vec<String> = asked.iter().map(|names| join_names(names)).collect();
+    asks.dedup();
+    if !asks.is_empty() {
+        parts.push(format!("fakes for this URL ask for {}", asks.join(", or ")));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join("; "))
     }
 }
 
@@ -243,37 +376,78 @@ pub(crate) async fn answer(
         ));
     };
     let shared = CURRENT.try_with(|shared| shared.clone()).ok();
-    let found = shared.as_ref().and_then(|shared| {
+    let query = target.query_pairs();
+    let found = shared.as_ref().map(|shared| {
         let mut faked = shared.lock().unwrap_or_else(|e| e.into_inner());
         faked.calls.push(HttpCall {
             method: call.method.clone(),
             url: target.full(),
+            query: query.clone(),
             headers: call.headers.clone(),
             body: call
                 .body
                 .as_ref()
                 .map(|body| String::from_utf8_lossy(body).into_owned()),
         });
-        faked.find(&target.match_key(), &call.method)
+        let key = target.match_key();
+        let found = faked.find(&key, &call.method, &query);
+        let count = faked
+            .calls
+            .iter()
+            .filter(|made| {
+                made.method == call.method
+                    && url::parse(&made.url).is_ok_and(|other| other.match_key() == key)
+            })
+            .count();
+        (found, count)
     });
     let host = target.authority.clone();
-    match found {
-        None => Err(Error::coded(
-            500,
-            UPS0008,
-            &[
-                ("method", &call.method),
-                ("target", &target.without_query()),
-            ],
-        )),
-        Some(Answer::Reply { body, .. }) if body.len() > call.max_response => {
+    let answer = match found {
+        Some((Found::Answer(answer), _)) => answer,
+        Some((Found::Spent(answered), count)) => {
+            return Err(Error::coded(
+                500,
+                UPS0010,
+                &[
+                    ("method", &call.method),
+                    ("target", &target.without_query()),
+                    ("count", &count.to_string()),
+                    ("answered", &answered.to_string()),
+                ],
+            ));
+        }
+        Some((Found::Nothing(asked), _)) => {
+            return Err(Error::coded(
+                500,
+                UPS0008,
+                &[
+                    ("method", &call.method),
+                    ("target", &target.without_query()),
+                    ("detail", &describe(&query, &asked)),
+                ],
+            ));
+        }
+        None => {
+            return Err(Error::coded(
+                500,
+                UPS0008,
+                &[
+                    ("method", &call.method),
+                    ("target", &target.without_query()),
+                    ("detail", ""),
+                ],
+            ));
+        }
+    };
+    match answer {
+        Answer::Reply { body, .. } if body.len() > call.max_response => {
             Ok((host, Err(Failure::TooLarge(call.max_response))))
         }
-        Some(Answer::Reply {
+        Answer::Reply {
             status,
             headers,
             body,
-        }) => Ok((
+        } => Ok((
             host,
             Ok(Reply {
                 status,
@@ -281,8 +455,8 @@ pub(crate) async fn answer(
                 body,
             }),
         )),
-        Some(Answer::Timeout) => Ok((host, Err(Failure::Slow(call.timeout)))),
-        Some(Answer::Unreachable) => Ok((
+        Answer::Timeout => Ok((host, Err(Failure::Slow(call.timeout)))),
+        Answer::Unreachable => Ok((
             host,
             Err(Failure::Unreachable("a test made it unreachable".into())),
         )),
@@ -294,19 +468,41 @@ mod tests {
     use super::*;
 
     fn fake(method: Option<&str>, url: &str, answer: Answer) -> Fake {
+        let target = url::parse(url).unwrap();
         Fake {
             method: method.map(str::to_string),
-            url: url::parse(url).unwrap().match_key(),
+            url: target.match_key(),
+            query: sorted(target.query_pairs()),
+            once: false,
+            spent: false,
             answer,
         }
     }
 
-    fn key(url: &str) -> String {
-        url::parse(url).unwrap().match_key()
+    fn sorted(mut pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+        pairs.sort();
+        pairs
     }
 
-    fn is_timeout(answer: Option<Answer>) -> bool {
-        matches!(answer, Some(Answer::Timeout))
+    /// A fake of a URL whose query holds what the fake asks for: `u?a=1`.
+    fn once(url: &str, answer: Answer) -> Fake {
+        Fake {
+            once: true,
+            ..fake(None, url, answer)
+        }
+    }
+
+    fn ask(faked: &mut Faked, url: &str, method: &str) -> Found {
+        let target = url::parse(url).unwrap();
+        faked.find(&target.match_key(), method, &target.query_pairs())
+    }
+
+    fn is_timeout(found: Found) -> bool {
+        matches!(found, Found::Answer(Answer::Timeout))
+    }
+
+    fn is_unreachable(found: Found) -> bool {
+        matches!(found, Found::Answer(Answer::Unreachable))
     }
 
     const U: &str = "https://api.example.com/v1/x";
@@ -316,7 +512,7 @@ mod tests {
         let mut faked = Faked::default();
         faked.declare(fake(Some("GET"), U, Answer::Unreachable));
         faked.declare(fake(None, U, Answer::Timeout));
-        assert!(is_timeout(faked.find(&key(U), "GET")));
+        assert!(is_timeout(ask(&mut faked, U, "GET")));
         assert_eq!(faked.fakes.len(), 1);
     }
 
@@ -325,11 +521,8 @@ mod tests {
         let mut faked = Faked::default();
         faked.declare(fake(None, U, Answer::Unreachable));
         faked.declare(fake(Some("POST"), U, Answer::Timeout));
-        assert!(is_timeout(faked.find(&key(U), "POST")));
-        assert!(matches!(
-            faked.find(&key(U), "GET"),
-            Some(Answer::Unreachable)
-        ));
+        assert!(is_timeout(ask(&mut faked, U, "POST")));
+        assert!(is_unreachable(ask(&mut faked, U, "GET")));
     }
 
     #[test]
@@ -337,7 +530,7 @@ mod tests {
         let mut faked = Faked::default();
         faked.declare(fake(None, U, Answer::Timeout));
         for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
-            assert!(is_timeout(faked.find(&key(U), method)), "{method}");
+            assert!(is_timeout(ask(&mut faked, U, method)), "{method}");
         }
     }
 
@@ -346,7 +539,7 @@ mod tests {
         let mut faked = Faked::default();
         faked.declare(fake(None, U, Answer::Unreachable));
         faked.declare(fake(None, U, Answer::Timeout));
-        assert!(is_timeout(faked.find(&key(U), "GET")));
+        assert!(is_timeout(ask(&mut faked, U, "GET")));
     }
 
     #[test]
@@ -355,12 +548,128 @@ mod tests {
         faked.declare(fake(None, U, Answer::Unreachable));
         faked.declare(fake(
             None,
-            "HTTPS://API.Example.com:443/v1/x?a=1",
+            "HTTPS://API.Example.com:443/v1/x",
             Answer::Timeout,
         ));
         assert_eq!(faked.fakes.len(), 1);
-        assert!(is_timeout(faked.find(&key(U), "GET")));
+        assert!(is_timeout(ask(&mut faked, U, "GET")));
+        let key = |url: &str| url::parse(url).unwrap().match_key();
         assert_ne!(key("https://api.example.com:8443/v1/x"), key(U));
         assert_ne!(key("https://api.example.com/V1/x"), key(U));
+    }
+
+    #[test]
+    fn fakes_of_different_queries_answer_separately() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, &format!("{U}?q=1"), Answer::Unreachable));
+        faked.declare(fake(None, &format!("{U}?q=2"), Answer::Timeout));
+        assert_eq!(faked.fakes.len(), 2);
+        assert!(is_unreachable(ask(&mut faked, &format!("{U}?q=1"), "GET")));
+        assert!(is_timeout(ask(&mut faked, &format!("{U}?q=2"), "GET")));
+        assert!(matches!(
+            ask(&mut faked, &format!("{U}?q=3"), "GET"),
+            Found::Nothing(_)
+        ));
+    }
+
+    #[test]
+    fn a_call_may_send_more_than_a_fake_asks() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, &format!("{U}?a=1"), Answer::Timeout));
+        assert!(is_timeout(ask(
+            &mut faked,
+            &format!("{U}?b=2&a=1&c=3"),
+            "GET"
+        )));
+        assert!(matches!(ask(&mut faked, U, "GET"), Found::Nothing(_)));
+    }
+
+    #[test]
+    fn a_fallback_declared_later_stays_under_a_specific_fake() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, &format!("{U}?a=1"), Answer::Timeout));
+        faked.declare(fake(None, U, Answer::Unreachable));
+        assert!(is_timeout(ask(&mut faked, &format!("{U}?a=1&b=2"), "GET")));
+        assert!(is_unreachable(ask(&mut faked, &format!("{U}?a=2"), "GET")));
+        assert!(is_unreachable(ask(&mut faked, U, "GET")));
+    }
+
+    #[test]
+    fn the_once_fakes_answer_in_order_then_the_persistent_one() {
+        let mut faked = Faked::default();
+        faked.declare(once(U, Answer::Unreachable));
+        faked.declare(once(U, Answer::Timeout));
+        faked.declare(fake(
+            None,
+            U,
+            Answer::Reply {
+                status: 200,
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+        ));
+        assert!(is_unreachable(ask(&mut faked, U, "GET")));
+        assert!(is_timeout(ask(&mut faked, U, "GET")));
+        for _ in 0..2 {
+            assert!(matches!(
+                ask(&mut faked, U, "GET"),
+                Found::Answer(Answer::Reply { status: 200, .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_persistent_fake_replaces_persistent_ones_not_the_pending_once() {
+        let mut faked = Faked::default();
+        faked.declare(fake(None, U, Answer::Unreachable));
+        faked.declare(once(U, Answer::Timeout));
+        faked.declare(fake(None, U, Answer::Unreachable));
+        assert_eq!(faked.fakes.len(), 2);
+        assert!(is_timeout(ask(&mut faked, U, "GET")));
+        faked.declare(fake(None, U, Answer::Unreachable));
+        assert_eq!(faked.fakes.len(), 1, "a spent fake is dropped");
+    }
+
+    #[test]
+    fn used_up_once_fakes_are_reported() {
+        let mut faked = Faked::default();
+        faked.declare(once(U, Answer::Timeout));
+        faked.declare(once(U, Answer::Timeout));
+        assert!(is_timeout(ask(&mut faked, U, "GET")));
+        assert!(is_timeout(ask(&mut faked, U, "GET")));
+        assert!(matches!(ask(&mut faked, U, "GET"), Found::Spent(2)));
+    }
+
+    #[test]
+    fn the_query_of_a_call_is_read_decoded() {
+        let call = HttpCall {
+            method: "GET".into(),
+            url: "https://h/p?base=EUR&q=a%20b+c&base=USD".into(),
+            query: url::parse("https://h/p?base=EUR&q=a%20b+c&base=USD")
+                .unwrap()
+                .query_pairs(),
+            headers: Vec::new(),
+            body: None,
+        };
+        assert_eq!(call.query("base"), Some("EUR"));
+        assert_eq!(call.query("q"), Some("a b c"));
+        assert_eq!(call.query("none"), None);
+    }
+
+    #[test]
+    fn what_a_call_sent_is_described_by_names_only() {
+        let sent = vec![("key".to_string(), "s3cret".to_string())];
+        let asked = vec![vec!["lat".to_string(), "lon".to_string()]];
+        let text = describe(&sent, &asked);
+        assert!(text.contains("it sent key"), "{text}");
+        assert!(text.contains("ask for lat and lon"), "{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+        assert_eq!(describe(&[], &[]), "");
+    }
+
+    #[test]
+    #[should_panic(expected = ".query(")]
+    fn a_query_in_the_url_of_a_fake_panics() {
+        let _ = FakeHttp::new(Shared::default(), "https://api.example.com/x?a=1");
     }
 }

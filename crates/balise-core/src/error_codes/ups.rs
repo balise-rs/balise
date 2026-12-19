@@ -89,16 +89,26 @@ It is a mistake in the code, or in the setting the URL is read from, so the rout
     }
     UPS0008 {
         title: "No fake for this call",
-        message: "A test called `{method} {target}`, which no fake answers",
-        fix: "Declare the answer before the request: `app.fake_http(\"{target}\").json(json!({ … }))`. If `fake_http` does not exist, the test is built without the `test` feature of `balise`: a project from `balise new` has it in its dev-dependencies. A test never reaches the network.",
+        message: "A test called `{method} {target}`, which no fake answers{detail}",
+        fix: "Declare the answer before the request: `app.fake_http(\"{target}\").json(json!({ … }))`, with `.query(\"name\", \"value\")` for each parameter the call must send. If `fake_http` does not exist, the test is built without the `test` feature of `balise`: a project from `balise new` has it in its dev-dependencies. A test never reaches the network.",
         explanation: r#"
 In a test, `http` never opens a connection. `app.fake_http(url)` declares what a service
 answers, with `.json(…)`, `.text(…)`, `.status(…)`, `.timeout()` or `.unreachable()`; a call
 with no fake fails with this error instead of calling the real service, also when the
-test is built without the `test` feature of `balise`, where `fake_http` does not exist. The newest fake that matches
-the method (any, unless `.method(…)`) and the URL without its query answers; the case of
-the host and a default port do not matter. `app.http_calls()` gives
-the calls the app made.
+test is built without the `test` feature of `balise`, where `fake_http` does not exist.
+
+A fake matches when its URL (without query, the case of the host and a default port do not
+matter), its method (any, unless `.method(…)`) and each of its `.query(name, value)` match
+the call. The call's query is decoded and may hold more parameters than the fake asks for.
+A fake without `.query(…)` answers every call of its URL. Among the fakes that match, the
+`.once()` ones answer first, the oldest first; then the one that asks for the most
+parameters, the newest among equals. A fake replaces an older one only with the same URL,
+the same method and the same `.query(…)` set.
+
+The message gives the names of the parameters the call sent, never their values, and the
+parameters the fakes of the URL ask for: a value that differs, or a parameter that is
+missing, is the usual cause. `app.http_calls()` gives the calls the app made, and
+`call.query("name")` a parameter of one.
 "#,
     }
     UPS0009 {
@@ -116,6 +126,23 @@ The code also covers the answers that are never followed: a `300` or a `304`, a 
 without a `Location`, and a chain longer than the limit, which stops at its last `3xx`. The
 route answers `502`. To read such an answer, call `.send()` and read `response.status()` and
 `response.header("location")`.
+"#,
+    }
+    UPS0010 {
+        title: "Fakes used up",
+        message: "A test called `{method} {target}` {count} times; its fakes answered {answered}",
+        fix: "Declare one more answer, or end with a fake without `.once()` to answer all later calls: `app.fake_http(\"{target}\").json(json!({ … }))`.",
+        explanation: r#"
+`app.fake_http(url).once()` declares the answer of one call: the `.once()` fakes of a URL
+answer its calls in the order declared, each once. This call came after all of them had
+answered, and no fake without `.once()` is left to answer it, so it fails instead of
+repeating the last answer: a route that calls a service more often than the test expects
+is a finding, not something to hide.
+
+Either the route calls the service once too often, or the test declares too few answers.
+End the list with a fake without `.once()` for the answer of all later calls. A fake
+without `.once()` does not discard the `.once()` fakes still waiting, so it can be declared
+after them.
 "#,
     }
 }
