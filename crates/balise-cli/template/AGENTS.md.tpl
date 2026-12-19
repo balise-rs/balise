@@ -101,7 +101,9 @@ user's, or `--public`, rows everyone reads and a signed-in user writes; `--publi
 everyone reads and only the user who wrote each changes (`#[model(public, owned_by = User)]`: read
 with `Post::get(db, id)`, write through `Post::owned_by(&user)`, never by checking the user by
 hand); writes only some users may make, such as staff, are checked in a guard.{{/if}} Outside its folder, what it writes is between
-`balise:<name>` marks, above the `balise:generate` lines it writes at: keep both.
+`balise:<name>` marks, above the `balise:generate` lines it writes at: keep both.{{#if front}}
+The one in `Home.tsx` is optional: without it, no link is added. Its pages are in English: rewrite
+their text to your app's language.{{/if}}
 
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
 lines in the datasets, between `// balise:<name>` and `// /balise:<name>`, and its tables

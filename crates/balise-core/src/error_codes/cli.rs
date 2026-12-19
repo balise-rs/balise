@@ -204,6 +204,10 @@ code goes: when one of these lines is gone, it writes nothing and names the file
 
 What it writes there is wrapped in `balise:<name>` marks, which `balise remove resource`
 takes away.
+
+The link to the resource in the home page (`// balise:generate links` in
+`frontend/src/pages/Home.tsx`) is the exception: it is optional, and a project without the
+file or the line gets no link, with no error.
 "#,
     }
     CLI0020 {
