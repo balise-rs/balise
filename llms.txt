@@ -3845,6 +3845,7 @@ session.lifetime = "30d"
 - `DEV0041` `--inspect` matched nothing
 - `DEV0042` The headless browser refused a command
 - `DEV0043` The headless browser cannot emulate a safe area
+- `DEV0044` The dev database is still recovering
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
