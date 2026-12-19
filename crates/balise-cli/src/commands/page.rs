@@ -14,20 +14,22 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use balise_core::error_codes::{
-    self, CLI0004, DEV0023, DEV0024, DEV0027, DEV0031, DEV0032, DEV0033, EXT0001,
+    self, CLI0004, DEV0023, DEV0024, DEV0027, DEV0031, DEV0032, DEV0033, DEV0041, DEV0042, DEV0043,
+    EXT0001,
 };
 use balise_core::json::{Number, Value};
 use balise_core::sessions::{self, Jar};
 use balise_core::text::format_duration;
 
 use crate::args::{Arg, Opt, Parsed};
+use crate::dev::cdp::{self, Cdp, CdpError};
 use crate::dev::docker::Compose;
 use crate::value::{get, number, text};
 use crate::{Command, Context, Failure, Report, journal, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "page",
-    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.",
+    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.",
     arguments: "<path>",
     options: &[
         Opt::value(
@@ -56,6 +58,56 @@ pub const COMMAND: Command = Command {
             &[],
             "keep the session in `.balise/dev/sessions/<name>.json` for the next `balise page` and `balise call` that pass the same name: the sign-in of `--as` (which replaces it), and the cookies the app sets, such as the session a confirmation page opens. Without it nothing is kept. A name is lower-case letters, digits, `-` and `_`, up to 32",
         ),
+        Opt::flag(
+            "--phone",
+            "render as a phone: 390×844 px with a safe area of 47 px at the top and 34 px at the bottom (the notch and the home bar). `--width`, `--height` and `--safe-area` replace what the preset sets; `--theme`, `--timezone` and the others combine with it",
+        ),
+        Opt::value(
+            "--width",
+            "px",
+            &[],
+            "the window's width in CSS px, 200 to 4000; 1280 by default (390 with `--phone`). The report's first line says the size the page measured",
+        ),
+        Opt::value(
+            "--height",
+            "px",
+            &[],
+            "the window's height in CSS px, 200 to 4000; 800 by default (844 with `--phone`)",
+        ),
+        Opt::value(
+            "--theme",
+            "scheme",
+            &["light", "dark"],
+            "the page's `prefers-color-scheme`; `light` by default",
+        ),
+        Opt::value(
+            "--timezone",
+            "IANA name",
+            &[],
+            "the time zone the page runs in, `Europe/Paris`; this machine's by default, which the browser's container cannot know. A name the browser does not know is CLI0004",
+        ),
+        Opt::value(
+            "--safe-area",
+            "top=47,bottom=34",
+            &[],
+            "the `env(safe-area-inset-*)` of the page, in px: any of `top`, `right`, `bottom`, `left`, the missing ones 0. Replaces the safe area of `--phone` whole. A browser that cannot emulate it is DEV0043",
+        ),
+        Opt::value(
+            "--inspect",
+            "selector",
+            &[],
+            "the box (`x`, `y`, size, from the window's top left) and the computed style of the elements a CSS selector matches (the first 5), read once the page has settled and its actions have run; repeatable on the command line. A selector that is invalid or matches nothing is DEV0041, with the ids and classes the page has",
+        ),
+        Opt::value(
+            "--style",
+            "properties",
+            &[],
+            "more computed properties for the `--inspect` elements, comma-separated: `height,line-height`. Without them: display, position, overflow, padding, margin, color, background-color, font-size, z-index",
+        ),
+        Opt::flag(
+            "--screenshot",
+            "write the window as a PNG to `.balise/dev/screenshots/<page>-<width>x<height>-<theme>.png`, after the actions, so that it shows the page the report is of; the report gives the path, to read with your file tool. A rerun overwrites it. Only the window, not the whole page",
+        ),
         Opt::tool_list(
             "--actions",
             "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"click Add\", \"click Create\"]`; `fill label=value` and `click text` as the command line's `--fill` and `--click`",
@@ -82,6 +134,18 @@ const MARGIN: Duration = Duration::from_secs(3);
 /// How long the browser's port takes to answer once its container runs.
 const BROWSER_START: Duration = Duration::from_secs(10);
 
+/// How long the CLI waits for one answer of the browser to a command.
+const CDP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The window of a plain `balise page`.
+const DESKTOP: (u32, u32) = (1280, 800);
+
+/// What `--phone` sets: the size of a phone, and the safe area of its notch and home bar.
+const PHONE: (u32, u32, [u32; 4]) = (390, 844, [47, 0, 34, 0]);
+
+/// The sizes `--width` and `--height` accept.
+const SIZES: std::ops::RangeInclusive<u32> = 200..=4000;
+
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let Some(path) = parsed.positionals.first() else {
         return Err(missing("page", "the page's path", "balise page /orders"));
@@ -103,6 +167,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let user = parsed.value("--as");
     let actions = actions(parsed)?;
     let session = session_name(parsed)?;
+    let window = Window::parse(parsed)?;
     let root = project::require(&context.cwd, "page")?;
     if !crate::dev::front::wanted(&root) {
         return Err(Failure::problem(DEV0024, &[], &[]));
@@ -173,6 +238,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     if let Some(name) = session {
         request.push(("session".to_string(), Value::String(name.to_string())));
     }
+    for (key, items) in [("inspect", &window.inspect), ("style", &window.style)] {
+        if !items.is_empty() {
+            let list = items.iter().cloned().map(Value::String).collect();
+            request.push((key.to_string(), Value::Array(list)));
+        }
+    }
     let mut body = String::new();
     balise_core::json::write_value(&mut body, &Value::Object(request));
     std::fs::create_dir_all(&pages)
@@ -180,17 +251,52 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         .map_err(|error| unexpected(&format!("cannot write {}: {error}", asked.display())))?;
 
     let enter = format!("{app}/__balise/page/enter?token={token}");
-    let opened = http(&browser, "PUT", &format!("/json/new?{enter}"));
+    let opened = http(&browser, "PUT", "/json/new?about:blank");
     let tab = opened
         .as_deref()
-        .and_then(|body| balise_core::json::parse(body.as_bytes()).ok())
-        .and_then(|tab| text(&tab, "id").map(str::to_string));
-    let Some(tab) = tab else {
+        .and_then(|body| balise_core::json::parse(body.as_bytes()).ok());
+    let id = tab
+        .as_ref()
+        .and_then(|tab| text(tab, "id"))
+        .map(str::to_string);
+    let Some(id) = id else {
         let _ = std::fs::remove_file(&asked);
         return Err(unexpected("the headless browser did not open a tab"));
     };
+    // The browser says its own address in `webSocketDebuggerUrl`, which is not the one this
+    // machine reaches it by: only the path is kept.
+    let socket = tab
+        .as_ref()
+        .and_then(|tab| text(tab, "webSocketDebuggerUrl"))
+        .and_then(|url| url.find("/devtools/").map(|at| url[at..].to_string()))
+        .unwrap_or_else(|| format!("/devtools/page/{id}"));
+    let close = |browser: &str| {
+        let _ = http(browser, "GET", &format!("/json/close/{id}"));
+    };
+    let driven = Cdp::connect(&browser, &socket, CDP_TIMEOUT)
+        .map_err(|error| refused_by_browser("the connection", &error))
+        .and_then(|mut cdp| {
+            let notes = window.apply(&mut cdp, &enter)?;
+            Ok((cdp, notes))
+        });
+    let (mut cdp, mut notes) = match driven {
+        Ok(driven) => driven,
+        Err(failure) => {
+            close(&browser);
+            let _ = std::fs::remove_file(&asked);
+            return Err(failure);
+        }
+    };
     let found = wait_for_report(&root, &token, config.page_timeout + MARGIN);
-    let _ = http(&browser, "GET", &format!("/json/close/{tab}"));
+    // The screenshot is of the page the report is of: taken before the tab is closed.
+    let shot = match (&found, window.screenshot) {
+        (Some(found), true) if get(found, "failed").is_none() => {
+            Some(window.take_screenshot(&mut cdp, &root, path))
+        }
+        _ => None,
+    };
+    drop(cdp);
+    close(&browser);
     // Never read: the page did not even start.
     let unread = std::fs::remove_file(&asked).is_ok();
     let Some(mut found) = found else {
@@ -217,6 +323,26 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     }
     if let Some(failed) = get(&found, "failed") {
         return Err(from_event(failed));
+    }
+    if let Value::Object(fields) = &mut found {
+        for note in notes.drain(..) {
+            add_note(fields, note);
+        }
+        if let Some(source) = &window.zone_source {
+            fields.push(("timezone_from".into(), Value::String(source.clone())));
+        }
+    }
+    match shot {
+        Some(Ok(taken)) => {
+            if let Value::Object(fields) = &mut found {
+                fields.push(("screenshot".into(), taken));
+            }
+        }
+        Some(Err(failure)) => return Err(failure),
+        None => {}
+    }
+    if let Some(failure) = missed_selector(&found, path, user) {
+        return Err(failure);
     }
     // What the session keeps after this rendering, said with the page.
     if let (Value::Object(fields), Some(name)) = (&mut found, session) {
@@ -286,6 +412,417 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         show(&found, path, user),
         data(&found, path, user),
     ))
+}
+
+/// How the page is rendered: what `--width`, `--height`, `--theme`, `--timezone`,
+/// `--safe-area` and `--phone` ask, and what is to be read from it.
+struct Window {
+    width: u32,
+    height: u32,
+    dark: bool,
+    /// The time zone applied, and whether `--timezone` named it.
+    timezone: String,
+    zone_given: bool,
+    /// Where an unnamed time zone comes from, for the report.
+    zone_source: Option<String>,
+    /// `top, right, bottom, left`, when `--safe-area` or `--phone` set them.
+    safe: Option<[u32; 4]>,
+    inspect: Vec<String>,
+    style: Vec<String>,
+    screenshot: bool,
+    notes: Vec<String>,
+}
+
+impl Window {
+    fn parse(parsed: &Parsed) -> Result<Window, Failure> {
+        let size = |option: &str, default: u32| match parsed.value(option) {
+            None => Ok(default),
+            Some(value) => value
+                .parse::<u32>()
+                .ok()
+                .filter(|px| SIZES.contains(px))
+                .ok_or_else(|| {
+                    Failure::usage(
+                        CLI0004,
+                        &[
+                            ("value", value),
+                            ("option", option),
+                            ("expected", "a size in CSS px from 200 to 4000, `390`"),
+                        ],
+                        &[],
+                    )
+                }),
+        };
+        let (width, height, preset) = match parsed.has("--phone") {
+            true => (PHONE.0, PHONE.1, Some(PHONE.2)),
+            false => (DESKTOP.0, DESKTOP.1, None),
+        };
+        let safe = match parsed.value("--safe-area") {
+            Some(value) => Some(safe_area(value)?),
+            None => preset,
+        };
+        let mut notes = Vec::new();
+        let (timezone, zone_given, zone_source) = match parsed.value("--timezone") {
+            Some(name) => {
+                let plain = name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_+-/".contains(&b))
+                    && !name.is_empty()
+                    && name.len() <= 64;
+                if !plain {
+                    return Err(unknown_zone(name));
+                }
+                (name.to_string(), true, None)
+            }
+            None => match host_time_zone() {
+                Some(zone) => (zone, false, Some("the machine's".to_string())),
+                None => {
+                    notes.push("this machine's time zone could not be read (`TZ`, `/etc/localtime`, `/etc/timezone`): the page runs in UTC".to_string());
+                    ("UTC".to_string(), false, Some("the browser's".to_string()))
+                }
+            },
+        };
+        let mut style = Vec::new();
+        for list in parsed
+            .values
+            .iter()
+            .filter(|(name, _)| *name == "--style")
+            .map(|(_, value)| value)
+        {
+            for property in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                let plain = property
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                if !plain {
+                    return Err(Failure::usage(
+                        CLI0004,
+                        &[
+                            ("value", property),
+                            ("option", "--style"),
+                            (
+                                "expected",
+                                "CSS property names in lower case, comma-separated: `height,line-height`",
+                            ),
+                        ],
+                        &[],
+                    ));
+                }
+                style.push(property.to_string());
+            }
+        }
+        let inspect: Vec<String> = parsed
+            .values
+            .iter()
+            .filter(|(name, _)| *name == "--inspect")
+            .map(|(_, value)| value.trim().to_string())
+            .collect();
+        if inspect.iter().any(String::is_empty) {
+            return Err(Failure::usage(
+                CLI0004,
+                &[
+                    ("value", ""),
+                    ("option", "--inspect"),
+                    ("expected", "a CSS selector, `\".phone-shell\"`"),
+                ],
+                &[],
+            ));
+        }
+        Ok(Window {
+            width: size("--width", width)?,
+            height: size("--height", height)?,
+            dark: parsed.value("--theme") == Some("dark"),
+            timezone,
+            zone_given,
+            zone_source,
+            safe,
+            inspect,
+            style,
+            screenshot: parsed.has("--screenshot"),
+            notes,
+        })
+    }
+
+    fn theme(&self) -> &'static str {
+        match self.dark {
+            true => "dark",
+            false => "light",
+        }
+    }
+
+    /// Gives the tab its window, colour scheme, time zone and safe area, then opens the page:
+    /// the overrides last while the connection does. The notes to say with the report.
+    fn apply(&self, cdp: &mut Cdp, enter: &str) -> Result<Vec<String>, Failure> {
+        let mut notes = self.notes.clone();
+        fn run(cdp: &mut Cdp, method: &str, params: Vec<(&str, Value)>) -> Result<Value, CdpError> {
+            let params = Value::Object(params.into_iter().map(|(k, v)| (k.into(), v)).collect());
+            cdp.call(method, params)
+        }
+        let fail = |method: &str, error: &CdpError| refused_by_browser(method, error);
+        let unsigned = |n: u32| Value::Number(Number::Unsigned(u64::from(n)));
+        let text = |s: &str| Value::String(s.to_string());
+        run(
+            cdp,
+            "Emulation.setDeviceMetricsOverride",
+            vec![
+                ("width", unsigned(self.width)),
+                ("height", unsigned(self.height)),
+                ("deviceScaleFactor", unsigned(1)),
+                ("mobile", Value::Bool(false)),
+            ],
+        )
+        .map_err(|e| fail("Emulation.setDeviceMetricsOverride", &e))?;
+        let feature = Value::Object(vec![
+            ("name".into(), text("prefers-color-scheme")),
+            ("value".into(), text(self.theme())),
+        ]);
+        run(
+            cdp,
+            "Emulation.setEmulatedMedia",
+            vec![("features", Value::Array(vec![feature]))],
+        )
+        .map_err(|e| fail("Emulation.setEmulatedMedia", &e))?;
+        let zone = |name: &str| vec![("timezoneId", text(name))];
+        // The browser takes any name for an override and runs in UTC for one it does not know,
+        // so the name is tried first, with the browser's own `Intl`.
+        let known = self
+            .zone_is_known(cdp)
+            .map_err(|e| fail("Runtime.evaluate", &e))?;
+        match (known, self.zone_given) {
+            (true, _) => {
+                run(cdp, "Emulation.setTimezoneOverride", zone(&self.timezone))
+                    .map_err(|e| fail("Emulation.setTimezoneOverride", &e))?;
+            }
+            (false, true) => return Err(unknown_zone(&self.timezone)),
+            // This machine's, which the browser does not know: its own UTC, said.
+            (false, false) => notes.push(format!(
+                "this machine's time zone `{}` is not one the browser knows: the page runs in UTC; `--timezone` names another",
+                self.timezone
+            )),
+        }
+        if let Some([top, right, bottom, left]) = self.safe {
+            let insets = Value::Object(vec![
+                ("top".into(), unsigned(top)),
+                ("right".into(), unsigned(right)),
+                ("bottom".into(), unsigned(bottom)),
+                ("left".into(), unsigned(left)),
+            ]);
+            run(
+                cdp,
+                "Emulation.setSafeAreaInsetsOverride",
+                vec![("insets", insets)],
+            )
+            .map_err(|error| {
+                let cause = match &error {
+                    CdpError::Refused { message, .. } => message.clone(),
+                    CdpError::Connection(cause) => cause.clone(),
+                };
+                Failure::problem(DEV0043, &[("cause", &cause)], &[])
+            })?;
+        }
+        run(cdp, "Page.navigate", vec![("url", text(enter))])
+            .map_err(|e| fail("Page.navigate", &e))?;
+        Ok(notes)
+    }
+
+    /// Whether the browser knows the time zone, by the `Intl` the page will read it with.
+    fn zone_is_known(&self, cdp: &mut Cdp) -> Result<bool, CdpError> {
+        let mut name = String::new();
+        balise_core::json::write_value(&mut name, &Value::String(self.timezone.clone()));
+        let expression = format!(
+            "(() => {{ try {{ new Intl.DateTimeFormat('en', {{ timeZone: {name} }}); return true; }} catch (error) {{ return false; }} }})()"
+        );
+        let answer = cdp.call(
+            "Runtime.evaluate",
+            Value::Object(vec![
+                ("expression".into(), Value::String(expression)),
+                ("returnByValue".into(), Value::Bool(true)),
+            ]),
+        )?;
+        Ok(
+            get(&answer, "result").and_then(|result| get(result, "value"))
+                == Some(&Value::Bool(true)),
+        )
+    }
+
+    /// The window as a PNG in `.balise/dev/screenshots/`: its path and size.
+    fn take_screenshot(&self, cdp: &mut Cdp, root: &Path, path: &str) -> Result<Value, Failure> {
+        let method = "Page.captureScreenshot";
+        let answer = cdp
+            .call(
+                method,
+                Value::Object(vec![("format".into(), Value::String("png".into()))]),
+            )
+            .map_err(|e| refused_by_browser(method, &e))?;
+        let bytes = text(&answer, "data").and_then(cdp::base64_decode);
+        let Some((bytes, (width, height))) = bytes.and_then(|b| Some((b.clone(), png_size(&b)?)))
+        else {
+            return Err(Failure::problem(
+                DEV0042,
+                &[("cause", "answered `Page.captureScreenshot` with no PNG")],
+                &[],
+            ));
+        };
+        let name = format!(
+            "{}-{}x{}-{}.png",
+            slug(path),
+            self.width,
+            self.height,
+            self.theme()
+        );
+        let relative = format!("{}/screenshots/{name}", balise_core::journal::DIR);
+        let file = root.join(&relative);
+        std::fs::create_dir_all(file.parent().unwrap_or(root))
+            .and_then(|()| std::fs::write(&file, bytes))
+            .map_err(|error| unexpected(&format!("cannot write {}: {error}", file.display())))?;
+        let size = |n: u32| Value::Number(Number::Unsigned(u64::from(n)));
+        Ok(Value::Object(vec![
+            ("path".into(), Value::String(relative)),
+            ("width".into(), size(width)),
+            ("height".into(), size(height)),
+        ]))
+    }
+}
+
+/// `top=47,bottom=34`: the four sides in px, the ones not named 0.
+fn safe_area(value: &str) -> Result<[u32; 4], Failure> {
+    let mut sides = [0u32; 4];
+    let bad = || {
+        Failure::usage(
+            CLI0004,
+            &[
+                ("value", value),
+                ("option", "--safe-area"),
+                (
+                    "expected",
+                    "sides in px, from `top`, `right`, `bottom` and `left`: `top=47,bottom=34`",
+                ),
+            ],
+            &[],
+        )
+    };
+    for part in value.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (side, px) = part.split_once('=').ok_or_else(bad)?;
+        let at = ["top", "right", "bottom", "left"]
+            .iter()
+            .position(|name| *name == side.trim())
+            .ok_or_else(bad)?;
+        sides[at] = px
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|px| *px <= 1000)
+            .ok_or_else(bad)?;
+    }
+    Ok(sides)
+}
+
+fn unknown_zone(name: &str) -> Failure {
+    Failure::usage(
+        CLI0004,
+        &[
+            ("value", name),
+            ("option", "--timezone"),
+            (
+                "expected",
+                "a time zone name of the IANA database that the browser knows, `Europe/Paris`",
+            ),
+        ],
+        &[],
+    )
+}
+
+/// A failure of the browser's side: the connection, or a command it refused.
+fn refused_by_browser(method: &str, error: &CdpError) -> Failure {
+    let cause = match error {
+        CdpError::Refused { message, .. } => format!("refused `{method}`: {message}"),
+        CdpError::Connection(cause) => cause.clone(),
+    };
+    Failure::problem(DEV0042, &[("cause", &cause)], &[])
+}
+
+/// The width and height a PNG says in its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..8)? != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let side = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    Some((side(16)?, side(20)?))
+}
+
+/// A page's path as a file name: `/orders/42` is `orders-42`, `/` is `index`.
+fn slug(path: &str) -> String {
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let slug: String = path
+        .trim_matches('/')
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(60)
+        .collect();
+    match slug.trim_matches('-') {
+        "" => "index".to_string(),
+        slug => slug.to_string(),
+    }
+}
+
+/// The time zone of this machine: `TZ`, else the link `/etc/localtime` is, else
+/// `/etc/timezone`.
+fn host_time_zone() -> Option<String> {
+    zone_from(
+        std::env::var("TZ").ok(),
+        Path::new("/etc/localtime"),
+        Path::new("/etc/timezone"),
+    )
+}
+
+fn zone_from(tz: Option<String>, localtime: &Path, timezone_file: &Path) -> Option<String> {
+    if let Some(zone) = tz
+        .as_deref()
+        .map(|zone| zone.trim().trim_start_matches(':'))
+        .filter(|zone| !zone.is_empty())
+    {
+        return Some(zone.to_string());
+    }
+    if let Ok(target) = std::fs::read_link(localtime)
+        && let Some((_, zone)) = target.to_string_lossy().rsplit_once("zoneinfo/")
+        && !zone.is_empty()
+    {
+        return Some(zone.to_string());
+    }
+    std::fs::read_to_string(timezone_file)
+        .ok()
+        .map(|zone| zone.trim().to_string())
+        .filter(|zone| !zone.is_empty())
+}
+
+/// Adds a note to the report's `notes`.
+fn add_note(fields: &mut Vec<(String, Value)>, note: String) {
+    match fields.iter_mut().find(|(key, _)| key == "notes") {
+        Some((_, Value::Array(notes))) => notes.push(Value::String(note)),
+        _ => fields.push(("notes".into(), Value::Array(vec![Value::String(note)]))),
+    }
+}
+
+/// `--inspect` that matched nothing, or was not a selector, with what the page has.
+fn missed_selector(found: &Value, path: &str, user: Option<&str>) -> Option<Failure> {
+    let miss = list(found, "elements")
+        .iter()
+        .find(|group| text(group, "error").is_some() || number(group, "count") == 0)?;
+    let cause = text(miss, "error").unwrap_or("matches nothing on the page");
+    let selector = text(miss, "selector").unwrap_or_default();
+    let have: Vec<String> = list(found, "inspect_candidates")
+        .iter()
+        .filter_map(|name| match name {
+            Value::String(name) => Some(format!("`{name}`")),
+            _ => None,
+        })
+        .collect();
+    let have = match have.is_empty() {
+        true => "The page has no element with an id or a class.".to_string(),
+        false => format!("The page has these ids and classes: {}.", have.join(", ")),
+    };
+    let mut failure = Failure::problem(DEV0041, &[("selector", selector), ("cause", cause)], &[]);
+    failure.message = format!("{}\n{have}\n\n{}", failure.message, show(found, path, user));
+    Some(failure)
 }
 
 /// The actions asked, in the order of the command line: `fill label=value`, `click text`.
@@ -466,6 +1003,13 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
         Some(user) => format!("{path}, signed in as {user}"),
         None => format!("{path}, as a visitor"),
     };
+    if let Some(environment) = get(found, "environment") {
+        let _ = write!(
+            out,
+            " — {}",
+            environment_line(environment, text(found, "timezone_from"))
+        );
+    }
     for note in list(found, "notes") {
         if let Value::String(note) = note {
             let _ = write!(out, "\nnote: {note}");
@@ -473,6 +1017,15 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
     }
     if let Some(session) = text(found, "session") {
         let _ = write!(out, "\nsession: {session}");
+    }
+    if let Some(shot) = get(found, "screenshot") {
+        let _ = write!(
+            out,
+            "\nscreenshot: {} ({}×{})",
+            text(shot, "path").unwrap_or_default(),
+            number(shot, "width"),
+            number(shot, "height")
+        );
     }
     let actions = list(found, "actions");
     if !actions.is_empty() {
@@ -543,6 +1096,13 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
             );
         }
     }
+    let elements = list(found, "elements");
+    if !elements.is_empty() {
+        out.push_str("\nElements:\n");
+        for group in elements {
+            out.push_str(&elements_block(group));
+        }
+    }
     let errors: Vec<&Value> = match get(found, "errors") {
         Some(Value::Array(errors)) => errors.iter().collect(),
         _ => Vec::new(),
@@ -592,6 +1152,96 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
             );
         }
     }
+    out
+}
+
+/// What the page measured of itself: `390×844 px, dark, Europe/Paris (the machine's), safe area
+/// 47 0 34 0`.
+fn environment_line(environment: &Value, zone_from: Option<&str>) -> String {
+    let mut out = format!(
+        "{}×{} px, {}, {}",
+        number(environment, "width"),
+        number(environment, "height"),
+        match get(environment, "dark") == Some(&Value::Bool(true)) {
+            true => "dark",
+            false => "light",
+        },
+        text(environment, "timezone").unwrap_or("an unknown time zone"),
+    );
+    if let Some(from) = zone_from {
+        let _ = write!(out, " ({from})");
+    }
+    if let Some(safe) = get(environment, "safe") {
+        let sides = ["top", "right", "bottom", "left"].map(|side| number(safe, side));
+        if sides.iter().any(|px| *px != 0) {
+            let _ = write!(
+                out,
+                ", safe area {} {} {} {}",
+                sides[0], sides[1], sides[2], sides[3]
+            );
+        }
+    }
+    out
+}
+
+/// A number of the page's script as it is shown: `12`, `12.5`.
+fn plain_number(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Number(Number::Float(n))) if n.fract() != 0.0 => format!("{n}"),
+        Some(Value::Number(Number::Float(n))) => format!("{}", *n as i64),
+        Some(Value::Number(Number::Integer(n))) => n.to_string(),
+        Some(Value::Number(Number::Unsigned(n))) => n.to_string(),
+        _ => "?".to_string(),
+    }
+}
+
+/// The elements of one `--inspect`: how many matched, each one's box and style.
+fn elements_block(group: &Value) -> String {
+    let selector = text(group, "selector").unwrap_or_default();
+    let count = number(group, "count");
+    let shown = list(group, "shown");
+    let matches = match count {
+        1 => "1 match".to_string(),
+        count if count > shown.len() => {
+            format!("{count} matches, first {} shown", shown.len())
+        }
+        count => format!("{count} matches"),
+    };
+    let mut out = format!("  {selector} ({matches})");
+    for (i, element) in shown.iter().enumerate() {
+        let name = text(element, "name").unwrap_or_default();
+        let boxed = format!(
+            "x {}, y {}, {}×{} px",
+            plain_number(get(element, "x")),
+            plain_number(get(element, "y")),
+            plain_number(get(element, "width")),
+            plain_number(get(element, "height"))
+        );
+        let style: Vec<String> = list(element, "style")
+            .iter()
+            .filter_map(|pair| match pair {
+                Value::Array(pair) => match pair.as_slice() {
+                    [Value::String(name), Value::String(value)] => Some(format!("{name}: {value}")),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let indent = match count {
+            1 => {
+                let _ = write!(out, ": {boxed}");
+                "    "
+            }
+            _ => {
+                let _ = write!(out, "\n    {}. {name}: {boxed}", i + 1);
+                "       "
+            }
+        };
+        if !style.is_empty() {
+            let _ = write!(out, "\n{indent}{}", style.join("; "));
+        }
+    }
+    out.push('\n');
     out
 }
 
@@ -672,6 +1322,15 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
         ),
         ("links".into(), kept("links")),
         ("fields".into(), kept("fields")),
+        (
+            "viewport".into(),
+            get(found, "environment").cloned().unwrap_or(Value::Null),
+        ),
+        (
+            "screenshot".into(),
+            get(found, "screenshot").cloned().unwrap_or(Value::Null),
+        ),
+        ("elements".into(), kept("elements")),
         ("errors".into(), kept("errors")),
         ("calls".into(), kept("calls")),
         ("channels".into(), kept("channels")),
@@ -1056,5 +1715,213 @@ mod tests {
             "{}",
             unusable.message
         );
+    }
+
+    fn window(args: &[&str]) -> Result<Window, Failure> {
+        let mut all = vec!["/"];
+        all.extend_from_slice(args);
+        Window::parse(&parsed(&all).unwrap())
+    }
+
+    #[test]
+    fn a_window_is_a_desktop_unless_asked_and_the_phone_is_a_preset() {
+        let plain = window(&["--timezone", "Europe/Paris"]).unwrap();
+        assert_eq!((plain.width, plain.height, plain.dark), (1280, 800, false));
+        assert_eq!(plain.safe, None);
+        assert_eq!(plain.timezone, "Europe/Paris");
+        assert!(plain.zone_given && plain.zone_source.is_none());
+        let phone = window(&["--phone", "--theme", "dark", "--timezone", "Asia/Tokyo"]).unwrap();
+        assert_eq!((phone.width, phone.height, phone.dark), (390, 844, true));
+        assert_eq!(phone.safe, Some([47, 0, 34, 0]));
+        // What is given replaces the preset's, a safe area whole.
+        let wide = window(&["--phone", "--width", "430", "--safe-area", "top=59"]).unwrap();
+        assert_eq!((wide.width, wide.height), (430, 844));
+        assert_eq!(wide.safe, Some([59, 0, 0, 0]));
+        assert_eq!(window(&["--height=600"]).unwrap().height, 600);
+    }
+
+    #[test]
+    fn a_size_a_side_or_a_name_that_is_not_one_is_cli0004() {
+        for args in [
+            &["--width", "100"][..],
+            &["--width", "4001"],
+            &["--height", "tall"],
+            &["--safe-area", "top"],
+            &["--safe-area", "middle=3"],
+            &["--safe-area", "top=-3"],
+            &["--safe-area", "top=47px"],
+            &["--timezone", "Europe Paris"],
+            &["--style", "Height"],
+            &["--inspect", " "],
+        ] {
+            let failure = window(args).err().unwrap_or_else(|| panic!("{args:?}"));
+            assert_eq!(failure.code.code(), "CLI0004", "{args:?}");
+        }
+        assert_eq!(
+            parsed(&["/", "--theme", "blue"]).unwrap_err().code.code(),
+            "CLI0004"
+        );
+        assert_eq!(safe_area("top=47, bottom=34").unwrap(), [47, 0, 34, 0]);
+        assert_eq!(
+            safe_area("left=1,right=2,top=3,bottom=4").unwrap(),
+            [3, 2, 4, 1]
+        );
+    }
+
+    #[test]
+    fn inspect_is_repeatable_and_style_names_properties() {
+        let given = window(&[
+            "--timezone=UTC",
+            "--inspect",
+            ".phone-shell",
+            "--inspect=nav, footer",
+            "--style",
+            "height, line-height",
+            "--style=top",
+            "--screenshot",
+        ])
+        .unwrap();
+        assert_eq!(given.inspect, [".phone-shell", "nav, footer"]);
+        assert_eq!(given.style, ["height", "line-height", "top"]);
+        assert!(given.screenshot);
+    }
+
+    #[test]
+    fn the_machines_time_zone_is_the_variable_then_the_link_then_the_file() {
+        let dir = std::env::temp_dir().join(format!("balise-zone-{}", token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (link, file) = (dir.join("localtime"), dir.join("timezone"));
+        let zone = |tz: Option<&str>| zone_from(tz.map(str::to_string), &link, &file);
+        assert_eq!(zone(None), None);
+        std::fs::write(&file, "Europe/Berlin\n").unwrap();
+        assert_eq!(zone(None).as_deref(), Some("Europe/Berlin"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/usr/share/zoneinfo/America/New_York", &link).unwrap();
+            assert_eq!(zone(None).as_deref(), Some("America/New_York"));
+            assert_eq!(zone(Some("")).as_deref(), Some("America/New_York"));
+        }
+        assert_eq!(zone(Some(":Asia/Tokyo")).as_deref(), Some("Asia/Tokyo"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_line_says_what_the_page_measured() {
+        let page = found(
+            r#"{"text":"x","environment":{"width":390,"height":844,"scale":1,"dark":true,"timezone":"Europe/Paris","safe":{"top":47,"right":0,"bottom":34,"left":0}},"timezone_from":"the machine's","screenshot":{"path":".balise/dev/screenshots/orders-390x844-dark.png","width":390,"height":844}}"#,
+        );
+        let shown = show(&page, "/orders", Some("ann"));
+        assert!(
+            shown.starts_with("/orders, signed in as ann — 390×844 px, dark, Europe/Paris (the machine's), safe area 47 0 34 0\nscreenshot: .balise/dev/screenshots/orders-390x844-dark.png (390×844)\n\nText:"),
+            "{shown}"
+        );
+        let data = data(&page, "/orders", Some("ann"));
+        assert_eq!(number(get(&data, "viewport").unwrap(), "width"), 390);
+        assert_eq!(
+            text(get(&data, "screenshot").unwrap(), "path"),
+            Some(".balise/dev/screenshots/orders-390x844-dark.png")
+        );
+        // Without a safe area, the line does not mention one.
+        let light = found(
+            r#"{"text":"x","environment":{"width":1280,"height":800,"dark":false,"timezone":"UTC","safe":{"top":0,"right":0,"bottom":0,"left":0}}}"#,
+        );
+        assert!(
+            show(&light, "/", None)
+                .starts_with("/, as a visitor — 1280×800 px, light, UTC\n\nText:")
+        );
+    }
+
+    #[test]
+    fn the_elements_are_shown_with_their_box_and_style() {
+        let page = found(
+            r#"{"text":"x","elements":[{"selector":".phone-shell","count":1,"shown":[{"name":"div.phone-shell","x":0,"y":0,"width":390,"height":844,"style":[["display","flex"],["padding","47px 0px 34px 0px"]]}]},{"selector":"nav a","count":7,"shown":[{"name":"a","x":0,"y":10.5,"width":50,"height":20,"style":[]},{"name":"a","x":50,"y":10.5,"width":50.25,"height":20,"style":[["display","inline"]]}]}],"errors":[],"calls":[]}"#,
+        );
+        let shown = show(&page, "/", None);
+        assert!(
+            shown.contains("\nElements:\n  .phone-shell (1 match): x 0, y 0, 390×844 px\n    display: flex; padding: 47px 0px 34px 0px\n  nav a (7 matches, first 2 shown)\n    1. a: x 0, y 10.5, 50×20 px\n    2. a: x 50, y 10.5, 50.25×20 px\n       display: inline\n\nConsole errors: none"),
+            "{shown}"
+        );
+        assert!(missed_selector(&page, "/", None).is_none());
+    }
+
+    #[test]
+    fn an_inspect_that_matches_nothing_is_dev0041_and_lists_what_the_page_has() {
+        let page = found(
+            r##"{"text":"Orders","elements":[{"selector":".ok","count":1,"shown":[]},{"selector":".shell","count":0,"shown":[]}],"inspect_candidates":["#root",".orders"]}"##,
+        );
+        let failure = missed_selector(&page, "/orders", None).unwrap();
+        assert_eq!(failure.code.code(), "DEV0041");
+        assert!(
+            failure
+                .message
+                .starts_with("`--inspect \".shell\"` matches nothing on the page\nThe page has these ids and classes: `#root`, `.orders`.\n\n/orders, as a visitor"),
+            "{}",
+            failure.message
+        );
+        let invalid = found(
+            r#"{"elements":[{"selector":"a[","count":0,"error":"is not a valid CSS selector"}]}"#,
+        );
+        let failure = missed_selector(&invalid, "/", None).unwrap();
+        assert!(
+            failure
+                .message
+                .starts_with("`--inspect \"a[\"` is not a valid CSS selector"),
+            "{}",
+            failure.message
+        );
+        assert!(failure.message.contains("no element with an id or a class"));
+    }
+
+    #[test]
+    fn a_screenshot_has_a_name_from_the_page_and_a_size_from_its_png() {
+        assert_eq!(slug("/"), "index");
+        assert_eq!(slug("/orders/42?tab=a#x"), "orders-42");
+        assert_eq!(slug("/é/ü"), "index");
+        assert_eq!(slug(&format!("/{}", "a".repeat(100))).len(), 60);
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&390u32.to_be_bytes());
+        png.extend_from_slice(&844u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((390, 844)));
+        assert_eq!(png_size(b"GIF89a, and then some more bytes"), None);
+        assert_eq!(png_size(&png[..20]), None);
+    }
+
+    #[test]
+    fn a_browser_that_refuses_is_dev0042_and_dev0043_names_the_safe_area() {
+        let refused = CdpError::Refused {
+            code: -32601,
+            message: "'X.y' wasn't found".into(),
+        };
+        let failure = refused_by_browser("X.y", &refused);
+        assert_eq!(failure.code.code(), "DEV0042");
+        assert!(
+            failure
+                .message
+                .contains("refused `X.y`: 'X.y' wasn't found"),
+            "{}",
+            failure.message
+        );
+        let closed = refused_by_browser(
+            "A.b",
+            &CdpError::Connection("the browser closed the connection".into()),
+        );
+        assert!(
+            closed
+                .message
+                .ends_with("the browser closed the connection")
+        );
+        let none = Failure::problem(
+            DEV0043,
+            &[(
+                "cause",
+                "'Emulation.setSafeAreaInsetsOverride' wasn't found",
+            )],
+            &[],
+        );
+        assert!(
+            none.message
+                .contains("safe area (`--safe-area` or `--phone`)")
+        );
+        assert!(none.message.contains("wasn't found"));
     }
 }

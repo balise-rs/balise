@@ -3728,6 +3728,9 @@ session.lifetime = "30d"
 - `DEV0038` The db image is not the one of the template
 - `DEV0039` The database could not be switched to PostGIS
 - `DEV0040` A container is still being stopped
+- `DEV0041` `--inspect` matched nothing
+- `DEV0042` The headless browser refused a command
+- `DEV0043` The headless browser cannot emulate a safe area
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -3850,7 +3853,7 @@ session.lifetime = "30d"
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
 - `balise jobs [retry <id> | cancel <id>]`: Show the job queue of the dev database, put a job given up back in it, or remove one: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`, `balise jobs cancel <id>`.
-- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.
+- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.
 - `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.

@@ -172,6 +172,85 @@
     return out;
   }
 
+  // What the page was rendered with, as the page itself reads it: the size of the window, the
+  // colour scheme, the time zone and the safe area, so that a report never says what was asked
+  // but what happened. `env()` is read through an element that no one sees.
+  function environment() {
+    const probe = document.createElement("div");
+    probe.style.cssText =
+      "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
+    document.documentElement.appendChild(probe);
+    const padding = getComputedStyle(probe);
+    const side = (name) => Math.round(parseFloat(padding.getPropertyValue(name)) || 0);
+    const safe = {
+      top: side("padding-top"),
+      right: side("padding-right"),
+      bottom: side("padding-bottom"),
+      left: side("padding-left"),
+    };
+    probe.remove();
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      scale: window.devicePixelRatio,
+      dark: window.matchMedia("(prefers-color-scheme: dark)").matches,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      safe,
+    };
+  }
+
+  // The computed properties of an element `--inspect` shows, unless `--style` names others.
+  const STYLE = ["display", "position", "overflow", "padding", "margin", "color", "background-color", "font-size", "z-index"];
+  const SHOWN = 5;
+  const round = (n) => Math.round(n * 10) / 10;
+
+  // How a page names an element a selector can match: `#id`, else `.class`, else its tag.
+  function nameOf(el) {
+    const tag = el.tagName.toLowerCase();
+    if (el.id) return `${tag}#${el.id}`;
+    const classes = [...el.classList].slice(0, 2);
+    return classes.length ? `${tag}.${classes.join(".")}` : tag;
+  }
+
+  // The box and computed style of the elements each `--inspect` selector matches; with a
+  // selector that matches nothing, what the page has to pick from.
+  function elements() {
+    if (!inspect.length) return {};
+    const properties = [...new Set([...STYLE, ...styles])];
+    let missed = false;
+    const found = inspect.map((selector) => {
+      let matches;
+      try {
+        matches = [...document.querySelectorAll(selector)];
+      } catch (error) {
+        missed = true;
+        return { selector, count: 0, error: "is not a valid CSS selector" };
+      }
+      if (!matches.length) missed = true;
+      const shown = matches.slice(0, SHOWN).map((el) => {
+        const box = el.getBoundingClientRect();
+        const computed = getComputedStyle(el);
+        const style = [];
+        for (const name of properties) {
+          const value = computed.getPropertyValue(name);
+          if (value !== "") style.push([name, value]);
+        }
+        return { name: nameOf(el), x: round(box.x), y: round(box.y), width: round(box.width), height: round(box.height), style };
+      });
+      return { selector, count: matches.length, shown };
+    });
+    const out = { elements: found };
+    if (missed) {
+      const names = new Set();
+      for (const el of document.querySelectorAll("[id],[class]")) {
+        names.add(el.id ? `#${el.id}` : `.${[...el.classList][0]}`);
+        if (names.size >= 20) break;
+      }
+      out.inspect_candidates = [...names];
+    }
+    return out;
+  }
+
   // The fields of the page's forms, with what they hold: a password is never sent.
   function fields() {
     const out = [];
@@ -330,6 +409,9 @@
   // Sent before the CLI stops waiting: what a page that never settles showed meanwhile.
   const deadline = started + Math.max(render.budget - 1000, 500);
   let actions = stored?.actions ?? null;
+  // The elements `--inspect` asks for, and the computed properties `--style` adds.
+  let inspect = stored?.inspect ?? [];
+  let styles = stored?.styles ?? [];
   let index = stored?.index ?? 0;
   const done = stored?.done ?? [];
   const visited = stored?.visited ?? [];
@@ -342,7 +424,7 @@
     try {
       sessionStorage.setItem(
         STORE,
-        JSON.stringify({ token: render.token, started, actions, index, done, visited, errors, calls }),
+        JSON.stringify({ token: render.token, started, actions, inspect, styles, index, done, visited, errors, calls }),
       );
     } catch {}
   };
@@ -370,6 +452,8 @@
         text: document.body?.innerText ?? "",
         links: links(),
         fields: fields(),
+        environment: environment(),
+        ...elements(),
         errors,
         calls,
         channels: [...channels].map(([channel, state]) => ({ channel, state })),
@@ -417,10 +501,14 @@
 
   if (actions === null) {
     send(`/__balise/page/actions?token=${render.token}`)
-      .then((answer) => (answer.ok ? answer.json() : []))
-      .catch(() => [])
+      .then((answer) => (answer.ok ? answer.json() : {}))
+      .catch(() => ({}))
       .then((asked) => {
-        actions = Array.isArray(asked) ? asked : [];
+        // What the CLI asked: the actions to run, the elements to inspect, the properties to read.
+        const plan = Array.isArray(asked) ? { actions: asked } : (asked ?? {});
+        actions = Array.isArray(plan.actions) ? plan.actions : [];
+        inspect = Array.isArray(plan.inspect) ? plan.inspect : [];
+        styles = Array.isArray(plan.style) ? plan.style : [];
         save();
       });
   }

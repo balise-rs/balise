@@ -634,6 +634,69 @@ mod tests {
     }
 
     #[test]
+    fn a_page_takes_a_window_a_theme_a_time_zone_a_safe_area_and_what_to_read() {
+        let (command, args) = tools().find(|(command, _)| command.name == "page").unwrap();
+        let schema = describe((command, args));
+        let properties = get(get(&schema, "inputSchema").unwrap(), "properties").unwrap();
+        for name in [
+            "phone",
+            "width",
+            "height",
+            "theme",
+            "timezone",
+            "safe_area",
+            "inspect",
+            "style",
+            "screenshot",
+        ] {
+            assert!(get(properties, name).is_some(), "{name}");
+        }
+        assert_eq!(
+            text(get(properties, "phone").unwrap(), "type"),
+            Some("boolean")
+        );
+        assert_eq!(
+            text(get(properties, "screenshot").unwrap(), "type"),
+            Some("boolean")
+        );
+        assert_eq!(
+            text(get(properties, "width").unwrap(), "type"),
+            Some("string")
+        );
+        let theme = get(get(properties, "theme").unwrap(), "enum").unwrap();
+        assert_eq!(
+            theme,
+            &Value::Array(vec![
+                Value::String("light".into()),
+                Value::String("dark".into())
+            ])
+        );
+        let given = vec![
+            ("path".to_string(), Value::String("/orders".into())),
+            ("phone".to_string(), Value::Bool(true)),
+            ("theme".to_string(), Value::String("dark".into())),
+            (
+                "safe_area".to_string(),
+                Value::String("top=47,bottom=34".into()),
+            ),
+            ("inspect".to_string(), Value::String(".phone-shell".into())),
+            ("screenshot".to_string(), Value::Bool(true)),
+        ];
+        assert_eq!(
+            command_line(command, args, &given).unwrap(),
+            [
+                "page",
+                "/orders",
+                "--phone",
+                "--theme=dark",
+                "--safe-area=top=47,bottom=34",
+                "--inspect=.phone-shell",
+                "--screenshot"
+            ]
+        );
+    }
+
+    #[test]
     fn the_actions_of_a_page_are_one_ordered_array_of_the_command_lines_words() {
         let (command, args) = tools().find(|(command, _)| command.name == "page").unwrap();
         let given = vec![

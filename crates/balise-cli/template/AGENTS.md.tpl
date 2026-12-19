@@ -413,7 +413,13 @@ It lists the lines of this file that still name the module: edit them by hand.
   as many as needed, run in order once the page has settled: the report is of the page
   they lead to, with the calls they made and the errors the page shows under its fields
   (a label or a text must match whole, a list's lines by `name`: `lines.1.product`). One
-  budget, `page.timeout`, covers the whole run.
+  budget, `page.timeout`, covers the whole run. The window is 1280×800, light, in the
+  machine's time zone; the first line says what the page measured. Check the layouts people
+  use: `--phone` (390×844, safe area 47 top and 34 bottom), `--theme dark`, `--width`,
+  `--height`, `--timezone Europe/Paris`, `--safe-area top=47,bottom=34`. `--inspect
+  ".shell"` gives the box and computed style of what the selector matches (`--style
+  height,top` adds properties), `--screenshot` writes a PNG under `.balise/dev/screenshots/`
+  and says its path: read it with your file tool.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
   (`DEP0001` to `DEP0003`, or `DEP0013` for a package that came with the one you added), follow the fix; never lower these settings yourself: it is the
@@ -554,11 +560,14 @@ Investigate through Balise, never inside its dependencies:
   links to follow (it waits for one just queued, up to `call.settle`){{/if}}{{#if mail_front}}; a link of the app
   comes with `balise page '<path>'` to open it and press its button{{/if}}{{#if mail}};
 <!-- /balise:module mail -->
-{{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:
+{{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>] [--phone] [--theme dark] [--inspect <selector>] [--screenshot]`:
   a page of the front end rendered in a headless browser, signed in as a user of the dev
   database or as a visitor: its text, links, fields, console errors, calls to the API, each
   failed one with its `request_id`, and channels. `--fill` and `--click` act on it in order
-  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`){{/if}}{{#if mail_front}}, and a mail's
+  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`); `--phone`,
+  `--width`, `--height`, `--theme`, `--timezone` and `--safe-area` set the window, the
+  colour scheme, the time zone and the safe area, `--inspect` and `--style` read the box
+  and computed style of elements, `--screenshot` writes a PNG{{/if}}{{#if mail_front}}, and a mail's
   link, `balise page '<path>'` as `balise mails` says, is opened and pressed the same way{{/if}}{{#if front}}.
   A session lasts across commands only when asked: `--session <name>` on `balise page` and
   `balise call` keeps the sign-in of `--as` and the cookies the app sets (a confirmation
