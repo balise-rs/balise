@@ -36,11 +36,13 @@ under the same names: use the tools when you have them.
    `balise explain <CODE>`.
    Every setting of `balise.toml`: `balise explain config` for Balise's, `balise config check` for the app's own.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
-   a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
+   a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) starts the app and
+   every extra service declared in `compose.yaml` (except `browser`) and returns once the app
    answers, pages included when there is a front end, or with why it does not (it does not build,
    it stopped, the front end does not install); then call the routes you
-   changed. After a change, `balise dev status` waits for the rebuild the same way.
-   `balise dev stop` stops it.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
+   changed. After a change, `balise dev status` waits for the rebuild the same way and reports
+   the other running services too.
+   `balise dev stop` stops them all.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
    a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
@@ -53,8 +55,10 @@ under the same names: use the tools when you have them.
    tables filled to their declared size (`--rows 100000` for the others), and reports the
    queries that grow with the rows.{{/if}}
 6. When the user asks for a release, `balise build` builds the production image with
-   Docker: the binary alone{{#if front}}, the front end inside{{/if}}; with `build.output = "binary"` in
-   `balise.toml`, that binary only, in `target/balise/`. It refuses a project with errors{{#if orm}}, and the draft migration: freeze it first, `balise
+   Docker: the binary alone{{#if front}}, the front end inside{{/if}}, plus one image for each
+   extra service of `compose.yaml` (except `browser`) that has a `build:` section; with
+   `build.output = "binary"` in `balise.toml`, that binary only, in `target/balise/` (extra
+   services skipped). It refuses a project with errors{{#if orm}}, and the draft migration: freeze it first, `balise
    migrate freeze`{{/if}}.{{#if orm}}
 7. You never read production yourself: ask the user to run the binary's `report` command
    where the app runs, `docker exec <container> /app/<name> report > report.json`, and to
@@ -112,6 +116,18 @@ says where. `balise remove module <name>` turns off `mail`, `http`, `jobs` or `a
 the manifest, its settings in `balise.toml`, its tables{{#if orm}} (in the draft migration, so its rows go){{/if}} and its blocks of this
 file, between `<!-- balise:module <name> -->` marks; it refuses while code uses its API, and says where.
 It lists the lines of this file that still name the module: edit them by hand.
+
+### Extra services
+
+To run a sidecar or companion service alongside the app (a PDF renderer, a headless browser of
+the app's own, a cache…), declare it in `compose.yaml`; place custom service code in a top-level
+`services/<name>/` folder (ignored by the app's `.dockerignore`). Every service of `compose.yaml`
+except `browser` (reserved for `balise page`) starts with `balise dev` and `balise dev start`
+(use Compose's `profiles:` to keep one off), appears in `balise dev status`, and stops with
+`balise dev stop`. With `build.output = "image"`, `balise build` also builds every extra service
+that has a `build:` section (named from its `image:` repository, or `<app>-<service>`). Pass a
+service's URL to the app as a `#[derive(Settings)]` variable in `app`'s `environment:` (e.g.
+`BALISE_RENDER_URL=http://render:8080`), never as a constant.
 
 ## API in brief
 

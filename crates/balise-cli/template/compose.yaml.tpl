@@ -82,6 +82,15 @@ services:
     extra_hosts:
       - host.docker.internal:host-gateway
 {{/if}}
+  # Extra services: every other service starts with `balise dev` (use `profiles:` to keep
+  # one off), and a service with `build:` is also built as an image by `balise build`
+  # (`browser` is reserved for `balise page`). Pass its URL to `app` in `environment:` as
+  # a setting (e.g. `BALISE_RENDER_URL=http://render:8080`):
+  # render:
+  #   build: ./services/render
+  #   expose:
+  #     - "8080"
+
 volumes:
   target:
   registry:

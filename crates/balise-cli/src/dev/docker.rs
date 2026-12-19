@@ -57,6 +57,25 @@ pub struct Compose {
     patience: (Duration, Duration),
 }
 
+/// The state of a service of `compose.yaml`, read from `docker compose ps`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub name: String,
+    pub state: String,
+    pub healthy: bool,
+}
+
+/// An extra service of `compose.yaml` that has a `build:` section, resolved by compose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extra {
+    pub name: String,
+    pub context: String,
+    pub dockerfile: Option<String>,
+    pub target: Option<String>,
+    pub args: Vec<(String, Option<String>)>,
+    pub image: Option<String>,
+}
+
 impl Compose {
     /// Checks that Docker answers, and reads what compose needs from the project at `root`.
     pub fn new(root: &Path, machine: &dyn Machine, color: bool) -> Result<Compose, Failure> {
@@ -173,9 +192,40 @@ impl Compose {
             && response.starts_with("HTTP/1.1 200")
     }
 
-    /// Builds the image and starts the container: in the foreground, its logs relayed until
-    /// Ctrl-C stops it, or in the background. `quiet` hides compose's progress: nobody
-    /// watches it, and an agent would pay for every line.
+    /// Every service of `compose.yaml` to start with the app: `app` first, `browser` left out
+    /// (it stays lazy for `balise page`). Services with `profiles:` are already omitted by
+    /// `compose config --services`. Falls back to `[app]` if compose fails.
+    pub fn services(&self, machine: &dyn Machine) -> Vec<String> {
+        let args = ["compose", "config", "--services"];
+        match machine.output("docker", &args, &self.root, &self.variables) {
+            Ok(text) => parse_services(&text),
+            Err(_) => vec![SERVICE.to_string()],
+        }
+    }
+
+    /// The state of every service of `compose.yaml` other than the app and `balise page`'s
+    /// browser, read from `docker compose ps`.
+    pub fn service_statuses(&self, machine: &dyn Machine) -> Vec<ServiceStatus> {
+        let args = ["compose", "ps", "--all", "--format", "json"];
+        let Ok(text) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return Vec::new();
+        };
+        parse_service_statuses(&text)
+    }
+
+    /// Extra services of `compose.yaml` (other than `app` and `browser`) that declare a
+    /// `build:` section, resolved by `docker compose config --format json`.
+    pub fn build_services(&self, machine: &dyn Machine) -> Vec<Extra> {
+        let args = ["compose", "config", "--format", "json"];
+        let Ok(text) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return Vec::new();
+        };
+        parse_build_services(&text)
+    }
+
+    /// Builds the images and starts the containers: in the foreground, their logs relayed
+    /// until Ctrl-C stops them, or in the background. `quiet` hides compose's progress:
+    /// nobody watches it, and an agent would pay for every line.
     pub fn up(&self, machine: &dyn Machine, detach: bool, quiet: bool) -> Result<(), Failure> {
         // A container of this project already holds the port: compose attaches to it.
         if !self.running(machine)? && TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)).is_err() {
@@ -187,16 +237,13 @@ impl Compose {
                 &[("other", &other), ("stop", &stop)],
             ));
         }
-        // The app's service: compose starts what it depends on (the database), without
-        // showing its logs.
-        let args: &[&str] = match detach {
-            true => &["up", "--build", "--detach", "--wait", SERVICE],
-            false => &["up", "--build", "--no-log-prefix", SERVICE],
-        };
+        let services = self.services(machine);
+        let owned = up_args(detach, &services);
+        let args: Vec<&str> = owned.iter().map(String::as_str).collect();
         // Docker would create the mount point of `target/` itself, as root on Linux, where
         // `cargo` on this machine could not write any more.
         let _ = std::fs::create_dir_all(self.root.join("target"));
-        self.run(args, quiet)
+        self.run(&args, quiet)
     }
 
     /// Who holds the port, and how to stop it: the dev app of another project, which agents
@@ -751,6 +798,172 @@ fn is_healthy(line: &str) -> bool {
     compact.contains(r#""State":"running""#) && compact.contains(r#""Health":"healthy""#)
 }
 
+/// Services to start, from `docker compose config --services`: `app` first, `browser` left
+/// out; falls back to `[app]` when empty.
+fn parse_services(text: &str) -> Vec<String> {
+    let mut others = Vec::new();
+    let mut any = false;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        any = true;
+        if line != SERVICE && line != BROWSER && !others.iter().any(|s| s == line) {
+            others.push(line.to_string());
+        }
+    }
+    if !any {
+        return vec![SERVICE.to_string()];
+    }
+    let mut services = Vec::with_capacity(others.len() + 1);
+    services.push(SERVICE.to_string());
+    services.extend(others);
+    services
+}
+
+/// The `docker compose` arguments for [`Compose::up`].
+fn up_args(detach: bool, services: &[String]) -> Vec<String> {
+    let base: &[&str] = match detach {
+        true => &["up", "--build", "--detach", "--wait"],
+        false => &["up", "--build", "--no-log-prefix"],
+    };
+    let mut args: Vec<String> = base.iter().map(|arg| (*arg).to_string()).collect();
+    args.extend(services.iter().cloned());
+    args
+}
+
+/// Reads the state of extra services from `docker compose ps --all --format json` (one JSON
+/// object per line, or a JSON array).
+fn parse_service_statuses(text: &str) -> Vec<ServiceStatus> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut statuses = Vec::new();
+    if trimmed.starts_with('[')
+        && let Ok(json::Value::Array(items)) = json::parse(trimmed.as_bytes())
+    {
+        for item in &items {
+            if let Some(status) = service_status_from(item) {
+                statuses.push(status);
+            }
+        }
+    } else {
+        for line in trimmed.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(value) = json::parse(line.as_bytes())
+                && let Some(status) = service_status_from(&value)
+            {
+                statuses.push(status);
+            }
+        }
+    }
+    statuses.sort_by(|a, b| a.name.cmp(&b.name));
+    statuses
+}
+
+fn service_status_from(value: &json::Value) -> Option<ServiceStatus> {
+    let name = crate::value::text(value, "Service")?;
+    if name.is_empty() || name == SERVICE || name == BROWSER {
+        return None;
+    }
+    let state = crate::value::text(value, "State").unwrap_or_default();
+    let health = crate::value::text(value, "Health").unwrap_or_default();
+    let healthy = state == "running" && health == "healthy";
+    Some(ServiceStatus {
+        name: name.to_string(),
+        state: state.to_string(),
+        healthy,
+    })
+}
+
+/// Reads the extra services with a `build:` section from `docker compose config --format json`.
+pub(crate) fn parse_build_services(text: &str) -> Vec<Extra> {
+    let Ok(root) = json::parse(text.as_bytes()) else {
+        return Vec::new();
+    };
+    let Some(json::Value::Object(services)) = crate::value::get(&root, "services") else {
+        return Vec::new();
+    };
+    let mut extras = Vec::new();
+    for (name, service) in services {
+        if name == SERVICE || name == BROWSER {
+            continue;
+        }
+        let Some(build) = crate::value::get(service, "build") else {
+            continue;
+        };
+        let (context, dockerfile, target, args) = match build {
+            json::Value::Text(context) if !context.is_empty() => {
+                (context.clone(), None, None, Vec::new())
+            }
+            json::Value::Object(_) => {
+                let Some(context) = crate::value::text(build, "context")
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let dockerfile = crate::value::text(build, "dockerfile")
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string);
+                let target = crate::value::text(build, "target")
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string);
+                let args = parse_build_args(crate::value::get(build, "args"));
+                (context, dockerfile, target, args)
+            }
+            _ => continue,
+        };
+        let image = crate::value::text(service, "image")
+            .filter(|i| !i.is_empty())
+            .map(str::to_string);
+        extras.push(Extra {
+            name: name.clone(),
+            context,
+            dockerfile,
+            target,
+            args,
+            image,
+        });
+    }
+    extras.sort_by(|a, b| a.name.cmp(&b.name));
+    extras
+}
+
+fn parse_build_args(value: Option<&json::Value>) -> Vec<(String, Option<String>)> {
+    let mut args = Vec::new();
+    match value {
+        Some(json::Value::Object(fields)) => {
+            for (key, val) in fields {
+                let rendered = match val {
+                    json::Value::Null => None,
+                    json::Value::Text(s) => Some(s.clone()),
+                    json::Value::Bool(b) => Some(b.to_string()),
+                    json::Value::Number(json::Number::Integer(n)) => Some(n.to_string()),
+                    json::Value::Number(json::Number::Unsigned(n)) => Some(n.to_string()),
+                    json::Value::Number(json::Number::Float(n)) => Some(n.to_string()),
+                    _ => None,
+                };
+                args.push((key.clone(), rendered));
+            }
+            args.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        Some(json::Value::Array(items)) => {
+            for item in items {
+                if let json::Value::Text(entry) = item {
+                    match entry.split_once('=') {
+                        Some((k, v)) => args.push((k.to_string(), Some(v.to_string()))),
+                        None => args.push((entry.clone(), None)),
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -943,5 +1156,105 @@ mod tests {
             text,
             format!("SECRET=1\n\n{ENV_START}\nBALISE_DEV_PORT=3001\n{ENV_END}\n")
         );
+    }
+
+    struct Failing;
+
+    impl Machine for Failing {
+        fn installed(&self, _: &str) -> bool {
+            true
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            "Linux".into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Err("failed".into())
+        }
+        fn output(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            Err("failed".into())
+        }
+    }
+
+    #[test]
+    fn services_removes_browser_and_puts_app_first() {
+        let machine = Sequence {
+            states: vec!["db\nbrowser\nrender\napp\n"],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-services-order", &machine);
+        assert_eq!(compose.services(&machine), vec!["app", "db", "render"]);
+    }
+
+    #[test]
+    fn services_falls_back_to_app_on_error_or_empty() {
+        let failing = Failing;
+        let root = std::env::temp_dir().join("balise-services-fallback");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let compose = Compose::new(&root, &failing, false).unwrap();
+        assert_eq!(compose.services(&failing), vec!["app"]);
+
+        let empty = Sequence {
+            states: vec![""],
+            asked: Default::default(),
+        };
+        assert_eq!(compose.services(&empty), vec!["app"]);
+    }
+
+    #[test]
+    fn up_arguments_include_extras_detached_and_foreground() {
+        let services = vec!["app".into(), "db".into(), "render".into()];
+        assert_eq!(
+            up_args(true, &services),
+            vec!["up", "--build", "--detach", "--wait", "app", "db", "render"]
+        );
+        assert_eq!(
+            up_args(false, &services),
+            vec!["up", "--build", "--no-log-prefix", "app", "db", "render"]
+        );
+    }
+
+    #[test]
+    fn service_statuses_are_read_from_ps_json_lines_and_arrays() {
+        let ndjson = concat!(
+            r#"{"Service":"app","State":"running","Health":""}"#,
+            "\n",
+            r#"{"Service":"browser","State":"running","Health":""}"#,
+            "\n",
+            r#"{"Service":"render","State":"running","Health":""}"#,
+            "\n",
+            r#"{"Service":"db","State":"running","Health":"healthy"}"#,
+            "\n",
+        );
+        let machine = Sequence {
+            states: vec![ndjson],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-service-statuses", &machine);
+        let expected = vec![
+            ServiceStatus {
+                name: "db".into(),
+                state: "running".into(),
+                healthy: true,
+            },
+            ServiceStatus {
+                name: "render".into(),
+                state: "running".into(),
+                healthy: false,
+            },
+        ];
+        assert_eq!(compose.service_statuses(&machine), expected);
+
+        let array = r#"[{"Service":"app","State":"running","Health":""},{"Service":"render","State":"running","Health":""},{"Service":"db","State":"running","Health":"healthy"}]"#;
+        assert_eq!(parse_service_statuses(array), expected);
     }
 }

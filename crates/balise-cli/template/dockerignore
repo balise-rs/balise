@@ -3,6 +3,7 @@
 /target/
 /frontend/node_modules/
 /frontend/dist/
+/services/
 /storage/
 /.balise/dev/
 /.git/
