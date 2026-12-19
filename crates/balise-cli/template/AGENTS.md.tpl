@@ -42,7 +42,7 @@ under the same names: use the tools when you have them.
    it stopped, the front end does not install); then call the routes you
    changed. After a change, `balise dev status` waits for the rebuild the same way and reports
    the other running services too.
-   `balise dev stop` stops them all.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
+   `balise dev stop` stops them all. `balise test` and `balise dev` leave their containers running; before deleting a project folder or a worktree, run `balise dev stop --volumes`, which removes its containers, network and volumes.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
    a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
