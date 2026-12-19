@@ -46,6 +46,8 @@ pub(crate) struct Record {
     elapsed: Duration,
     /// How many rows an insert writes: the rows of its `VALUES`.
     rows: usize,
+    /// A read that takes a lock (`.for_update()`): where the code stops trusting what it read.
+    locked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,23 @@ enum Kind {
     Update,
     Delete,
     Other,
+    /// `db.commit()`: not a query, only the end of a snapshot.
+    Commit,
+}
+
+/// The mark `db.commit()` leaves among the queries: a read after it sees what other
+/// transactions changed, so it is not a duplicate of one before it.
+pub(crate) fn commit_marker(at: &'static Location<'static>) -> Record {
+    Record {
+        sql: String::new(),
+        values: String::new(),
+        at,
+        kind: Kind::Commit,
+        table: String::new(),
+        elapsed: Duration::ZERO,
+        rows: 0,
+        locked: false,
+    }
 }
 
 /// Keeps a query the application ran for a request, and reads its plan if it is new.
@@ -66,6 +85,7 @@ pub(crate) async fn ran(
     params: &[Stored],
     at: &'static Location<'static>,
     elapsed: Duration,
+    locked: bool,
 ) {
     if !in_application(at.file()) || log::context().is_none() {
         return;
@@ -82,6 +102,7 @@ pub(crate) async fn ran(
         table: table.clone(),
         elapsed,
         rows: rows_written(kind, sql),
+        locked,
     });
     if matches!(kind, Kind::Read | Kind::Update | Kind::Delete) && first_time(sql) {
         explain(database, owner, sql, params, at).await;
@@ -143,7 +164,8 @@ fn rows_written(kind: Kind, sql: &str) -> usize {
     }
 }
 
-/// `PERF0003`: the same rows read again, nothing written to their table in between.
+/// `PERF0003`: the same rows read again, with no write to their table, no lock and no commit
+/// in between.
 fn duplicates(records: &[Record], loops: &[(&str, &Location<'static>)]) {
     let mut reported: Vec<(&str, &str)> = Vec::new();
     for (index, record) in records.iter().enumerate() {
@@ -154,15 +176,7 @@ fn duplicates(records: &[Record], loops: &[(&str, &Location<'static>)]) {
         {
             continue;
         }
-        let mut same = vec![record];
-        for other in &records[index + 1..] {
-            if other.kind != Kind::Read && other.table == record.table {
-                break;
-            }
-            if other.sql == record.sql && other.values == record.values {
-                same.push(other);
-            }
-        }
+        let same = same_reads(records, index);
         if same.len() < 2 {
             continue;
         }
@@ -181,6 +195,26 @@ fn duplicates(records: &[Record], loops: &[(&str, &Location<'static>)]) {
         event.location = Some(located(again));
         report(event, &shown(&record.sql), &same);
     }
+}
+
+/// The read at `index` and the identical reads after it, up to what changes the rows: a write to
+/// their table, a lock or a commit.
+fn same_reads(records: &[Record], index: usize) -> Vec<&Record> {
+    let record = &records[index];
+    let mut same = vec![record];
+    for other in &records[index + 1..] {
+        // A lock or a commit ends what was read: what follows sees what changed since.
+        if other.locked || other.kind == Kind::Commit {
+            break;
+        }
+        if other.kind != Kind::Read && other.table == record.table {
+            break;
+        }
+        if other.sql == record.sql && other.values == record.values {
+            same.push(other);
+        }
+    }
+    same
 }
 
 /// `PERF0001`, with the fix for this query: the relation to load with the rows read before,
@@ -985,5 +1019,52 @@ mod tests {
         assert_eq!(snake("OrderItem"), "order_item");
         assert_eq!(listed(&["status"]), "`status`");
         assert_eq!(listed(&["a", "b", "c"]), "`a`, `b` and `c`");
+    }
+
+    fn read(sql: &str, locked: bool) -> Record {
+        let (kind, table) = kind_and_table(sql);
+        Record {
+            sql: sql.into(),
+            values: "[1]".into(),
+            at: Location::caller(),
+            kind,
+            table,
+            elapsed: Duration::ZERO,
+            rows: 0,
+            locked,
+        }
+    }
+
+    #[test]
+    fn a_lock_or_a_commit_separates_two_identical_reads() {
+        let sql = "SELECT * FROM users WHERE id = ?1";
+        let lock = "SELECT * FROM orders WHERE id = ?1";
+        let plain = [read(sql, false), read(sql, false)];
+        assert_eq!(same_reads(&plain, 0).len(), 2);
+        // A lock, on any table; on SQLite its SQL is the plain read's.
+        let locked = [read(sql, false), read(lock, true), read(sql, false)];
+        assert_eq!(same_reads(&locked, 0).len(), 1);
+        let same_sql = [read(sql, false), read(sql, true), read(sql, false)];
+        assert_eq!(same_reads(&same_sql, 0).len(), 1);
+        // The reads after the lock are still a duplicate of each other.
+        let after = [read(lock, true), read(sql, false), read(sql, false)];
+        assert_eq!(same_reads(&after, 1).len(), 2);
+        let committed = [
+            read(sql, false),
+            commit_marker(Location::caller()),
+            read(sql, false),
+        ];
+        assert_eq!(same_reads(&committed, 0).len(), 1);
+    }
+
+    #[test]
+    fn a_write_to_another_table_does_not_separate_two_reads() {
+        let sql = "SELECT * FROM users WHERE id = ?1";
+        let other = "UPDATE orders SET status = ?1 WHERE id = ?2";
+        let same = [read(sql, false), read(other, false), read(sql, false)];
+        assert_eq!(same_reads(&same, 0).len(), 2);
+        let write = "UPDATE users SET email = ?1 WHERE id = ?2";
+        let split = [read(sql, false), read(write, false), read(sql, false)];
+        assert_eq!(same_reads(&split, 0).len(), 1);
     }
 }
