@@ -105,7 +105,7 @@ pub(crate) async fn ran(
         locked,
     });
     if matches!(kind, Kind::Read | Kind::Update | Kind::Delete) && first_time(sql) {
-        explain(database, owner, sql, params, at).await;
+        explain(database, owner, sql, params, at, scope.what == scope::TASK).await;
     }
 }
 
@@ -117,7 +117,7 @@ fn in_application(file: &str) -> bool {
 }
 
 /// What the queries of a request, or of a task it started, did: run once it ends.
-pub(crate) fn findings(records: &[Record]) {
+pub(crate) fn findings(task: bool, records: &[Record]) {
     let mut loops: Vec<(&str, &Location<'static>)> = Vec::new();
     for (index, record) in records.iter().enumerate() {
         let key = (record.sql.as_str(), record.at);
@@ -150,10 +150,10 @@ pub(crate) fn findings(records: &[Record]) {
         };
         if let Some(event) = event {
             loops.push(key);
-            report(event, &shown(&record.sql), &same);
+            report(task, event, &shown(&record.sql), &same);
         }
     }
-    duplicates(records, &loops);
+    duplicates(task, records, &loops);
 }
 
 /// How many rows an insert writes: one per tuple of its `VALUES`.
@@ -166,7 +166,7 @@ fn rows_written(kind: Kind, sql: &str) -> usize {
 
 /// `PERF0003`: the same rows read again, with no write to their table, no lock and no commit
 /// in between.
-fn duplicates(records: &[Record], loops: &[(&str, &Location<'static>)]) {
+fn duplicates(task: bool, records: &[Record], loops: &[(&str, &Location<'static>)]) {
     let mut reported: Vec<(&str, &str)> = Vec::new();
     for (index, record) in records.iter().enumerate() {
         let key = (record.sql.as_str(), record.values.as_str());
@@ -193,7 +193,7 @@ fn duplicates(records: &[Record], loops: &[(&str, &Location<'static>)]) {
         let count = same.len().to_string();
         let mut event = Event::coded(Level::Warn, PERF0003, &[("count", &count), ("fix", &fix)]);
         event.location = Some(located(again));
-        report(event, &shown(&record.sql), &same);
+        report(task, event, &shown(&record.sql), &same);
     }
 }
 
@@ -309,7 +309,7 @@ fn same_values_but_the_id(same: &[&Record]) -> bool {
 }
 
 /// Emits a finding the first time; afterwards, only its request's summary names it.
-fn report(mut event: Event, query: &str, same: &[&Record]) {
+fn report(task: bool, mut event: Event, query: &str, same: &[&Record]) {
     let code = event.code.map_or("", |code| code.code());
     if same.iter().any(|r| accepted(r.at, &r.table, code)) {
         return;
@@ -331,14 +331,23 @@ fn report(mut event: Event, query: &str, same: &[&Record]) {
         "total_ms".into(),
         Value::Number(Number::Unsigned(total.as_millis() as u64)),
     ));
-    emit(event);
+    emit(task, event);
 }
 
-/// With the request it ran for.
-fn emit(mut event: Event) {
+/// With the request it ran for. A task's queries are read apart from its route's, so its
+/// finding names a task, and the route that started it: one task started by two routes is
+/// one finding.
+fn emit(task: bool, mut event: Event) {
     if let Some(context) = log::context() {
         event.request_id = Some(context.request_id);
-        event.handler = Some(context.handler);
+        if task {
+            event.handler = Some("a task".to_string());
+            event
+                .fields
+                .push(("started_by".into(), Value::Text(context.route)));
+        } else {
+            event.handler = Some(context.handler);
+        }
     }
     event.emit();
 }
@@ -394,6 +403,7 @@ async fn explain(
     sql: &str,
     params: &[Stored],
     at: &'static Location<'static>,
+    task: bool,
 ) {
     let plan = match database {
         #[cfg(feature = "postgres")]
@@ -414,7 +424,7 @@ async fn explain(
                     let Some(plan) = plan else {
                         return;
                     };
-                    report_scans(sql, plan, at);
+                    report_scans(task, sql, plan, at);
                     return;
                 }
             }
@@ -443,7 +453,7 @@ async fn explain(
             sqlite_scans(&texts(rows.rows, 3))
         }
     };
-    report_scans(sql, plan, at);
+    report_scans(task, sql, plan, at);
 }
 
 /// The plan of `sql` on PostgreSQL, between `begin` and `end`, which undo the setting.
@@ -461,7 +471,7 @@ async fn postgres_plan(
     Some(postgres_scans(&texts(rows.ok()?.rows, 0)))
 }
 
-fn report_scans(sql: &str, plan: Plan, at: &'static Location<'static>) {
+fn report_scans(task: bool, sql: &str, plan: Plan, at: &'static Location<'static>) {
     for scan in plan.scans {
         if accepted(at, &scan.table, PERF0005.code()) {
             continue;
@@ -470,7 +480,7 @@ fn report_scans(sql: &str, plan: Plan, at: &'static Location<'static>) {
             let mut event = event;
             event.location = Some(located(at));
             event.fields.push(("query".into(), Value::Text(shown(sql))));
-            emit(event);
+            emit(task, event);
         }
     }
 }
@@ -877,7 +887,7 @@ pub(crate) fn resumed(quiet: &mut Quiet, what: &str, at: Option<&'static Locatio
     event.location = Some(located(last));
     let key = format!("PERF0006 {span}");
     match first_report(key) {
-        true => emit(event),
+        true => emit(what == scope::TASK, event),
         false => log::note(|notes| notes.warn(PERF0006.code())),
     }
 }
