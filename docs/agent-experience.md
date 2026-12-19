@@ -90,10 +90,10 @@ A summary is confirmed, then `balise new` prints the equivalent command with fla
 Created shop/ (Balise 0.4.2)
 
 Defaults applied:
-  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail
-  database  postgres        change it: --db sqlite or --db postgis (geographic data), or --no-orm
-  sign-in   email           change it: --auth username
-  example   orders          remove it later: balise remove resource orders
+  modules   orm, auth, mail, jobs, http change it: --no-orm, --no-auth or --no-mail; remove http or jobs later: balise remove module http|jobs
+  database  postgres                    change it: --db sqlite or --db postgis (geographic data), or --no-orm
+  sign-in   email                       change it: --auth username
+  example   orders                      remove it later: balise remove resource orders
 
 Recreate with other choices (nothing to lose yet):
   rm -r shop && balise new shop --front react --no-mail
