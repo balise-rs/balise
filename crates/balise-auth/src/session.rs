@@ -155,6 +155,11 @@ fn session_cookie(token: Option<&str>) -> String {
 ///
 /// Its cookie is sent once the request succeeds, after its transaction is committed: a
 /// request that fails starts no session.
+///
+/// In production the cookie is `Secure` and named `__Host-balise_session`, so the app must
+/// be served over HTTPS (behind a TLS-terminating reverse proxy): over HTTP, browsers drop
+/// it and later requests stay anonymous (`401` `AUTH0004`). In dev and tests it is
+/// `balise_session` without `Secure`.
 #[doc(alias(
     "session",
     "login",

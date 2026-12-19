@@ -382,7 +382,9 @@ also builds every extra service that has a `build:` section (named from its `ima
   with `User::authenticate(db, identifier, password)`, which counts the failures, then
   `sessions: Sessions` and `sessions.sign_in(&user.id)`; `sessions.sign_out()`,
   `sessions.revoke_all(&user.id)` after a password change. Identifiers are kept as
-  `auth::normalize` writes them.
+  `auth::normalize` writes them. In production, sessions use a `Secure` cookie
+  (`__Host-balise_session`) and require HTTPS: an `http://` `app.url` outside bare loopback
+  is refused (`AUTH0007`).
 - Rows of each user: `#[model(owned_by = User)]` with `user: BelongsTo<User>`, as
   `src/orders/` does. Read them with `Order::owned_by(&user)`, then `.get(db, id)` or
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
@@ -399,7 +401,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   `{app.url}/reset-password?token=…`, or none after 3 in an hour, then send no mail;
   `User::redeem(db, purpose, &token)` gives the user once. In dev, `balise mails` shows the
   last mails with their links: follow them to test a sign-up. In tests, `app.mails().await`
-  and `mail.links()`. In production, `app.url` is the address users open the app at.
+  and `mail.links()`. In production, `app.url` is the address users open the app at, and
+  must use `https://` outside `localhost`.
 {{/if}}{{#if username}}- In dev, sign in as `ann`, password `password`: the `dev` dataset creates this account.
 - Without mail, a forgotten password cannot be reset by the user: nothing proves who they are.
 {{/if}}{{#if auth_front}}- On the front end, `useCurrentUser()` from `src/pages/auth/useCurrentUser.ts` gives the

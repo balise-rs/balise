@@ -57,6 +57,7 @@ Sources, from highest to lowest priority:
 | `call.timeout` (read by `balise call`) | `15s` | `BALISE_CALL_TIMEOUT` |
 | `call.settle` (read by `balise call` and `balise mails`) | `2s`, or `0s` to not wait | `BALISE_CALL_SETTLE` |
 | `session.cache` (`auth` module) | `10s`, or `0` | `BALISE_SESSION_CACHE` |
+| `app.url` (`auth` module) | `http://localhost:<port>` in dev and test; none in prod (required for email sign-in, `AUTH0006`; in prod, `https://` is required outside bare loopback because the session cookie is `Secure`, `AUTH0007`) | `BALISE_APP_URL` |
 | `database.engine` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE_ENGINE` |
 | `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |

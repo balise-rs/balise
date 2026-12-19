@@ -254,6 +254,78 @@ fn config_check_asks_what_the_modules_need_in_production() {
     assert!(!out.contains("Secrets not set here"), "{out}");
 }
 
+/// With the `auth` module, an `http://` `app.url` outside bare loopback fails both
+/// `config check --env prod` and production startup (`AUTH0007`). Without `auth`, it is
+/// not checked.
+#[test]
+fn production_sessions_refuse_http_app_url_outside_localhost() {
+    let root = new_project(
+        "auth_https",
+        &["--auth", "username", "--db", "sqlite", "--no-example"],
+    );
+    for toml in [
+        "[database]\nengine = \"sqlite\"\n",
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"https://cada.test.localhost:18443\"\n",
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"http://localhost:8080\"\n",
+    ] {
+        std::fs::write(root.join("balise.toml"), toml).unwrap();
+        let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+        assert_eq!(code, 0, "{toml}\n{out}");
+    }
+
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"http://cada.test.localhost:18080\"\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("AUTH0007"), "{out}");
+    assert!(out.contains("http://cada.test.localhost:18080"), "{out}");
+    assert!(out.contains("HTTPS"), "{out}");
+
+    // Dev uses a non-Secure cookie, so HTTP is allowed there.
+    let (out, code) = balise(&root, &["config", "check"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Production startup also refuses to start and logs AUTH0007 as JSON.
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n",
+    )
+    .unwrap();
+    let built = std::process::Command::new("cargo")
+        .args(["build", "--quiet"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+    let started = std::process::Command::new(target.join("debug/app_auth_https"))
+        .current_dir(&root)
+        .env("BALISE_ENV", "prod")
+        .env("BALISE_APP_URL", "http://cada.test.localhost:18080")
+        .output()
+        .unwrap();
+    assert!(!started.status.success(), "{started:?}");
+    let stdout = String::from_utf8_lossy(&started.stdout);
+    assert!(stdout.contains(r#""code":"AUTH0007""#), "{stdout}");
+
+    // Without the `auth` feature, AUTH0007 is never raised (rule 5).
+    let no_auth = new_project(
+        "no_auth_https",
+        &["--no-auth", "--no-mail", "--db", "sqlite", "--no-example"],
+    );
+    std::fs::write(
+        no_auth.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"http://cada.test.localhost:18080\"\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&no_auth, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("AUTH0007"), "{out}");
+}
+
 #[test]
 fn the_schema_is_the_models_with_the_engine_types() {
     // Without the example, whose model would be a table too.
@@ -2498,6 +2570,14 @@ fn every_setting_is_explained_with_its_default_and_variable() {
         out.contains("\nlog.format = \"text\" in dev; \"json\" in test, prod\n"),
         "{out}"
     );
+    assert!(
+        out.contains("app.url") && out.contains("`https://`") && out.contains("`Secure`"),
+        "{out}"
+    );
+
+    let (out, code) = balise(Path::new("."), &["explain", "AUTH0007"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("HTTPS") && out.contains("`Secure`"), "{out}");
 }
 
 /// The rule names a field error carries are a contract an app translates by: what an agent
