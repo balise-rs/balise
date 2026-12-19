@@ -235,6 +235,13 @@ migration that still fails with `DB0014` fails for its own SQL, not for dev rows
 unreleased, fix it; once released, repair it with a new draft. If the dev database is beyond
 repair, delete it: the file `storage/database.sqlite3` on SQLite, or `balise dev stop
 --volumes` on PostgreSQL, then start again.
+
+A column that changes type is converted in the same migration: `column::type` for types that
+have a cast, and for `jsonb` to or from `geography` (a `Json<T>` field that becomes a `Point`
+or a `Polygon`, or back), a conversion that reads and writes the column as GeoJSON, with a
+comment line above it. A row whose JSON is not GeoJSON fails here, with the row's value in
+the cause. Fix it through a new column, as `DB0057` shows: the new field gets its own
+column, the rows are converted under `-- before drop:`, and the old column is dropped.
 "#,
     }
     DB0015 {
@@ -960,6 +967,36 @@ Commit before or after the call:
 
     db.transaction(|db| async move { /* one batch, atomic */ Ok(()) }).await?;
     db.commit().await?;
+"#,
+    }
+    DB0057 {
+        title: "A column cannot change to that type in place",
+        message: "The model changes `{table}.{column}` from `{from}` to `{to}`, and PostgreSQL has no cast between them: nothing was generated and nothing ran",
+        fix: "Give the field another column and drop the old one: `#[field(column = \"{new_column}\")]` on the field, then `balise migrate --drop {table}.{column}`, and convert the rows under `-- before drop: {table}.{column}` with `UPDATE {table} SET {new_column} = <an expression of {column}>;`.",
+        explanation: r#"
+`ALTER COLUMN … TYPE` needs a way to turn each existing value into the new type, and
+PostgreSQL has none between some types: a `uuid` and an integer, a `jsonb` and a date, a
+`timestamptz` and a number, a `geography` and anything but text. Writing `column::type` for
+them fails when the migration runs (`DB0014`, `cannot cast type … to …`), so `balise check`,
+`balise dev` and `balise migrate` refuse the change first, before any SQL runs.
+
+The way through is a new column, a conversion of the rows, and a drop. For a field `outline`
+that was `Option<Json<Outline>>` and is now `Option<Polygon>`:
+
+    // 1. the field gets another column
+    #[field(column = "outline_geo")]
+    pub outline: Option<Polygon>,
+
+    # 2. the old column is dropped, once its rows are converted
+    balise migrate --drop properties.outline
+
+    -- 3. in the migration, the rows are converted before the drop
+    -- before drop: properties.outline
+    UPDATE properties SET outline_geo = ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(outline::text), 4326))::geography;
+
+A change from `jsonb` to a `Point` or a `Polygon` (and back) does not need this: Balise
+converts it as GeoJSON itself. The step above is for the pairs it cannot convert, with an
+expression that fits your data.
 "#,
     }
 }
