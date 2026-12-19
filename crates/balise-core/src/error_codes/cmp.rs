@@ -1071,4 +1071,28 @@ field, or read a `JsonValue` and take the value out of it, `answer["total"].as_f
 A failure at run time, an answer that does not fit the type, is `UPS0004`.
 "#,
     }
+    CMP0065 {
+        title: "An upsert key no unique key of the model has",
+        message: "`{model}::upsert` is on {columns}, which no unique key of `{model}` has",
+        fix: "Declare the key on the model, `#[unique({fields})]`, or upsert on a key it has.",
+        explanation: r#"
+`upsert` inserts a row, or updates the row with the same values in a unique key: the
+database finds that row through a full unique key the model declares.
+
+    #[derive(Model)]
+    #[model(owned_by = User)]
+    #[unique(user, reference)]
+    struct Order { … }
+
+    Order::upsert(db, new_order, |o| o.reference).await?;
+
+On a model owned by its users (`owned_by` or `owned_through`), the key includes the field
+that leads to the owner, so that an upsert never touches another owner's row: a key such as
+`#[unique(property)]` without the owner is not one to upsert on.
+
+A key that holds only for some rows, `#[unique(property, when(is_cover = true))]`, is not a
+key to upsert on either: no argument says which rows it holds for. Insert, or read the row
+by its condition and update it.
+"#,
+    }
 }

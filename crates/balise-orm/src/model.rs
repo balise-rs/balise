@@ -29,6 +29,11 @@ pub trait Model: Sized + Send + Sync + 'static {
     /// The columns the closures of a query receive: `|o| o.quantity.gt(3)`.
     type Columns;
     fn columns() -> Self::Columns;
+    /// The columns an `upsert` key closure receives: `|o| o.reference`, `|o| (o.user, o.reference)`.
+    #[doc(hidden)]
+    type KeyColumns;
+    #[doc(hidden)]
+    fn key_columns() -> Self::KeyColumns;
     /// Its relations, as the closure of `.with()` receives them: `|o| o.shop`.
     type Relations;
     fn relations() -> Self::Relations;

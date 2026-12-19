@@ -249,6 +249,8 @@ mod tests {
                 const UPDATED_AT: Option<usize> = None;
                 type Columns = ();
                 fn columns() {}
+                type KeyColumns = ();
+                fn key_columns() {}
                 type Relations = ();
                 fn relations() {}
                 type RelationScope = ();
