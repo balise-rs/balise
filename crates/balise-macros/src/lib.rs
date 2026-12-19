@@ -108,13 +108,15 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 /// them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
 /// `Patch<T>` tells an absent field from `null`; `Map<T>` is an object of any keys,
-/// `{"USD": 1.08}`. A field the struct does not declare is an error, unless the struct has
-/// `#[input(allow_unknown_fields)]`.
+/// `{"USD": 1.08}`; `JsonValue` is any JSON, of a shape the struct does not declare:
+/// `parcel.geometry["type"].as_str()`. A field the struct does not declare is an error, unless
+/// the struct has `#[input(allow_unknown_fields)]`.
 ///
 /// JSON kept as text is read with the same rules by `from_json_text`, which the derive gives
 /// the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
 /// JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
-/// without the rules.
+/// without the rules; a root list is `json::<Vec<T>>()`, and JSON of any shape is
+/// `json::<JsonValue>()`.
 ///
 /// Options it reads:
 ///

@@ -770,6 +770,13 @@ impl Fake for Polygon {
     }
 }
 
+impl Fake for crate::json::Value {
+    /// An empty object: there are no rules to draw around.
+    fn fake(_: &mut Faker, _: &Hint) -> crate::json::Value {
+        crate::json::Value::Object(Vec::new())
+    }
+}
+
 impl<T: Fake> Fake for Json<T> {
     fn fake(faker: &mut Faker, hint: &Hint) -> Json<T> {
         Json(T::fake(faker, hint))

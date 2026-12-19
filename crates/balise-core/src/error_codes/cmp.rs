@@ -112,16 +112,17 @@ value. For a fixed set of values, an enum is usually clearer than `one_of`.
     CMP0010 {
         title: "Field type not supported",
         message: "`{type}` cannot be a field of an `{derive}`",
-        fix: "Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `StoredFile` stays on the server: a route of its own returns it.",
+        fix: "Use text, numbers, booleans and lists of them; `JsonValue` for JSON of any shape; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `StoredFile` stays on the server: a route of its own returns it.",
         explanation: r#"
 Every field of an `Input` is read from JSON or a query string, and every field of an
 `Output` is written as JSON, so Balise must know how. It knows `String`, `bool`, integers,
 `f64` and `Vec` of them; `Map<T>` for an object whose keys are not known, `{"USD": 1.08}`;
-in an `Input`, `Option<T>` for an optional field and `Patch<T>` for a partial update; in an
+`JsonValue` for JSON whose shape is not known at all, such as a GeoJSON geometry of any
+depth; in an `Input`, `Option<T>` for an optional field and `Patch<T>` for a partial update; in an
 `Output`, `Option<T>` (written `null`) and other structs that derive `Output`; `DateTime`,
 `Date` and enums that derive `Enum` in both. A model's fields are
 columns: text, numbers, booleans, dates, enums, ids, `BelongsTo<T>`, `Json<T>`,
-`StoredFile` and `Option` of them.
+`JsonValue`, `StoredFile` and `Option` of them.
 
 A `StoredFile` is never a field of an `Input` or an `Output`: its path stays on the server.
 A route that returns it, `async fn logo(…) -> Result<StoredFile>`, sends the file, and the

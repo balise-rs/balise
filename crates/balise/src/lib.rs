@@ -19,6 +19,7 @@ pub mod prelude {
     pub use balise_core::geo::{Point, Polygon};
     pub use balise_core::index::IndexBy as _;
     pub use balise_core::input::Patch;
+    pub use balise_core::json::Value as JsonValue;
     pub use balise_core::map::Map;
     pub use balise_core::page::{NumberedPage, Page, PageParams};
     pub use balise_core::response::{Created, NoContent, Redirect};
@@ -72,6 +73,7 @@ pub use balise_core::file::{File, StoredFile};
 // services.
 #[cfg(feature = "auth")]
 pub use balise_auth::Sessions;
+pub use balise_core::json::Value as JsonValue;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
 #[cfg(feature = "http")]

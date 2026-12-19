@@ -524,6 +524,7 @@ fn type_name(ty: &Value) -> String {
         "file" => "File".into(),
         "point" => "Point".into(),
         "polygon" => "Polygon".into(),
+        "json" => "JsonValue".into(),
         "stored_file" => "StoredFile".into(),
         "optional" => format!("Option<{}>", of()),
         "list" => format!("Vec<{}>", of()),

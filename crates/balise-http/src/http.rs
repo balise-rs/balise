@@ -7,7 +7,7 @@ use balise_core::error_codes::{
     UPS0001, UPS0002, UPS0003, UPS0004, UPS0005, UPS0006, UPS0007, UPS0009,
 };
 use balise_core::handler::{FromRequest, Request};
-use balise_core::input::{Input, read_upstream};
+use balise_core::input::{Upstream, read_upstream};
 use balise_core::output::OutputValue;
 use balise_core::task::FromTask;
 
@@ -36,7 +36,9 @@ use crate::url;
 /// ```
 ///
 /// The answer is read as an `Input`: its types, not its rules, and the fields it does not
-/// declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
+/// declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
+/// the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
+/// A service that fails is an error with a code, `502` (`UPS0001`,
 /// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
 /// it; in production the body is the generic one and the code is in the logs. A call has
 /// `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
@@ -221,10 +223,11 @@ impl HttpRequest {
         outcome(host, result)
     }
 
-    /// Makes the call and reads the answer as `T`, an `Input`: `let rates: Rates = …`. Its
-    /// types are checked, not its rules, and a field `T` does not declare is ignored. An
-    /// answer that is not a success is an error, see [`HttpResponse::json`].
-    pub async fn json<T: Input>(mut self) -> Result<T, Error> {
+    /// Makes the call and reads the answer as `T`, an `Input`, a `Vec` of them, or a
+    /// `JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
+    /// `T` does not declare is ignored. An answer that is not a success is an error, see
+    /// [`HttpResponse::json`].
+    pub async fn json<T: Upstream>(mut self) -> Result<T, Error> {
         if !self
             .headers
             .iter()
@@ -277,10 +280,11 @@ impl HttpResponse {
             .map(|(_, value)| value.as_str())
     }
 
-    /// The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
-    /// does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
-    /// `403`, `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
-    pub fn json<T: Input>(&self) -> Result<T, Error> {
+    /// The answer as `T`, an `Input`, a `Vec` of them (an answer whose root is a list), or a
+    /// `JsonValue` (any root): its types are checked, not its rules, and a field `T` does not
+    /// declare is ignored. A status that is not a success is `UPS0005` for `401` and `403`,
+    /// `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+    pub fn json<T: Upstream>(&self) -> Result<T, Error> {
         self.succeeded()?;
         read_upstream(&self.body)
             .map_err(|cause| Error::coded(502, UPS0004, &[("host", &self.host), ("cause", &cause)]))

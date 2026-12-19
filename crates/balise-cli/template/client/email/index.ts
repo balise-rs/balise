@@ -3,4 +3,4 @@
 export * from "./types.ts";
 export * from "./routes.ts";
 export { configure, subscribe } from "./client.ts";
-export type { ApiError, ChannelStatus, CursorQuery, FieldError, Id, Localizable, NumberedPage, NumberedQuery, Page, Param, Point, Polygon, Result, Rule } from "./client.ts";
+export type { ApiError, ChannelStatus, CursorQuery, FieldError, Id, JsonValue, Localizable, NumberedPage, NumberedQuery, Page, Param, Point, Polygon, Result, Rule } from "./client.ts";

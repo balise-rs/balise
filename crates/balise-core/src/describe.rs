@@ -56,6 +56,8 @@ pub enum Type {
     Point,
     /// An area: GeoJSON `Polygon` or `MultiPolygon`.
     Polygon,
+    /// Any JSON value: `JsonValue`.
+    Json,
     /// A file of a multipart body.
     File,
     /// A file sent from `storage.dir`: what a route returning a `StoredFile` answers.
@@ -93,6 +95,7 @@ impl Type {
             Type::Id { model, .. } => format!("Id<{model}>"),
             Type::Point => "Point".into(),
             Type::Polygon => "Polygon".into(),
+            Type::Json => "JsonValue".into(),
             Type::File => "File".into(),
             Type::StoredFile => "StoredFile".into(),
             Type::Optional(inner) => format!("Option<{}>", inner.rust()),
@@ -144,6 +147,7 @@ impl Type {
             Type::Id { .. } => "id",
             Type::Point => "point",
             Type::Polygon => "polygon",
+            Type::Json => "json",
             Type::File => "file",
             Type::StoredFile => "stored_file",
             Type::Optional(_) => "optional",
@@ -511,6 +515,7 @@ leaves!(
     Time => Type::Time,
     Point => Type::Point,
     Polygon => Type::Polygon,
+    Value => Type::Json,
 );
 
 impl<T: DescribeInput> DescribeInput for Option<T> {

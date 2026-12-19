@@ -260,7 +260,11 @@ fn add(
                         path: format!("balise::{name}"),
                         name: name.clone(),
                         kind: found.kind,
-                        signature: found.signature,
+                        // A name the facade gives another (`Value as JsonValue`) is signed by it.
+                        signature: match name == found.ident {
+                            true => found.signature,
+                            false => found.signature.replacen(&found.ident, &name, 1),
+                        },
                         doc: without_options(&found.doc, &options),
                         members: Vec::new(),
                         aliases: found.aliases,

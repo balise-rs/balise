@@ -297,7 +297,7 @@ Every Rust type maps to one precise SQL type, visible, and specific to the proje
 | a model's id (`OrderId`), `BelongsTo<T>` | `uuid` | `BLOB` (16 bytes) |
 | `DateTime` (UTC instant) | `timestamptz` | `TEXT`, ISO 8601 |
 | `Date`, `Time` | `date`, `time` | `TEXT`, ISO 8601 |
-| `Json<T>`, `T` deriving `Input` and `Output` | `jsonb` | `TEXT` + `CHECK (json_valid(x))` |
+| `Json<T>`, `T` deriving `Input` and `Output`; `JsonValue` for any shape | `jsonb` | `TEXT` + `CHECK (json_valid(x))` |
 | `String` with `sql_type = "inet"` | `inet` | refused |
 | `Point` | `geography(Point,4326)` + a `GIST` index | refused (`RUN0010`) |
 | `Polygon` | `geography(MultiPolygon,4326)` + a `GIST` index | refused (`RUN0010`) |
@@ -313,6 +313,7 @@ Choices that are not obvious are shown, not hidden: PostgreSQL has no unsigned i
 - **Enums** derive `Enum`, one derive valid everywhere: models, inputs, outputs and TypeScript. The value is the same in the database and in JSON (`"pending"`). They are stored as text with a `CHECK` constraint: easy to evolve (adding or removing a value is a constraint change), and identical on both engines. Native PostgreSQL enums wait in the [log of alternatives](alternatives.md): they make migrations harder (`ALTER TYPE`, no value removed) for nothing a `CHECK` does not do.
 - **Times** (`Time`, a time of day) are stored to the microsecond: `time` on PostgreSQL, fixed-width text on SQLite (`08:05:01.250000`), which sorts as times do.
 - **Documents** (`Json<T>`) are read and written as a whole: `T` derives `Input` and `Output`, and reads as itself (`order.address.city`). Read back from the database, their fields' types are checked, not their rules, so that a rule made stricter keeps the rows written before readable; a field missing from a stored document is a `DB0018`, which names it (`$.city`). A field that queries filter on is a column of its own.
+- **Any JSON** (`JsonValue`) is the column of a document whose shape the app does not declare: the raw answer of a service, a GeoJSON geometry the app only passes along. It is the same column as a `Json<T>`, read back as it was written (`value["a"][0].as_str()`, see [application.md](application.md#any-json)), and it cannot be filtered on either. Keep what queries filter on in columns of their own.
 - **Dates on SQLite** are stored as ISO 8601 text: readable when the database is opened, and sortable.
 - **`Decimal` is refused on SQLite**, with a compile error suggesting an integer amount in minor units (`total_cents: i64`). A decimal stored as text cannot be sorted or computed correctly in SQL.
 
@@ -369,7 +370,7 @@ let search = Polygon::circle(here, 800.0)?;       // a point and a radius, as a 
 
 - **Money**: `balise check` warns (`CMP0042`) on an `f64` field of a model named `price`, `amount`, `cost`, `fee`, `balance`, `subtotal` or `salary`, or ending with `_price`, `_amount`, `_cost` or `_fee`, with the fix: integer minor units (`price_cents: i64`). `total` is not in the list: a total is often not money. A field that holds no money under such a name says what it holds instead.
 - **Dates**: no "date and time without time zone" type by default. `DateTime` is always a UTC instant.
-- **JSON**: `Json<T>` is typed with a struct. A frequent filter on a JSON field triggers a suggestion to make it a real column.
+- **JSON**: `Json<T>` is typed with a struct; `JsonValue` is not typed at all. A frequent filter on a JSON field triggers a suggestion to make it a real column.
 - **The JavaScript boundary**: integers above 2⁵³ lose precision in JavaScript. An `i64`, `u64` or `usize` beyond that limit is never written in a response: the response is a `500` with `RUN0012`, which names the value, instead of a number the client rounds. A value that needs the whole range is sent as text.
 
 ### Transparency

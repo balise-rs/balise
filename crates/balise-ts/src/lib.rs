@@ -529,6 +529,10 @@ impl<'a> Api<'a> {
                 used.insert("Polygon".into());
                 "Polygon".into()
             }
+            "json" => {
+                used.insert("JsonValue".into());
+                "JsonValue".into()
+            }
             "optional" => format!("{} | null", of(self, used)),
             "list" => {
                 let item = of(self, used);
@@ -635,10 +639,17 @@ impl<'a> Api<'a> {
             }
             body.push_str("}\n");
         }
-        let imports: Vec<&str> = ["Id", "NumberedPage", "Page", "Point", "Polygon"]
-            .into_iter()
-            .filter(|name| used.contains(*name))
-            .collect();
+        let imports: Vec<&str> = [
+            "Id",
+            "JsonValue",
+            "NumberedPage",
+            "Page",
+            "Point",
+            "Polygon",
+        ]
+        .into_iter()
+        .filter(|name| used.contains(*name))
+        .collect();
         let mut out = HEADER.to_string();
         if !imports.is_empty() {
             let _ = writeln!(
@@ -768,6 +779,7 @@ impl<'a> Api<'a> {
         }
         let client: Vec<&str> = [
             "CursorQuery",
+            "JsonValue",
             "NumberedPage",
             "NumberedQuery",
             "Page",
@@ -782,6 +794,7 @@ impl<'a> Api<'a> {
             .filter(|name| {
                 ![
                     "CursorQuery",
+                    "JsonValue",
                     "NumberedPage",
                     "NumberedQuery",
                     "Page",
@@ -1082,7 +1095,7 @@ impl<'a> Api<'a> {
 
     fn index(&self) -> String {
         format!(
-            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure, subscribe }} from \"./client.ts\";\nexport type {{ ApiError, ChannelStatus, CursorQuery, FieldError, Id, Localizable, NumberedPage, NumberedQuery, Page, Param, Point, Polygon, Result, Rule }} from \"./client.ts\";\n"
+            "{HEADER}\nexport * from \"./types.ts\";\nexport * from \"./routes.ts\";\nexport {{ configure, subscribe }} from \"./client.ts\";\nexport type {{ ApiError, ChannelStatus, CursorQuery, FieldError, Id, JsonValue, Localizable, NumberedPage, NumberedQuery, Page, Param, Point, Polygon, Result, Rule }} from \"./client.ts\";\n"
         )
     }
 }

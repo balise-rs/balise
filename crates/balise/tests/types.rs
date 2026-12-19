@@ -32,6 +32,17 @@ pub struct Shop {
     pub contacts: Json<Vec<Contact>>,
 }
 
+/// The raw answer of a service, kept as it came.
+#[derive(Model, Debug)]
+#[model(public)]
+pub struct Capture {
+    pub id: CaptureId,
+    pub label: String,
+    pub raw: JsonValue,
+    pub extra: Option<JsonValue>,
+    pub typed: Json<Address>,
+}
+
 #[derive(Input, Debug)]
 pub struct CreateShop {
     pub name: String,
@@ -232,6 +243,84 @@ fn the_schema_has_the_types_of_each_engine() {
         match engine {
             Engine::Sqlite => assert_eq!(check.as_deref(), Some("json_valid(address)")),
             Engine::Postgres => assert_eq!(check, None),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_json_value_of_any_shape_round_trips_through_a_column() {
+    let _one = ONE.lock().await;
+    let address = || {
+        Json(Address {
+            city: "Lyon".into(),
+            lines: Vec::new(),
+        })
+    };
+    for (engine, url) in databases("json_value") {
+        let db = test_database(engine, &url).await.unwrap();
+        for (label, text) in [
+            ("array", r#"[{"id":1,"tags":["a","b"]},null,2.5]"#),
+            ("object", r#"{"a":{"b":[[1,2],[3]]},"z":true}"#),
+            ("scalar", "42"),
+            ("null", "null"),
+        ] {
+            let raw = JsonValue::parse(text).unwrap();
+            let created = Capture::create(
+                db,
+                NewCapture {
+                    label: label.into(),
+                    raw: raw.clone(),
+                    extra: Some(raw.clone()),
+                    typed: address(),
+                },
+            )
+            .await
+            .unwrap();
+            let read = Capture::get(db, created.id).await.unwrap();
+            assert_eq!(read.raw, raw, "{engine:?} {label}");
+            assert_eq!(read.extra, Some(raw), "{engine:?} {label}");
+            assert_eq!(read.raw.to_string(), text, "{engine:?} {label}");
+        }
+        let unset = Capture::create(
+            db,
+            NewCapture {
+                label: "none".into(),
+                raw: JsonValue::array([]),
+                extra: None,
+                typed: address(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(Capture::get(db, unset.id).await.unwrap().extra, None);
+    }
+}
+
+#[test]
+fn a_json_value_column_is_the_column_of_a_document() {
+    use balise_orm::tables;
+    for (engine, sql) in [(Engine::Postgres, "jsonb"), (Engine::Sqlite, "TEXT")] {
+        let tables = tables(engine).unwrap();
+        let captures = tables.iter().find(|t| t.name == "captures").unwrap();
+        let column = |name: &str| captures.columns.iter().find(|c| c.name == name).unwrap();
+        for name in ["raw", "extra"] {
+            assert_eq!(column(name).sql, sql, "{engine:?} {name}");
+        }
+        assert_eq!(column("raw").sql, column("typed").sql);
+        assert!(!column("raw").nullable);
+        assert!(column("extra").nullable);
+        match engine {
+            Engine::Sqlite => {
+                assert_eq!(column("raw").check.as_deref(), Some("json_valid(raw)"));
+                assert_eq!(
+                    column("raw").check,
+                    column("typed")
+                        .check
+                        .clone()
+                        .map(|c| c.replace("typed", "raw"))
+                );
+            }
+            Engine::Postgres => assert_eq!(column("raw").check, None),
         }
     }
 }
