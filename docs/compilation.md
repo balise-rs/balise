@@ -108,7 +108,7 @@ Measured on this machine (24 threads, governor `powersave`), interleaved when tw
 | Change | Before | After |
 | --- | --- | --- |
 | The supervisor reads the files every 25 ms and settles after 40 ms, not 100 and 150 (reload on a new project, native, n=12 each) | 562 ms (535 to 599) | 411 ms (387 to 436) |
-| `balise test` leaves the dev database alone when it runs and is healthy: `compose ps` (0.12 s), not `compose up --wait` (0.67 s even then) (reference project, Docker, n=4 each) | 1.65 s (1.58 to 1.67) | 1.20 s (1.16 to 1.23) |
+| `balise test` leaves the dev database alone when it runs, is healthy and is on the image `compose.yaml` names: `compose ps` (0.12 s), not `compose up --wait` (0.67 s even then); the image check (`compose config --images db`, #131) adds 0.06 s (48 to 77 ms, n=4), and the container is recreated when the image differs (reference project, Docker, n=4 each) | 1.65 s (1.58 to 1.67) | 1.20 s (1.16 to 1.23) |
 | `balise check` of a project with a React front end, on a Linux host with pnpm and the packages: TypeScript runs on the host (0.1 to 0.3 s), not in a temporary container (`compose build` 1.1 s, `run` 0.7 s, install and `tsc` 2.6 to 3.0 s) (n=5 each) | 4.5 s (4.36 to 4.63) | 0.95 s (0.88 to 1.04) |
 | `idna_adapter` 1.1.0 in the lockfiles, not 1.2: without the ICU4X crates, 28 less (reference project, cold, n=3) | `build` 21.0 s, `clippy` 13.9 s | `build` 17.9 s, `clippy` 11.7 s |
 
