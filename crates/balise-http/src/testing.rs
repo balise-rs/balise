@@ -338,7 +338,8 @@ impl Faked {
 /// `codePostal`, or `lat and lon`: names joined for a message.
 fn join_names(names: &[String]) -> String {
     let mut names = names.to_vec();
-    names.dedup();
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|name| seen.insert(name.clone()));
     names.join(" and ")
 }
 
@@ -346,13 +347,15 @@ fn join_names(names: &[String]) -> String {
 /// only, a value may be a key.
 fn describe(query: &[(String, String)], asked: &[Vec<String>]) -> String {
     let mut sent: Vec<String> = query.iter().map(|(name, _)| name.clone()).collect();
-    sent.dedup();
+    let mut seen = std::collections::HashSet::new();
+    sent.retain(|name| seen.insert(name.clone()));
     let mut parts = Vec::new();
     if !sent.is_empty() {
         parts.push(format!("it sent {}", sent.join(", ")));
     }
     let mut asks: Vec<String> = asked.iter().map(|names| join_names(names)).collect();
-    asks.dedup();
+    let mut seen = std::collections::HashSet::new();
+    asks.retain(|ask| seen.insert(ask.clone()));
     if !asks.is_empty() {
         parts.push(format!("fakes for this URL ask for {}", asks.join(", or ")));
     }
@@ -665,6 +668,12 @@ mod tests {
         assert!(text.contains("ask for lat and lon"), "{text}");
         assert!(!text.contains("s3cret"), "{text}");
         assert_eq!(describe(&[], &[]), "");
+        let twice = vec![
+            ("a".to_string(), "1".to_string()),
+            ("b".to_string(), "2".to_string()),
+            ("a".to_string(), "3".to_string()),
+        ];
+        assert!(describe(&twice, &[]).contains("it sent a, b)"));
     }
 
     #[test]

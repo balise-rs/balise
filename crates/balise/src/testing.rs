@@ -382,9 +382,9 @@ impl TestApp {
     ///
     /// ```ignore
     /// app.fake_http("https://api.geo.example/communes")
-    ///     .query("codePostal", "75001").json(json!([{ "nom": "Paris" }]));
+    ///     .query("codePostal", "75001").json(json!({ "towns": [{ "name": "Paris" }] }));
     /// app.fake_http("https://api.geo.example/communes")
-    ///     .query("lat", "48.8").query("lon", "2.3").json(json!([{ "nom": "Paris" }]));
+    ///     .query("lat", "48.8").query("lon", "2.3").json(json!({ "towns": [{ "name": "Lutetia" }] }));
     /// ```
     ///
     /// `.once()` answers one call, and the `.once()` fakes of a URL answer in the order

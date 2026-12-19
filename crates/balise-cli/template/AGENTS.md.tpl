@@ -209,7 +209,8 @@ It lists the lines of this file that still name the module: edit them by hand.
   `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")` limits it),
   `.status(503).empty()`, `.timeout()`, `.query("codePostal", "75001")` to answer by parameter,
   `.once()` to answer one call, in order, and `app.http_calls()` (`call.query("name")`); a call
-  with no fake fails with `UPS0008`, one after its `.once()` fakes `UPS0010`. An `AppError` may be a `502`, `503` or `504` for a service the route depends on.
+  with no fake fails with `UPS0008`, one after its `.once()` fakes `UPS0010`. An `AppError` may
+  be a `502`, `503` or `504` for a service the route depends on.
   JSON kept as text is read by `from_json_text(&text)?` on any `Input`.
 <!-- /balise:module http -->
 
