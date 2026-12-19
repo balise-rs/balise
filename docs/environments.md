@@ -82,6 +82,8 @@ Error details in responses are not a setting: they follow the environment (on in
 
 The only thing to install is the `balise` launcher, once per machine; it fetches the CLI of each project's Balise version by itself ([agent-experience.md](agent-experience.md#a-launcher-and-a-cli-per-version)). It is installed with `cargo install balise --version '>=0.1.0-alpha'` while every release is a pre-release (plain `cargo install balise` skips them), which needs Rust. Prebuilt binaries, with an install script, Homebrew or `cargo binstall`, wait for a real need of a host without Rust.
 
+`cargo install` places `balise` in `$CARGO_HOME/bin` (by default `$HOME/.cargo/bin`). Sessions started without sourcing shell startup files (git worktrees, GUI clients, minimal non-login shells) may inherit a `PATH` without it, so `.mcp.json` and the `Stop` hook in `.claude/settings.json` ([agent-experience.md](agent-experience.md#mcp), [Hooks](agent-experience.md#hooks)) both use the same POSIX shell preamble to append Cargo's `bin` directory after `PATH` before `exec balise …`: any `balise` already in `PATH` still wins, `.mcp.json` and `.claude/settings.json` stay portable across machines, and `cargo`, `rustc` and `rustfmt` are visible to the CLI. The `balise` launcher also appends Cargo's `bin` directory to `PATH` when missing before running `cargo install balise-cli` and when invoking the versioned CLI, so calling the launcher directly by path works in the same stripped sessions.
+
 ## Dev with Docker
 
 `balise new` generates `compose.yaml`, a `Dockerfile` whose `dev` stage is the dev image, and `rust-toolchain.toml`. `balise dev` starts:

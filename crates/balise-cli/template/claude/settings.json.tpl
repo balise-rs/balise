@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "balise audit --hook",
+            "command": "{{cargo_path}}; exec balise audit --hook",
             "timeout": 900
           }
         ]
