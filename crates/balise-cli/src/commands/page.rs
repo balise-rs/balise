@@ -1103,6 +1103,16 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
             out.push_str(&elements_block(group));
         }
     }
+    let collapsed = list(found, "collapsed");
+    if !collapsed.is_empty() {
+        let _ = writeln!(out, "\nNo size ({}):", collapsed.len());
+        let lines = collapsed
+            .iter()
+            .map(|element| (collapsed_line(element), None));
+        for (line, _, times) in grouped(lines) {
+            let _ = writeln!(out, "  {line}{}", repeated(times));
+        }
+    }
     let errors: Vec<&Value> = match get(found, "errors") {
         Some(Value::Array(errors)) => errors.iter().collect(),
         _ => Vec::new(),
@@ -1245,6 +1255,32 @@ fn elements_block(group: &Value) -> String {
     out
 }
 
+/// An element with no size: `div.maplibregl-map is 1280×0 px, in div#shell (1280×0 px); …`.
+fn collapsed_line(element: &Value) -> String {
+    let size = |of: &Value| {
+        format!(
+            "{}×{}",
+            plain_number(get(of, "width")),
+            plain_number(get(of, "height"))
+        )
+    };
+    let mut out = format!(
+        "{} is {} px",
+        text(element, "name").unwrap_or_default(),
+        size(element)
+    );
+    if let Some(parent @ Value::Object(_)) = get(element, "parent") {
+        let _ = write!(
+            out,
+            ", in {} ({} px)",
+            text(parent, "name").unwrap_or_default(),
+            size(parent)
+        );
+    }
+    out.push_str("; a map or canvas with no size draws nothing");
+    out
+}
+
 /// The items of a list of the report, none when it has none.
 fn list<'a>(found: &'a Value, key: &str) -> &'a [Value] {
     match get(found, key) {
@@ -1331,6 +1367,13 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
             get(found, "screenshot").cloned().unwrap_or(Value::Null),
         ),
         ("elements".into(), kept("elements")),
+        (
+            "collapsed".into(),
+            match get(found, "collapsed") {
+                Some(list @ Value::Array(_)) => list.clone(),
+                _ => Value::Array(Vec::new()),
+            },
+        ),
         ("errors".into(), kept("errors")),
         ("calls".into(), kept("calls")),
         ("channels".into(), kept("channels")),
@@ -1829,6 +1872,32 @@ mod tests {
             show(&light, "/", None)
                 .starts_with("/, as a visitor — 1280×800 px, light, UTC\n\nText:")
         );
+    }
+
+    #[test]
+    fn a_page_says_what_has_no_size() {
+        let page = found(
+            r#"{"text":"x","collapsed":[{"name":"div.maplibregl-map","width":1280,"height":0,"display":"block","position":"relative","parent":{"name":"div#map-shell","width":1280,"height":0}}],"errors":[],"calls":[]}"#,
+        );
+        let shown = show(&page, "/map", None);
+        assert!(
+            shown.contains("\nNo size (1):\n  div.maplibregl-map is 1280×0 px, in div#map-shell (1280×0 px); a map or canvas with no size draws nothing\n\nConsole errors: none"),
+            "{shown}"
+        );
+        let data = data(&page, "/map", None);
+        assert!(matches!(get(&data, "collapsed"), Some(Value::Array(c)) if c.len() == 1));
+    }
+
+    #[test]
+    fn a_page_with_everything_sized_has_no_such_section() {
+        let page = found(r#"{"text":"x","collapsed":[],"errors":[],"calls":[]}"#);
+        assert!(!show(&page, "/", None).contains("No size"));
+        let bare = found(r#"{"text":"x"}"#);
+        assert!(!show(&bare, "/", None).contains("No size"));
+        assert!(matches!(
+            get(&data(&bare, "/", None), "collapsed"),
+            Some(Value::Array(c)) if c.is_empty()
+        ));
     }
 
     #[test]
