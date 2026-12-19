@@ -201,3 +201,79 @@ fn the_dev_database_is_switched_with_its_data_and_a_failed_check_is_undone() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("nothing to change"), "{out}");
 }
+
+#[test]
+fn a_running_database_is_recreated_when_compose_yaml_names_another_image() {
+    if std::env::var_os("TEST_BALISE_DOCKER").is_none() {
+        eprintln!("skipped: set TEST_BALISE_DOCKER, or run `just test-postgis`");
+        return;
+    }
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let cwd = support::temp("balise-image-change-docker-tests");
+    let _ = std::fs::remove_dir_all(&cwd);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let (out, code) = balise(
+        &cwd,
+        &[
+            "new",
+            "image-change",
+            "--db",
+            "postgres",
+            "--no-front",
+            "--no-auth",
+            "--no-mail",
+            "--balise-path",
+            workspace.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let root = cwd.join("image-change");
+    let original = std::fs::read_to_string(root.join("compose.yaml")).unwrap();
+    let postgres = pinned("postgres:");
+    let postgis = pinned("postgis/postgis:");
+    // Whatever happens, no container or volume stays.
+    struct Down<'a>(&'a Path);
+    impl Drop for Down<'_> {
+        fn drop(&mut self) {
+            compose(self.0, &["down", "--volumes", "--remove-orphans"]);
+        }
+    }
+    let _down = Down(&root);
+
+    let compose_up = balise_cli::dev::docker::Compose::new(&root, &System, false).unwrap();
+    compose_up.database_up(&System).unwrap();
+    assert!(image(&root).starts_with("postgres:19"), "{}", image(&root));
+    sql(
+        &root,
+        "CREATE TABLE notes (id int PRIMARY KEY); INSERT INTO notes SELECT n FROM generate_series(1, 50) n",
+    );
+    let before = compose(&root, &["ps", "--quiet", "db"]).1;
+
+    // The same image: the container is left alone.
+    compose_up.database_up(&System).unwrap();
+    assert_eq!(compose(&root, &["ps", "--quiet", "db"]).1, before);
+
+    // A merge brings the PostGIS image: `balise test` recreates the container, on the same volume.
+    let merged = original.replace(&postgres, &postgis);
+    assert_ne!(merged, original);
+    std::fs::write(root.join("compose.yaml"), &merged).unwrap();
+    compose_up.database_up(&System).unwrap();
+    assert!(
+        image(&root).starts_with("postgis/postgis:19-"),
+        "{}",
+        image(&root)
+    );
+    assert_ne!(compose(&root, &["ps", "--quiet", "db"]).1, before);
+    assert_eq!(sql(&root, "SELECT count(*) FROM notes"), "50");
+
+    // What `balise dev start` runs for `db` (`up --detach --wait` of every service): the
+    // same, back to the first image.
+    std::fs::write(root.join("compose.yaml"), &original).unwrap();
+    let (ok, out) = compose(&root, &["up", "--detach", "--wait", "db"]);
+    assert!(ok, "{out}");
+    assert!(image(&root).starts_with("postgres:19"), "{}", image(&root));
+    assert_eq!(sql(&root, "SELECT count(*) FROM notes"), "50");
+}

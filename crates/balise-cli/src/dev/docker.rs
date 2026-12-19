@@ -421,13 +421,16 @@ impl Compose {
             .ok_or_else(|| failed("port", "the browser publishes no port"))
     }
 
-    /// Starts the dev database, and waits until it accepts connections. Already running and
-    /// healthy, it is left as it is: `up --wait` takes 0.7 s even then, `ps` 0.1 s.
+    /// Starts the dev database, and waits until it accepts connections. Already running,
+    /// healthy and on the image `compose.yaml` names, it is left as it is: `up --wait` takes
+    /// 0.7 s even then, `ps` 0.1 s. On another image (a merge changed it), `up` recreates the
+    /// container and keeps the volume.
     pub fn database_up(&self, machine: &dyn Machine) -> Result<(), Failure> {
-        let healthy = self
-            .states(machine, DATABASE)
+        let states = self.states(machine, DATABASE);
+        let healthy = states
+            .as_deref()
             .is_some_and(|text| text.lines().any(is_healthy));
-        if healthy {
+        if healthy && self.image_is_current(machine, states.as_deref().unwrap_or_default()) {
             return Ok(());
         }
         // A stop that has not returned is still removing the container: `up` then fails
@@ -440,6 +443,22 @@ impl Compose {
                 self.run(&["up", "--detach", "--wait", DATABASE], true)
             }
             other => other,
+        }
+    }
+
+    /// Whether the container `ps_output` describes runs the image `compose.yaml` names for
+    /// the database. A check that cannot answer says yes: it must not recreate a container.
+    fn image_is_current(&self, machine: &dyn Machine, ps_output: &str) -> bool {
+        let Some(running) = ps_output.lines().find_map(image_of) else {
+            return true;
+        };
+        let args = ["compose", "config", "--images", DATABASE];
+        let Ok(images) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return true;
+        };
+        match images.lines().map(str::trim).find(|l| !l.is_empty()) {
+            Some(wanted) => wanted == running,
+            None => true,
         }
     }
 
@@ -800,6 +819,13 @@ fn is_healthy(line: &str) -> bool {
     compact.contains(r#""State":"running""#) && compact.contains(r#""Health":"healthy""#)
 }
 
+/// The image of a line of `docker compose ps --format json`, when it names one.
+fn image_of(line: &str) -> Option<String> {
+    let value = json::parse(line.trim().as_bytes()).ok()?;
+    let image = crate::value::text(&value, "Image")?;
+    (!image.is_empty()).then(|| image.to_string())
+}
+
 /// Services to start, from `docker compose config --services`: `app` first, `browser` left
 /// out; falls back to `[app]` when empty.
 fn parse_services(text: &str) -> Vec<String> {
@@ -986,6 +1012,8 @@ mod tests {
     /// A machine that says what `compose ps` answers, and counts the asks.
     struct Asked {
         said: &'static str,
+        /// What `compose config --images` answers; `None` makes it fail.
+        images: Option<&'static str>,
         asked: std::sync::Mutex<Vec<String>>,
     }
 
@@ -1010,6 +1038,9 @@ mod tests {
             _: &[(String, String)],
         ) -> Result<String, String> {
             self.asked.lock().unwrap().push(args.join(" "));
+            if args.contains(&"--images") {
+                return self.images.map(str::to_string).ok_or("failed".to_string());
+            }
             Ok(self.said.to_string())
         }
     }
@@ -1119,13 +1150,22 @@ mod tests {
         assert!(run_capturing(command, |_| true).unwrap().is_none());
     }
 
-    #[test]
-    fn a_healthy_database_is_not_started_again() {
-        let root = std::env::temp_dir().join("balise-database-up");
+    const HEALTHY_POSTGRES: &str =
+        r#"{"Service":"db","State":"running","Health":"healthy","Image":"postgres:19"}"#;
+
+    fn asked_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_healthy_database_is_not_started_again() {
+        let root = asked_root("balise-database-up");
         let machine = Asked {
-            said: r#"{"Service":"db","State":"running","Health":"healthy"}"#,
+            said: HEALTHY_POSTGRES,
+            images: Some("postgres:19\n"),
             asked: Default::default(),
         };
         let compose = Compose::new(&root, &machine, false).unwrap();
@@ -1134,8 +1174,51 @@ mod tests {
         compose.database_up(&machine).unwrap();
         assert_eq!(
             *machine.asked.lock().unwrap(),
-            ["compose ps --all --format json db"]
+            [
+                "compose ps --all --format json db",
+                "compose config --images db"
+            ]
         );
+    }
+
+    #[test]
+    fn a_database_on_another_image_is_started_again() {
+        let root = asked_root("balise-database-image");
+        let machine = Asked {
+            said: HEALTHY_POSTGRES,
+            images: Some("postgis/postgis:19-3.7\n"),
+            asked: Default::default(),
+        };
+        let compose = Compose::new(&root, &machine, false).unwrap();
+        // `up` runs for real and fails: there is no compose file here.
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_ne!(error.code.code(), "DEV0040", "{}", error.report());
+    }
+
+    #[test]
+    fn a_check_that_cannot_answer_leaves_the_database_alone() {
+        let root = asked_root("balise-database-unsure");
+        let failing = Asked {
+            said: HEALTHY_POSTGRES,
+            images: None,
+            asked: Default::default(),
+        };
+        let compose = Compose::new(&root, &failing, false).unwrap();
+        compose.database_up(&failing).unwrap();
+        let no_image = Asked {
+            said: r#"{"Service":"db","State":"running","Health":"healthy"}"#,
+            images: Some("postgis/postgis:19-3.7\n"),
+            asked: Default::default(),
+        };
+        compose.database_up(&no_image).unwrap();
+    }
+
+    #[test]
+    fn the_image_of_a_container_is_read_whole() {
+        let line = r#"{"Service":"db","Image":"postgres:19@sha256:abc123","State":"running"}"#;
+        assert_eq!(image_of(line).as_deref(), Some("postgres:19@sha256:abc123"));
+        assert_eq!(image_of(r#"{"Service":"db","Image":""}"#), None);
+        assert_eq!(image_of("not json"), None);
     }
 
     #[test]
