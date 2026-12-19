@@ -86,11 +86,11 @@ fn extra_service_starts_reports_stops_and_builds() {
     .unwrap();
     let compose = std::fs::read_to_string(root.join("compose.yaml")).unwrap();
     let extra =
-        "  render:\n    build: ./services/render\n    expose:\n      - \"8080\"\n\nvolumes:";
-    assert!(compose.contains("volumes:"), "{compose}");
+        "\n  render:\n    build: ./services/render\n    expose:\n      - \"8080\"\n\nvolumes:\n";
+    assert!(compose.contains("\nvolumes:\n"), "{compose}");
     std::fs::write(
         root.join("compose.yaml"),
-        compose.replacen("volumes:", extra, 1),
+        compose.replacen("\nvolumes:\n", extra, 1),
     )
     .unwrap();
 
