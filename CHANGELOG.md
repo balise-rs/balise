@@ -2,7 +2,7 @@
 
 What changed in each version of Balise, newest first, written for the people who build with it and for their agents. A section says what is new, what to change in a project, the new error codes and what is known not to work yet. Read the section of the version you move to; `balise explain <CODE>` explains any error code, and `balise explain api` prints the API of your project's version.
 
-## Unreleased
+## 0.1.0-beta.3
 
 ### What's new
 
