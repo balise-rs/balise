@@ -1606,7 +1606,11 @@ fn a_guard_checks_the_token_of_a_cron() {
     let (out, code) = balise(&root, &["introspect", "--json"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#), "{out}");
-    assert!(!out.contains("BALISE_CRON_BACKUP_TOKEN"), "{out}");
+    // `variables` lists every variable of the app's own settings, for the dev container.
+    assert!(
+        out.contains(r#""variables":["BALISE_CRON_BACKUP_TOKEN","BALISE_CRON_BACKUP_TOKEN_FILE","BALISE_CRON_TOKEN","BALISE_CRON_TOKEN_FILE"]"#),
+        "{out}"
+    );
     let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
     let described = std::process::Command::new(target.join("debug/app_cron"))
         .arg("describe")
@@ -1620,7 +1624,10 @@ fn a_guard_checks_the_token_of_a_cron() {
         stdout.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#),
         "{stdout}"
     );
-    assert!(!stdout.contains("BALISE_CRON_BACKUP_TOKEN"), "{stdout}");
+    assert!(
+        !stdout.contains(r#""secrets":["BALISE_CRON_TOKEN","BALISE_CRON_BACKUP_TOKEN"#),
+        "{stdout}"
+    );
     // A secret is never written in `balise.toml`, and a typo is suggested.
     let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     std::fs::write(

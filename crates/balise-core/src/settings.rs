@@ -161,6 +161,22 @@ pub fn app_settings() -> &'static [AppSettings] {
     &APP_SETTINGS
 }
 
+/// The variables that give the app's own settings, sorted: `BALISE_<SECTION>_<FIELD>`, and
+/// `<NAME>_FILE` too for a secret. A deploy, or `balise dev`, passes these to the app.
+pub fn variables() -> Vec<String> {
+    let mut names = Vec::new();
+    for field in app_settings().iter().flat_map(|settings| settings.fields) {
+        let name = variable_name(field.key);
+        if field.secret {
+            names.push(format!("{name}_FILE"));
+        }
+        names.push(name);
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// A value as `balise.toml` or a variable writes it.
 fn text_of(raw: &Raw) -> Option<String> {
     match raw {
