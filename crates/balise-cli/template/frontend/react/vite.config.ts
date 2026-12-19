@@ -14,6 +14,9 @@ export default defineConfig({
     host: "127.0.0.1",
     port: Number(process.env.BALISE_DEV_FRONT_PORT ?? 5173),
     strictPort: true,
+    // A script that rewrites a file empties it, then writes it: the watcher reports the file
+    // once its size stops changing, so the page never keeps the empty version.
+    watch: { awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 25 } },
   },
   clearScreen: false,
   logLevel: "warn",

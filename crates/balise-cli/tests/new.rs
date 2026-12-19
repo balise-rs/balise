@@ -435,3 +435,19 @@ fn compose_and_dockerignore_document_extra_services() {
         "{dockerignore}"
     );
 }
+
+#[test]
+fn the_react_dev_server_reads_a_file_once_its_rewrite_is_complete() {
+    // A script that empties a file, then writes it, must not leave the empty version (#141).
+    let cwd = folder("watch");
+    let (out, code, _) = balise(
+        &cwd,
+        &["new", "shop", "--front", "react", "--db", "sqlite"],
+        false,
+        "",
+        &EVERYTHING,
+    );
+    assert_eq!(code, 0, "{out}");
+    let config = std::fs::read_to_string(cwd.join("shop/frontend/vite.config.ts")).unwrap();
+    assert!(config.contains("awaitWriteFinish"), "{config}");
+}

@@ -297,7 +297,8 @@ Two transports, one model. What they share is everything but the wire: the hub t
 - one command, one log stream: the dev server's lines start with `Front end:`, pnpm's too, said as they come (`installing its packages`, what pnpm prints, `packages installed in 12.3 s`); when it listens, `Front end: ready on port N`; when it stops, `DEV0018`, and the page answers `HTTP0016` until a file of `frontend/` changes; each (re)start writes `Front end: starting its dev server` first, and a journal with no front-end line left (rotated) counts as ready;
 - `balise dev start` and `status` wait for that line too: the app "runs" only once its pages answer, and a front end that fails to install or stops (`DEV0016`, `DEV0017`, `DEV0018`, `DEV0021`) is the failure they return. Past 90 s they say what the front end still does. `balise page` says it at once (`DEV0027`) instead of waiting for its timeout;
 - `balise audit` does not count the `HTTP0016` a page raised before `Front end: ready`, or after a front-end failure of the same run: the cause is listed once, by its own code;
-- changing the front end never recompiles Rust.
+- changing the front end never recompiles Rust;
+- the template's `vite.config.ts` sets `server.watch.awaitWriteFinish`: a script that rewrites a file in two steps (empties it, then writes it) is seen once, when the size stops changing, so the dev server never keeps the empty version (#141).
 ## Production assets
  
 - `balise build` runs the front end's production build in a stage of the `Dockerfile`, and `balise::run!()` embeds `frontend/dist/` in a release build; dev and test builds embed nothing, the dev server serves the page.
