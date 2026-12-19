@@ -71,12 +71,17 @@ pub fn description(files: Files, build: Environment, variables: &[(String, Strin
         }
     }
     let secrets = secrets(&files).into_iter().map(text).collect();
+    let declared = balise_core::settings::variables()
+        .into_iter()
+        .map(Value::Text)
+        .collect();
     print(&Value::Object(vec![
         ("base".into(), text(router.base())),
         ("routes".into(), Value::Array(routes)),
         ("types".into(), types.to_value()),
         ("modules".into(), Value::Array(modules)),
         ("secrets".into(), Value::Array(secrets)),
+        ("variables".into(), Value::Array(declared)),
     ]));
     0
 }

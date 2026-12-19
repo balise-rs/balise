@@ -200,10 +200,14 @@ In dev and test, the app starts without it; a route that reads the struct answer
     CFG0016 {
         title: "Secret not set",
         message: "The secret `{key}` is not set, and the code reads it",
-        fix: "In dev, set `{variable}` in `.env`. In a test, give it with `app.setting(\"{key}\", \"…\")`.",
+        fix: "In dev, set `{variable}` in the shell or in `.env`, then run `balise dev start`: it passes it to the app's container. In a test, give it with `app.setting(\"{key}\", \"…\")`.",
         explanation: r#"
 A struct of settings with a `Secret` that has no value was read, in dev or in a test. In
 production the app does not start without its secrets (`CFG0015`), so this never happens there.
+
+`balise dev` passes the variables of the settings the app declares to its container, with the
+values of the shell or of `.env`. A variable the app has declared since the container started
+reaches it with `balise dev start`.
 
     #[balise::test]
     async fn cron_runs(app: TestApp) -> Result<()> {

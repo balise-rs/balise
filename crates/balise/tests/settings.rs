@@ -119,6 +119,25 @@ fn the_declaration_is_checked_and_listed_with_the_settings_of_balise() {
 }
 
 #[test]
+fn the_variables_of_the_declared_settings_are_listed_with_the_file_of_a_secret() {
+    let variables = settings::variables();
+    for name in [
+        "BALISE_CRON_TOKEN",
+        "BALISE_CRON_TOKEN_FILE",
+        "BALISE_CRON_RENDER_URL",
+        "BALISE_CRON_NOTIFY",
+        "BALISE_SIGNUP_OPEN",
+    ] {
+        assert!(variables.iter().any(|v| v == name), "{name}");
+    }
+    assert!(!variables.iter().any(|v| v == "BALISE_CRON_RENDER_URL_FILE"));
+    let mut sorted = variables.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(variables, sorted);
+}
+
+#[test]
 fn values_come_from_the_file_by_environment_and_from_variables() {
     let dev = load(Environment::Dev, TOML, &[], Mode::Start).unwrap();
     assert_eq!(dev.module("cron.render_url"), Some("http://renderer:8080"));

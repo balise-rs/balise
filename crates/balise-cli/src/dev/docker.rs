@@ -100,7 +100,9 @@ impl Compose {
             ("BALISE_DEV_STOP_GRACE", format!("{}ms", grace.as_millis())),
             ("BALISE_DEV_USER", user()),
         ];
-        write_env(root, &variables);
+        let mut written = variables.clone();
+        written.extend(compose_files(root));
+        write_env(root, &written);
         // The `target` volume is mounted at `target/` of the project: missing, Docker would
         // create it as root, and nothing built on this machine could write there.
         let _ = std::fs::create_dir_all(root.join("target"));
@@ -766,6 +768,28 @@ fn published_port(line: &str) -> Option<u16> {
         .filter(|port| *port > 0)
 }
 
+/// The variables that make compose read the file of the app's settings (`balise dev` writes it
+/// after a build) next to `compose.yaml`: none while the app declares no setting. Setting
+/// `COMPOSE_FILE` turns off compose's own pick-up of `compose.override.yaml`, so it is listed
+/// when it exists.
+fn compose_files(root: &Path) -> Vec<(&'static str, String)> {
+    if !root.join(super::APP_VARIABLES).is_file() {
+        return Vec::new();
+    }
+    let mut files = vec!["compose.yaml"];
+    if let Some(over) = ["compose.override.yaml", "compose.override.yml"]
+        .into_iter()
+        .find(|name| root.join(name).is_file())
+    {
+        files.push(over);
+    }
+    files.push(super::APP_VARIABLES);
+    vec![
+        ("COMPOSE_PATH_SEPARATOR", ":".to_string()),
+        ("COMPOSE_FILE", files.join(":")),
+    ]
+}
+
 /// The block of `.env` that `balise dev` writes, between these lines.
 const ENV_START: &str =
     "# Written by `balise dev` from balise.toml, for `docker compose`: change balise.toml instead.";
@@ -1346,6 +1370,40 @@ mod tests {
             text,
             format!("SECRET=1\n\n{ENV_START}\nBALISE_DEV_PORT=3001\n{ENV_END}\n")
         );
+    }
+
+    #[test]
+    fn the_env_block_lists_the_compose_files_only_with_the_app_settings() {
+        let root = std::env::temp_dir().join("balise-env-files");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".balise/dev")).unwrap();
+        assert!(compose_files(&root).is_empty());
+        std::fs::write(root.join(super::super::APP_VARIABLES), "x").unwrap();
+        assert_eq!(
+            compose_files(&root),
+            vec![
+                ("COMPOSE_PATH_SEPARATOR", ":".to_string()),
+                (
+                    "COMPOSE_FILE",
+                    "compose.yaml:.balise/dev/compose.app.yaml".to_string()
+                )
+            ]
+        );
+        std::fs::write(root.join("compose.override.yaml"), "x").unwrap();
+        assert_eq!(
+            compose_files(&root)[1].1,
+            "compose.yaml:compose.override.yaml:.balise/dev/compose.app.yaml"
+        );
+        write_env(&root, &compose_files(&root));
+        assert!(
+            std::fs::read_to_string(root.join(".env"))
+                .unwrap()
+                .contains("COMPOSE_FILE=")
+        );
+        std::fs::remove_file(root.join(super::super::APP_VARIABLES)).unwrap();
+        write_env(&root, &compose_files(&root));
+        let text = std::fs::read_to_string(root.join(".env")).unwrap();
+        assert!(!text.contains("COMPOSE_FILE"));
     }
 
     struct Failing;

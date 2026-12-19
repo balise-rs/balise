@@ -25,6 +25,7 @@ services:
       - 127.0.0.1:${BALISE_DEV_PORT:?run `balise dev` once, which writes it in .env}:${BALISE_DEV_PORT}
     environment:
       - CLICOLOR_FORCE
+      # The settings the app declares (`#[derive(Settings)]`) are passed by `.balise/dev/compose.app.yaml`, which `balise dev` writes.
       # The port of `balise dev`: balise.toml's, or `BALISE_PORT` on the machine.
       - BALISE_PORT=${BALISE_DEV_PORT}
 {{#if postgres}}      # The dev database, below. Elsewhere, its URL is a secret.
