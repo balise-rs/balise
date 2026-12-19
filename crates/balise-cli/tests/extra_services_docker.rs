@@ -47,6 +47,7 @@ fn extra_service_starts_reports_stops_and_builds() {
     // SAFETY: set before this test, the only one of its binary, runs cargo.
     unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
 
+    let name = support::unique("extra-svc");
     let cwd = support::temp("balise-extra-services-docker");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
@@ -55,7 +56,7 @@ fn extra_service_starts_reports_stops_and_builds() {
         &cwd,
         &[
             "new",
-            "extra-svc",
+            &name,
             "--db",
             "sqlite",
             "--no-front",
@@ -66,7 +67,7 @@ fn extra_service_starts_reports_stops_and_builds() {
         ],
     );
     assert_eq!(code, 0, "{out}");
-    let root = cwd.join("extra-svc");
+    let root = cwd.join(&name);
 
     let port = free_port();
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
@@ -95,7 +96,7 @@ fn extra_service_starts_reports_stops_and_builds() {
     .unwrap();
 
     // Whatever happens, no container, volume or image stays behind.
-    struct Cleanup<'a>(&'a Path);
+    struct Cleanup<'a>(&'a Path, &'a str);
     impl Drop for Cleanup<'_> {
         fn drop(&mut self) {
             let _ = Command::new("docker")
@@ -103,11 +104,16 @@ fn extra_service_starts_reports_stops_and_builds() {
                 .current_dir(self.0)
                 .output();
             let _ = Command::new("docker")
-                .args(["rmi", "-f", "extra-svc:latest", "extra-svc-render:latest"])
+                .args([
+                    "rmi",
+                    "-f",
+                    &format!("{}:latest", self.1),
+                    &format!("{}-render:latest", self.1),
+                ])
                 .output();
         }
     }
-    let _cleanup = Cleanup(&root);
+    let _cleanup = Cleanup(&root, &name);
 
     let (mut out, mut code) = balise(&root, &["dev", "start"]);
     for _ in 0..10 {
@@ -155,7 +161,7 @@ fn extra_service_starts_reports_stops_and_builds() {
     let (out, code) = balise(&root, &["build"]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("Also built: `extra-svc-render:latest`"),
+        out.contains(&format!("Also built: `{name}-render:latest`")),
         "{out}"
     );
     assert!(out.contains("(service `render`)."), "{out}");
@@ -166,13 +172,13 @@ fn extra_service_starts_reports_stops_and_builds() {
             "inspect",
             "--format",
             "{{.Id}}",
-            "extra-svc-render:latest",
+            &format!("{name}-render:latest"),
         ])
         .output()
         .unwrap();
     assert!(
         inspected.status.success(),
-        "extra-svc-render:latest image missing: {inspected:?}"
+        "{name}-render:latest image missing: {inspected:?}"
     );
 
     // With `build.output = "binary"`, extra services are skipped.

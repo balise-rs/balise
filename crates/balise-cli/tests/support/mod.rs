@@ -10,3 +10,10 @@ pub fn temp(name: &str) -> PathBuf {
     env!("CARGO_MANIFEST_DIR").hash(&mut hasher);
     std::env::temp_dir().join(format!("{name}-{:08x}", hasher.finish() as u32))
 }
+
+/// A project name apart for each run: the name of the folder is the name of its Compose
+/// project, and other checkouts may run Docker at the same time.
+#[allow(dead_code)]
+pub fn unique(name: &str) -> String {
+    format!("{name}-{}", std::process::id())
+}
