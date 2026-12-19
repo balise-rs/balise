@@ -240,26 +240,6 @@ async fn a_difference_on_an_optional_field_keeps_the_rows_where_it_is_empty() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_partial_key_is_not_a_key_to_upsert_on() {
-    let _one = ONE.lock().await;
-    for (engine, url) in databases("upsert") {
-        let db = test_database(engine, &url).await.unwrap();
-        let house = Property::create(
-            db,
-            NewProperty {
-                name: "House".into(),
-            },
-        )
-        .await
-        .unwrap();
-        let error = Photo::upsert(db, photo(house.id, true, "a.jpg"), |p| p.property)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), "DB0031", "{engine:?}");
-    }
-}
-
 #[test]
 fn the_schema_has_the_partial_keys() {
     use balise_orm::tables;

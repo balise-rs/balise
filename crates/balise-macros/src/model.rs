@@ -4,6 +4,8 @@
 //! What can be checked from the declaration alone is checked here, with the span of the
 //! mistake: the id, the timestamps, integers too large for a database, and who owns the rows.
 
+use std::collections::HashSet;
+
 use balise_core::error_codes::{CMP0029, CMP0046};
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
@@ -132,6 +134,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut indexes = Vec::new();
     let mut columns_fields = Vec::new();
     let mut columns_values = Vec::new();
+    let mut key_columns_fields = Vec::new();
+    let mut key_columns_values = Vec::new();
     let mut column_names = Vec::new();
     let mut reads = Vec::new();
     let mut writes = Vec::new();
@@ -153,6 +157,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut field_columns: Vec<(String, String)> = Vec::new();
     // The columns of each key that holds for every row, `#[field(unique)]` included.
     let mut full_unique: Vec<Vec<String>> = Vec::new();
+    // The same full unique keys with their column indices, for `Key<M>` impls.
+    let mut full_unique_keys: Vec<(Vec<usize>, Vec<String>)> = Vec::new();
     // Their types, which the conditions of a partial key are checked against.
     let mut field_types: Vec<(String, Type)> = Vec::new();
     // `shop: BelongsTo<Shop>` and `coupon: Option<BelongsTo<Coupon>>`: the field, its
@@ -341,6 +347,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         if declared.unique.is_some() {
             full_unique.push(vec![column.clone()]);
+            full_unique_keys.push((vec![index], vec![column.clone()]));
             indexes.push(
                 quote!(#private::orm::IndexInfo { columns: &[#column], unique: true, when: &[] }),
             );
@@ -410,6 +417,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         columns_fields.push(quote! { pub #ident: #private::orm::Column<#name, #compared> });
         columns_values
             .push(quote! { #ident: #private::orm::Column::new(#column, #index, #nullable) });
+        key_columns_fields.push(quote! { pub #ident: #private::orm::KeyColumn<#name, #index> });
+        key_columns_values.push(quote! { #ident: #private::orm::KeyColumn::new() });
         column_names.push(column.clone());
         field_columns.push((field_name.clone(), column.clone()));
         field_types.push((field_name.clone(), ty.clone()));
@@ -516,9 +525,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
         let mut columns = Vec::new();
+        let mut key_indices = Vec::new();
         for field in &key.fields {
-            match column_names_of(&field_columns, field) {
-                Some(column) => columns.push(column),
+            match field_column_of(&field_columns, field) {
+                Some((idx, column)) => {
+                    key_indices.push(idx);
+                    columns.push(column);
+                }
                 None => {
                     return Err(invalid(
                         field.span(),
@@ -610,6 +623,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         }
         if unique && key.when.is_empty() {
             full_unique.push(columns.clone());
+            full_unique_keys.push((key_indices, columns.clone()));
         }
         seen_keys.push(SeenKey {
             unique,
@@ -762,6 +776,61 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         Owner::Through(field) => Some(field.unraw().to_string()),
         _ => None,
     };
+
+    // Compile-time `Key<M>` impls for `upsert`: each full unique key (with the owner field
+    // included on an owned model), in its declared order and permutations (and without the
+    // owner field when owned, so `|o| o.reference` works alongside `|o| (o.user, o.reference)`).
+    let owner_index: Option<usize> = match &owner {
+        Owner::By(_) => owner_field
+            .as_ref()
+            .and_then(|(field, _)| field_column_of(&field_columns, field).map(|(idx, _)| idx)),
+        Owner::Through(field) => field_column_of(&field_columns, field).map(|(idx, _)| idx),
+        Owner::None | Owner::Public => None,
+    };
+    let mut key_impls = Vec::new();
+    let mut emitted_keys: HashSet<Vec<usize>> = HashSet::new();
+    let mut emit_key_impls = |seq: &[usize], cols: &[String]| {
+        for perm in key_permutations(seq) {
+            if !emitted_keys.insert(perm.clone()) {
+                continue;
+            }
+            let target = match perm.as_slice() {
+                [i] => quote!(#private::orm::KeyColumn<#name, #i>),
+                many => quote!((#(#private::orm::KeyColumn<#name, #many>),*)),
+            };
+            key_impls.push(quote! {
+                impl #private::orm::Key<#name> for #target {
+                    const COLUMNS: &'static [&'static str] = &[#(#cols),*];
+                }
+            });
+        }
+    };
+    for (indices, cols) in full_unique_keys {
+        let mut dedup_indices = Vec::with_capacity(indices.len());
+        let mut dedup_cols = Vec::with_capacity(cols.len());
+        for (idx, col) in indices.into_iter().zip(cols) {
+            if !dedup_indices.contains(&idx) {
+                dedup_indices.push(idx);
+                dedup_cols.push(col);
+            }
+        }
+        if let Some(owner_idx) = owner_index {
+            if !dedup_indices.contains(&owner_idx) {
+                continue;
+            }
+            emit_key_impls(&dedup_indices, &dedup_cols);
+            let without_owner: Vec<usize> = dedup_indices
+                .iter()
+                .copied()
+                .filter(|&i| i != owner_idx)
+                .collect();
+            if !without_owner.is_empty() {
+                emit_key_impls(&without_owner, &dedup_cols);
+            }
+        } else {
+            emit_key_impls(&dedup_indices, &dedup_cols);
+        }
+    }
 
     // Relations: each `BelongsTo` field, and each `HasMany`.
     let relations_struct = format_ident!("{}Relations", name);
@@ -943,6 +1012,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let fields_fn = format_ident!("__balise_fields_{}", snake);
     let id_doc = format!("The id of a `{name}`: `{prefix}_01jb8xk3m2f7q9t0v5n6c4d2ha`.");
     let columns_struct = format_ident!("{}Columns", name);
+    let key_columns_struct = format_ident!("{}KeyColumns", name);
     let columns_doc =
         format!("The columns of `{name}`, as the closures of its queries receive them.");
     let new_struct = format_ident!("New{}", name);
@@ -1035,6 +1105,10 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             fn columns() -> #columns_struct {
                 #columns_struct { #(#columns_values),* }
             }
+            type KeyColumns = #key_columns_struct;
+            fn key_columns() -> #key_columns_struct {
+                #key_columns_struct { #(#key_columns_values),* }
+            }
             type Relations = #relations_struct;
             fn relations() -> #relations_struct {
                 #relations_struct { #(#relation_values),* }
@@ -1092,6 +1166,14 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         #vis struct #columns_struct {
             #(#columns_fields),*
         }
+
+        #[doc(hidden)]
+        #[allow(dead_code)]
+        #vis struct #key_columns_struct {
+            #(#key_columns_fields),*
+        }
+
+        #(#key_impls)*
 
         #[doc = #relations_doc]
         #[doc(hidden)]
@@ -1410,13 +1492,43 @@ impl syn::parse::Parse for KeyCondition {
     }
 }
 
-/// The column of the field `field`; none for a field without one.
-fn column_names_of(field_columns: &[(String, String)], field: &Ident) -> Option<String> {
+/// The index and column of the field `field`; none for a field without one.
+fn field_column_of(field_columns: &[(String, String)], field: &Ident) -> Option<(usize, String)> {
     let field = field.unraw().to_string();
     field_columns
         .iter()
-        .find(|(name, _)| *name == field)
-        .map(|(_, column)| column.clone())
+        .enumerate()
+        .find(|(_, (name, _))| *name == field)
+        .map(|(index, (_, column))| (index, column.clone()))
+}
+
+/// The column of the field `field`; none for a field without one.
+fn column_names_of(field_columns: &[(String, String)], field: &Ident) -> Option<String> {
+    field_column_of(field_columns, field).map(|(_, column)| column)
+}
+
+/// Permutations of `items` for up to 4 columns; declared order only beyond that to avoid
+/// factorial growth in generated `Key` impls.
+fn key_permutations(items: &[usize]) -> Vec<Vec<usize>> {
+    if items.len() <= 1 || items.len() > 4 {
+        return vec![items.to_vec()];
+    }
+    let mut out = Vec::new();
+    for (i, &first) in items.iter().enumerate() {
+        let rest: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, &v)| v)
+            .collect();
+        for mut tail in key_permutations(&rest) {
+            let mut perm = Vec::with_capacity(items.len());
+            perm.push(first);
+            perm.append(&mut tail);
+            out.push(perm);
+        }
+    }
+    out
 }
 
 /// Words of SQL a `check` uses besides columns: operators, literals, and what follows `::`

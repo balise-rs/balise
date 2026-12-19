@@ -532,7 +532,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   photo per property, any number of others. Conditions are separated by commas and all
 ///   must hold; each is `field = value` or `field != value`, with `true`, `false`, `None`
 ///   (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a
-///   partial `UNIQUE` index on both engines, and not a key to `upsert` on (`DB0031`).
+///   partial `UNIQUE` index on both engines, and not a key to `upsert` on (`CMP0065`).
 ///   Search words: composite key, unique together, composite unique, unique constraint, multi column, partial unique, conditional unique, unique where, only one, one per, one cover, soft delete.
 /// - `#[index(a, b)]`: on the model, a non-unique index over the fields, in that order, in
 ///   the migration. `balise fix` writes the one a query needs (`PERF0007`). It takes the same

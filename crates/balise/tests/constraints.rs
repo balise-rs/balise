@@ -79,6 +79,15 @@ pub struct Profile {
 
 #[derive(Model, Debug)]
 #[model(owned_by = User)]
+pub struct Preference {
+    pub id: PreferenceId,
+    #[field(unique)]
+    pub user: BelongsTo<User>,
+    pub theme: String,
+}
+
+#[derive(Model, Debug)]
+#[model(owned_by = User)]
 #[unique(user, shop)]
 pub struct Favorite {
     pub id: FavoriteId,
@@ -419,14 +428,96 @@ async fn defaults_and_upserts() {
             .unwrap();
         assert_ne!(bobs.id, pending.id);
 
-        let error = Order::upsert(db, order(data.alice, data.shop, "A-9", 1), |o| o.quantity)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), "DB0031");
+        // Explicit owner in either order updates the same row.
+        let both = Order::upsert(db, order(data.alice, data.shop, "A-1", 8), |o| {
+            (o.user, o.reference)
+        })
+        .await
+        .unwrap();
+        assert_eq!((both.id, both.quantity), (pending.id, 8), "{engine:?}");
+        let swapped = Order::upsert(db, order(data.alice, data.shop, "A-1", 9), |o| {
+            (o.reference, o.user)
+        })
+        .await
+        .unwrap();
         assert_eq!(
-            error.message(),
-            "`Order::upsert` is on `user` and `quantity`, which no unique key of `Order` has"
+            (swapped.id, swapped.quantity),
+            (pending.id, 9),
+            "{engine:?}"
         );
+
+        // `owned_through` with `#[unique(order, sku)]`: with and without the parent field.
+        let line = Line::upsert(
+            db,
+            NewLine {
+                order: pending.id.into(),
+                sku: "SKU-1".into(),
+            },
+            |l| l.sku,
+        )
+        .await
+        .unwrap();
+        let same_line = Line::upsert(
+            db,
+            NewLine {
+                order: pending.id.into(),
+                sku: "SKU-1".into(),
+            },
+            |l| (l.order, l.sku),
+        )
+        .await
+        .unwrap();
+        assert_eq!(same_line.id, line.id, "{engine:?}");
+        let swapped_line = Line::upsert(
+            db,
+            NewLine {
+                order: pending.id.into(),
+                sku: "SKU-1".into(),
+            },
+            |l| (l.sku, l.order),
+        )
+        .await
+        .unwrap();
+        assert_eq!(swapped_line.id, line.id, "{engine:?}");
+
+        // `#[field(unique)]` on the owner field itself.
+        let pref = Preference::upsert(
+            db,
+            NewPreference {
+                user: Owner::trusted(data.alice, "a test upserts"),
+                theme: "light".into(),
+            },
+            |p| p.user,
+        )
+        .await
+        .unwrap();
+        let updated_pref = Preference::upsert(
+            db,
+            NewPreference {
+                user: Owner::trusted(data.alice, "a test upserts"),
+                theme: "dark".into(),
+            },
+            |p| p.user,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (updated_pref.id, updated_pref.theme.as_str()),
+            (pref.id, "dark"),
+            "{engine:?}"
+        );
+
+        // `#[field(unique)]` on a public model.
+        let alice = User::upsert(
+            db,
+            NewUser {
+                email: "alice@example.com".into(),
+            },
+            |u| u.email,
+        )
+        .await
+        .unwrap();
+        assert_eq!(alice.id, data.alice, "{engine:?}");
     }
 }
 
