@@ -122,12 +122,12 @@ It lists the lines of this file that still name the module: edit them by hand.
 To run a sidecar or companion service alongside the app (a PDF renderer, a headless browser of
 the app's own, a cache…), declare it in `compose.yaml`; place custom service code in a top-level
 `services/<name>/` folder (ignored by the app's `.dockerignore`). Every service of `compose.yaml`
-except `browser` (reserved for `balise page`) starts with `balise dev` and `balise dev start`
-(use Compose's `profiles:` to keep one off), appears in `balise dev status`, and stops with
-`balise dev stop`. With `build.output = "image"`, `balise build` also builds every extra service
-that has a `build:` section (named from its `image:` repository, or `<app>-<service>`). Pass a
-service's URL to the app as a `#[derive(Settings)]` variable in `app`'s `environment:` (e.g.
-`BALISE_RENDER_URL=http://render:8080`), never as a constant.
+except `browser` (reserved for `balise page`) starts with `balise dev` and `balise dev start`,
+appears in `balise dev status`, and stops with `balise dev stop`; Compose's `profiles:` keeps a
+service out of both `balise dev` and `balise build`. With `build.output = "image"`, `balise build`
+also builds every extra service that has a `build:` section (named from its `image:` repository, or
+`<app>-<service>`). Pass a service's URL to the app as a `#[derive(Settings)]` variable in `app`'s
+`environment:` (e.g. `BALISE_RENDER_URL=http://render:8080`), never as a constant.
 
 ## API in brief
 
