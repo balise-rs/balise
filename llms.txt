@@ -630,7 +630,8 @@ attribute, in the prelude
 
 attribute, in the prelude
 
-`#[get("/orders/{id}")]`: a handler for `GET` requests on this path.
+`#[get("/orders/{id}")]`: a handler for `GET` requests on this path; answers `HEAD` as
+well, with the same status and headers and no body.
 
 ### #[patch]
 
@@ -2937,6 +2938,13 @@ app.setting("signup.open", false);
 
 A `GET` of `path`, written as in the route's attribute: `/orders/{id}` filled in,
 without the API's prefix.
+
+### test::TestApp::head
+
+`pub fn head(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
+
+A `HEAD` of `path`: reaches the path's `GET` route and keeps its status and
+headers (including `Content-Length`) with an empty body.
 
 ### test::TestApp::post
 

@@ -159,7 +159,7 @@ pub fn why(
         }
         _ => None,
     };
-    if let (Some(answer), Some(Method::Get)) = (builtin, Method::parse(&method)) {
+    if let (Some(answer), Some(Method::Get | Method::Head)) = (builtin, Method::parse(&method)) {
         fields.push(("result".into(), text("health")));
         fields.push(("answer".into(), text(answer)));
         print(&Value::Object(fields));

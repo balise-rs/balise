@@ -147,6 +147,11 @@ async fn the_return_type_decides_the_status() {
     let response = request(address, "GET", "/orders/latest").await;
     assert!(response.starts_with("HTTP/1.1 303"), "{response}");
     assert!(response.contains("location: /orders/2\r\n"), "{response}");
+
+    let response = request(address, "HEAD", "/orders/latest").await;
+    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    assert!(response.contains("location: /orders/2\r\n"), "{response}");
+    assert!(response.ends_with("\r\n\r\n"), "{response}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
