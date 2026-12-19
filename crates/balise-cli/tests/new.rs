@@ -409,3 +409,26 @@ fn the_postgis_image_is_pinned_once() {
     }
     assert!(!read("../../justfile").contains("postgis/postgis:"));
 }
+
+#[test]
+fn compose_and_dockerignore_document_extra_services() {
+    let cwd = folder("extra-services-template");
+    let (out, code, _) = balise(&cwd, &["new", "shop", "--no-front"], false, "", &EVERYTHING);
+    assert_eq!(code, 0, "{out}");
+    let root = cwd.join("shop");
+    let compose = std::fs::read_to_string(root.join("compose.yaml")).unwrap();
+    for expected in [
+        "Extra services:",
+        "`balise build`",
+        "`browser` is reserved for `balise page`",
+        "# render:",
+        "#   build: ./services/render",
+    ] {
+        assert!(compose.contains(expected), "{expected} not in:\n{compose}");
+    }
+    let dockerignore = std::fs::read_to_string(root.join(".dockerignore")).unwrap();
+    assert!(
+        dockerignore.lines().any(|line| line == "/services/"),
+        "{dockerignore}"
+    );
+}

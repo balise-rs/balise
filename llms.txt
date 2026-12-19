@@ -3657,6 +3657,7 @@ session.lifetime = "30d"
 - `CLI0029` A module used by the code
 - `CLI0030` A module that cannot be removed
 - `CLI0031` A manifest that cannot be edited
+- `CLI0032` An extra service image could not be built
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route
@@ -3932,7 +3933,7 @@ session.lifetime = "30d"
 ## Commands
 
 - `balise new <name>`: Create a project. In a terminal, it asks what its options do not say.
-- `balise dev [start|status|stop]`: Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs it in the background, then `balise dev status` and `balise dev stop`.
+- `balise dev [start|status|stop]`: Run the app (and any extra services in `compose.yaml`) in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs them in the background, then `balise dev status` and `balise dev stop`.
 - `balise check`: Compile and lint the project: each problem with its code, where to fix it and how.
 - `balise introspect`: Show the map of the project: each route with its input, status and output and its name in the TypeScript client (`orders.list`), each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.
 - `balise search <name>`: Find a name in Balise's API, with its doc, or what to write instead of a name from another framework: `balise search Json`.
@@ -3947,7 +3948,7 @@ session.lifetime = "30d"
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise audit`: Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.
 - `balise fix [<code>]`: Apply the safe fixes of the findings of `balise check` and of the last `balise audit`: the index a query needs added to its model, the draft migration written again (`PERF0005`, `PERF0007`); an estimated total on a large table (`PERF0008`). `balise fix PERF0007` applies those of one code, its information too.
-- `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights; or that binary only, written to `target/balise/`. Refuses a project with errors or a draft migration.
+- `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights, plus an image for each extra service of `compose.yaml` with a `build:` section; or that binary only, written to `target/balise/` (extra services skipped). Refuses a project with errors or a draft migration.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
