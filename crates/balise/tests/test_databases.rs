@@ -340,3 +340,129 @@ async fn a_draft_is_rehearsed_on_rows_before_it_is_frozen() {
         assert!(!rehearse(&config, &files).await.unwrap().ran);
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn rehearsal_reports_fewer_rows_only_for_tables_the_draft_touches() {
+    use balise_orm::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
+    use balise_orm::{diff, migration, sql};
+
+    for (engine, url) in engines() {
+        let id_sql = match engine {
+            Engine::Postgres => "uuid",
+            Engine::Sqlite => "BLOB",
+        };
+        let text_sql = match engine {
+            Engine::Postgres => "text",
+            Engine::Sqlite => "TEXT",
+        };
+        let col = |name: &str, sql_type: &str, nullable: bool| SnapshotColumn {
+            name: name.into(),
+            sql: sql_type.into(),
+            nullable,
+            check: None,
+            constraint: None,
+            default: None,
+            references: None,
+            on_delete: None,
+        };
+        let render = |name: &'static str, before: &Snapshot, after: &Snapshot| -> Migration {
+            let changes = diff::diff(before, after, &[]).unwrap().changes;
+            let steps = sql::steps(&changes, before, after);
+            let text = migration::render(
+                &["Rehearsal test."],
+                &[],
+                false,
+                &steps,
+                &migration::Parsed::default(),
+            );
+            Migration {
+                name,
+                sql: Box::leak(text.into_boxed_str()),
+                schema: Box::leak(after.to_json().into_boxed_str()),
+            }
+        };
+
+        let mut constrained = col("name", text_sql, false);
+        constrained.check = Some("name = 'real_only'".into());
+        let mut booking_fk = col("booking_id", id_sql, false);
+        booking_fk.references = Some("bookings".into());
+
+        let base = Snapshot {
+            engine,
+            tables: vec![
+                SnapshotTable {
+                    name: "booking_items".into(),
+                    columns: vec![col("id", id_sql, false), booking_fk],
+                    indexes: Vec::new(),
+                },
+                SnapshotTable {
+                    name: "bookings".into(),
+                    columns: vec![col("id", id_sql, false), constrained],
+                    indexes: Vec::new(),
+                },
+                SnapshotTable {
+                    name: "notes".into(),
+                    columns: vec![col("id", id_sql, false), col("body", text_sql, false)],
+                    indexes: Vec::new(),
+                },
+            ],
+        };
+        let frozen = render("0001_create", &Snapshot::empty(engine), &base);
+        let config = config(engine, url.as_deref());
+        let add_column = |table: &str, column_name: &str| {
+            let mut after = base.clone();
+            after
+                .tables
+                .iter_mut()
+                .find(|t| t.name == table)
+                .unwrap()
+                .columns
+                .push(col(column_name, text_sql, true));
+            let draft = render("draft", &base, &after);
+            Files {
+                config: "",
+                budgets: "",
+                crate_name: "test_databases",
+                version: "0.1.0",
+                commit: None,
+                root: env!("CARGO_MANIFEST_DIR"),
+                migrations: Box::leak(Box::new([
+                    Migration {
+                        name: frozen.name,
+                        sql: frozen.sql,
+                        schema: frozen.schema,
+                    },
+                    draft,
+                ])),
+                assets: &[],
+            }
+        };
+
+        // Altering only the unrelated table hides the untouched constrained tables.
+        let unrelated = rehearse(&config, &add_column("notes", "tag"))
+            .await
+            .unwrap();
+        assert!(unrelated.ran, "{engine:?}");
+        assert_eq!(unrelated.rows, 2, "{engine:?}: {unrelated:?}");
+        assert!(unrelated.fewer.is_empty(), "{engine:?}: {unrelated:?}");
+        assert!(unrelated.stopped.is_none(), "{engine:?}: {unrelated:?}");
+
+        // Altering the constrained table reports it.
+        let parent = rehearse(&config, &add_column("bookings", "note"))
+            .await
+            .unwrap();
+        let tables: Vec<&str> = parent.fewer.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(tables, ["bookings"], "{engine:?}: {parent:?}");
+
+        // Altering the child table reports both the child and the empty parent that blocked it.
+        let child = rehearse(&config, &add_column("booking_items", "label"))
+            .await
+            .unwrap();
+        let tables: Vec<&str> = child.fewer.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            tables,
+            ["bookings", "booking_items"],
+            "{engine:?}: {child:?}"
+        );
+    }
+}

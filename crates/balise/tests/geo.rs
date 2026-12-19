@@ -516,3 +516,130 @@ async fn spatial_filters_use_the_index() {
     .await;
     assert!(inside.contains("sales_location_idx"), "{inside}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_rehearsed_on_tables_with_places_and_areas() {
+    use balise_core::config::load::Files;
+    use balise_core::config::{Config, Environment, Migration};
+    use balise_orm::snapshot::{Snapshot, SnapshotColumn};
+    use balise_orm::testing::rehearse;
+    use balise_orm::{diff, migration, sql, tables};
+
+    let _one = ONE.lock().await;
+    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
+        eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+        return;
+    };
+
+    let mut config = Config::defaults(Environment::Test);
+    config.set_module(balise_orm::ENGINE, "postgres".to_string());
+    config.set_module(balise_orm::URL, url);
+
+    let all_tables = tables(Engine::Postgres).unwrap();
+    let expected_rows = 2 * all_tables.len();
+    let base = Snapshot::of(Engine::Postgres, &all_tables);
+    let empty = Snapshot::empty(Engine::Postgres);
+    let initial_changes = diff::diff(&empty, &base, &[]).unwrap().changes;
+    let initial_steps = sql::steps(&initial_changes, &empty, &base);
+    let initial_sql = migration::render(
+        &["The models of the test."],
+        &[],
+        false,
+        &initial_steps,
+        &migration::Parsed::default(),
+    );
+    let frozen_sql: &'static str = Box::leak(initial_sql.into_boxed_str());
+    let frozen_schema: &'static str = Box::leak(base.to_json().into_boxed_str());
+
+    let draft_files = |table: &str, col_name: &str, nullable: bool, step: Option<&str>| -> Files {
+        let mut after = base.clone();
+        after
+            .tables
+            .iter_mut()
+            .find(|t| t.name == table)
+            .unwrap()
+            .columns
+            .push(SnapshotColumn {
+                name: col_name.into(),
+                sql: "text".into(),
+                nullable,
+                check: None,
+                constraint: None,
+                default: None,
+                references: None,
+                on_delete: None,
+            });
+        let changes = diff::diff(&base, &after, &[]).unwrap().changes;
+        let steps = sql::steps(&changes, &base, &after);
+        let parsed = migration::Parsed {
+            data: step
+                .map(|body| vec![(format!("{table}.{col_name}"), format!("{body}\n"))])
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        let text = migration::render(&["Draft."], &[], false, &steps, &parsed);
+        let frozen = Migration {
+            name: "0001_create",
+            sql: frozen_sql,
+            schema: frozen_schema,
+        };
+        let draft = Migration {
+            name: "draft",
+            sql: Box::leak(text.into_boxed_str()),
+            schema: Box::leak(after.to_json().into_boxed_str()),
+        };
+        Files {
+            config: "",
+            budgets: "",
+            crate_name: "geo",
+            version: "0.1.0",
+            commit: None,
+            root: env!("CARGO_MANIFEST_DIR"),
+            migrations: Box::leak(Box::new([frozen, draft])),
+            assets: &[],
+        }
+    };
+
+    // Adding an optional column to `pins`: every table holds 2 valid rows, no `fewer` warning.
+    let rehearsal = rehearse(&config, &draft_files("pins", "label", true, None))
+        .await
+        .unwrap();
+    assert!(rehearsal.ran);
+    assert_eq!(rehearsal.rows, expected_rows, "{rehearsal:?}");
+    assert!(rehearsal.fewer.is_empty(), "{rehearsal:?}");
+    assert!(rehearsal.stopped.is_none(), "{rehearsal:?}");
+
+    // Adding a required column to `houses` with a partial data step fails with DB0047,
+    // confirming `houses` actually holds rows and is rehearsed.
+    let error = rehearse(
+        &config,
+        &draft_files(
+            "houses",
+            "summary",
+            false,
+            Some("UPDATE houses SET summary = 'x' WHERE false;"),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code.map(|c| c.code()), Some("DB0047"), "{error:?}");
+
+    // Complete data step using PostGIS succeeds with valid geometries in both `location` and `parcel`.
+    let rehearsal = rehearse(
+        &config,
+        &draft_files(
+            "houses",
+            "summary",
+            false,
+            Some(
+                "UPDATE houses SET summary = CASE WHEN ST_IsValid(location::geometry) AND (parcel IS NULL OR ST_IsValid(parcel::geometry)) THEN 'ok' END;",
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(rehearsal.ran);
+    assert_eq!(rehearsal.rows, expected_rows, "{rehearsal:?}");
+    assert!(rehearsal.fewer.is_empty(), "{rehearsal:?}");
+    assert!(rehearsal.stopped.is_none(), "{rehearsal:?}");
+}
