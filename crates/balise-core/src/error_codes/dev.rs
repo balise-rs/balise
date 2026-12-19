@@ -405,9 +405,10 @@ route that is slow on this machine, and not wrong, gets a longer `call.timeout`.
         fix: "{fix}",
         explanation: r#"
 `--fill "label=value"` and `--click "text"` find what they act on by what the page shows,
-compared without case and without extra spaces, and the whole of it: a field by its label, else
-its `name`, else its placeholder; a button, a link or another control by its visible text or
-its `aria-label`; the text of a checkbox or a radio is its label's.
+compared without case and without extra spaces, and the whole of it: a field by its accessible
+name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name`,
+else its placeholder; a button, a link or another control by its accessible name; the name of a
+checkbox or a radio is its label's.
 
 Nothing matched. The page may not show it yet (an earlier action leads to it: put that one
 first), a text may be written differently (`Add line` is not `Add`), or the page is another

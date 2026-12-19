@@ -42,14 +42,14 @@ pub const COMMAND: Command = Command {
             "--fill",
             "label=value",
             &[],
-            "type into a field, as a person does; repeatable, run in order with `--click`. The field is found by its label, else its `name` (a list's lines: `lines.1.product`), else its placeholder, whole, ignoring case and extra spaces. A checkbox or a radio takes `checked` or `not checked`, a select an option's text or value. Several fields (DEV0032) or none (DEV0031) stop the run",
+            "type into a field, as a person does; repeatable, run in order with `--click`. The field is found by its accessible name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name` (a list's lines: `lines.1.product`), else its placeholder, whole, ignoring case and extra spaces. A checkbox or a radio takes `checked` or `not checked`, a select an option's text or value. Several fields (DEV0032) or none (DEV0031) stop the run",
         )
         .cli_only(),
         Opt::value(
             "--click",
             "text",
             &[],
-            "press the button, link or control whose visible text (or aria-label) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it; repeatable, in order with `--fill`. The report is of the page it leads to",
+            "press the button, link or control whose accessible name (visible text without hidden content, `aria-labelledby` or `aria-label`) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it; repeatable, in order with `--fill`. The report is of the page it leads to",
         )
         .cli_only(),
         Opt::value(

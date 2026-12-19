@@ -76,17 +76,23 @@ function Restock() {
   );
 }
 
-/** Loads the script, renders the page, and gives the report once the script has sent it. */
-async function rendered(asked: string[]) {
+/** Loads the script, renders `page`, and gives the report once the script has sent it. */
+async function renderedPage(page: ReturnType<typeof h>, asked: string[], setup?: () => void) {
   actions = asked;
   // The client's calls go through the script's `fetch`, as the page's do.
   new Function(script)();
   configure({ origin: "http://app.test", fetch: ((input: any, init: any) => globalThis.fetch(input, init)) as typeof fetch });
-  render(h(BaliseProvider, null, h(Restock)));
+  render(page);
+  setup?.();
   const until = Date.now() + 7000;
   while (!sent.report && Date.now() < until) await act(async () => new Promise((resolve) => setTimeout(resolve, 100)));
   assert.ok(sent.report, "the script reported");
   return sent.report;
+}
+
+/** Loads the script, renders the page, and gives the report once the script has sent it. */
+async function rendered(asked: string[]) {
+  return renderedPage(h(BaliseProvider, null, h(Restock)), asked);
 }
 
 test("a list is filled by the names of its lines, and the page's own errors are what is shown", async () => {
@@ -141,4 +147,137 @@ test("a run that navigated goes on where it was", async () => {
   assert.equal(report.failed_action.text, "lines.1.sku=pear");
   assert.deepEqual(report.calls[0], { method: "POST", path: "/api/x", status: 201 });
   assert.deepEqual(report.actions.map((a: any) => a.text), ["Add"]);
+});
+
+test("field names use the accessible name and skip aria-hidden marks and embedded options", async () => {
+  const page = h(
+    "form",
+    null,
+    h(
+      "label",
+      null,
+      h("span", null, "Prix (€)", h("span", { "aria-hidden": "true" }, "lu sur l'annonce")),
+      h("input", { name: "price" }),
+    ),
+    h("span", { id: "tot-a", hidden: true }, "Total", h("span", { "aria-hidden": "true" }, "ignored")),
+    h("span", { id: "tot-b" }, "EUR"),
+    h("input", { name: "total", "aria-labelledby": "tot-a tot-b" }),
+    h("label", null, "Raw label", h("input", { name: "pref", "aria-label": "Preferred label" })),
+    h(
+      "label",
+      null,
+      "Size ",
+      h("select", { name: "size" }, h("option", { value: "s" }, "Small"), h("option", { value: "l" }, "Large")),
+    ),
+  );
+  const report = await renderedPage(page, [
+    "fill Prix (€)=1",
+    "fill Total EUR=42",
+    "fill Preferred label=ok",
+    "fill Size=Large",
+  ]);
+  assert.equal(report.failed_action, null);
+  assert.deepEqual(
+    report.fields.map((f: any) => [f.label, f.value]),
+    [
+      ["Prix (€)", "1"],
+      ["Total EUR", "42"],
+      ["Preferred label", "ok"],
+      ["Size", "Large"],
+    ],
+  );
+  assert.match(report.text, /Prix \(€\)/);
+  assert.doesNotMatch(report.text, /lu sur l'annonce/);
+});
+
+test("controls, DEV0031 candidates, and links use the accessible name", async () => {
+  const clicked: string[] = [];
+  const page = h(
+    "div",
+    null,
+    h("button", { type: "button", onClick: () => clicked.push("save") }, h("span", { "aria-hidden": "true" }, "★"), " Save"),
+    h(
+      "button",
+      { type: "button", "aria-label": "Close", onClick: () => clicked.push("close") },
+      h("span", { "aria-hidden": "true" }, "×"),
+    ),
+    h("a", { href: "/orders" }, "Orders ", h("span", { "aria-hidden": "true" }, "→")),
+    h("a", { href: "/secret", style: { display: "none" } }, "Secret"),
+  );
+  const report = await renderedPage(page, ["click Save", "click Close", "click Missing"]);
+  assert.deepEqual(clicked, ["save", "close"]);
+  assert.deepEqual(report.links, [{ text: "Orders", href: "/orders" }]);
+  assert.equal(report.failed_action.cause, "none");
+  assert.deepEqual(report.failed_action.candidates, ["save", "close", "orders"]);
+});
+
+test("hidden fields are omitted from Fields and --fill", async () => {
+  const page = h(
+    "form",
+    null,
+    h("label", null, "Visible", h("input", { name: "visible" })),
+    h("label", { hidden: true }, "By hidden", h("input", { name: "h1" })),
+    h("div", { style: { display: "none" } }, h("label", null, "By display", h("input", { name: "h2" }))),
+    h("div", { style: { visibility: "hidden" } }, h("label", null, "By visibility", h("input", { name: "h3" }))),
+    h("div", { "aria-hidden": "true" }, h("label", null, "By aria", h("input", { name: "h4" }))),
+    h("div", { inert: true }, h("label", null, "By inert", h("input", { name: "h5" }))),
+  );
+  const report = await renderedPage(page, ["fill By display=1"]);
+  assert.equal(report.failed_action.cause, "none");
+  assert.deepEqual(report.failed_action.candidates, ["visible"]);
+  assert.deepEqual(
+    report.fields.map((f: any) => f.label),
+    ["Visible"],
+  );
+});
+
+test("page text leaves out hidden and off-screen elements while keeping visible and sr-only text", async () => {
+  const page = h(
+    "main",
+    null,
+    h("h1", null, "Dashboard"),
+    h("span", { id: "sr-edge", className: "sr-only" }, "Screen reader label"),
+    h("span", { "aria-hidden": "true" }, "decorative icon"),
+    h("p", { hidden: true }, "hidden paragraph"),
+    h("div", { inert: true }, h("p", null, "inert background")),
+    h("p", { style: { display: "none" } }, "display none text"),
+    h(
+      "div",
+      { style: { visibility: "hidden" } },
+      "visibility hidden text",
+      h("span", { style: { visibility: "visible" } }, "nested visible text"),
+    ),
+    h("details", null, h("summary", null, "Summary shown"), h("p", null, "Closed details body")),
+    h("span", { id: "recharts_measurement_span", style: { position: "absolute", top: "-20000px" } }, "0 k€"),
+    h("span", { id: "off-left", style: { position: "absolute", left: "-9999px" } }, "off left text"),
+    h("div", { id: "fixed-out", style: { position: "fixed" } }, "fixed offscreen drawer"),
+  );
+  const report = await renderedPage(page, [], () => {
+    const box = (id: string, rect: Partial<DOMRect>) => {
+      const el = document.getElementById(id)!;
+      el.getBoundingClientRect = () =>
+        ({ x: 0, y: 0, top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, toJSON: () => ({}), ...rect }) as DOMRect;
+    };
+    box("sr-edge", { top: -1, bottom: 0, left: -1, right: 0, width: 1, height: 1 });
+    box("recharts_measurement_span", { top: -20000, bottom: -19982, left: 0, right: 40, width: 40, height: 18 });
+    box("off-left", { top: 10, bottom: 30, left: -9999, right: -9900, width: 99, height: 20 });
+    box("fixed-out", { top: 0, bottom: 100, left: 2000, right: 2300, width: 300, height: 100 });
+  });
+  assert.match(report.text, /Dashboard/);
+  assert.match(report.text, /Screen reader label/);
+  assert.match(report.text, /nested visible text/);
+  assert.match(report.text, /Summary shown/);
+  for (const absent of [
+    "decorative icon",
+    "hidden paragraph",
+    "inert background",
+    "display none text",
+    "visibility hidden text",
+    "Closed details body",
+    "0 k€",
+    "off left text",
+    "fixed offscreen drawer",
+  ]) {
+    assert.ok(!report.text.includes(absent), `unexpected ${JSON.stringify(absent)} in ${JSON.stringify(report.text)}`);
+  }
 });

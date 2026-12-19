@@ -76,6 +76,13 @@ fn a_page_is_rendered_signed_in_or_not() {
         r#"<canvas id="hidden" style="display:none"></canvas>"#,
         r#"<div style="height:0;overflow:hidden"><canvas id="folded" style="display:block;width:10px;height:0"></canvas></div>"#,
         r#"<svg width="0" height="0"></svg><img alt="" width="1" height="1" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">"#,
+        // Hidden, off-screen, and accessible-name fixtures (#140).
+        r#"<span id="recharts_measurement_span" aria-hidden="true" style="position:absolute;top:-20000px;left:0">0 k€</span>"#,
+        r#"<span style="position:absolute;top:-20000px;left:0">offscreen measurement</span>"#,
+        r#"<span aria-hidden="true">decorative badge</span>"#,
+        r#"<div style="display:none"><label>Ghost field<input name="ghost" /></label></div>"#,
+        r#"<form><label><span>Prix (€)<span aria-hidden="true">lu sur l'annonce</span></span><input name="prix" /></label></form>"#,
+        r#"<button type="button" aria-label="Dismiss banner" onclick="document.getElementById('banner-state').textContent='Banner dismissed'"><span aria-hidden="true">×</span></button><span id="banner-state"></span>"#,
     );
     std::fs::write(
         &index,
@@ -196,6 +203,20 @@ fn a_page_is_rendered_signed_in_or_not() {
                 ],
             ),
             balise(&root, &["page", "/", "--timezone", "Mars/Base"]),
+            // Accessible names: a label with an aria-hidden mark, and an aria-label button.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders",
+                    "--as",
+                    "ann",
+                    "--fill",
+                    "Prix (€)=1",
+                    "--click",
+                    "Dismiss banner",
+                ],
+            ),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
@@ -217,6 +238,7 @@ fn a_page_is_rendered_signed_in_or_not() {
         (desktop, desktop_code),
         (none, none_code),
         (mars, mars_code),
+        (accessible, accessible_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
@@ -336,4 +358,23 @@ fn a_page_is_rendered_signed_in_or_not() {
     assert_eq!(mars_code, 2, "{mars}");
     assert!(mars.contains("CLI0004"), "{mars}");
     assert!(mars.contains("--timezone"), "{mars}");
+
+    // Hidden and off-screen elements stay out of Text and Fields; accessible names drive actions.
+    for absent in [
+        "0 k€",
+        "offscreen measurement",
+        "decorative badge",
+        "lu sur l'annonce",
+        "Ghost field",
+    ] {
+        assert!(!signed_in.contains(absent), "{absent} in {signed_in}");
+    }
+    assert!(signed_in.contains("\n  Prix (€): (empty)\n"), "{signed_in}");
+    assert_eq!(accessible_code, 0, "{accessible}");
+    assert!(
+        accessible.contains("\nActions:\n  fill Prix (€)=1\n  click Dismiss banner\n"),
+        "{accessible}"
+    );
+    assert!(accessible.contains("\n  Prix (€): \"1\"\n"), "{accessible}");
+    assert!(accessible.contains("  Banner dismissed\n"), "{accessible}");
 }

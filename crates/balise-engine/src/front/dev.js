@@ -156,14 +156,294 @@
     };
   }
 
+  // ---- Visibility, accessible names, and page text ----
+
+  const HIDDEN_ATTR = "[hidden],[inert],[aria-hidden='true']";
+  const SKIP_TEXT = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "DATALIST"]);
+  const SKIP_CONTROL = new Set(["INPUT", "SELECT", "TEXTAREA"]);
+  const SKIP_PAGE_TEXT = new Set([
+    ...SKIP_TEXT,
+    ...SKIP_CONTROL,
+    "HEAD",
+    "TITLE",
+    "OPTION",
+    "OPTGROUP",
+    "IFRAME",
+    "OBJECT",
+    "AUDIO",
+    "VIDEO",
+    "CANVAS",
+  ]);
+  const SKIP_SVG = new Set(["defs", "desc", "metadata", "title", "style", "script"]);
+  const BLOCK_TAGS = new Set([
+    "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DETAILS", "DIALOG", "DIV", "DL", "DT",
+    "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6",
+    "HEADER", "HGROUP", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "SUMMARY",
+    "TABLE", "TR", "UL",
+  ]);
+  const collapse = (text) => String(text ?? "").trim().replace(/\s+/g, " ");
+  const hasLayout = () => document.documentElement.getBoundingClientRect().width > 0;
+  const isHiddenByDetails = (el) =>
+    el.parentElement?.tagName === "DETAILS" && !el.parentElement.open && el.tagName !== "SUMMARY";
+  const isInvisible = (style) => style.visibility === "hidden" || style.visibility === "collapse";
+  const isHiddenNode = (el, style) =>
+    el.hasAttribute("hidden") ||
+    el.hasAttribute("inert") ||
+    el.getAttribute("aria-hidden") === "true" ||
+    style.display === "none" ||
+    style.contentVisibility === "hidden" ||
+    isHiddenByDetails(el);
+
+  // Whether an element is hidden from people (not painted, or excluded from the accessibility tree).
+  function isHidden(el) {
+    if (el.closest(HIDDEN_ATTR)) return true;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || isInvisible(style) || style.contentVisibility === "hidden") return true;
+    if (hasLayout()) return style.display !== "contents" && el.getClientRects().length === 0;
+    let vis = style.visibility;
+    for (let up = el; up; up = up.parentElement) {
+      if (isHiddenByDetails(up)) return true;
+      const s = up === el ? style : getComputedStyle(up);
+      if (s.display === "none" || s.contentVisibility === "hidden") return true;
+      if (!vis && s.visibility) vis = s.visibility;
+    }
+    return vis === "hidden" || vis === "collapse";
+  }
+
+  // Whether a single element sits completely off-screen: above or left of the document origin
+  // (where scrolling cannot reach), or `position: fixed` completely outside the viewport.
+  // `.sr-only` (1×1 with `margin: -1px` at the top-left edge) stays on-screen.
+  function isOffscreenNode(el, style, rtl) {
+    const rect = el.getBoundingClientRect();
+    if (style.position === "fixed") {
+      const offLeft = rect.width > 1 ? rect.right <= 0 : rect.right < 0;
+      const offTop = rect.height > 1 ? rect.bottom <= 0 : rect.bottom < 0;
+      const offRight = window.innerWidth > 0 && rect.left >= window.innerWidth;
+      const offBottom = window.innerHeight > 0 && rect.top >= window.innerHeight;
+      return offLeft || offTop || offRight || offBottom;
+    }
+    const bottom = rect.bottom + (window.scrollY || 0);
+    const right = rect.right + (window.scrollX || 0);
+    const offTop = rect.height > 1 ? bottom <= 0 : bottom < 0;
+    const offLeft = !rtl && (rect.width > 1 ? right <= 0 : right < 0);
+    return offTop || offLeft;
+  }
+
+  function isOffscreen(el) {
+    const rtl = getComputedStyle(document.documentElement).direction === "rtl";
+    for (let up = el; up && up !== document.body && up !== document.documentElement; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (up === el || style.position === "fixed") {
+        if (isOffscreenNode(up, style, rtl)) return true;
+      }
+      if (style.position === "fixed") break;
+    }
+    return false;
+  }
+
+  const shown = (el) => !isHidden(el) && !isOffscreen(el);
+
+  function isBlock(el, style) {
+    const display = style.display;
+    if (!display) return BLOCK_TAGS.has(el.tagName);
+    return (
+      display !== "inline" &&
+      display !== "contents" &&
+      display !== "table-cell" &&
+      !display.startsWith("inline-") &&
+      !display.startsWith("ruby")
+    );
+  }
+
+  function labelledBy(el, skipControl, visited) {
+    const ids = el.getAttribute("aria-labelledby");
+    if (!ids) return "";
+    const names = [];
+    for (const id of ids.trim().split(/\s+/)) {
+      const ref = id && document.getElementById(id);
+      if (!ref) continue;
+      const text = accessibleText(ref, { skipControl: ref === el ? null : skipControl, fromRef: true, visited });
+      if (text) names.push(text);
+    }
+    return collapse(names.join(" "));
+  }
+
+  // The text a screen reader hears for a subtree, leaving out hidden content and embedded controls.
+  function accessibleText(root, { skipControl = null, fromRef = false, visited = new Set() } = {}) {
+    if (!root || visited.has(root)) return "";
+    const seen = new Set(visited);
+    seen.add(root);
+    const parts = [];
+    const push = (chunk) => {
+      if (chunk) parts.push(chunk);
+    };
+
+    function walk(node, isRoot, parentInvisible) {
+      if (node.nodeType === 3) {
+        if (!parentInvisible) push(node.nodeValue);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node === skipControl) return;
+      if (!isRoot && seen.has(node)) return;
+      const tag = node.tagName;
+      if (SKIP_TEXT.has(tag)) return;
+      if (node.namespaceURI === "http://www.w3.org/2000/svg" && SKIP_SVG.has(tag)) return;
+      if (!isRoot && SKIP_CONTROL.has(tag)) return;
+
+      const style = getComputedStyle(node);
+      if (!(isRoot && fromRef) && isHiddenNode(node, style)) return;
+
+      const invisible = isRoot && fromRef ? false : style.visibility ? isInvisible(style) : parentInvisible;
+      if (tag === "BR") {
+        if (!invisible) push(" ");
+        return;
+      }
+      if (tag === "IMG") {
+        if (!invisible) {
+          const alt = node.getAttribute("alt");
+          if (alt) push(` ${alt} `);
+        }
+        return;
+      }
+
+      if (!isRoot) {
+        if (!fromRef) {
+          const by = labelledBy(node, skipControl, seen);
+          if (by) {
+            push(` ${by} `);
+            return;
+          }
+        }
+        const aria = collapse(node.getAttribute("aria-label"));
+        if (aria) {
+          push(` ${aria} `);
+          return;
+        }
+      }
+
+      const block = !isRoot && isBlock(node, style);
+      if (block) push(" ");
+      for (const child of node.childNodes) walk(child, false, invisible);
+      if (block) push(" ");
+    }
+
+    walk(root, true, false);
+    return collapse(parts.join(""));
+  }
+
+  // The accessible name of a field, link or control: `aria-labelledby`, then `aria-label`, then
+  // associated `<label>` (for form fields) or subtree text without hidden content.
+  function accessibleName(el) {
+    const by = labelledBy(el, el, new Set());
+    if (by) return by;
+    const aria = collapse(el.getAttribute("aria-label"));
+    if (aria) return aria;
+    const tag = el.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+      const type = (el.getAttribute("type") || tag).toLowerCase();
+      if (el.labels?.length) {
+        const names = [];
+        for (const label of el.labels) {
+          if (isHidden(label)) continue;
+          const text = accessibleText(label, { skipControl: el });
+          if (text) names.push(text);
+        }
+        if (names.length) return collapse(names.join(" "));
+      }
+      if (tag === "INPUT") {
+        if (type === "submit" || type === "button" || type === "reset") {
+          const val = collapse(el.value);
+          if (val) return val;
+          if (type === "submit") return "Submit";
+          if (type === "reset") return "Reset";
+        }
+        if (type === "image") return collapse(el.getAttribute("alt") || el.value);
+      }
+      return "";
+    }
+    return accessibleText(el) || collapse(el.getAttribute("title"));
+  }
+
+  // What a person sees or hears on the page: leaves out `aria-hidden`, hidden and off-screen
+  // elements while keeping `.sr-only` text.
+  function visibleText(root) {
+    if (!root) return "";
+    const layout = hasLayout();
+    const rtl = getComputedStyle(document.documentElement).direction === "rtl";
+    const lines = [];
+    let line = "";
+    const flush = () => {
+      const trimmed = line.trim();
+      if (trimmed) lines.push(trimmed);
+      line = "";
+    };
+    const append = (text, ws) => {
+      if (!text) return;
+      if (ws === "pre" || ws === "pre-wrap" || ws === "break-spaces") {
+        const split = text.split(/\r?\n/);
+        for (let i = 0; i < split.length; i++) {
+          if (i > 0) flush();
+          line += split[i];
+        }
+        return;
+      }
+      if (ws === "pre-line") {
+        const split = text.split(/\r?\n/);
+        for (let i = 0; i < split.length; i++) {
+          if (i > 0) flush();
+          const chunk = split[i].replace(/[ \t]+/g, " ");
+          line += line.endsWith(" ") && chunk.startsWith(" ") ? chunk.slice(1) : chunk;
+        }
+        return;
+      }
+      const chunk = text.replace(/\s+/g, " ");
+      if (chunk === " " && (!line || line.endsWith(" ") || line.endsWith("\t"))) return;
+      line += (line.endsWith(" ") || line.endsWith("\t")) && chunk.startsWith(" ") ? chunk.slice(1) : chunk;
+    };
+
+    function walk(node, isRoot, parentInvisible, parentWs) {
+      if (node.nodeType === 3) {
+        if (!parentInvisible) append(node.nodeValue, parentWs);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName;
+      const svg = node.namespaceURI === "http://www.w3.org/2000/svg";
+      if (SKIP_PAGE_TEXT.has(tag) || (svg && SKIP_SVG.has(tag))) return;
+      const style = getComputedStyle(node);
+      if (isHiddenNode(node, style)) return;
+      if (layout && !svg && style.display !== "contents" && node.getClientRects().length === 0) return;
+      if (!isRoot && isOffscreenNode(node, style, rtl)) return;
+
+      const invisible = style.visibility ? isInvisible(style) : parentInvisible;
+      const ws = style.whiteSpace || parentWs;
+      if (tag === "BR") {
+        if (!invisible) flush();
+        return;
+      }
+      const cell = style.display === "table-cell" || (!style.display && (tag === "TD" || tag === "TH"));
+      if (cell && line.trim()) line = `${line.trimEnd()}\t`;
+      const block = !isRoot && (isBlock(node, style) || (svg && tag === "text"));
+      if (block) flush();
+      for (const child of node.childNodes) walk(child, false, invisible, ws);
+      if (block) flush();
+    }
+
+    walk(root, true, false, "");
+    flush();
+    return lines.join("\n");
+  }
+
   // The links of the page, where they lead: a path for one of the site.
   function links() {
     const seen = new Set();
     const out = [];
     for (const link of document.querySelectorAll("a[href]")) {
+      if (!shown(link)) continue;
       const url = new URL(link.getAttribute("href"), location.href);
       const href = url.origin === location.origin ? url.pathname + url.search + url.hash : url.href;
-      const text = (link.innerText || link.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ");
+      const text = accessibleName(link);
       const key = `${text}\n${href}`;
       if (seen.has(key) || out.length >= 50) continue;
       seen.add(key);
@@ -263,9 +543,7 @@
     const out = [];
     for (const el of document.querySelectorAll(DRAWN)) {
       if (out.length >= SHOWN * 4) break;
-      if (!none(el) || el.getClientRects().length === 0) continue;
-      if (getComputedStyle(el).visibility === "hidden") continue;
-      if (el.closest("[hidden],[inert],[aria-hidden='true']")) continue;
+      if (!none(el) || el.getClientRects().length === 0 || isHidden(el)) continue;
       let skip = false;
       let parent = null;
       for (let up = el.parentElement; up; up = up.parentElement) {
@@ -283,14 +561,12 @@
   // The fields of the page's forms, with what they hold: a password is never sent.
   function fields() {
     const out = [];
-    for (const field of document.querySelectorAll("input, select, textarea")) {
+    for (const field of fieldElements()) {
       if (out.length >= 50) break;
       const type = (field.getAttribute("type") || field.tagName).toLowerCase();
-      if (type === "hidden" || type === "submit" || type === "button") continue;
-      const label =
-        (field.labels?.[0]?.innerText || field.getAttribute("aria-label") || field.name || field.getAttribute("placeholder") || type)
-          .trim()
-          .replace(/\s+/g, " ");
+      const label = collapse(
+        accessibleName(field) || field.name || field.getAttribute("placeholder") || field.getAttribute("title") || type,
+      );
       let value;
       if (type === "password") value = field.value ? "(hidden)" : "";
       else if (type === "checkbox" || type === "radio") value = field.checked ? "checked" : "not checked";
@@ -312,22 +588,25 @@
 
   // ---- Actions: what `--fill` and `--click` do ----
 
-  const norm = (text) => String(text ?? "").trim().replace(/\s+/g, " ").toLowerCase();
-  const shown = (el) => el.getClientRects().length > 0;
+  const norm = (text) => collapse(text).toLowerCase();
+  const fieldShown = (field, type) =>
+    shown(field) ||
+    ((type === "checkbox" || type === "radio") && !isHidden(field) && [...(field.labels ?? [])].some(shown));
 
   // The fields a person can type in or choose, as the report lists them.
   function fieldElements() {
     return [...document.querySelectorAll("input, select, textarea")].filter((field) => {
       const type = (field.getAttribute("type") || field.tagName).toLowerCase();
-      return type !== "hidden" && type !== "submit" && type !== "button" && shown(field);
+      return type !== "hidden" && type !== "submit" && type !== "button" && fieldShown(field, type);
     });
   }
 
-  // The names a field answers to, by rule: its label, then its `name`, then its placeholder.
+  // The names a field answers to, by rule: its accessible name, then its `name`, placeholder, title.
   const fieldRules = [
-    (field) => [...(field.labels ?? [])].map((label) => label.innerText).concat(field.getAttribute("aria-label") ?? ""),
+    (field) => [accessibleName(field)],
     (field) => [field.name],
     (field) => [field.getAttribute("placeholder")],
+    (field) => [field.getAttribute("title")],
   ];
 
   function fieldsNamed(text) {
@@ -340,26 +619,33 @@
   }
 
   function describeField(field) {
-    const label = norm(field.labels?.[0]?.innerText || field.getAttribute("aria-label") || "");
+    const label = norm(accessibleName(field));
     const name = field.name || "";
-    return label && name && label !== name.toLowerCase() ? `${label} (${name})` : label || name || field.getAttribute("placeholder") || field.tagName.toLowerCase();
+    return label && name && label !== name.toLowerCase()
+      ? `${label} (${name})`
+      : label || name || field.getAttribute("placeholder") || field.getAttribute("title") || field.tagName.toLowerCase();
   }
 
   const clickable = "button, a[href], [role=button], input[type=submit], input[type=button], summary";
-  const textOf = (el) => norm(el.innerText || el.value || el.getAttribute("aria-label") || "");
+  const textOf = (el) => norm(accessibleName(el));
 
   function controlsNamed(text) {
     const want = norm(text);
     const found = new Set();
     for (const el of document.querySelectorAll(clickable)) {
-      if (!shown(el)) continue;
-      if (textOf(el) === want || norm(el.getAttribute("aria-label")) === want) found.add(el);
+      if (shown(el) && textOf(el) === want) found.add(el);
     }
-    // The text of a checkbox or a radio is its label's.
+    // The name of a checkbox or a radio is its label's.
     if (!found.size) {
       for (const label of document.querySelectorAll("label")) {
         const control = label.control;
-        if (control && shown(label) && ["checkbox", "radio"].includes(control.type) && norm(label.innerText) === want) {
+        if (
+          control &&
+          shown(label) &&
+          !isHidden(control) &&
+          ["checkbox", "radio"].includes(control.type) &&
+          norm(accessibleName(control)) === want
+        ) {
           found.add(control);
         }
       }
@@ -478,7 +764,7 @@
         token: render.token,
         page: here(),
         settled,
-        text: document.body?.innerText ?? "",
+        text: visibleText(document.body),
         links: links(),
         fields: fields(),
         environment: environment(),
