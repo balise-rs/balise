@@ -286,6 +286,100 @@ pub fn steps(changes: &[Change], old: &Snapshot, new: &Snapshot) -> Vec<Step> {
     steps
 }
 
+/// How PostgreSQL changes a column from one type to another.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Conversion {
+    /// `column::type` runs: the types have a cast (which may still refuse a value).
+    Cast,
+    /// A known conversion that is not a cast, with the line that says what it assumes.
+    Using { note: String, expression: String },
+    /// No cast and no conversion Balise knows: the type cannot change in place.
+    None,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Family {
+    Json,
+    Uuid,
+    /// `integer` is the only one with a cast to and from `boolean`.
+    Int {
+        four_bytes: bool,
+    },
+    Float,
+    Bool,
+    Time,
+    Timestamp,
+    Date,
+    Geography,
+    /// `text`, and every type Balise does not list: all have a cast.
+    Other,
+}
+
+fn family(sql: &str) -> Family {
+    let sql = sql.trim();
+    match sql {
+        "jsonb" | "json" => Family::Json,
+        "uuid" => Family::Uuid,
+        "smallint" | "bigint" => Family::Int { four_bytes: false },
+        "integer" => Family::Int { four_bytes: true },
+        "double precision" | "real" => Family::Float,
+        "boolean" => Family::Bool,
+        "time" => Family::Time,
+        "timestamptz" => Family::Timestamp,
+        "date" => Family::Date,
+        _ if sql.starts_with("geography") => Family::Geography,
+        _ => Family::Other,
+    }
+}
+
+/// What PostgreSQL needs to turn `column`, of type `from`, into `to`. Only the pairs that
+/// were checked on PostgreSQL 19 with PostGIS to have no cast are `None`: a pair that is not
+/// listed is a `Cast`, so correct code is never refused.
+pub(crate) fn conversion(from: &str, to: &str, column: &str) -> Conversion {
+    let (a, b) = (family(from), family(to));
+    match (a, b) {
+        (Family::Json, Family::Geography) => {
+            let geojson = format!(
+                "ST_SetSRID(ST_GeomFromGeoJSON(NULLIF({column}, 'null'::jsonb)::text), 4326)"
+            );
+            let expression = if to.starts_with("geography(MultiPolygon") {
+                format!("ST_Multi({geojson})::{to}")
+            } else {
+                format!("{geojson}::{to}")
+            };
+            return Conversion::Using {
+                note: "jsonb to geography: the column is read as GeoJSON".into(),
+                expression,
+            };
+        }
+        (Family::Geography, Family::Json) => {
+            return Conversion::Using {
+                note: "geography to jsonb: the column is written as GeoJSON".into(),
+                expression: format!("ST_AsGeoJSON({column})::jsonb"),
+            };
+        }
+        _ => {}
+    }
+    let cast = match (a, b) {
+        (Family::Int { .. }, Family::Int { .. }) => true,
+        _ if a == b => true,
+        (Family::Other, _) | (_, Family::Other) => true,
+        (Family::Int { .. }, Family::Float) | (Family::Float, Family::Int { .. }) => true,
+        (Family::Json, Family::Int { .. } | Family::Float | Family::Bool) => true,
+        (Family::Int { four_bytes: true }, Family::Bool)
+        | (Family::Bool, Family::Int { four_bytes: true }) => true,
+        (Family::Date, Family::Timestamp) | (Family::Timestamp, Family::Date | Family::Time) => {
+            true
+        }
+        _ => false,
+    };
+    if cast {
+        Conversion::Cast
+    } else {
+        Conversion::None
+    }
+}
+
 /// What PostgreSQL does to change a column in place.
 fn alter(
     table: &str,
@@ -311,9 +405,14 @@ fn alter(
         ));
     }
     if from.sql != to.sql {
+        let (note, using) = match conversion(&from.sql, &to.sql, &column) {
+            Conversion::Using { note, expression } => (format!("-- {note}\n"), expression),
+            // No cast: the diff refuses it before this runs.
+            Conversion::Cast | Conversion::None => (String::new(), format!("{column}::{}", to.sql)),
+        };
         before.push(format!(
-            "{prefix} ALTER COLUMN {column} TYPE {} USING {column}::{};",
-            to.sql, to.sql
+            "{note}{prefix} ALTER COLUMN {column} TYPE {} USING {using};",
+            to.sql
         ));
     }
     if from.nullable && !to.nullable {
@@ -717,6 +816,63 @@ mod migration_tests {
         let diff = diff(before, after, &decisions).unwrap();
         assert!(diff.unused.is_empty(), "{:?}", diff.unused);
         render(&steps(&diff.changes, before, after))
+    }
+
+    fn retyped(from: &str, to: &str) -> String {
+        let before = Snapshot {
+            engine: Engine::Postgres,
+            tables: vec![table("properties", vec![column("outline", from)])],
+        };
+        let after = Snapshot {
+            engine: Engine::Postgres,
+            tables: vec![table("properties", vec![column("outline", to)])],
+        };
+        migrate(&before, &after, &[])
+    }
+
+    #[test]
+    fn jsonb_becomes_geography_as_geojson() {
+        let polygon = retyped("jsonb", "geography(MultiPolygon,4326)");
+        assert!(
+            polygon.ends_with(
+                "-- jsonb to geography: the column is read as GeoJSON\n\
+             ALTER TABLE properties ALTER COLUMN outline TYPE geography(MultiPolygon,4326) USING ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(NULLIF(outline, 'null'::jsonb)::text), 4326))::geography(MultiPolygon,4326);"
+            ),
+            "{polygon}"
+        );
+        let point = retyped("jsonb", "geography(Point,4326)");
+        assert!(
+            point.contains("USING ST_SetSRID(ST_GeomFromGeoJSON("),
+            "{point}"
+        );
+        assert!(!point.contains("ST_Multi"), "{point}");
+        let back = retyped("geography(Point,4326)", "jsonb");
+        assert!(back.contains("-- geography to jsonb"), "{back}");
+        assert!(
+            back.ends_with("USING ST_AsGeoJSON(outline)::jsonb;"),
+            "{back}"
+        );
+    }
+
+    #[test]
+    fn a_type_with_a_cast_keeps_the_plain_cast() {
+        assert_eq!(
+            retyped("integer", "bigint"),
+            "ALTER TABLE properties ALTER COLUMN outline TYPE bigint USING outline::bigint;"
+        );
+        assert!(retyped("text", "geography(Point,4326)").ends_with(
+            "ALTER TABLE properties ALTER COLUMN outline TYPE geography(Point,4326) USING outline::geography(Point,4326);"
+        ));
+        assert_eq!(conversion("uuid", "integer", "c"), Conversion::None);
+        assert_eq!(conversion("smallint", "bigint", "c"), Conversion::Cast);
+        assert_eq!(conversion("bigint", "boolean", "c"), Conversion::None);
+        assert_eq!(conversion("integer", "boolean", "c"), Conversion::Cast);
+    }
+
+    #[test]
+    fn the_draft_of_a_conversion_is_stable_across_rewrites() {
+        let first = retyped("jsonb", "geography(MultiPolygon,4326)");
+        assert_eq!(first, retyped("jsonb", "geography(MultiPolygon,4326)"));
     }
 
     /// `orders` gains a unique key, an index renamed with its table, a required column with a

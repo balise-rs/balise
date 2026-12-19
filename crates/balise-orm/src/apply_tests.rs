@@ -515,3 +515,94 @@ async fn a_partial_key_is_refused_by_rows_that_break_it() {
         assert_eq!(error.code, Some(DB0014), "{engine:?}: {}", error.message);
     }
 }
+
+/// `properties` with an `id` and the `outline` as `sql` types it.
+fn properties(outline: &str) -> Snapshot {
+    Snapshot {
+        engine: Engine::Postgres,
+        tables: vec![SnapshotTable {
+            name: "properties".into(),
+            columns: vec![
+                column("id", "uuid", false),
+                column("outline", outline, true),
+            ],
+            indexes: Vec::new(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_jsonb_column_becomes_geography_with_its_rows_and_back() {
+    let _postgres = POSTGRES.lock().await;
+    // PostgreSQL with PostGIS only, like `just test-postgres`.
+    for db in databases("jsonb_geography").await {
+        if db.engine() != Engine::Postgres {
+            continue;
+        }
+        let polygon = r#"{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}"#;
+        let multi = r#"{"type":"MultiPolygon","coordinates":[[[[2,2],[3,2],[3,3],[2,2]]]]}"#;
+        let json = properties("jsonb");
+        let geo = properties("geography(MultiPolygon,4326)");
+        let first = made(
+            "0001_create",
+            &Snapshot::empty(Engine::Postgres),
+            &json,
+            &[],
+            &[],
+        );
+        migrate(&db, &migrations(&[first]), true).await.unwrap();
+        db.batch(&format!(
+            "INSERT INTO properties (id, outline) VALUES \
+             (gen_random_uuid(), '{polygon}'), (gen_random_uuid(), '{multi}'), \
+             (gen_random_uuid(), NULL), (gen_random_uuid(), 'null'::jsonb);"
+        ))
+        .await
+        .unwrap();
+        let second = made("0002_geography", &json, &geo, &[], &[]);
+        assert!(
+            second
+                .sql
+                .contains("-- jsonb to geography: the column is read as GeoJSON")
+        );
+        migrate(&db, &migrations(&[first, second]), true)
+            .await
+            .unwrap();
+        let rows = db
+            .rows(
+                "SELECT ST_AsText(outline::geometry) FROM properties \
+                 ORDER BY outline IS NULL, ST_AsText(outline::geometry)",
+            )
+            .await
+            .unwrap();
+        let text: Vec<Option<String>> = rows.into_iter().map(|r| r[0].clone()).collect();
+        assert_eq!(
+            text,
+            [
+                Some("MULTIPOLYGON(((0 0,1 0,1 1,0 0)))".to_string()),
+                Some("MULTIPOLYGON(((2 2,3 2,3 3,2 2)))".to_string()),
+                None,
+                None
+            ]
+        );
+        // The draft is the same when it is made again.
+        assert_eq!(
+            second.sql,
+            made("0002_geography", &json, &geo, &[], &[]).sql
+        );
+
+        // And back to JSON: the rows keep their shape.
+        let third = made("0003_json", &geo, &json, &[], &[]);
+        migrate(&db, &migrations(&[first, second, third]), true)
+            .await
+            .unwrap();
+        let rows = db
+            .rows("SELECT outline->>'type' FROM properties WHERE outline IS NOT NULL ORDER BY 1")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].as_deref(), Some("MultiPolygon"));
+        db.batch("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+            .await
+            .unwrap();
+    }
+}

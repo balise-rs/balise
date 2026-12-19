@@ -516,6 +516,55 @@ fn removing_a_module_drops_its_table_without_a_breaking_change() {
     assert!(!frozen.contains("-- breaking:"), "{frozen}");
 }
 
+/// A frozen field retyped in place: `jsonb` to a `Polygon` is converted as GeoJSON, and a pair
+/// that PostgreSQL has no cast for is refused by `balise check` and `balise migrate` (`DB0057`)
+/// before any SQL runs, with the steps of the new column.
+#[test]
+fn a_column_retyped_in_place_is_converted_or_refused() {
+    let root = new_project("migrate-retype", &["--no-example"]);
+    let draft = root.join("migrations/draft/up.sql");
+    let models = |outline: &str, open: &str| {
+        format!(
+            "    pub name: String,\n    pub outline: Option<{outline}>,\n    pub open: {open},\n"
+        )
+    };
+    with_models(&root, "postgres", &models("Json<JsonValue>", "bool"));
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // `Json<T>` to `Polygon`: the draft converts it, and writes it the same each time.
+    with_models(&root, "postgres", &models("Polygon", "bool"));
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("type `jsonb` to `geography(MultiPolygon,4326)`"),
+        "{out}"
+    );
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    assert!(
+        sql.contains("-- jsonb to geography: the column is read as GeoJSON\nALTER TABLE shops ALTER COLUMN outline TYPE geography(MultiPolygon,4326) USING ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(NULLIF(outline, 'null'::jsonb)::text), 4326))::geography(MultiPolygon,4326);"),
+        "{sql}"
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&draft).unwrap(), sql);
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // `bool` to `DateTime`: no cast, refused before anything runs.
+    with_models(&root, "postgres", &models("Polygon", "DateTime"));
+    for args in [&["check"][..], &["migrate"][..]] {
+        let (out, code) = balise(&root, args, false);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("DB0057") && out.contains("The model changes `shops.open` from `boolean` to `timestamptz`, and PostgreSQL has no cast between them"),
+            "{out}"
+        );
+        assert!(out.contains("#[field(column = \"open_date\")]"), "{out}");
+        assert!(out.contains("balise migrate --drop shops.open"), "{out}");
+    }
+}
+
 #[test]
 fn migrations_follow_the_models() {
     let root = new_project("migrate", &["--no-example"]);
