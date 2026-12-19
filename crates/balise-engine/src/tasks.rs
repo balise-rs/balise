@@ -163,7 +163,7 @@ pub fn spawn<Params>(task: impl Task<Params>) {
             let at = format!("{}:{}", spawned_at.file(), spawned_at.line());
             event
                 .fields
-                .push(("spawned_at".into(), balise_core::json::Value::String(at)));
+                .push(("spawned_at".into(), balise_core::json::Value::Text(at)));
             if let Some(context) = current_request() {
                 event.request_id = Some(context.request_id);
                 event.handler = Some(context.handler);

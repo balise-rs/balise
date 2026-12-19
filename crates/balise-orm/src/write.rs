@@ -269,13 +269,13 @@ pub trait Write: Model {
     fn upsert<K: Key<Self>>(
         db: Db,
         new: impl NewRow<Model = Self>,
-        key: impl FnOnce(&Self::Columns) -> K,
+        key: impl FnOnce(&Self::KeyColumns) -> K,
     ) -> impl Future<Output = Result<Self, Error>> + Send {
         let at = Location::caller();
         let row = new.into_model().to_row();
-        let key = key(&Self::columns()).columns();
+        let _ = key(&Self::key_columns());
         async move {
-            let key = unique_key::<Self>(db, key, at)?;
+            let key = K::COLUMNS;
             let mut sql = insert_sql::<Self>(db.engine(), std::slice::from_ref(&row), false);
             let updated: Vec<String> = Self::COLUMNS
                 .iter()
@@ -288,11 +288,10 @@ pub trait Write: Model {
                 true => format!("{0} = excluded.{0}", ident(key[0])),
                 false => updated.join(", "),
             };
-            let key_columns = key.clone();
-            let key: Vec<String> = key.iter().map(|c| ident(c)).collect();
+            let conflict: Vec<String> = key.iter().map(|c| ident(c)).collect();
             sql.text.push_str(&format!(
                 " ON CONFLICT ({}) DO UPDATE SET {updated} RETURNING {}",
-                key.join(", "),
+                conflict.join(", "),
                 columns::<Self>(db.engine())
             ));
             let files = crate::files::file_columns(Self::TABLE);
@@ -308,7 +307,7 @@ pub trait Write: Model {
                 crate::files::replacing(db, !files.is_empty(), adopted, move |db| async move {
                     let old = match files.is_empty() {
                         true => Vec::new(),
-                        false => old_files::<Self>(db, &files, &key_columns, &row).await?,
+                        false => old_files::<Self>(db, &files, key, &row).await?,
                     };
                     let rows = db.fetch(Access::Write, &sql.text, &sql.params, at).await?;
                     let values = rows
@@ -413,106 +412,43 @@ async fn old_files<M: Model>(
     Ok(found)
 }
 
+/// A column of `M` identified by its position in `M::COLUMNS`, received by `upsert`'s key
+/// closure. Written by `#[derive(Model)]`.
+#[doc(hidden)]
+pub struct KeyColumn<M, const FIELD: usize>(PhantomData<fn() -> M>);
+
+impl<M, const FIELD: usize> Clone for KeyColumn<M, FIELD> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M, const FIELD: usize> Copy for KeyColumn<M, FIELD> {}
+
+impl<M, const FIELD: usize> Default for KeyColumn<M, FIELD> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<M, const FIELD: usize> KeyColumn<M, FIELD> {
+    pub const fn new() -> Self {
+        KeyColumn(PhantomData)
+    }
+}
+
 /// The columns of an upsert's key: `|o| o.reference`, or a tuple of them.
+/// Implemented by `#[derive(Model)]` for each full unique key the model declares
+/// (with the owner field included on an owned model).
+#[diagnostic::on_unimplemented(
+    message = "CMP0065: `{M}::upsert` is on columns that no unique key of `{M}` has",
+    label = "not a unique key of `{M}`",
+    note = "fix: Declare a full `#[unique(…)]` key on `{M}` with these fields (including the owner field on an owned model), or upsert on a key it has. A partial key (`when(…)`) cannot be an upsert key.",
+    note = "more: balise explain CMP0065"
+)]
 pub trait Key<M> {
     #[doc(hidden)]
-    fn columns(self) -> Vec<&'static str>;
-}
-
-impl<M, V> Key<M> for Column<M, V> {
-    fn columns(self) -> Vec<&'static str> {
-        vec![self.name]
-    }
-}
-
-macro_rules! keys {
-    ($(($($name:ident: $value:ident),+)),*) => {$(
-        impl<M, $($value),+> Key<M> for ($(Column<M, $value>,)+) {
-            #[allow(non_snake_case)]
-            fn columns(self) -> Vec<&'static str> {
-                let ($($name,)+) = self;
-                vec![$($name.name),+]
-            }
-        }
-    )*};
-}
-
-keys!((a: A, b: B), (a: A, b: B, c: C), (a: A, b: B, c: C, d: D));
-
-/// The unique key of `M` with these columns, and the column to the owner of an owned model:
-/// its columns in the key's order, or `DB0031`.
-fn unique_key<M: Model>(
-    db: Db,
-    mut columns: Vec<&'static str>,
-    at: &'static Location<'static>,
-) -> Result<Vec<&'static str>, Error> {
-    let tables = crate::schema::tables(db.engine()).map_err(|event| {
-        located(
-            Error::coded(
-                500,
-                balise_core::error_codes::DB0018,
-                &[("cause", &event.message), ("fix", "Read the cause.")],
-            ),
-            at,
-        )
-    })?;
-    let table = tables
-        .iter()
-        .find(|table| table.name == M::TABLE)
-        .expect("every model has its table");
-    let to_owner = match table.ownership {
-        crate::model::Ownership::OwnedBy { field, .. }
-        | crate::model::Ownership::OwnedThrough { field } => table
-            .columns
-            .iter()
-            .find(|c| c.field == field)
-            .map(|c| c.name),
-        crate::model::Ownership::Public => None,
-    };
-    if let Some(owner) = to_owner
-        && !columns.contains(&owner)
-    {
-        columns.insert(0, owner);
-    }
-    // A partial key holds for some rows only: the conflict target cannot name it.
-    let found = table.indexes.iter().find(|index| {
-        index.unique
-            && index.when.is_none()
-            && index.columns.len() == columns.len()
-            && columns.iter().all(|c| index.columns.iter().any(|i| i == c))
-    });
-    match found {
-        Some(index) => Ok(index
-            .columns
-            .iter()
-            .filter_map(|c| columns.iter().find(|k| *k == c).copied())
-            .collect()),
-        None => {
-            let fields: Vec<&str> = columns
-                .iter()
-                .map(|c| {
-                    table
-                        .columns
-                        .iter()
-                        .find(|column| column.name == *c)
-                        .map_or(*c, |column| column.field)
-                })
-                .collect();
-            let shown: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
-            Err(located(
-                Error::coded(
-                    500,
-                    balise_core::error_codes::DB0031,
-                    &[
-                        ("model", M::RUST_NAME),
-                        ("columns", &shown.join(" and ")),
-                        ("fields", &fields.join(", ")),
-                    ],
-                ),
-                at,
-            ))
-        }
-    }
+    const COLUMNS: &'static [&'static str];
 }
 
 /// The columns of `M`, for a `SELECT` or a `RETURNING`: on PostgreSQL, those with

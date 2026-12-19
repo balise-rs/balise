@@ -47,6 +47,9 @@ export type Polygon =
   | { type: "Polygon"; coordinates: [longitude: number, latitude: number][][] }
   | { type: "MultiPolygon"; coordinates: [longitude: number, latitude: number][][][] };
 
+/** Any JSON value, of a shape the API does not declare: read it by its `typeof`, or by `Array.isArray`. */
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
 /** A parameter of a rule that failed: a bound, a unit, the allowed values. */
 export type Param = string | number | readonly string[];
 

@@ -199,7 +199,10 @@ impl Drop for Scope {
     /// In dev, its queries are read for what they did, however it ended.
     fn drop(&mut self) {
         #[cfg(feature = "dev")]
-        crate::instrument::findings(self.records.get_mut().unwrap_or_else(|e| e.into_inner()));
+        crate::instrument::findings(
+            self.what == TASK,
+            self.records.get_mut().unwrap_or_else(|e| e.into_inner()),
+        );
         let queued = std::mem::take(self.queued.get_mut().unwrap_or_else(|e| e.into_inner()));
         if !queued.is_empty()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
@@ -234,6 +237,11 @@ fn inherited() -> u32 {
 }
 
 /// Opens a scope: its id, which a `Db` carries.
+/// What a scope is, when it is a request's.
+pub(crate) const REQUEST: &str = "this request";
+/// What a scope is, when it is a task's.
+pub(crate) const TASK: &str = "this task";
+
 pub(crate) fn open(what: &'static str, database: u32) -> u64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let scope = Arc::new(Scope {
@@ -329,6 +337,7 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
 /// Commits what the scope `id` wrote so far and goes on: what waited for the commit runs now,
 /// and the next write begins a new transaction. A commit that fails is `DB0024`.
 pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Result<(), Error> {
+    #[cfg(not(feature = "dev"))]
     let _ = at;
     let Some(scope) = get(id) else {
         return Ok(());
@@ -340,6 +349,8 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
         let mut state = scope.state.lock().await;
         #[cfg(feature = "dev")]
         crate::instrument::resumed(&mut state.quiet, scope.what, None);
+        #[cfg(feature = "dev")]
+        scope.record(crate::instrument::commit_marker(at));
         let committed = match state.transaction.take() {
             Some(transaction) => match transaction.end(true).await {
                 Ok(()) => true,
@@ -372,7 +383,7 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
 pub(crate) fn report(error: Error, field: &str, at: &'static Location<'static>) {
     let mut event = error.event();
     let at = format!("{}:{}", at.file(), at.line());
-    event.fields.push((field.into(), Value::String(at)));
+    event.fields.push((field.into(), Value::Text(at)));
     event.emit();
 }
 
@@ -383,7 +394,7 @@ fn request(handler: ResponseFuture, answering: Answering) -> ResponseFuture {
         balise_core::log::note(|notes| {
             notes.queries.get_or_insert(0);
         });
-        let id = open("this request", database);
+        let id = open(REQUEST, database);
         let _guard = Guard(id);
         let response = CURRENT.scope(id, handler).await;
         match finish(id, response.error.is_none()).await {
@@ -397,7 +408,7 @@ fn task(task: TaskFuture) -> TaskFuture {
     // A task spawned by a request or a task writes in the same database.
     let database = inherited();
     Box::pin(async move {
-        let id = open("this task", database);
+        let id = open(TASK, database);
         let _guard = Guard(id);
         let result = CURRENT.scope(id, task).await;
         let ended = finish(id, result.is_ok()).await;

@@ -204,6 +204,10 @@ code goes: when one of these lines is gone, it writes nothing and names the file
 
 What it writes there is wrapped in `balise:<name>` marks, which `balise remove resource`
 takes away.
+
+The link to the resource in the home page (`// balise:generate links` in
+`frontend/src/pages/Home.tsx`) is the exception: it is optional, and a project without the
+file or the line gets no link, with no error.
 "#,
     }
     CLI0020 {
@@ -345,6 +349,21 @@ project again with `balise new --no-orm`.
 dependency, and leaves the rest of the manifest as it is. It reads the array on one line, in
 `balise = { version = "…", features = [...] }` or after `[dependencies.balise]`. Any other
 layout, an array over several lines for instance, is refused, rather than edited by guess.
+"#,
+    }
+    CLI0032 {
+        title: "An extra service image could not be built",
+        message: "The image for service `{service}` could not be built: {errors}",
+        fix: "Read the `docker build` output of `{service}`, fix its Dockerfile or build context, then run `balise build` again.",
+        explanation: r#"
+When `build.output` is `image`, `balise build` builds the app's image first, then one image
+for every other service of `compose.yaml` (except `browser`) that has a `build:` section.
+It runs `docker build` with the context, Dockerfile, target and build arguments that
+`docker compose config` resolves for that service.
+
+This failure came from the service's own build, not from the Balise application: inspect
+its `docker build` output, fix its Dockerfile, build context, or `build:` block in
+`compose.yaml`, and run `balise build` again.
 "#,
     }
 }

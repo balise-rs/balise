@@ -423,3 +423,37 @@ async fn an_expired_or_idle_session_is_refused_from_the_cache() {
         }
     }
 }
+
+#[test]
+fn production_config_checks_refuse_http_app_url_outside_localhost() {
+    let check_codes = |environment: Environment, url: Option<&str>| -> Vec<&'static str> {
+        let mut config = Config::defaults(environment);
+        if let Some(url) = url {
+            config.set_module("app.url", url.into());
+        }
+        balise_core::registry::config_checks()
+            .iter()
+            .flat_map(|check| check(&config))
+            .filter_map(|need| need.event.code.map(|code| code.code()))
+            .collect()
+    };
+
+    assert!(
+        check_codes(Environment::Prod, Some("http://cada.test.localhost:18080"))
+            .contains(&"AUTH0007")
+    );
+    assert!(
+        !check_codes(Environment::Prod, Some("https://cada.test.localhost:18443"))
+            .contains(&"AUTH0007")
+    );
+    assert!(!check_codes(Environment::Prod, Some("http://localhost:8080")).contains(&"AUTH0007"));
+    assert!(!check_codes(Environment::Prod, None).contains(&"AUTH0007"));
+    assert!(
+        !check_codes(Environment::Dev, Some("http://cada.test.localhost:18080"))
+            .contains(&"AUTH0007")
+    );
+    assert!(
+        !check_codes(Environment::Test, Some("http://cada.test.localhost:18080"))
+            .contains(&"AUTH0007")
+    );
+}

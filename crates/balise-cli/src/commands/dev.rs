@@ -8,13 +8,13 @@ use balise_core::error_codes::{CLI0004, CLI0005};
 use balise_core::json::Value;
 
 use crate::args::{Arg, Opt, Parsed};
-use crate::dev::docker::Compose;
+use crate::dev::docker::{Compose, ServiceStatus};
 use crate::dev::ready;
 use crate::{Command, Context, Failure, Report, dev, project, style};
 
 pub const COMMAND: Command = Command {
     name: "dev",
-    summary: "Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs it in the background, then `balise dev status` and `balise dev stop`.",
+    summary: "Run the app (and any extra services in `compose.yaml`) in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs them in the background, then `balise dev status` and `balise dev stop`.",
     arguments: "[start|status|stop]",
     options: &[
         Opt::flag(
@@ -97,12 +97,14 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     match action {
         Some("status") => {
             if !compose.running(context.machine)? {
+                let services = compose.service_statuses(context.machine);
                 return Ok(Report {
                     text: "The app is stopped. Start it with `balise dev start`.".into(),
                     data: Value::Object(vec![
                         ("running".into(), Value::Bool(false)),
                         ("answers".into(), Value::Bool(false)),
-                        ("url".into(), Value::String(compose.url())),
+                        ("url".into(), Value::Text(compose.url())),
+                        ("services".into(), services_value(&services)),
                     ]),
                     exit: 1,
                 });
@@ -174,7 +176,7 @@ fn waited(
         ),
         false => format!("The app runs and answers on {url}"),
     };
-    let (text, answers, exit) = match ready::wait(root, since, &|| compose.answers()) {
+    let (mut text, answers, exit) = match ready::wait(root, since, &|| compose.answers()) {
         ready::State::Failed(failure) => return Err(failure),
         ready::State::Answers { failed: None } => (format!("{runs}\n{then}"), true, 0),
         // The address ends its line, so that a script reads it without punctuation.
@@ -202,19 +204,90 @@ fn waited(
             1,
         ),
     };
+    let services = compose.service_statuses(context.machine);
+    if let Some(line) = services_line(&services) {
+        text.push('\n');
+        text.push_str(&line);
+    }
     Ok(Report {
         text,
         data: Value::Object(vec![
             ("running".into(), Value::Bool(true)),
             ("answers".into(), Value::Bool(answers)),
-            ("url".into(), Value::String(url)),
+            ("url".into(), Value::Text(url)),
+            ("services".into(), services_value(&services)),
         ]),
         exit,
     })
+}
+
+fn services_line(services: &[ServiceStatus]) -> Option<String> {
+    if services.is_empty() {
+        return None;
+    }
+    let summary = services
+        .iter()
+        .map(|service| {
+            let label = match service.healthy {
+                true => "healthy",
+                false => service.state.as_str(),
+            };
+            format!("{} ({label})", service.name)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("Services: {summary}."))
+}
+
+fn services_value(services: &[ServiceStatus]) -> Value {
+    Value::Array(
+        services
+            .iter()
+            .map(|service| {
+                Value::Object(vec![
+                    ("name".into(), Value::Text(service.name.clone())),
+                    ("state".into(), Value::Text(service.state.clone())),
+                    ("healthy".into(), Value::Bool(service.healthy)),
+                ])
+            })
+            .collect(),
+    )
 }
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_statuses_format_for_text_and_json() {
+        assert_eq!(services_line(&[]), None);
+        let services = vec![
+            ServiceStatus {
+                name: "db".into(),
+                state: "running".into(),
+                healthy: true,
+            },
+            ServiceStatus {
+                name: "render".into(),
+                state: "running".into(),
+                healthy: false,
+            },
+        ];
+        assert_eq!(
+            services_line(&services).as_deref(),
+            Some("Services: db (healthy), render (running).")
+        );
+        let mut json = String::new();
+        balise_core::json::write_value(&mut json, &services_value(&services));
+        assert_eq!(
+            json,
+            r#"[{"name":"db","state":"running","healthy":true},{"name":"render","state":"running","healthy":false}]"#
+        );
+    }
 }

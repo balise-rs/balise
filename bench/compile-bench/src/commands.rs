@@ -757,7 +757,7 @@ fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     match get(value, key) {
-        Some(Value::String(text)) => text,
+        Some(Value::Text(text)) => text,
         _ => "",
     }
 }

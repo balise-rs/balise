@@ -64,7 +64,7 @@ use balise_core::state;
 use balise_core::text::format_duration;
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Body as _, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -519,6 +519,7 @@ pub async fn answer_measured(
     log::set_notes(note_request);
     let request_id = request_id();
     let method = call.method.clone();
+    let is_head = method == "HEAD";
     let path = call.path.clone();
     // In dev, the page that made the call, which the script of the front end says.
     #[cfg(feature = "dev")]
@@ -577,7 +578,8 @@ pub async fn answer_measured(
     }
     // Every answer says which request it is, for `balise trace` and for any client.
     response.headers.push(("x-request-id", request_id.clone()));
-    let health_check = method == "GET" && HEALTH_PATHS.contains(&path.as_str());
+    let health_check =
+        matches!(method.as_str(), "GET" | "HEAD") && HEALTH_PATHS.contains(&path.as_str());
     let line = RequestLine {
         method,
         path,
@@ -632,6 +634,22 @@ pub async fn answer_measured(
         );
     }
     log_request(line, &request_id, route, &mut response, health_check, page);
+    // RFC 9110: a HEAD answer carries the same status and headers as GET, including
+    // Content-Length, and no body. A stored file is never opened or read.
+    if is_head {
+        if response.file.take().is_none()
+            && !matches!(response.status, 100..=199 | 204 | 304)
+            && !response
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        {
+            response
+                .headers
+                .push(("content-length", response.body.len().to_string()));
+        }
+        response.body.clear();
+    }
     (response, measured)
 }
 
@@ -639,7 +657,7 @@ pub async fn answer_measured(
 #[cfg(feature = "dev")]
 fn audited(line: &RequestLine, request_id: &str, route: &Route, measured: &Measured) {
     use balise_core::json::{Number, Value};
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let count = |n: u64| Value::Number(Number::Unsigned(n));
     let mut record = vec![
         ("kind".to_string(), text("request")),
@@ -704,7 +722,7 @@ fn log_request(
         true => Some("health check".to_string()),
         false => route.map(Route::handler_name),
     };
-    let page = page.map(|page| ("page".to_string(), balise_core::json::Value::String(page)));
+    let page = page.map(|page| ("page".to_string(), balise_core::json::Value::Text(page)));
     let error = response.error.take();
     if let Some(error) = &error
         && error.status() >= 500
@@ -748,6 +766,7 @@ pub(crate) fn current_request() -> Option<RequestContext> {
         .try_with(|(request_id, route)| RequestContext {
             request_id: request_id.clone(),
             handler: route.handler_name(),
+            route: format!("{} {}", route.method.as_str(), route.path),
         })
         .ok()
 }
@@ -763,7 +782,7 @@ async fn handle(
     let fail = |error: Error| (error.into_response(&request_id, details), None);
     let method = Method::parse(&call.method);
     let path = call.path.as_str();
-    if method == Some(Method::Get)
+    if matches!(method, Some(Method::Get | Method::Head))
         && let Some(response) = health(&server, path)
     {
         return (response, None);
@@ -810,7 +829,7 @@ async fn handle(
                 .cloned()
                 .collect();
             let request = handler::Request {
-                method: route.method,
+                method: method.unwrap_or(route.method),
                 path,
                 params,
                 query: call.query,
@@ -918,6 +937,7 @@ fn request_id() -> String {
 fn to_hyper(response: handler::Response) -> Response<Body> {
     let body = match response.file {
         Some(file) => sse::Stream::from_file(file.absolute()).boxed(),
+        None if response.body.is_empty() => Empty::new().boxed(),
         None => Full::new(Bytes::from(response.body)).boxed(),
     };
     let mut hyper_response = Response::new(body);

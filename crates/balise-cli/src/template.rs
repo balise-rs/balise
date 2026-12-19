@@ -51,9 +51,20 @@ pub const SIGN_INS: &[&str] = &["email", "username"];
 const NODE: &str = "26";
 const PNPM: &str = "12.23.0";
 
+/// POSIX shell preamble shared by `.mcp.json` and the `Stop` hook in `.claude/settings.json`.
+/// Appends Cargo's `bin` directory (`$CARGO_HOME/bin`, else `$HOME/.cargo/bin`) after `$PATH`
+/// so sessions started without sourcing a shell profile still find `balise` and
+/// `cargo`/`rustc`/`rustfmt`, while keeping existing `PATH` entries first and avoiding a
+/// leading `:` when `PATH` is empty. Uses no `${…}` braces so MCP clients that expand
+/// variables in `args` leave it untouched.
+const CARGO_PATH_PREAMBLE: &str = r#"b="$HOME/.cargo/bin"; [ -n "$CARGO_HOME" ] && b="$CARGO_HOME/bin"; [ -n "$PATH" ] && PATH="$PATH:$b" || PATH="$b"; export PATH"#;
+
 /// Every file of the project, with its path and content.
 pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
     let rust = rust_version();
+    let cargo_path = CARGO_PATH_PREAMBLE
+        .replace('\\', r"\\")
+        .replace('"', r#"\""#);
     let values = [
         ("name", choices.name),
         ("balise_dependency", choices.dependency),
@@ -62,6 +73,7 @@ pub fn render(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         ("rust", rust),
         ("node", NODE),
         ("pnpm", PNPM),
+        ("cargo_path", cargo_path.as_str()),
     ];
     let flags = [
         ("example", choices.example),
@@ -863,11 +875,22 @@ mod tests {
             );
         }
         let audit = crate::COMMANDS.iter().find(|c| c.name == "audit").unwrap();
-        assert!(text.contains("\"command\": \"balise audit --hook\""));
+        let parsed = balise_core::json::parse(text.as_bytes()).unwrap();
+        let stop_command = crate::value::get(&parsed, "hooks")
+            .and_then(|hooks| crate::value::array(hooks, "Stop").first())
+            .and_then(|entry| crate::value::array(entry, "hooks").first())
+            .and_then(|hook| crate::value::text(hook, "command"))
+            .expect("`.claude/settings.json` has a Stop hook command");
+        assert_eq!(
+            stop_command,
+            format!("{CARGO_PATH_PREAMBLE}; exec balise audit --hook")
+        );
         assert!(audit.options.iter().any(|option| option.name == "--hook"));
     }
 
-    /// `.mcp.json` starts `balise mcp`, and Claude Code enables that server without asking.
+    /// `.mcp.json` starts `balise mcp` through a portable `sh -c` PATH wrapper, the Stop
+    /// hook in `.claude/settings.json` uses the identical PATH preamble, and Claude Code
+    /// enables that server without asking.
     #[test]
     fn the_mcp_server_is_configured() {
         let choices = Choices {
@@ -891,15 +914,182 @@ mod tests {
         let server = crate::value::get(&mcp, "mcpServers")
             .and_then(|servers| crate::value::get(servers, "balise"))
             .unwrap();
-        assert_eq!(crate::value::text(server, "command"), Some("balise"));
+        assert_eq!(crate::value::text(server, "command"), Some("sh"));
         let args = crate::value::array(server, "args");
-        let [balise_core::json::Value::String(name)] = args else {
-            panic!("`.mcp.json` runs one command: {args:?}");
+        let [
+            balise_core::json::Value::Text(flag),
+            balise_core::json::Value::Text(script),
+        ] = args
+        else {
+            panic!("`.mcp.json` runs `sh -c <script>`: {args:?}");
         };
-        assert!(crate::COMMANDS.iter().any(|command| command.name == name));
+        assert_eq!(flag, "-c");
+        assert!(
+            !script.contains("${"),
+            "`.mcp.json` must not use `${{...}}`: {script}"
+        );
+        let (mcp_prefix, mcp_cmd) = script
+            .rsplit_once("; exec balise ")
+            .unwrap_or_else(|| panic!("`.mcp.json` ends with `exec balise <cmd>`: {script}"));
+        assert!(
+            crate::COMMANDS
+                .iter()
+                .any(|command| command.name == mcp_cmd)
+        );
+
         let settings = file(".claude/settings.json");
+        let stop_command = crate::value::get(&settings, "hooks")
+            .and_then(|hooks| crate::value::array(hooks, "Stop").first())
+            .and_then(|entry| crate::value::array(entry, "hooks").first())
+            .and_then(|hook| crate::value::text(hook, "command"))
+            .expect("`.claude/settings.json` has a Stop hook command");
+        assert!(
+            !stop_command.contains("${"),
+            "Stop hook must not use `${{...}}`: {stop_command}"
+        );
+        let (hook_prefix, hook_cmd) = stop_command
+            .rsplit_once("; exec balise ")
+            .unwrap_or_else(|| panic!("Stop hook ends with `exec balise <cmd>`: {stop_command}"));
+        assert_eq!(hook_cmd, "audit --hook");
+        assert_eq!(mcp_prefix, hook_prefix);
+        assert_eq!(mcp_prefix, CARGO_PATH_PREAMBLE);
+
         let enabled = crate::value::array(&settings, "enabledMcpjsonServers");
-        assert_eq!(enabled, [balise_core::json::Value::String("balise".into())]);
+        assert_eq!(enabled, [balise_core::json::Value::Text("balise".into())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_mcp_server_command_finds_balise_outside_path() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let choices = Choices {
+            name: "shop",
+            dependency: "\"=0.1.0\"",
+            test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+            checkout: None,
+            example: false,
+            database: Some("postgres"),
+            postgis: false,
+            front: None,
+            auth: None,
+            mail: false,
+        };
+        let files = render(&choices);
+        let parse = |name: &str| {
+            let (_, content) = files.iter().find(|(path, _)| path == name).unwrap();
+            balise_core::json::parse(content).unwrap()
+        };
+        let mcp = parse(".mcp.json");
+        let server = crate::value::get(&mcp, "mcpServers")
+            .and_then(|servers| crate::value::get(servers, "balise"))
+            .unwrap();
+        let command = crate::value::text(server, "command").unwrap();
+        let args: Vec<&str> = crate::value::array(server, "args")
+            .iter()
+            .map(|value| match value {
+                balise_core::json::Value::Text(text) => text.as_str(),
+                other => panic!("non-text arg in `.mcp.json`: {other:?}"),
+            })
+            .collect();
+        let settings = parse(".claude/settings.json");
+        let stop_command = crate::value::get(&settings, "hooks")
+            .and_then(|hooks| crate::value::array(hooks, "Stop").first())
+            .and_then(|entry| crate::value::array(entry, "hooks").first())
+            .and_then(|hook| crate::value::text(hook, "command"))
+            .unwrap();
+
+        let root = TempDir(
+            std::env::temp_dir().join(format!("balise-mcp-path-test-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&root.0);
+        let write_stub = |dir: &std::path::Path, label: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            let bin = dir.join("balise");
+            std::fs::write(
+                &bin,
+                format!("#!/bin/sh\nprintf '%s|%s|%s\\n' \"{label}\" \"$*\" \"$PATH\"\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        let home = root.0.join("home");
+        let home_bin = home.join(".cargo/bin");
+        let custom_cargo = root.0.join("custom-cargo");
+        let custom_bin = custom_cargo.join("bin");
+        let override_bin = root.0.join("override");
+        write_stub(&home_bin, "home");
+        write_stub(&custom_bin, "custom");
+        write_stub(&override_bin, "override");
+
+        let run =
+            |program: &str, cmd_args: &[&str], path: &str, cargo_home: Option<&std::path::Path>| {
+                let mut cmd = Command::new(program);
+                cmd.args(cmd_args)
+                    .env_clear()
+                    .env("PATH", path)
+                    .env("HOME", &home);
+                if let Some(cargo_home) = cargo_home {
+                    cmd.env("CARGO_HOME", cargo_home);
+                }
+                let out = cmd.output().unwrap();
+                assert!(
+                    out.status.success(),
+                    "command failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8(out.stdout)
+                    .unwrap()
+                    .trim_end()
+                    .to_string()
+            };
+
+        // 1. Minimal PATH without ~/.cargo/bin finds $HOME/.cargo/bin/balise and exports it.
+        assert_eq!(
+            run(command, &args, "/usr/bin:/bin", None),
+            format!("home|mcp|/usr/bin:/bin:{}", home_bin.display())
+        );
+        assert_eq!(
+            run("sh", &["-c", stop_command], "/usr/bin:/bin", None),
+            format!("home|audit --hook|/usr/bin:/bin:{}", home_bin.display())
+        );
+
+        // 2. CARGO_HOME overrides $HOME/.cargo.
+        assert_eq!(
+            run(command, &args, "/usr/bin:/bin", Some(&custom_cargo)),
+            format!("custom|mcp|/usr/bin:/bin:{}", custom_bin.display())
+        );
+        assert_eq!(
+            run(
+                "sh",
+                &["-c", stop_command],
+                "/usr/bin:/bin",
+                Some(&custom_cargo)
+            ),
+            format!("custom|audit --hook|/usr/bin:/bin:{}", custom_bin.display())
+        );
+
+        // 3. A balise already in PATH wins over $HOME/.cargo/bin/balise.
+        let with_override = format!("{}:/usr/bin:/bin", override_bin.display());
+        assert_eq!(
+            run(command, &args, &with_override, None),
+            format!("override|mcp|{with_override}:{}", home_bin.display())
+        );
+
+        // 4. Empty PATH produces no leading `:`.
+        let empty_out = run("/bin/sh", &args, "", None);
+        assert_eq!(empty_out, format!("home|mcp|{}", home_bin.display()));
+        assert!(!empty_out.ends_with(&format!(":{}", home_bin.display())));
     }
 
     /// A plain YAML value cannot hold `: `: the messages of `compose.yaml`'s variables, in

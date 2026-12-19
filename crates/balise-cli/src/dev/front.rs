@@ -62,6 +62,8 @@ pub struct Front {
     listening: bool,
     /// What runs pnpm: `pnpm`.
     program: PathBuf,
+    /// The foreign store already said, so it is said once.
+    foreign: Option<String>,
 }
 
 impl Front {
@@ -83,12 +85,35 @@ impl Front {
             sender,
             listening: false,
             program: PathBuf::from("pnpm"),
+            foreign: None,
         }
     }
 
     /// Installs the packages when `package.json` or the lockfile changed since, then starts
     /// the server. What happens is said as it happens, not once the install ends.
     pub fn start(&mut self, say: &mut dyn FnMut(Event)) {
+        // A `node_modules` installed from another path (the host's) names its store there:
+        // pnpm would reinstall everything. Adopted before the mtime of the install is read.
+        match crate::frontend::adopt_store(&self.dir) {
+            crate::frontend::Adopted::Same => {}
+            crate::frontend::Adopted::Moved(old) => say(Event::new(
+                Level::Info,
+                format!(
+                    "{LINE}node_modules was installed from another path ({old}); its store is used where it is, nothing reinstalled"
+                ),
+            )),
+            crate::frontend::Adopted::Foreign(recorded, expected) => {
+                if self.foreign.as_ref() != Some(&recorded) {
+                    say(Event::new(
+                        Level::Info,
+                        format!(
+                            "{LINE}pnpm will reinstall: node_modules uses the store {recorded}, this one is {expected}; run pnpm install through balise dev"
+                        ),
+                    ));
+                    self.foreign = Some(recorded);
+                }
+            }
+        }
         let packages = changed_packages(&self.dir);
         let modules = modified(&self.dir.join("node_modules/.modules.yaml"));
         let missing = crate::frontend::missing_packages(&self.dir);
@@ -372,6 +397,50 @@ mod tests {
         assert!(
             installed.duration_since(resolving) >= Duration::from_secs(1),
             "{said:?}"
+        );
+    }
+
+    /// A `node_modules` installed on the host is adopted, and said once.
+    #[test]
+    fn a_node_modules_from_another_path_is_adopted() {
+        let root = std::env::temp_dir().join("balise-front-tests/adopt");
+        let _ = std::fs::remove_dir_all(&root);
+        let front_dir = root.join("frontend");
+        std::fs::create_dir_all(front_dir.join("node_modules")).unwrap();
+        std::fs::write(front_dir.join("package.json"), r#"{"scripts":{"dev":"x"}}"#).unwrap();
+        let modules = front_dir.join("node_modules/.modules.yaml");
+        std::fs::write(
+            &modules,
+            "{\n  \"layoutVersion\": 5,\n  \"storeDir\": \"/host/p/frontend/node_modules/.pnpm-store/v11\"\n}\n",
+        )
+        .unwrap();
+        let pnpm = root.join("pnpm");
+        std::fs::write(
+            &pnpm,
+            "#!/bin/sh\nif [ \"$1\" = install ]; then echo installing; fi\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&pnpm, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut front = Front::new(&root);
+        front.program = pnpm;
+        let mut said = Vec::new();
+        front.start(&mut |event| said.push(event.message));
+        front.stop();
+        front.start(&mut |event| said.push(event.message));
+        front.stop();
+        let adopted: Vec<_> = said.iter().filter(|m| m.contains("another path")).collect();
+        assert_eq!(adopted.len(), 1, "{said:?}");
+        assert!(adopted[0].contains("/host/p/frontend/node_modules/.pnpm-store/v11"));
+        assert!(!said.iter().any(|m| m.starts_with(INSTALLING)), "{said:?}");
+        let text = std::fs::read_to_string(&modules).unwrap();
+        let store = front_dir
+            .canonicalize()
+            .unwrap()
+            .join("node_modules/.pnpm-store/v11");
+        assert!(
+            text.contains(&store.to_string_lossy().to_string()),
+            "{text}"
         );
     }
 }

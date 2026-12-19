@@ -657,7 +657,7 @@ fn shown(item: &Item) -> String {
 /// What the next audit compares with: written at `ms`.
 pub fn last(audit: &Audit, ms: u64) -> Value {
     let count = |n: u64| Value::Number(Number::Unsigned(n));
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let mut route_values = Vec::new();
     for route in &audit.routes {
         let mut fields = vec![
@@ -728,7 +728,7 @@ impl Audit {
     /// The report as data.
     pub fn to_value(&self) -> Value {
         let count = |n: u64| Value::Number(Number::Unsigned(n));
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let mut fields = vec![
             ("tests".into(), count(self.tests as u64)),
             (
@@ -1718,5 +1718,24 @@ mod tests {
             value: balise_core::json::parse(text.as_bytes()).unwrap(),
         }];
         assert_eq!(seen(&records, 0).len(), 1);
+    }
+
+    #[test]
+    fn a_task_started_by_two_routes_is_one_finding() {
+        let event = |request: &str, route: &str| {
+            format!(
+                r#"{{"kind":"event","ms":1,"text":"…","event":{{"level":"warn","code":"PERF0003","message":"Duplicate query","handler":"a task","location":"src/sources/pipeline.rs:88","fix":"Keep the value.","total_ms":2,"request_id":"{request}","started_by":"{route}"}},"test":"t"}}"#
+            )
+        };
+        let run = format!(
+            "{}\n{}\n",
+            event("r1", "POST /api/sources/retry"),
+            event("r2", "POST /api/properties")
+        );
+        let items = items_of(&Run::read(&run), false);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].handler, "a task");
+        assert_eq!(items[0].requests, 2);
+        assert_eq!(items[0].key(), "PERF0003 a task src/sources/pipeline.rs:88");
     }
 }

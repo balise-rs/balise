@@ -509,7 +509,7 @@ fn condense(stream: &str, out: &mut String, totals: &mut Totals) {
                             let failed = matches!(get(part, "is_error"), Some(Value::Bool(true)));
                             totals.tool_errors += u64::from(failed);
                             let result = match get(part, "content") {
-                                Some(Value::String(text)) => text.clone(),
+                                Some(Value::Text(text)) => text.clone(),
                                 Some(Value::Array(parts)) => parts
                                     .iter()
                                     .map(|p| text(p, "text"))
@@ -690,7 +690,7 @@ fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     match get(value, key) {
-        Some(Value::String(text)) => text,
+        Some(Value::Text(text)) => text,
         _ => "",
     }
 }

@@ -308,11 +308,11 @@ pub fn advisories(
                     (
                         "package".into(),
                         Value::Object(vec![
-                            ("name".into(), Value::String(name.clone())),
-                            ("ecosystem".into(), Value::String(ecosystem.osv().into())),
+                            ("name".into(), Value::Text(name.clone())),
+                            ("ecosystem".into(), Value::Text(ecosystem.osv().into())),
                         ]),
                     ),
-                    ("version".into(), Value::String(version.clone())),
+                    ("version".into(), Value::Text(version.clone())),
                 ]),
             );
             query

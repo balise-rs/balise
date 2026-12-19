@@ -90,10 +90,10 @@ A summary is confirmed, then `balise new` prints the equivalent command with fla
 Created shop/ (Balise 0.4.2)
 
 Defaults applied:
-  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail
-  database  postgres        change it: --db sqlite or --db postgis (geographic data), or --no-orm
-  sign-in   email           change it: --auth username
-  example   orders          remove it later: balise remove resource orders
+  modules   orm, auth, mail, jobs, http change it: --no-orm, --no-auth or --no-mail; remove http or jobs later: balise remove module http|jobs
+  database  postgres                    change it: --db sqlite or --db postgis (geographic data), or --no-orm
+  sign-in   email                       change it: --auth username
+  example   orders                      remove it later: balise remove resource orders
 
 Recreate with other choices (nothing to lose yet):
   rm -r shop && balise new shop --front react --no-mail
@@ -126,8 +126,20 @@ The user does not need to know what git or Docker are to get started: the agent 
 The agent is configured with one command, whatever the setup:
 
 ```json
-{ "mcpServers": { "balise": { "command": "balise", "args": ["mcp"] } } }
+{
+  "mcpServers": {
+    "balise": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "b=\"$HOME/.cargo/bin\"; [ -n \"$CARGO_HOME\" ] && b=\"$CARGO_HOME/bin\"; [ -n \"$PATH\" ] && PATH=\"$PATH:$b\" || PATH=\"$b\"; export PATH; exec balise mcp"
+      ]
+    }
+  }
+}
 ```
+
+The `sh -c` wrapper appends Cargo's `bin` directory (`$CARGO_HOME/bin`, else `$HOME/.cargo/bin`) after `PATH` before `exec balise mcp`, so sessions started without sourcing shell startup files (worktree sessions, GUI clients, minimal non-login shells) still start the server and find `cargo`, `rustc` and `rustfmt`. Existing `PATH` entries stay first (preserving Homebrew, Nix, `/usr/local/bin` and `just eval` overrides), and `.mcp.json` stays portable across machines.
 
 `balise mcp` speaks stdio to the agent (JSON-RPC, one message per line) and serves each tool itself, by running the command of the same name: what reads the project goes through its dev build or the dev journal, as the command does, in Docker or native. Nothing needs the dev server to run, `mails` included: the mails the app sends in dev are captured in the dev journal. The dev server may later also expose MCP over HTTP for agents that support it.
 
@@ -194,7 +206,7 @@ Docs are generated, never written by hand, so they cannot drift from the code.
 
 Agents run `cargo check` by habit, not `balise check`. `balise new` therefore installs a hook for Claude Code, so feedback does not depend on the agent remembering, and writes the working loop in `AGENTS.md`, which Cursor, Codex and other agents read; `CLAUDE.md` only imports it.
 
-The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise audit --hook`: in this mode the CLI reads the hook's JSON on standard input and checks the project as `balise check` does; when the check finds nothing, it runs the audit, the tests in audit mode without `--scale`. When problems are left, it writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The tests run at each end of task: the hook's timeout is 15 minutes. The same file allows the read-only commands (`check`, `audit`, `routes`, `why`, `trace`, `logs`, `explain`, `approvals`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, `fix`, which applies safe fixes only, and `approve` and `migrate freeze --breaking`, which the policy holds whatever runs them; it denies editing `.balise/policy.toml`, `.balise/approvals.toml` and `perf-baseline.toml` and, with a front end, the generated client in `frontend/src/balise/`.
+The hook is a plain project file, versioned with the code (`.claude/settings.json`). At the end of a task (`Stop`), it runs `balise audit --hook` through the same `PATH` preamble as `.mcp.json` (appending `$CARGO_HOME/bin` or `$HOME/.cargo/bin` after `PATH` before `exec balise audit --hook`, so it works in sessions whose `PATH` lacks `~/.cargo/bin`): in this mode the CLI reads the hook's JSON on standard input and checks the project as `balise check` does; when the check finds nothing, it runs the audit, the tests in audit mode without `--scale`. When problems are left, it writes them in short on standard error with exit code `2`, which keeps the agent working on them. It blocks once: when the agent continues because of it (`stop_hook_active`), it lets it finish, so that it never loops on what it cannot fix. When the check itself cannot run (no Rust and no Docker, cargo failing), it exits with `1`: the user sees why, the agent is not blocked. The tests run at each end of task: the hook's timeout is 15 minutes. The same file allows the read-only commands (`check`, `audit`, `routes`, `why`, `trace`, `logs`, `explain`, `approvals`, `dev status`, `config check`, and with the `mail` module `mails`) without asking, `fix`, which applies safe fixes only, and `approve` and `migrate freeze --breaking`, which the policy holds whatever runs them; it denies editing `.balise/policy.toml`, `.balise/approvals.toml` and `perf-baseline.toml` and, with a front end, the generated client in `frontend/src/balise/`.
 
 Checks run at two levels:
 
@@ -287,7 +299,7 @@ Each finding is a `PERF` event with its location and expected fix ([errors-and-l
 The report, in the terminal, as JSON (`--json`) and through the `audit` MCP tool:
 
 - the tests that fail, with the first line of their failure; one that fails on a budget is said by its finding;
-- findings ranked by impact, each with its code, route, location, measured value, budget and fix: errors first (a budget gone past, `PERF0010`), then warnings (`PERF0001`, `PERF0003`, `PERF0004`, `PERF0006`), then information (`PERF0005`), each by the number of requests that showed it, then the time its queries took. During an audit, every occurrence of a finding is counted, not only the first of the process;
+- findings ranked by impact, each with its code, route, location, measured value, budget and fix: errors first (a budget gone past, `PERF0010`), then warnings (`PERF0001`, `PERF0003`, `PERF0004`, `PERF0006`), then information (`PERF0005`), each by the number of requests that showed it, then the time its queries took. During an audit, every occurrence of a finding is counted, not only the first of the process. A finding raised by a task is filed under `a task`, not under the route that started it, so one task started by two routes is one finding;
 - each route the tests call: its requests, its most queries, its largest response, its median time, as information. Latency is never a failure;
 - the runtime errors and `PERF` warnings seen in dev since the last audit, grouped by code and location with a count, so that the end-of-task hook shows them without the agent looking for them;
 - the escape hatches of the code, read in `src/` outside tests and datasets: `.unbounded(reason)`, `all_owners(reason)`, `raw_unscoped(reason)`, `.independent()` and raw SQL, each with its line and reason, and each `all_owners` with the guards of its route;

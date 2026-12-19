@@ -134,10 +134,10 @@ impl Params {
             .map(|(name, value)| {
                 let value = match value {
                     Param::Number(digits) => json::parse(digits.as_bytes())
-                        .unwrap_or_else(|_| json::Value::String(digits.clone())),
-                    Param::Text(text) => json::Value::String(text.clone()),
+                        .unwrap_or_else(|_| json::Value::Text(digits.clone())),
+                    Param::Text(text) => json::Value::Text(text.clone()),
                     Param::Texts(items) => {
-                        json::Value::Array(items.iter().cloned().map(json::Value::String).collect())
+                        json::Value::Array(items.iter().cloned().map(json::Value::Text).collect())
                     }
                 };
                 (name.to_string(), value)

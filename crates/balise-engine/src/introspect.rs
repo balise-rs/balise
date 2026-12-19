@@ -71,12 +71,17 @@ pub fn description(files: Files, build: Environment, variables: &[(String, Strin
         }
     }
     let secrets = secrets(&files).into_iter().map(text).collect();
+    let declared = balise_core::settings::variables()
+        .into_iter()
+        .map(Value::Text)
+        .collect();
     print(&Value::Object(vec![
         ("base".into(), text(router.base())),
         ("routes".into(), Value::Array(routes)),
         ("types".into(), types.to_value()),
         ("modules".into(), Value::Array(modules)),
         ("secrets".into(), Value::Array(secrets)),
+        ("variables".into(), Value::Array(declared)),
     ]));
     0
 }
@@ -159,7 +164,7 @@ pub fn why(
         }
         _ => None,
     };
-    if let (Some(answer), Some(Method::Get)) = (builtin, Method::parse(&method)) {
+    if let (Some(answer), Some(Method::Get | Method::Head)) = (builtin, Method::parse(&method)) {
         fields.push(("result".into(), text("health")));
         fields.push(("answer".into(), text(answer)));
         print(&Value::Object(fields));
@@ -174,7 +179,7 @@ pub fn why(
                 Value::Object(
                     params
                         .into_iter()
-                        .map(|(name, value)| (name, Value::String(value)))
+                        .map(|(name, value)| (name, Value::Text(value)))
                         .collect(),
                 ),
             ));
@@ -194,8 +199,8 @@ pub fn why(
                 "instead".into(),
                 match instead {
                     Some((path, reason)) => Value::Object(vec![
-                        ("path".into(), Value::String(path)),
-                        ("reason".into(), Value::String(reason)),
+                        ("path".into(), Value::Text(path)),
+                        ("reason".into(), Value::Text(reason)),
                     ]),
                     None => Value::Null,
                 },
@@ -215,8 +220,8 @@ pub fn why(
                         })
                         .collect();
                     Value::Object(vec![
-                        ("path".into(), Value::String(near.path)),
-                        ("reason".into(), Value::String(near.reason)),
+                        ("path".into(), Value::Text(near.path)),
+                        ("reason".into(), Value::Text(near.reason)),
                         ("routes".into(), Value::Array(routes)),
                     ])
                 })
@@ -342,7 +347,7 @@ pub(crate) fn failed(event: &Event) -> i32 {
 }
 
 fn text(text: &str) -> Value {
-    Value::String(text.to_string())
+    Value::Text(text.to_string())
 }
 
 pub(crate) fn print(value: &Value) {

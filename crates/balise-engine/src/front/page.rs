@@ -2,7 +2,8 @@
 //! journal's folder, a file named by a token, and opens the browser on [`ENTER`] with it. The
 //! app signs the browser in as the user asked, marks the rendering in a cookie the page's
 //! script reads, and sends it to the page. Once the page has settled, the script sends its
-//! text, links, fields, console errors, calls and channels to [`REPORT`], which the journal
+//! text, links, fields, what it was rendered with, the elements it was asked to measure,
+//! console errors, calls and channels to [`REPORT`], which the journal
 //! keeps for the CLI.
 
 use balise_core::error_codes::DEV0026;
@@ -77,13 +78,22 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
     let kept = string(&asked, "session")
         .filter(|name| sessions::valid_name(name))
         .map(str::to_string);
-    // What `balise page` is to do once the page has settled, for its script to read.
-    if let Some(Value::Array(actions)) = field(&asked, "actions")
-        && !actions.is_empty()
+    // What `balise page` is to do once the page has settled, and to read from it, for its
+    // script to read: the actions, the elements to inspect, the properties to add.
+    let plan: Vec<(String, Value)> = ["actions", "inspect", "style"]
+        .into_iter()
+        .filter_map(|key| match field(&asked, key) {
+            Some(Value::Array(items)) if !items.is_empty() => {
+                Some((key.to_string(), Value::Array(items.clone())))
+            }
+            _ => None,
+        })
+        .collect();
+    if !plan.is_empty()
         && let Some(folder) = journal::folder()
     {
         let mut body = String::new();
-        json::write_value(&mut body, &Value::Array(actions.clone()));
+        json::write_value(&mut body, &Value::Object(plan));
         let _ = std::fs::write(
             folder
                 .join(journal::PAGES)
@@ -141,7 +151,7 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
     }
     if call {
         let mut body = String::new();
-        let cookie = session.map_or(Value::Null, Value::String);
+        let cookie = session.map_or(Value::Null, Value::Text);
         let mut answer = vec![("cookie".into(), cookie)];
         if !notes.is_empty() {
             answer.push(("notes".into(), notes_value(notes)));
@@ -157,8 +167,8 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
     // What the CLI says of this session, beside the report it waits for.
     if !notes.is_empty() {
         journal::record(&Value::Object(vec![
-            ("kind".into(), Value::String("page_note".into())),
-            ("token".into(), Value::String(token.clone())),
+            ("kind".into(), Value::Text("page_note".into())),
+            ("token".into(), Value::Text(token.clone())),
             ("notes".into(), notes_value(notes)),
         ]));
     }
@@ -201,7 +211,7 @@ pub fn keep_session(name: &str, cookies: impl Iterator<Item = String>) {
 }
 
 fn notes_value(notes: Vec<String>) -> Value {
-    Value::Array(notes.into_iter().map(Value::String).collect())
+    Value::Array(notes.into_iter().map(Value::Text).collect())
 }
 
 /// A sign-in that cannot be done: to `balise call`, the event as JSON; to a page, the
@@ -223,15 +233,16 @@ fn failed(token: &str, event: Event) -> Response<Full<Bytes>> {
     let message = event.message.clone();
     let event = json::parse(event.render_json().as_bytes()).unwrap_or(Value::Null);
     journal::record(&Value::Object(vec![
-        ("kind".into(), Value::String("page".into())),
-        ("token".into(), Value::String(token.to_string())),
+        ("kind".into(), Value::Text("page".into())),
+        ("token".into(), Value::Text(token.to_string())),
         ("failed".into(), event),
     ]));
     text(StatusCode::BAD_REQUEST, &message)
 }
 
-/// The actions of the rendering the query names, once: a JSON array of `fill label=value` and
-/// `click text`, empty when it has none.
+/// What the rendering the query names is asked, once: a JSON object with its `actions`
+/// (`fill label=value`, `click text`), the selectors to `inspect` and the `style` properties to
+/// add; empty when it asks none.
 pub fn actions(query: &str) -> Response<Full<Bytes>> {
     let path = query
         .split('&')
@@ -251,7 +262,7 @@ pub fn actions(query: &str) -> Response<Full<Bytes>> {
             std::fs::remove_file(path).ok()?;
             Some(body)
         })
-        .unwrap_or_else(|| "[]".to_string());
+        .unwrap_or_else(|| "{}".to_string());
     let mut response = text(StatusCode::OK, &body);
     response.headers_mut().insert(
         CONTENT_TYPE,
@@ -282,23 +293,27 @@ async fn keep(port: u16, body: &[u8]) -> Response<Full<Bytes>> {
     if let Some(Value::Array(seen)) = field(&report, "errors") {
         for error in seen {
             let message = string(error, "message").unwrap_or("an error without a message");
-            let mut fields = vec![("message".into(), Value::String(message.to_string()))];
+            let mut fields = vec![("message".into(), Value::Text(message.to_string()))];
             if let Some(location) = located(port, string(error, "stack").unwrap_or_default()).await
             {
-                fields.push(("location".into(), Value::String(location)));
+                fields.push(("location".into(), Value::Text(location)));
             }
             errors.push(Value::Object(fields));
         }
     }
     let kept = |key: &str| field(&report, key).cloned().unwrap_or(Value::Null);
     journal::record(&Value::Object(vec![
-        ("kind".into(), Value::String("page".into())),
-        ("token".into(), Value::String(token.to_string())),
+        ("kind".into(), Value::Text("page".into())),
+        ("token".into(), Value::Text(token.to_string())),
         ("page".into(), kept("page")),
         ("settled".into(), kept("settled")),
         ("text".into(), kept("text")),
         ("links".into(), kept("links")),
         ("fields".into(), kept("fields")),
+        ("environment".into(), kept("environment")),
+        ("elements".into(), kept("elements")),
+        ("collapsed".into(), kept("collapsed")),
+        ("inspect_candidates".into(), kept("inspect_candidates")),
         ("errors".into(), Value::Array(errors)),
         ("calls".into(), kept("calls")),
         ("channels".into(), kept("channels")),
@@ -329,7 +344,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     match field(value, key) {
-        Some(Value::String(text)) => Some(text),
+        Some(Value::Text(text)) => Some(text),
         _ => None,
     }
 }
@@ -419,7 +434,7 @@ mod tests {
         let acting = "e".repeat(32);
         ask(
             &acting,
-            r#"{"to":"/orders/new","settle_ms":15000,"session":"ann","actions":["fill Quantity=2","click Create"]}"#,
+            r##"{"to":"/orders/new","settle_ms":15000,"session":"ann","actions":["fill Quantity=2","click Create"],"inspect":["nav","#a, .b"],"style":["height"]}"##,
         );
         let response = enter(&format!("token={acting}")).await;
         assert_eq!(
@@ -443,9 +458,9 @@ mod tests {
         };
         assert_eq!(
             body(actions(&format!("token={acting}"))).await,
-            r#"["fill Quantity=2","click Create"]"#
+            r##"{"actions":["fill Quantity=2","click Create"],"inspect":["nav","#a, .b"],"style":["height"]}"##
         );
-        assert_eq!(body(actions(&format!("token={acting}"))).await, "[]");
+        assert_eq!(body(actions(&format!("token={acting}"))).await, "{}");
         // What the app sets while the page acts is kept under the session's name.
         keep_session(
             "ann",
@@ -503,7 +518,7 @@ mod tests {
 
         // What the page saw.
         let report = format!(
-            r#"{{"token":"{visitor}","page":"/orders","settled":true,"text":"Orders","actions":[{{"kind":"click","text":"Create"}}],"visited":["/","/orders"],"errors":[{{"message":"boom","stack":""}}],"calls":[{{"method":"GET","path":"/api/orders","status":200}}]}}"#
+            r#"{{"token":"{visitor}","page":"/orders","settled":true,"text":"Orders","environment":{{"width":390,"height":844,"dark":true}},"elements":[{{"selector":"nav","count":0}}],"collapsed":[{{"name":"div.map","width":1280,"height":0}}],"inspect_candidates":["root"],"actions":[{{"kind":"click","text":"Create"}}],"visited":["/","/orders"],"errors":[{{"message":"boom","stack":""}}],"calls":[{{"method":"GET","path":"/api/orders","status":200}}]}}"#
         );
         assert_eq!(
             keep(1, report.as_bytes()).await.status(),
@@ -513,6 +528,15 @@ mod tests {
         assert_eq!(string(&kept[0], "text"), Some("Orders"));
         assert!(matches!(field(&kept[0], "actions"), Some(Value::Array(a)) if a.len() == 1));
         assert!(matches!(field(&kept[0], "visited"), Some(Value::Array(v)) if v.len() == 2));
+        assert!(matches!(field(&kept[0], "elements"), Some(Value::Array(e)) if e.len() == 1));
+        assert!(matches!(field(&kept[0], "collapsed"), Some(Value::Array(e)) if e.len() == 1));
+        assert!(matches!(
+            field(&kept[0], "environment"),
+            Some(Value::Object(_))
+        ));
+        assert!(
+            matches!(field(&kept[0], "inspect_candidates"), Some(Value::Array(c)) if c.len() == 1)
+        );
         assert_eq!(field(&kept[0], "settled"), Some(&Value::Bool(true)));
         let Some(Value::Array(errors)) = field(&kept[0], "errors") else {
             panic!("no errors: {kept:?}");

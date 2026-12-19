@@ -2,10 +2,13 @@
 //! sign-ins an identifier is allowed, how sign-up takes the password, and the links of its
 //! mails.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::RwLock;
 use std::time::Duration;
 
-use balise_core::config::{Config, Environment, Kind, Setting};
+use balise_core::config::{Config, Environment, Kind, Requirement, Setting};
+use balise_core::error_codes::AUTH0007;
+use balise_core::event::{Event, Level};
 
 /// How long a session lasts after it started, whatever its use.
 const LIFETIME: &str = "session.lifetime";
@@ -122,6 +125,54 @@ pub fn app_url(config: &Config) -> Option<String> {
             Some(format!("http://localhost:{}", config.port))
         }
     }
+}
+
+/// In production, sessions use a `Secure` `__Host-` cookie, so an `http://` `app.url`
+/// outside bare loopback fails startup and `config check` (`AUTH0007`).
+pub fn requirements(config: &Config) -> Vec<Requirement> {
+    if config.environment != Environment::Prod {
+        return Vec::new();
+    }
+    let Some(url) = app_url(config) else {
+        return Vec::new();
+    };
+    if !is_http_outside_localhost(&url) {
+        return Vec::new();
+    }
+    vec![Requirement {
+        name: APP_URL,
+        secret: false,
+        event: Event::coded(Level::Error, AUTH0007, &[("url", &url)]),
+    }]
+}
+
+fn is_http_outside_localhost(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    !is_localhost(host_of(authority))
+}
+
+fn host_of(authority: &str) -> &str {
+    match authority
+        .starts_with('[')
+        .then(|| authority.find(']'))
+        .flatten()
+    {
+        Some(end) => &authority[..=end],
+        None => authority.split(':').next().unwrap_or(authority),
+    }
+}
+
+fn is_localhost(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+        || host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.parse::<Ipv6Addr>().ok())
+            .is_some_and(|ip| ip.is_loopback())
 }
 
 balise_core::__register_configure!(CONFIGURE, |config| {
@@ -315,7 +366,7 @@ balise_core::__register_setting!(
         key: APP_URL,
         // Where the links of mails lead, with their tokens: never a default in production.
         kind: Kind::Critical,
-        expected: "the address users open the app at: `https://shop.example.com`",
+        expected: "the address users open the app at: `https://shop.example.com` (in production, `https://` is required outside `localhost` because the session cookie is `Secure`)",
         also: &[],
         apply: |config, raw| match raw.text().map(str::trim) {
             Some(url) if is_app_url(url) => {
@@ -369,5 +420,51 @@ mod tests {
         assert!(!is_app_url("shop.example.com"));
         assert!(!is_app_url("https://shop.example.com/?x=1"));
         assert!(!is_app_url("https:///path"));
+    }
+
+    #[test]
+    fn production_refuses_http_app_url_outside_localhost() {
+        for url in [
+            "http://cada.test.localhost:18080",
+            "http://cada.test.localhost:18080/",
+            "http://app.localhost",
+            "http://shop.example.com",
+            "http://shop.example.com/app",
+            "http://192.168.1.10:8080",
+            "http://[2001:db8::1]:8080",
+        ] {
+            let mut config = Config::defaults(Environment::Prod);
+            config.set_module(APP_URL, url.into());
+            let needs = requirements(&config);
+            assert_eq!(needs.len(), 1, "{url}");
+            assert_eq!(needs[0].name, APP_URL);
+            assert!(!needs[0].secret);
+            assert_eq!(needs[0].event.level, Level::Error);
+            assert_eq!(needs[0].event.code.map(|c| c.code()), Some("AUTH0007"));
+        }
+
+        let unset = Config::defaults(Environment::Prod);
+        assert!(requirements(&unset).is_empty());
+
+        for url in [
+            "https://shop.example.com",
+            "https://cada.test.localhost:18443",
+            "http://localhost",
+            "http://localhost:8080",
+            "http://LOCALHOST:8080/app",
+            "http://127.0.0.1:8080",
+            "http://[::1]",
+            "http://[::1]:8080",
+        ] {
+            let mut config = Config::defaults(Environment::Prod);
+            config.set_module(APP_URL, url.into());
+            assert!(requirements(&config).is_empty(), "{url}");
+        }
+
+        for environment in [Environment::Dev, Environment::Test] {
+            let mut config = Config::defaults(environment);
+            config.set_module(APP_URL, "http://cada.test.localhost:18080".into());
+            assert!(requirements(&config).is_empty(), "{environment:?}");
+        }
     }
 }

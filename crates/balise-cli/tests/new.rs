@@ -154,7 +154,7 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     assert!(asked.is_empty(), "no question: {asked}");
     for expected in [
         "Created shop/",
-        "Defaults applied:\n  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail\n  database  postgres        change it: --db sqlite or --db postgis (geographic data), or --no-orm\n  sign-in   email           change it: --auth username\n  example   orders          remove it later",
+        "Defaults applied:\n  modules   orm, auth, mail, jobs, http change it: --no-orm, --no-auth or --no-mail; remove http or jobs later: balise remove module http|jobs\n  database  postgres                    change it: --db sqlite or --db postgis (geographic data), or --no-orm\n  sign-in   email                       change it: --auth username\n  example   orders                      remove it later",
         "rm -r shop && balise new shop --no-front --db postgres",
         "Policy: strict",
         "balise policy preset autonomous",
@@ -213,6 +213,7 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
         asked.contains("Create the project with these settings?"),
         "{asked}"
     );
+    assert!(asked.contains("Modules   orm, auth, jobs, http"), "{asked}");
     let root = cwd.join("shop");
     assert!(!root.join("src/orders").exists());
     let model = std::fs::read_to_string(root.join("src/users/model.rs")).unwrap();
@@ -356,6 +357,8 @@ fn postgis_is_postgres_with_the_postgis_image() {
         "{compose}"
     );
     assert!(compose.contains("DATABASE_URL=postgres://"), "{compose}");
+    assert!(compose.contains("stop_grace_period: 60s"), "{compose}");
+    assert!(compose.contains("start_period: 120s"), "{compose}");
 
     let (out, code, _) = balise(
         &cwd,
@@ -408,4 +411,43 @@ fn the_postgis_image_is_pinned_once() {
         assert!(text.contains(&image), "{file} does not name `{image}`");
     }
     assert!(!read("../../justfile").contains("postgis/postgis:"));
+}
+
+#[test]
+fn compose_and_dockerignore_document_extra_services() {
+    let cwd = folder("extra-services-template");
+    let (out, code, _) = balise(&cwd, &["new", "shop", "--no-front"], false, "", &EVERYTHING);
+    assert_eq!(code, 0, "{out}");
+    let root = cwd.join("shop");
+    let compose = std::fs::read_to_string(root.join("compose.yaml")).unwrap();
+    for expected in [
+        "Extra services:",
+        "`balise build`",
+        "`browser` is reserved for `balise page`",
+        "# render:",
+        "#   build: ./services/render",
+    ] {
+        assert!(compose.contains(expected), "{expected} not in:\n{compose}");
+    }
+    let dockerignore = std::fs::read_to_string(root.join(".dockerignore")).unwrap();
+    assert!(
+        dockerignore.lines().any(|line| line == "/services/"),
+        "{dockerignore}"
+    );
+}
+
+#[test]
+fn the_react_dev_server_reads_a_file_once_its_rewrite_is_complete() {
+    // A script that empties a file, then writes it, must not leave the empty version (#141).
+    let cwd = folder("watch");
+    let (out, code, _) = balise(
+        &cwd,
+        &["new", "shop", "--front", "react", "--db", "sqlite"],
+        false,
+        "",
+        &EVERYTHING,
+    );
+    assert_eq!(code, 0, "{out}");
+    let config = std::fs::read_to_string(cwd.join("shop/frontend/vite.config.ts")).unwrap();
+    assert!(config.contains("awaitWriteFinish"), "{config}");
 }

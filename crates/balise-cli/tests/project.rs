@@ -147,6 +147,7 @@ fn routes_and_why_answer_as_the_app_routes() {
         "{out}"
     );
     assert!(out.ends_with("5 routes under /api"), "{out}");
+    assert!(!out.contains("HEAD"), "{out}");
 
     let (out, _) = balise(&root, &["why", "GET", "/api/orders/5"], false);
     assert!(
@@ -158,6 +159,12 @@ fn routes_and_why_answer_as_the_app_routes() {
         out.ends_with("a value of the wrong type answers `404` (HTTP0010)."),
         "{out}"
     );
+    let (out, _) = balise(&root, &["why", "HEAD", "/api/orders/5"], false);
+    assert!(
+        out.starts_with("HEAD /api/orders/5 → orders::get (src/orders/mod.rs:"),
+        "{out}"
+    );
+    assert!(out.contains("  params  id = 5\n"), "{out}");
     // A route without parameters has nothing to convert.
     let (out, _) = balise(&root, &["why", "GET", "/api/orders"], false);
     assert!(!out.contains("HTTP0010"), "{out}");
@@ -167,9 +174,19 @@ fn routes_and_why_answer_as_the_app_routes() {
         out,
         "GET /health → Balise (200 while the process runs, for orchestrators)"
     );
+    let (out, _) = balise(&root, &["why", "HEAD", "/health"], false);
+    assert_eq!(
+        out,
+        "HEAD /health → Balise (200 while the process runs, for orchestrators)"
+    );
     let (out, _) = balise(&root, &["why", "GET", "/ready"], false);
     assert!(
         out.starts_with("GET /ready → Balise (200 while it accepts traffic"),
+        "{out}"
+    );
+    let (out, _) = balise(&root, &["why", "HEAD", "/ready"], false);
+    assert!(
+        out.starts_with("HEAD /ready → Balise (200 while it accepts traffic"),
         "{out}"
     );
 
@@ -182,7 +199,7 @@ fn routes_and_why_answer_as_the_app_routes() {
     let (out, _) = balise(&root, &["why", "DELETE", "/api/orders"], false);
     assert_eq!(
         out,
-        "HTTP0008  DELETE /api/orders answers 405: the path exists, with GET, POST only"
+        "HTTP0008  DELETE /api/orders answers 405: the path exists, with GET, HEAD, POST only"
     );
     let (out, _) = balise(&root, &["why", "GET", "/api/ordres", "--json"], false);
     let value = json_of(&out);
@@ -191,7 +208,7 @@ fn routes_and_why_answer_as_the_app_routes() {
     };
     assert_eq!(
         field(&near[0], "reason"),
-        Some(&Value::String("`ordres` is not `orders`".into()))
+        Some(&Value::Text("`ordres` is not `orders`".into()))
     );
 }
 
@@ -252,6 +269,78 @@ fn config_check_asks_what_the_modules_need_in_production() {
     let (out, code) = balise(&root, &["config", "check"], false);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("Secrets not set here"), "{out}");
+}
+
+/// With the `auth` module, an `http://` `app.url` outside bare loopback fails both
+/// `config check --env prod` and production startup (`AUTH0007`). Without `auth`, it is
+/// not checked.
+#[test]
+fn production_sessions_refuse_http_app_url_outside_localhost() {
+    let root = new_project(
+        "auth_https",
+        &["--auth", "username", "--db", "sqlite", "--no-example"],
+    );
+    for toml in [
+        "[database]\nengine = \"sqlite\"\n",
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"https://cada.test.localhost:18443\"\n",
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"http://localhost:8080\"\n",
+    ] {
+        std::fs::write(root.join("balise.toml"), toml).unwrap();
+        let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+        assert_eq!(code, 0, "{toml}\n{out}");
+    }
+
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"http://cada.test.localhost:18080\"\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&root, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("AUTH0007"), "{out}");
+    assert!(out.contains("http://cada.test.localhost:18080"), "{out}");
+    assert!(out.contains("HTTPS"), "{out}");
+
+    // Dev uses a non-Secure cookie, so HTTP is allowed there.
+    let (out, code) = balise(&root, &["config", "check"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Production startup also refuses to start and logs AUTH0007 as JSON.
+    std::fs::write(
+        root.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n",
+    )
+    .unwrap();
+    let built = std::process::Command::new("cargo")
+        .args(["build", "--quiet"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
+    let started = std::process::Command::new(target.join("debug/app_auth_https"))
+        .current_dir(&root)
+        .env("BALISE_ENV", "prod")
+        .env("BALISE_APP_URL", "http://cada.test.localhost:18080")
+        .output()
+        .unwrap();
+    assert!(!started.status.success(), "{started:?}");
+    let stdout = String::from_utf8_lossy(&started.stdout);
+    assert!(stdout.contains(r#""code":"AUTH0007""#), "{stdout}");
+
+    // Without the `auth` feature, AUTH0007 is never raised (rule 5).
+    let no_auth = new_project(
+        "no_auth_https",
+        &["--no-auth", "--no-mail", "--db", "sqlite", "--no-example"],
+    );
+    std::fs::write(
+        no_auth.join("balise.toml"),
+        "[database]\nengine = \"sqlite\"\n[app]\nurl = \"http://cada.test.localhost:18080\"\n",
+    )
+    .unwrap();
+    let (out, code) = balise(&no_auth, &["config", "check", "--env", "prod"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("AUTH0007"), "{out}");
 }
 
 #[test]
@@ -425,6 +514,55 @@ fn removing_a_module_drops_its_table_without_a_breaking_change() {
     assert!(!out.contains("approve"), "{out}");
     let frozen = std::fs::read_to_string(root.join(second)).unwrap();
     assert!(!frozen.contains("-- breaking:"), "{frozen}");
+}
+
+/// A frozen field retyped in place: `jsonb` to a `Polygon` is converted as GeoJSON, and a pair
+/// that PostgreSQL has no cast for is refused by `balise check` and `balise migrate` (`DB0057`)
+/// before any SQL runs, with the steps of the new column.
+#[test]
+fn a_column_retyped_in_place_is_converted_or_refused() {
+    let root = new_project("migrate-retype", &["--no-example"]);
+    let draft = root.join("migrations/draft/up.sql");
+    let models = |outline: &str, open: &str| {
+        format!(
+            "    pub name: String,\n    pub outline: Option<{outline}>,\n    pub open: {open},\n"
+        )
+    };
+    with_models(&root, "postgres", &models("Json<JsonValue>", "bool"));
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // `Json<T>` to `Polygon`: the draft converts it, and writes it the same each time.
+    with_models(&root, "postgres", &models("Polygon", "bool"));
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("type `jsonb` to `geography(MultiPolygon,4326)`"),
+        "{out}"
+    );
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    assert!(
+        sql.contains("-- jsonb to geography: the column is read as GeoJSON\nALTER TABLE shops ALTER COLUMN outline TYPE geography(MultiPolygon,4326) USING ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(NULLIF(outline, 'null'::jsonb)::text), 4326))::geography(MultiPolygon,4326);"),
+        "{sql}"
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&draft).unwrap(), sql);
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // `bool` to `DateTime`: no cast, refused before anything runs.
+    with_models(&root, "postgres", &models("Polygon", "DateTime"));
+    for args in [&["check"][..], &["migrate"][..]] {
+        let (out, code) = balise(&root, args, false);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("DB0057") && out.contains("The model changes `shops.open` from `boolean` to `timestamptz`, and PostgreSQL has no cast between them"),
+            "{out}"
+        );
+        assert!(out.contains("#[field(column = \"open_date\")]"), "{out}");
+        assert!(out.contains("balise migrate --drop shops.open"), "{out}");
+    }
 }
 
 #[test]
@@ -737,8 +875,27 @@ fn tests_and_datasets_have_databases_of_their_own() {
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!((out.as_str(), code), ("✓ 3 tests pass", 0));
 
-    // A failing test says how to draw its fake values again.
+    // `TestApp::head` reaches GET routes and keeps their headers without a body.
     let tests = root.join("src/orders/tests.rs");
+    let head_test = std::fs::read_to_string(&tests).unwrap()
+        + r#"
+#[balise::test]
+async fn head_matches_get_headers_without_a_body(app: TestApp) {
+    let get = app.get("/orders").send().await;
+    get.assert_status(200);
+    let head = app.head("/orders").send().await;
+    head.assert_status(200);
+    assert_eq!(head.header("content-type"), Some("application/json"));
+    let expected_len = get.raw_body().len().to_string();
+    assert_eq!(head.header("content-length"), Some(expected_len.as_str()));
+    assert!(head.raw_body().is_empty());
+}
+"#;
+    std::fs::write(&tests, head_test).unwrap();
+    let (out, code) = balise(&root, &["test", "head_matches_get"], false);
+    assert_eq!((out.as_str(), code), ("✓ 1 test passes", 0));
+
+    // A failing test says how to draw its fake values again.
     let failing = std::fs::read_to_string(&tests).unwrap()
         + "\n#[balise::test]\nasync fn fails(db: Db) -> Result<()> {\n    let order = Order::fake().create(db).await?;\n    assert_eq!(order.quantity, 1000);\n    Ok(())\n}\n";
     std::fs::write(&tests, failing).unwrap();
@@ -1449,7 +1606,11 @@ fn a_guard_checks_the_token_of_a_cron() {
     let (out, code) = balise(&root, &["introspect", "--json"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#), "{out}");
-    assert!(!out.contains("BALISE_CRON_BACKUP_TOKEN"), "{out}");
+    // `variables` lists every variable of the app's own settings, for the dev container.
+    assert!(
+        out.contains(r#""variables":["BALISE_CRON_BACKUP_TOKEN","BALISE_CRON_BACKUP_TOKEN_FILE","BALISE_CRON_TOKEN","BALISE_CRON_TOKEN_FILE"]"#),
+        "{out}"
+    );
     let target = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap());
     let described = std::process::Command::new(target.join("debug/app_cron"))
         .arg("describe")
@@ -1463,7 +1624,10 @@ fn a_guard_checks_the_token_of_a_cron() {
         stdout.contains(r#""secrets":["BALISE_CRON_TOKEN"]"#),
         "{stdout}"
     );
-    assert!(!stdout.contains("BALISE_CRON_BACKUP_TOKEN"), "{stdout}");
+    assert!(
+        !stdout.contains(r#""secrets":["BALISE_CRON_TOKEN","BALISE_CRON_BACKUP_TOKEN"#),
+        "{stdout}"
+    );
     // A secret is never written in `balise.toml`, and a typo is suggested.
     let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     std::fs::write(
@@ -1636,7 +1800,7 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
             .iter()
             .map(|(path, error)| {
                 let text = |key| match field(error, key) {
-                    Some(Value::String(s)) => s,
+                    Some(Value::Text(s)) => s,
                     _ => String::new(),
                 };
                 let mut params = String::new();
@@ -1703,6 +1867,43 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
     ] {
         assert!(rules.contains(rule), "no case breaks `{rule}`: {rules:?}");
     }
+}
+
+/// The home page's link is optional, and a route under a guarded parent is not guarded twice.
+#[test]
+fn a_resource_adapts_to_a_front_end_that_changed() {
+    let root = new_project(
+        "generate_changed_front",
+        &["--db", "sqlite", "--auth", "username", "--front", "react"],
+    );
+    let home = root.join("frontend/src/pages/Home.tsx");
+    std::fs::remove_file(&home).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "notes", "--owned"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("Home.tsx"), "{out}");
+    assert!(!home.exists());
+    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    assert!(
+        app.contains("<RequireUser><NoteList /></RequireUser>"),
+        "{app}"
+    );
+
+    // The routes go under a parent that needs a user.
+    let anchor = "{/* balise:generate routes */}";
+    let guarded = app.replace(
+        anchor,
+        &format!("<Route element={{<RequireUser><Outlet /></RequireUser>}}>\n{anchor}\n</Route>"),
+    );
+    std::fs::write(root.join("frontend/src/App.tsx"), guarded).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "tasks", "--owned"], false);
+    assert_eq!(code, 0, "{out}");
+    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    assert!(app.contains("element={<TaskList />}"), "{app}");
+    assert!(!app.contains("<RequireUser><TaskList />"), "{app}");
+
+    // It still leaves with its removal.
+    let (out, code) = balise(&root, &["remove", "resource", "tasks"], false);
+    assert_eq!(code, 0, "{out}");
 }
 
 /// In an app with users, a resource says whose rows it holds: each user's, or everyone's,
@@ -1816,20 +2017,20 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     let checked = json_of(&out);
     let unguarded: Vec<&Value> = items(&checked, "diagnostics")
         .iter()
-        .filter(|d| field(d, "code") == Some(&Value::String("DEV0022".into())))
+        .filter(|d| field(d, "code") == Some(&Value::Text("DEV0022".into())))
         .collect();
     let [unguarded] = unguarded.as_slice() else {
         panic!("{out}")
     };
     assert_eq!(
         field(unguarded, "message"),
-        Some(&Value::String("`all_owners(\"support staff read every order\")` reads the rows of every owner, in `GET /api/support/orders`, behind no guard: whoever calls it reads them".into())),
+        Some(&Value::Text("`all_owners(\"support staff read every order\")` reads the rows of every owner, in `GET /api/support/orders`, behind no guard: whoever calls it reads them".into())),
         "{out}"
     );
     // The user's to decide, said to the agent by the check: the hook does not block on it.
     assert_eq!(
         items(&checked, "waiting"),
-        [Value::String("support::every_order.all_owners".into())]
+        [Value::Text("support::every_order.all_owners".into())]
     );
     let (said, _) = hook(&root);
     assert!(!said.contains("DEV0022"), "{said}");
@@ -1842,7 +2043,7 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     assert!(!out.contains("DEV0022"), "{out}");
     assert_eq!(
         items(&checked, "waiting"),
-        [Value::String("support::every_order.all_owners".into())]
+        [Value::Text("support::every_order.all_owners".into())]
     );
     let (out, code) = balise(&root, &["approve"], false);
     assert_eq!(code, 0, "{out}");
@@ -1945,7 +2146,7 @@ fn mcp_text(result: &Value) -> String {
         panic!("{result:?}")
     };
     match field(&content[0], "text") {
-        Some(Value::String(text)) => text.clone(),
+        Some(Value::Text(text)) => text.clone(),
         _ => panic!("{result:?}"),
     }
 }
@@ -2039,7 +2240,7 @@ fn introspect_details_a_resource() {
     assert!(
         routes
             .iter()
-            .all(|route| matches!(field(route, "client"), Some(Value::String(c)) if c.starts_with("orders."))),
+            .all(|route| matches!(field(route, "client"), Some(Value::Text(c)) if c.starts_with("orders."))),
         "{out}"
     );
 
@@ -2461,6 +2662,14 @@ fn every_setting_is_explained_with_its_default_and_variable() {
         out.contains("\nlog.format = \"text\" in dev; \"json\" in test, prod\n"),
         "{out}"
     );
+    assert!(
+        out.contains("app.url") && out.contains("`https://`") && out.contains("`Secure`"),
+        "{out}"
+    );
+
+    let (out, code) = balise(Path::new("."), &["explain", "AUTH0007"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("HTTPS") && out.contains("`Secure`"), "{out}");
 }
 
 /// The rule names a field error carries are a contract an app translates by: what an agent
@@ -2717,7 +2926,7 @@ mod tests {
     let checked = json_of(&out);
     assert_eq!(
         items(&checked, "waiting"),
-        [Value::String("heavy::heavy.queries".into())]
+        [Value::Text("heavy::heavy.queries".into())]
     );
     let (out, code) = hook(&root);
     assert_eq!(code, 0, "shown by check: {out}");
@@ -2738,7 +2947,7 @@ mod tests {
     let codes: Vec<&str> = items(&checked, "diagnostics")
         .iter()
         .filter_map(|d| match field(d, "code") {
-            Some(Value::String(code)) => Some(code.as_str()),
+            Some(Value::Text(code)) => Some(code.as_str()),
             _ => None,
         })
         .collect();
@@ -2891,7 +3100,7 @@ fn a_production_report_is_imported_and_its_findings_handled() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         items(&json_of(&out), "waiting"),
-        [Value::String(format!("prod.{budget}"))]
+        [Value::Text(format!("prod.{budget}"))]
     );
 
     // Imported again, nothing new: what was handled is counted.
@@ -2999,7 +3208,7 @@ mod tests {{
     let route_of = |audit: &Value, handler: &str| {
         items(audit, "routes")
             .iter()
-            .find(|r| field(r, "handler") == Some(&Value::String(handler.into())))
+            .find(|r| field(r, "handler") == Some(&Value::Text(handler.into())))
             .cloned()
     };
     let recent = route_of(&audit, "recent::recent").expect("called by the test");
@@ -3008,7 +3217,7 @@ mod tests {{
         items(audit, "findings")
             .iter()
             .filter_map(|f| match field(f, "code") {
-                Some(Value::String(code)) => Some(code.clone()),
+                Some(Value::Text(code)) => Some(code.clone()),
                 _ => None,
             })
             .collect()
@@ -3017,9 +3226,9 @@ mod tests {{
     let escapes = items(&audit, "escapes");
     assert!(
         escapes.iter().any(|e| {
-            field(e, "kind") == Some(&Value::String("unbounded".into()))
-                && field(e, "location") == Some(&Value::String("src/recent/mod.rs:22".into()))
-                && field(e, "reason") == Some(&Value::String("the nightly export".into()))
+            field(e, "kind") == Some(&Value::Text("unbounded".into()))
+                && field(e, "location") == Some(&Value::Text("src/recent/mod.rs:22".into()))
+                && field(e, "reason") == Some(&Value::Text("the nightly export".into()))
         }),
         "{out}"
     );
@@ -3034,19 +3243,19 @@ mod tests {{
     let audit = json_of(&out);
     let grown = items(&audit, "findings")
         .iter()
-        .find(|f| field(f, "code") == Some(&Value::String("PERF0011".into())))
+        .find(|f| field(f, "code") == Some(&Value::Text("PERF0011".into())))
         .cloned()
         .unwrap_or_else(|| panic!("{out}"));
     assert_eq!(
         field(&grown, "message"),
-        Some(&Value::String(
+        Some(&Value::Text(
             "`recent::recent` ran 2 queries with the rows of the tests, 21 with the tables filled: a query runs per row".into()
         ))
     );
     let scale = field(&audit, "scale").unwrap();
     assert!(
         items(scale, "tables").iter().any(|t| {
-            field(t, "table") == Some(&Value::String("orders".into()))
+            field(t, "table") == Some(&Value::Text("orders".into()))
                 && whole(field(t, "rows")) == Some(60)
         }),
         "{out}"
@@ -3071,15 +3280,15 @@ mod tests {{
     let changes = field(&audit, "changes").unwrap();
     let fixed: Vec<&Value> = items(changes, "fixed").iter().collect();
     assert!(
-        fixed.contains(&&Value::String(
+        fixed.contains(&&Value::Text(
             "PERF0011 at src/recent/mod.rs:5 (recent::recent, at scale)".into()
         )),
         "{out}"
     );
     assert!(
-        items(changes, "routes").contains(&Value::String("recent::recent: 2 → 1 queries".into()))
+        items(changes, "routes").contains(&Value::Text("recent::recent: 2 → 1 queries".into()))
             || items(changes, "routes").iter().any(|r| match r {
-                Value::String(r) => r.starts_with("recent::recent: 2 → 1 queries, "),
+                Value::Text(r) => r.starts_with("recent::recent: 2 → 1 queries, "),
                 _ => false,
             }),
         "{out}"
@@ -3190,9 +3399,9 @@ async fn lookups(db: Db) -> Result<NoContent> {{
     let found = |out: &str| -> Vec<(String, u64)> {
         items(&json_of(out), "diagnostics")
             .iter()
-            .filter(|d| field(d, "file") == Some(&Value::String("src/lookups/mod.rs".into())))
+            .filter(|d| field(d, "file") == Some(&Value::Text("src/lookups/mod.rs".into())))
             .filter_map(|d| match field(d, "code") {
-                Some(Value::String(code)) => Some((code.clone(), whole(field(d, "line"))?)),
+                Some(Value::Text(code)) => Some((code.clone(), whole(field(d, "line"))?)),
                 _ => None,
             })
             .collect()
@@ -3202,8 +3411,7 @@ async fn lookups(db: Db) -> Result<NoContent> {{
     assert_eq!(code, 0, "{out}");
     assert_eq!(found(&out), [("PERF0007".to_string(), 7)], "{out}");
     assert!(
-        items(&json_of(&out), "waiting")
-            .contains(&Value::String("lookups::lookups.PERF0007".into())),
+        items(&json_of(&out), "waiting").contains(&Value::Text("lookups::lookups.PERF0007".into())),
         "{out}"
     );
 

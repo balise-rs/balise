@@ -41,6 +41,83 @@ pub fn missing_packages(dir: &Path) -> Vec<String> {
     missing
 }
 
+/// What `adopt_store` found in `node_modules/.modules.yaml`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Adopted {
+    /// Nothing to do: no file, no store recorded, or the store is where pnpm expects it.
+    Same,
+    /// The store was recorded under another path of the same project (an install on the
+    /// host, then the container); the entry now names this one. Holds the old store.
+    Moved(String),
+    /// A store pnpm will not accept and that is not ours to rewrite: `(recorded, expected)`.
+    Foreign(String, String),
+}
+
+/// pnpm records the store's absolute path in `node_modules/.modules.yaml` and reinstalls
+/// when it differs: a `pnpm install` on the host, then `pnpm run dev` in the container (the
+/// same folder, mounted elsewhere), rebuilds every package. The store lives inside
+/// `node_modules`, so it moved with the folder: only that entry is rewritten, and the file
+/// keeps its modification time, which is compared with `package.json` and the lockfile to
+/// decide on an install.
+pub fn adopt_store(dir: &Path) -> Adopted {
+    let file = dir.join("node_modules/.modules.yaml");
+    let (Ok(text), Ok(meta), Ok(root)) = (
+        std::fs::read_to_string(&file),
+        std::fs::metadata(&file),
+        dir.canonicalize(),
+    ) else {
+        return Adopted::Same;
+    };
+    let Some(recorded) = text.lines().find_map(store_dir) else {
+        return Adopted::Same;
+    };
+    let (parent, version) = match recorded.rsplit_once('/') {
+        Some((parent, version)) => (parent.to_string(), version.to_string()),
+        None => (String::new(), recorded.clone()),
+    };
+    let wanted = root.join("node_modules/.pnpm-store");
+    let wanted = wanted.to_string_lossy();
+    if parent == wanted {
+        return Adopted::Same;
+    }
+    let new = format!("{wanted}/{version}");
+    let ours = parent.starts_with('/') && parent.ends_with("/node_modules/.pnpm-store");
+    if !ours {
+        return Adopted::Foreign(recorded, new);
+    }
+    let rewritten: String = text
+        .split_inclusive('\n')
+        .map(|line| match store_dir(line) {
+            Some(_) => line.replacen(&recorded, &new, 1),
+            None => line.to_string(),
+        })
+        .collect();
+    let written = std::fs::write(&file, rewritten).and_then(|()| {
+        let handle = std::fs::OpenOptions::new().write(true).open(&file)?;
+        handle.set_modified(meta.modified()?)
+    });
+    match written {
+        Ok(()) => Adopted::Moved(recorded),
+        Err(_) => Adopted::Foreign(recorded, new),
+    }
+}
+
+/// The value of a `storeDir` entry, in YAML (`storeDir: /x`) or in the JSON style pnpm writes
+/// (`"storeDir": "/x",`).
+fn store_dir(line: &str) -> Option<String> {
+    let line = line.trim();
+    let value = line
+        .strip_prefix("storeDir:")
+        .or_else(|| line.strip_prefix("\"storeDir\":"))?;
+    let value = value.trim().trim_end_matches(',').trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+        .unwrap_or(value);
+    (!value.is_empty()).then(|| value.to_string())
+}
+
 const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "js", "jsx", "mjs", "vue", "svelte"];
 
 /// The files of the front end's source, sorted, without the generated client.
@@ -902,6 +979,111 @@ mod tests {
         assert_eq!(
             page("frontend/src/pages/Home.tsx", "x.y").resource(&resources),
             ""
+        );
+    }
+
+    fn project_with(modules: &str) -> (PathBuf, PathBuf) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("balise-adopt-tests/{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        let file = dir.join("node_modules/.modules.yaml");
+        std::fs::write(
+            &file,
+            modules.replace("@", &dir.canonicalize().unwrap().to_string_lossy()),
+        )
+        .unwrap();
+        (dir, file)
+    }
+
+    #[test]
+    fn a_json_style_store_is_rewritten() {
+        let (dir, file) = project_with(
+            "{\n  \"storeDir\": \"/host/x/node_modules/.pnpm-store/v11\",\n  \"other\": 1\n}\n",
+        );
+        let moved = adopt_store(&dir);
+        assert_eq!(
+            moved,
+            Adopted::Moved("/host/x/node_modules/.pnpm-store/v11".into())
+        );
+        let root = dir.canonicalize().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!(
+                "{{\n  \"storeDir\": \"{}/node_modules/.pnpm-store/v11\",\n  \"other\": 1\n}}\n",
+                root.display()
+            )
+        );
+        assert_eq!(adopt_store(&dir), Adopted::Same);
+    }
+
+    #[test]
+    fn a_yaml_store_is_rewritten() {
+        let (dir, file) = project_with(
+            "layoutVersion: 5\nstoreDir: /host/x/node_modules/.pnpm-store/v10\nlast: 1\n",
+        );
+        assert!(matches!(adopt_store(&dir), Adopted::Moved(_)));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let root = dir.canonicalize().unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "layoutVersion: 5\nstoreDir: {}/node_modules/.pnpm-store/v10\nlast: 1\n",
+                root.display()
+            )
+        );
+    }
+
+    #[test]
+    fn the_same_path_is_left_alone() {
+        let (dir, file) = project_with("storeDir: @/node_modules/.pnpm-store/v11\n");
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(adopt_store(&dir), Adopted::Same);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_custom_store_is_left_alone() {
+        let (dir, file) = project_with("storeDir: /home/me/.local/share/pnpm/store/v11\n");
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            matches!(adopt_store(&dir), Adopted::Foreign(r, _) if r == "/home/me/.local/share/pnpm/store/v11")
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        let (dir, _) = project_with("storeDir: C:\\p\\node_modules\\.pnpm-store\\v11\n");
+        assert!(matches!(adopt_store(&dir), Adopted::Foreign(..)));
+    }
+
+    #[test]
+    fn a_missing_file_is_a_no_op() {
+        let dir = std::env::temp_dir().join("balise-adopt-tests/none");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(adopt_store(&dir), Adopted::Same);
+    }
+
+    #[test]
+    fn the_modification_time_is_kept() {
+        let (dir, file) = project_with("storeDir: /host/x/node_modules/.pnpm-store/v11\n");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(matches!(adopt_store(&dir), Adopted::Moved(_)));
+        let kept = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let package = std::fs::metadata(dir.join("package.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(kept, old);
+        assert!(
+            kept < package,
+            "the install is still older than package.json"
         );
     }
 }

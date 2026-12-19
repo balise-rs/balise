@@ -97,3 +97,49 @@ impl<T: OutputValue> OutputValue for Json<T> {
         self.0.write_json(out);
     }
 }
+
+/// Any JSON value as a field: it is read as it is, `null` and absent being "missing" as for
+/// any required field (`Option<JsonValue>` accepts both), and stored as a JSON document, the
+/// column of a `Json<T>`.
+impl InputValue for Value {
+    fn kind() -> &'static str {
+        "json"
+    }
+
+    fn expected() -> String {
+        "any JSON value".to_string()
+    }
+
+    fn from_json(value: Value) -> Option<Value> {
+        Some(value)
+    }
+
+    fn from_text(_: &str) -> Option<Value> {
+        None
+    }
+}
+
+impl OutputValue for Value {
+    fn write_json(&self, out: &mut String) {
+        json::write_value(out, self);
+    }
+}
+
+impl Shaped for Value {
+    fn shape() -> Shape {
+        Shape::Json
+    }
+
+    fn store(&self) -> Stored {
+        let mut text = String::new();
+        json::write_value(&mut text, self);
+        Stored::Text(text)
+    }
+
+    fn load(value: Stored) -> Result<Value, String> {
+        let Stored::Text(text) = value else {
+            return Err(crate::shape::unexpected(&value, "a JSON document"));
+        };
+        json::parse(text.as_bytes()).map_err(|_| "a text that is not JSON".to_string())
+    }
+}

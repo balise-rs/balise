@@ -65,7 +65,7 @@ impl Limits {
 /// a page of rows goes past it.
 pub fn default_queries(method: Method) -> u32 {
     match method {
-        Method::Get => 10,
+        Method::Get | Method::Head => 10,
         _ => 20,
     }
 }

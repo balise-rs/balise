@@ -36,10 +36,10 @@ error[E0277]: CMP0061: `std::fs::File` cannot be a field of a job payload
              DateTime
              Id<T>
              Json<T>
+             JsonValue
              Point
              Polygon
              String
-             Time
            and $N others
    = note: required for `std::fs::File` to implement `balise::__private::JobField`
 note: required by a bound in `balise::__private::job_write::field`
@@ -97,10 +97,10 @@ error[E0277]: CMP0061: `std::fs::File` cannot be a field of a job payload
              DateTime
              Id<T>
              Json<T>
+             JsonValue
              Point
              Polygon
              String
-             Time
            and $N others
    = note: required for `std::fs::File` to implement `balise::__private::JobField`
 note: required by a bound in `balise::__private::JobReading::take`

@@ -672,3 +672,81 @@ fn the_end_of_task_hook_blocks_once_on_what_is_left() {
     );
     assert_eq!((code, said.as_str()), (0, ""));
 }
+
+#[test]
+fn an_invalid_upsert_key_names_its_fields_and_fix() {
+    let root = project("upsert_key");
+    add(
+        &root,
+        r#"use balise::prelude::*;
+
+#[derive(Model)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    #[field(unique)]
+    pub email: String,
+}
+
+#[derive(Model)]
+#[model(public)]
+pub struct Property {
+    pub id: PropertyId,
+    pub name: String,
+}
+
+#[derive(Model)]
+#[model(owned_by = User)]
+#[unique(property)]
+pub struct PropertyBudget {
+    pub id: PropertyBudgetId,
+    pub user: BelongsTo<User>,
+    pub property: BelongsTo<Property>,
+    pub amount: i64,
+}
+
+#[derive(Model)]
+#[model(public)]
+#[unique(property, when(is_cover = true))]
+pub struct Photo {
+    pub id: PhotoId,
+    pub property: BelongsTo<Property>,
+    pub is_cover: bool,
+}
+
+pub async fn set_budget(db: Db, new: NewPropertyBudget) -> Result<PropertyBudget> {
+    PropertyBudget::upsert(db, new, |b| b.property).await
+}
+
+pub async fn set_cover(db: Db, new: NewPhoto) -> Result<Photo> {
+    Photo::upsert(db, new, |p| p.property).await
+}
+"#,
+    );
+    let (out, code) = balise(&root, &["check"], &RUST);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains(
+            "error CMP0065  `PropertyBudget::upsert` is on `user` and `property`, which no unique key of `PropertyBudget` has"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "fix: Declare the key on the model, `#[unique(user, property)]`, or upsert on a key it has."
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "error CMP0065  `Photo::upsert` is on `property`, which no unique key of `Photo` has"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "fix: A partial key (`when(…)`) cannot be an upsert key: insert, or read the row by its condition and update it, or declare a full `#[unique(property)]`."
+        ),
+        "{out}"
+    );
+}

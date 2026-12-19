@@ -171,7 +171,7 @@ impl Diagnostic {
 
     /// The diagnostic as data, for `--json` and the MCP.
     pub fn to_value(&self) -> Value {
-        let optional = |value: &Option<String>| value.clone().map_or(Value::Null, Value::String);
+        let optional = |value: &Option<String>| value.clone().map_or(Value::Null, Value::Text);
         let count = |n: usize| Value::Number(Number::Unsigned(n as u64));
         let snippet = self
             .snippet
@@ -181,24 +181,21 @@ impl Diagnostic {
                     ("end".into(), count(line.end)),
                     ("line".into(), count(line.number)),
                     ("start".into(), count(line.start)),
-                    ("text".into(), Value::String(line.text.clone())),
+                    ("text".into(), Value::Text(line.text.clone())),
                 ])
             })
             .collect();
         let mut fields = vec![
-            ("code".into(), Value::String(self.code.clone())),
+            ("code".into(), Value::Text(self.code.clone())),
             ("column".into(), count(self.column)),
             ("file".into(), optional(&self.file)),
             ("fix".into(), optional(&self.fix)),
             ("function".into(), optional(&self.function)),
             ("label".into(), optional(&self.label)),
             ("line".into(), count(self.line)),
-            ("message".into(), Value::String(self.message.clone())),
+            ("message".into(), Value::Text(self.message.clone())),
             ("more".into(), optional(&self.more)),
-            (
-                "severity".into(),
-                Value::String(self.severity.name().into()),
-            ),
+            ("severity".into(), Value::Text(self.severity.name().into())),
             ("snippet".into(), Value::Array(snippet)),
         ];
         if let Some(edit) = &self.edit {

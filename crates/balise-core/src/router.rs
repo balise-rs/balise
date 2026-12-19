@@ -102,8 +102,14 @@ impl Router {
             return Match::NotFound;
         }
         if let Some(method) = method {
+            let lookup = match method {
+                Method::Head => Method::Get,
+                other => other,
+            };
             for (node, values) in &candidates {
-                if let Some(route) = node.routes.get(&method) {
+                if let Some(route) = node.routes.get(&lookup)
+                    && !(method == Method::Head && route.channel)
+                {
                     let names = segments(route.path).filter(|s| is_param(s)).map(param_name);
                     return Match::Found {
                         route,
@@ -118,7 +124,12 @@ impl Router {
         }
         let mut allowed: Vec<Method> = candidates
             .iter()
-            .flat_map(|(node, _)| node.routes.keys().copied())
+            .flat_map(|(node, _)| {
+                node.routes.iter().flat_map(|(&m, route)| {
+                    let head = (m == Method::Get && !route.channel).then_some(Method::Head);
+                    std::iter::once(m).chain(head)
+                })
+            })
             .collect();
         allowed.sort();
         allowed.dedup();
@@ -403,7 +414,8 @@ mod tests {
         for method in [Some(Method::Delete), None] {
             assert!(matches!(
                 router.find(method, "/api/orders"),
-                Match::MethodNotAllowed { allowed } if allowed == [Method::Get, Method::Post]
+                Match::MethodNotAllowed { allowed }
+                    if allowed == [Method::Get, Method::Head, Method::Post]
             ));
         }
     }
@@ -442,7 +454,8 @@ mod tests {
         ));
         assert!(matches!(
             router.why(Some(Method::Delete), "/api/orders"),
-            Why::MethodNotAllowed { allowed } if allowed == [Method::Get, Method::Post]
+            Why::MethodNotAllowed { allowed }
+                if allowed == [Method::Get, Method::Head, Method::Post]
         ));
         let Why::NotFound { instead, near } = router.why(Some(Method::Get), "/orders/7") else {
             panic!()
@@ -490,5 +503,140 @@ mod tests {
             "`/health` is reserved for Balise's health checks; `orders::health` cannot use it (src/orders/mod.rs:1)"
         );
         assert!(Router::build(routes![Get "/health" "health"], "/api").is_ok());
+    }
+
+    #[test]
+    fn head_reaches_get_routes_and_skips_channels() {
+        let declared: Vec<Route> = vec![
+            Route {
+                method: Method::Get,
+                path: "/orders",
+                module: "app::orders",
+                function: "list",
+                file: "src/orders/mod.rs",
+                line: 1,
+                invoke,
+                states: &[],
+                files: &[],
+                page: None,
+                channel: false,
+                answers: || crate::handler::Answers::Item,
+            },
+            Route {
+                method: Method::Post,
+                path: "/orders/new",
+                module: "app::orders",
+                function: "create_new",
+                file: "src/orders/mod.rs",
+                line: 2,
+                invoke,
+                states: &[],
+                files: &[],
+                page: None,
+                channel: false,
+                answers: || crate::handler::Answers::Item,
+            },
+            Route {
+                method: Method::Get,
+                path: "/orders/{id}",
+                module: "app::orders",
+                function: "get",
+                file: "src/orders/mod.rs",
+                line: 3,
+                invoke,
+                states: &[],
+                files: &[],
+                page: None,
+                channel: false,
+                answers: || crate::handler::Answers::Item,
+            },
+            Route {
+                method: Method::Post,
+                path: "/submit",
+                module: "app::orders",
+                function: "submit",
+                file: "src/orders/mod.rs",
+                line: 4,
+                invoke,
+                states: &[],
+                files: &[],
+                page: None,
+                channel: false,
+                answers: || crate::handler::Answers::Item,
+            },
+            Route {
+                method: Method::Get,
+                path: "/shops/{shop_id}/orders",
+                module: "app::orders",
+                function: "shop_orders",
+                file: "src/orders/mod.rs",
+                line: 5,
+                invoke,
+                states: &[],
+                files: &[],
+                page: None,
+                channel: true,
+                answers: || crate::handler::Answers::Item,
+            },
+        ];
+        let router = Router::build(Box::leak(declared.into_boxed_slice()), "/api").unwrap();
+
+        assert_eq!(
+            found(&router, Method::Head, "/api/orders").0,
+            "orders::list"
+        );
+        assert_eq!(
+            found(&router, Method::Head, "/api/orders/7"),
+            (
+                "orders::get".to_string(),
+                vec![("id".to_string(), "7".to_string())]
+            )
+        );
+        // Static POST /orders/new does not accept HEAD; falls back to GET /orders/{id}.
+        assert_eq!(
+            found(&router, Method::Head, "/api/orders/new"),
+            (
+                "orders::get".to_string(),
+                vec![("id".to_string(), "new".to_string())]
+            )
+        );
+        // POST-only path refuses HEAD with Allow: POST.
+        assert!(matches!(
+            router.find(Some(Method::Head), "/api/submit"),
+            Match::MethodNotAllowed { allowed } if allowed == [Method::Post]
+        ));
+        // Channels are never answered by HEAD, and Allow lists GET only.
+        for method in [Some(Method::Head), Some(Method::Delete)] {
+            assert!(matches!(
+                router.find(method, "/api/shops/1/orders"),
+                Match::MethodNotAllowed { allowed } if allowed == [Method::Get]
+            ));
+        }
+
+        // `why` mirrors `find` for HEAD.
+        assert!(matches!(
+            router.why(Some(Method::Head), "/api/orders/7"),
+            Why::Found { route, params }
+                if route.function == "get" && params == [("id".to_string(), "7".to_string())]
+        ));
+        assert!(matches!(
+            router.why(Some(Method::Head), "/api/submit"),
+            Why::MethodNotAllowed { allowed } if allowed == [Method::Post]
+        ));
+        assert!(matches!(
+            router.why(Some(Method::Head), "/api/shops/1/orders"),
+            Why::MethodNotAllowed { allowed } if allowed == [Method::Get]
+        ));
+        let Why::NotFound { instead, near } = router.why(Some(Method::Head), "/orders/7") else {
+            panic!()
+        };
+        assert_eq!(
+            instead,
+            Some((
+                "/api/orders/7".to_string(),
+                "every route is under `/api`".to_string()
+            ))
+        );
+        assert!(near.is_empty());
     }
 }

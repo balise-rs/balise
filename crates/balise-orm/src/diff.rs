@@ -5,12 +5,13 @@
 // In dev commands only: the size of an `Event` costs nothing there.
 #![allow(clippy::result_large_err)]
 
-use balise_core::error_codes::{DB0005, DB0010};
+use balise_core::error_codes::{DB0005, DB0010, DB0057};
 use balise_core::event::{Event, Level};
 
+use crate::schema::Engine;
 use crate::schema::Index;
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
-use crate::sql::ident;
+use crate::sql::{Conversion, conversion, ident};
 
 /// Whether a table is one of Balise's own (`balise_*`), not an application model.
 pub fn is_internal(table: &str) -> bool {
@@ -487,6 +488,24 @@ pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Di
                 .references
                 .map(|table| new_name(&table).unwrap_or(table));
             if from != *to {
+                if new.engine == Engine::Postgres
+                    && from.sql != to.sql
+                    && conversion(&from.sql, &to.sql, &ident(&to.name)) == Conversion::None
+                {
+                    ambiguous.get_or_insert_with(|| {
+                        Event::coded(
+                            Level::Error,
+                            DB0057,
+                            &[
+                                ("table", name.as_str()),
+                                ("column", to.name.as_str()),
+                                ("from", from.sql.as_str()),
+                                ("to", to.sql.as_str()),
+                                ("new_column", &replacement_name(&to.name, &to.sql)),
+                            ],
+                        )
+                    });
+                }
                 alters.push(Change::AlterColumn {
                     table: name.clone(),
                     from,
@@ -581,6 +600,21 @@ pub fn diff(old: &Snapshot, new: &Snapshot, decisions: &[Decision]) -> Result<Di
         Some(event) => Err(Refused { event, unused }),
         None => Ok(Diff { changes, unused }),
     }
+}
+
+/// A name for the column that replaces `column` when its type cannot change in place.
+fn replacement_name(column: &str, sql: &str) -> String {
+    let suffix = match sql {
+        _ if sql.starts_with("geography") => "geo",
+        "jsonb" | "json" => "json",
+        "uuid" => "uuid",
+        "boolean" => "flag",
+        "smallint" | "integer" | "bigint" => "int",
+        "double precision" | "real" => "float",
+        "timestamptz" | "date" | "time" => "date",
+        _ => "new",
+    };
+    format!("{column}_{suffix}")
 }
 
 fn column_of<'a>(table: &'a SnapshotTable, name: &str) -> Option<&'a SnapshotColumn> {
@@ -776,6 +810,82 @@ mod tests {
                 "rename column `customers.age` to `years`"
             ]
         );
+    }
+
+    #[test]
+    fn a_type_without_a_cast_is_refused_before_anything_runs() {
+        let change = |from, to| {
+            let old = schema(vec![table("properties", vec![column("outline", from)])]);
+            let new = schema(vec![table("properties", vec![column("outline", to)])]);
+            (old, new)
+        };
+        for (from, to) in [
+            ("uuid", "integer"),
+            ("jsonb", "timestamptz"),
+            ("bigint", "boolean"),
+            ("geography(Point,4326)", "double precision"),
+        ] {
+            let (old, new) = change(from, to);
+            let refused = diff(&old, &new, &[]).unwrap_err();
+            assert_eq!(refused.event.code, Some(DB0057), "{from} to {to}");
+            assert!(refused.event.message.contains("`properties.outline`"));
+        }
+        let (old, new) = change("jsonb", "uuid");
+        let refused = diff(&old, &new, &[]).unwrap_err();
+        assert!(
+            refused
+                .event
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("outline_uuid"),
+            "{:?}",
+            refused.event.fix
+        );
+        let (old, new) = change("geography(Point,4326)", "bigint");
+        let refused = diff(&old, &new, &[]).unwrap_err();
+        assert!(
+            refused
+                .event
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("outline_int")
+        );
+    }
+
+    #[test]
+    fn a_type_with_a_cast_or_a_known_conversion_is_not_refused() {
+        for (from, to) in [
+            ("jsonb", "geography(MultiPolygon,4326)"),
+            ("geography(MultiPolygon,4326)", "jsonb"),
+            ("text", "geography(Point,4326)"),
+            ("integer", "bigint"),
+            ("text", "integer"),
+            ("jsonb", "bigint"),
+            ("bigint", "double precision"),
+            ("date", "timestamptz"),
+        ] {
+            let old = schema(vec![table("properties", vec![column("outline", from)])]);
+            let new = schema(vec![table("properties", vec![column("outline", to)])]);
+            let diff = diff(&old, &new, &[]).unwrap_or_else(|r| panic!("{from} to {to}: {r:?}"));
+            assert_eq!(diff.changes.len(), 1);
+        }
+        let old = schema(vec![table("properties", vec![column("outline", "jsonb")])]);
+        let new = schema(vec![table(
+            "properties",
+            vec![column("outline", "geography(MultiPolygon,4326)")],
+        )]);
+        assert!(diff(&old, &new, &[]).unwrap().changes[0].breaking());
+    }
+
+    #[test]
+    fn sqlite_rebuilds_the_table_so_no_type_is_refused() {
+        let lite = |sql| Snapshot {
+            engine: Engine::Sqlite,
+            tables: vec![table("properties", vec![column("outline", sql)])],
+        };
+        assert!(diff(&lite("BLOB"), &lite("INTEGER"), &[]).is_ok());
     }
 
     #[test]

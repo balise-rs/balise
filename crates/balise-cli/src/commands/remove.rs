@@ -222,11 +222,11 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             p.command("balise generate resource <name>")
         ));
     }
-    let list = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
+    let list = |items: Vec<String>| Value::Array(items.into_iter().map(Value::Text).collect());
     Ok(Report::new(
         lines.join("\n"),
         Value::Object(vec![
-            ("resource".into(), Value::String(name.to_string())),
+            ("resource".into(), Value::Text(name.to_string())),
             ("removed".into(), list(removed)),
             ("tables".into(), list(tables)),
             (

@@ -62,6 +62,9 @@ answered `401` with this code before the handler runs.
 The session is a cookie, which the browser sends with the requests of the app's own pages;
 a test signs in with `app.sign_in_as(&user)`, or with the app's sign-in route, and its later
 requests keep the cookie.
+
+In production the cookie is `Secure` (`__Host-balise_session`), so on a page served over
+HTTP browsers drop it and every request after sign-in arrives without a session (`AUTH0007`).
 "#,
     }
     AUTH0005 {
@@ -90,7 +93,27 @@ address is never taken from a request, whose `Host` an attacker chooses: a link 
 site would carry the token to them.
 
 In dev and tests it is `http://localhost` and the app's port; in production, the app does
-not start without it.
+not start without it, and it must use `https://` outside `localhost` (`AUTH0007`).
+"#,
+    }
+    AUTH0007 {
+        title: "Production session requires HTTPS",
+        message: "`app.url` is `{url}`, which uses HTTP: production sessions need HTTPS",
+        fix: "Serve the app over HTTPS (for example behind a reverse proxy that terminates TLS) and set `app.url` in `balise.toml`, `[app] url = \"https://shop.example.com\"`, or in `BALISE_APP_URL`.",
+        explanation: r#"
+In production, the session cookie is `__Host-balise_session` with `Secure` (and the device
+cookie is `__Host-balise_device` with `Secure`). On a page served over HTTP, browsers drop
+the cookie: sign-up and sign-in appear to succeed, then every later request arrives without
+a session and answers `401` (`AUTH0004`). Mail links written from `app.url` would also
+carry single-use tokens over HTTP.
+
+Serve the app over HTTPS—for example behind a reverse proxy that terminates TLS—and set
+`app.url` (or `BALISE_APP_URL`) to that `https://` address.
+
+Bare loopback addresses (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) are
+allowed for local checks of a production build, though not all browsers keep a `Secure`
+cookie on `http://localhost`; subdomains such as `*.localhost` are refused. In dev and
+tests the cookie is `balise_session` without `Secure`.
 "#,
     }
 }

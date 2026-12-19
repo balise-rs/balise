@@ -342,10 +342,16 @@ struct Modules {
 impl Modules {
     /// Their names, as `balise new` lists them.
     fn names(&self) -> Vec<&'static str> {
-        [(self.orm, "orm"), (self.auth, "auth"), (self.mail, "mail")]
-            .into_iter()
-            .filter_map(|(on, name)| on.then_some(name))
-            .collect()
+        [
+            (self.orm, "orm"),
+            (self.auth, "auth"),
+            (self.mail, "mail"),
+            (self.orm, "jobs"),
+            (true, "http"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
     }
 }
 
@@ -400,7 +406,7 @@ fn modules(
             defaults.push((
                 "modules",
                 all.names().join(", "),
-                "change it: --no-orm, --no-auth or --no-mail".to_string(),
+                "change it: --no-orm, --no-auth or --no-mail; remove http or jobs later: balise remove module http|jobs".to_string(),
             ));
         }
         return Ok(all);
@@ -783,41 +789,41 @@ fn report(
         .iter()
         .map(|(choice, value, change)| {
             Value::Object(vec![
-                ("choice".into(), Value::String((*choice).into())),
-                ("value".into(), Value::String(value.clone())),
-                ("change".into(), Value::String(change.clone())),
+                ("choice".into(), Value::Text((*choice).into())),
+                ("value".into(), Value::Text(value.clone())),
+                ("change".into(), Value::Text(change.clone())),
             ])
         })
         .collect();
     let data = Value::Object(vec![
-        ("path".into(), Value::String(root.display().to_string())),
-        ("balise".into(), Value::String(VERSION.into())),
+        ("path".into(), Value::Text(root.display().to_string())),
+        ("balise".into(), Value::Text(VERSION.into())),
         (
             "front".into(),
-            plan.front.clone().map_or(Value::Null, Value::String),
+            plan.front.clone().map_or(Value::Null, Value::Text),
         ),
         (
             "modules".into(),
             Value::Array(
                 (plan.modules().names().into_iter())
-                    .map(|name| Value::String(name.into()))
+                    .map(|name| Value::Text(name.into()))
                     .collect(),
             ),
         ),
         (
             "sign_in".into(),
-            plan.auth.clone().map_or(Value::Null, Value::String),
+            plan.auth.clone().map_or(Value::Null, Value::Text),
         ),
         ("example".into(), Value::Bool(plan.example)),
-        ("policy".into(), Value::String(plan.policy.clone())),
+        ("policy".into(), Value::Text(plan.policy.clone())),
         ("defaults".into(), Value::Array(defaults)),
-        ("git".into(), Value::String(git.into())),
-        ("docker".into(), Value::String(docker.into())),
+        ("git".into(), Value::Text(git.into())),
+        ("docker".into(), Value::Text(docker.into())),
         (
             "prompts".into(),
-            Value::Array(prompts.iter().cloned().map(Value::String).collect()),
+            Value::Array(prompts.iter().cloned().map(Value::Text).collect()),
         ),
-        ("command".into(), Value::String(equivalent_command(plan))),
+        ("command".into(), Value::Text(equivalent_command(plan))),
     ]);
     Report {
         text: text.trim_end().to_string(),

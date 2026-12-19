@@ -169,8 +169,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         let pairs = |pairs: &[(&str, &str)], key: &str, value: &str| {
             let items = pairs.iter().map(|(a, b)| {
                 Value::Object(vec![
-                    (key.to_string(), Value::String(a.to_string())),
-                    (value.to_string(), Value::String(b.to_string())),
+                    (key.to_string(), Value::Text(a.to_string())),
+                    (value.to_string(), Value::Text(b.to_string())),
                 ])
             });
             Value::Array(items.collect())
@@ -349,8 +349,8 @@ fn list(items: &[&Item], p: Painter) -> String {
 
 fn answer(query: &str, result: &str, text: String, items: &[&Item], trap: Option<Value>) -> Report {
     let mut data = vec![
-        ("query".into(), Value::String(query.into())),
-        ("result".into(), Value::String(result.into())),
+        ("query".into(), Value::Text(query.into())),
+        ("result".into(), Value::Text(result.into())),
         (
             "items".into(),
             Value::Array(items.iter().map(|item| item.to_value()).collect()),

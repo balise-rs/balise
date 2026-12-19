@@ -107,6 +107,8 @@ pub(crate) fn write(event: Event) {
 pub struct RequestContext {
     pub request_id: String,
     pub handler: String,
+    /// The route, as `GET /orders/{id}`: what a task it starts says it was started by.
+    pub route: String,
 }
 
 static CONTEXT: OnceLock<fn() -> Option<RequestContext>> = OnceLock::new();
@@ -188,7 +190,7 @@ pub fn app(
     event.fields = fields
         .into_iter()
         .map(|(name, value)| match is_secret(name) {
-            true => (name.to_string(), Value::String(REDACTED.to_string())),
+            true => (name.to_string(), Value::Text(REDACTED.to_string())),
             false => (name.to_string(), value),
         })
         .collect();
@@ -208,13 +210,13 @@ pub trait LogValue {
 
 impl LogValue for str {
     fn to_log_value(&self) -> Value {
-        Value::String(self.to_string())
+        Value::Text(self.to_string())
     }
 }
 
 impl LogValue for String {
     fn to_log_value(&self) -> Value {
-        Value::String(self.clone())
+        Value::Text(self.clone())
     }
 }
 

@@ -100,12 +100,53 @@ pub fn join_path(prefix: &str, name: &str) -> String {
     }
 }
 
-/// Reads the JSON an upstream service answered as `T`: types only, with no rule applied and
-/// no unknown field refused, since the service's own contract is not the app's to enforce.
-/// The error lists what does not fit, one line.
+/// What `.json::<T>()` can read from the answer of an upstream service: an `Input`, a
+/// `JsonValue` of any root, or a list of `Input`s.
 #[doc(hidden)]
-pub fn read_upstream<T: Input>(text: &[u8]) -> Result<T, String> {
-    let value = json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))?;
+#[diagnostic::on_unimplemented(
+    message = "CMP0064: `{Self}` cannot be read from the answer of a service",
+    label = "Balise cannot read this type from JSON",
+    note = "fix: Read the answer as a struct that derives `Input`, as a `Vec` of them when it is a list, or as a `JsonValue` when its shape is not known.",
+    note = "more: balise explain CMP0064"
+)]
+pub trait Upstream: Sized {
+    /// Reads the JSON an upstream service answered: types only, with no rule applied and no
+    /// unknown field refused, since the service's own contract is not the app's to enforce.
+    /// The error lists what does not fit, one line.
+    fn read_upstream(text: &[u8]) -> Result<Self, String>;
+}
+
+impl<T: Input> Upstream for T {
+    fn read_upstream(text: &[u8]) -> Result<T, String> {
+        let value = json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))?;
+        read_stored(value)
+    }
+}
+
+/// A list: the answer is a JSON list, each item read as an `Input`. The error names the
+/// item (`item 3: `price` …`).
+impl<T: Input> Upstream for Vec<T> {
+    fn read_upstream(text: &[u8]) -> Result<Vec<T>, String> {
+        let value = json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))?;
+        let Value::Array(items) = value else {
+            return Err(format!("expected a JSON list, found {}", value.kind()));
+        };
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| read_stored(item).map_err(|cause| format!("item {i}: {cause}")))
+            .collect()
+    }
+}
+
+/// Any JSON, whatever its root: nothing is refused but text that is not JSON.
+impl Upstream for Value {
+    fn read_upstream(text: &[u8]) -> Result<Value, String> {
+        json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))
+    }
+}
+
+fn read_stored<T: Input>(value: Value) -> Result<T, String> {
     let fields = Fields::from_stored(value)
         .map_err(|kind| format!("expected a JSON object, found {kind}"))?;
     T::from_fields(fields).map_err(|errors| {
@@ -115,6 +156,12 @@ pub fn read_upstream<T: Input>(text: &[u8]) -> Result<T, String> {
             .collect();
         lines.join("; ")
     })
+}
+
+/// Reads the JSON an upstream service answered as `T`.
+#[doc(hidden)]
+pub fn read_upstream<T: Upstream>(text: &[u8]) -> Result<T, String> {
+    T::read_upstream(text)
 }
 
 /// The fields received, before they are read into an `Input`.
@@ -544,7 +591,7 @@ pub trait InputValue: Sized {
 /// shown as received, `` `tomorrow` ``, other values by kind.
 pub fn read_text<T>(value: Value, parse: impl Fn(&str) -> Option<T>) -> Result<T, String> {
     match value {
-        Value::String(text) => parse(&text).ok_or_else(|| format!("`{text}`")),
+        Value::Text(text) => parse(&text).ok_or_else(|| format!("`{text}`")),
         other => Err(describe(&other)),
     }
 }
@@ -562,7 +609,7 @@ pub(crate) fn describe(value: &Value) -> String {
 #[diagnostic::on_unimplemented(
     message = "CMP0010: `{Self}` cannot be a field of an `Input`",
     label = "Balise cannot read this type",
-    note = "fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `File` field declares `max_size` and `types`. A `StoredFile` stays on the server: a route of its own returns it.",
+    note = "fix: Use text, numbers, booleans and lists of them; `JsonValue` for JSON of any shape; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `File` field declares `max_size` and `types`. A `StoredFile` stays on the server: a route of its own returns it.",
     note = "more: balise explain CMP0010"
 )]
 pub trait InputField: Sized {
@@ -703,7 +750,7 @@ impl InputValue for String {
 
     fn from_json(value: Value) -> Option<String> {
         match value {
-            Value::String(text) => Some(text),
+            Value::Text(text) => Some(text),
             _ => None,
         }
     }

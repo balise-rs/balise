@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
 use balise_core::config::BuildOutput;
-use balise_core::error_codes::{CLI0023, CLI0024, CMP0031};
+use balise_core::error_codes::{CLI0023, CLI0024, CLI0032, CMP0031};
 use balise_core::json::{Number, Value};
 
 use crate::commands::check;
+use crate::dev::docker::{Compose, Extra};
 use crate::style::Painter;
 use crate::tools::DOCKER;
 use crate::value::array;
@@ -21,7 +22,7 @@ use crate::{Command, Context, Failure, Report, app, project};
 
 pub const COMMAND: Command = Command {
     name: "build",
-    summary: "Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights; or that binary only, written to `target/balise/`. Refuses a project with errors or a draft migration.",
+    summary: "Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights, plus an image for each extra service of `compose.yaml` with a `build:` section; or that binary only, written to `target/balise/` (extra services skipped). Refuses a project with errors or a draft migration.",
     arguments: "",
     options: &[],
     for_agents: true,
@@ -93,26 +94,7 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
         .as_ref()
         .map(|(path, sources)| (path.as_path(), sources.as_str()));
     let args = build_args(output, &tags, commit.as_deref(), checkout);
-    let mut docker = Process::new("docker");
-    docker.args(&args).current_dir(&root).stdin(Stdio::null());
-    // A person watches the build go; an agent reads the errors only.
-    let failed = match context.interactive {
-        true => docker
-            .status()
-            .map_err(|error| error.to_string())
-            .and_then(|status| match status.success() {
-                true => Ok(()),
-                false => Err(format!("`docker build` failed ({status})")),
-            }),
-        false => docker
-            .output()
-            .map_err(|error| error.to_string())
-            .and_then(|output| match output.status.success() {
-                true => Ok(()),
-                false => Err(errors(&String::from_utf8_lossy(&output.stderr))),
-            }),
-    };
-    if let Err(errors) = failed {
+    if let Err(errors) = run_docker_build(&root, &args, context.interactive) {
         return Err(Failure::problem(CLI0024, &[("errors", &errors)], &[]));
     }
     let made = match output {
@@ -131,8 +113,49 @@ fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure
             }
         }
     };
+    let extras = Compose::new(&root, context.machine, context.color)
+        .map(|compose| compose.build_services(context.machine))
+        .unwrap_or_default();
+    let mut services = Vec::with_capacity(extras.len());
+    match output {
+        BuildOutput::Image => {
+            for extra in extras {
+                let repo = service_repository(&name, &extra);
+                let service_tags = self::tags(&repo, commit.as_deref());
+                if context.interactive {
+                    let _ = writeln!(
+                        context.output,
+                        "{}",
+                        p.dim(&format!("Building service `{}`, with Docker…", extra.name))
+                    );
+                }
+                let args = service_args(&extra, &service_tags);
+                if let Err(errors) = run_docker_build(&root, &args, context.interactive) {
+                    return Err(Failure::problem(
+                        CLI0032,
+                        &[("service", &extra.name), ("errors", &errors)],
+                        &[("service", &extra.name)],
+                    ));
+                }
+                services.push(MadeService::Built {
+                    name: extra.name,
+                    size: image_size(&root, &service_tags[0]),
+                    tags: service_tags,
+                });
+            }
+        }
+        BuildOutput::Binary => {
+            for extra in extras {
+                services.push(MadeService::Skipped {
+                    name: extra.name,
+                    reason: "build.output is binary",
+                });
+            }
+        }
+    }
     let built = Built {
         made,
+        services,
         port: config.port,
         secrets,
         required: required(&root),
@@ -202,6 +225,74 @@ fn build_args(
         ]);
     }
     args.push(".".into());
+    args
+}
+
+/// Runs `docker <args>` in `root`: a person watches the build go; an agent reads the errors only.
+fn run_docker_build(root: &Path, args: &[String], interactive: bool) -> Result<(), String> {
+    let mut docker = Process::new("docker");
+    docker.args(args).current_dir(root).stdin(Stdio::null());
+    match interactive {
+        true => docker
+            .status()
+            .map_err(|error| error.to_string())
+            .and_then(|status| match status.success() {
+                true => Ok(()),
+                false => Err(format!("`docker build` failed ({status})")),
+            }),
+        false => docker
+            .output()
+            .map_err(|error| error.to_string())
+            .and_then(|output| match output.status.success() {
+                true => Ok(()),
+                false => Err(errors(&String::from_utf8_lossy(&output.stderr))),
+            }),
+    }
+}
+
+/// The image repository of an extra service: its `image:` without tag or digest when set,
+/// otherwise `<app>-<service>`.
+fn service_repository(app_name: &str, extra: &Extra) -> String {
+    extra
+        .image
+        .as_deref()
+        .map(repository)
+        .filter(|repo| !repo.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{app_name}-{}", extra.name))
+}
+
+/// The repository part of a Docker image reference, without its `:tag` or `@digest`.
+fn repository(image: &str) -> &str {
+    let without_digest = image.split('@').next().unwrap_or(image);
+    let after_slash = without_digest.rfind('/').map_or(0, |i| i + 1);
+    match without_digest[after_slash..].find(':') {
+        Some(colon) => &without_digest[..after_slash + colon],
+        None => without_digest,
+    }
+}
+
+/// The arguments of `docker build` for an extra service of `compose.yaml`.
+fn service_args(extra: &Extra, tags: &[String]) -> Vec<String> {
+    let mut args = vec!["build".to_string()];
+    for tag in tags {
+        args.extend(["--tag".to_string(), tag.clone()]);
+    }
+    if let Some(target) = &extra.target {
+        args.extend(["--target".to_string(), target.clone()]);
+    }
+    for (key, value) in &extra.args {
+        args.push("--build-arg".to_string());
+        match value {
+            Some(value) => args.push(format!("{key}={value}")),
+            None => args.push(key.clone()),
+        }
+    }
+    if let Some(dockerfile) = &extra.dockerfile {
+        let path = Path::new(&extra.context).join(dockerfile);
+        args.extend(["-f".to_string(), path.to_string_lossy().into_owned()]);
+    }
+    args.push(extra.context.clone());
     args
 }
 
@@ -301,7 +392,7 @@ fn secrets_from(description: &Value) -> Vec<String> {
     array(description, "secrets")
         .iter()
         .filter_map(|value| match value {
-            Value::String(name) => Some(name.clone()),
+            Value::Text(name) => Some(name.clone()),
             _ => None,
         })
         .collect()
@@ -320,12 +411,25 @@ fn required(root: &Path) -> Vec<&'static str> {
 /// What was built, and how to run it.
 struct Built {
     made: Made,
+    services: Vec<MadeService>,
     port: u16,
     secrets: Vec<String>,
     /// Settings with no default in production, to write in `balise.toml`: `mail.from`.
     required: Vec<&'static str>,
     /// `database.migrations = "separate"`: a step of the deploy runs `migrate` first.
     migrate_apart: bool,
+}
+
+enum MadeService {
+    Built {
+        name: String,
+        tags: Vec<String>,
+        size: Option<u64>,
+    },
+    Skipped {
+        name: String,
+        reason: &'static str,
+    },
 }
 
 enum Made {
@@ -398,6 +502,28 @@ impl Built {
                 format!("./{binary} migrate"),
             ),
         };
+        for service in &self.services {
+            match service {
+                MadeService::Built {
+                    name,
+                    tags,
+                    size: bytes,
+                } => {
+                    let names = tags
+                        .iter()
+                        .map(|tag| format!("`{tag}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and ");
+                    lines.push(format!(
+                        "  Also built: {names}{} (service `{name}`).",
+                        size(bytes)
+                    ));
+                }
+                MadeService::Skipped { name, reason } => {
+                    lines.push(format!("  Skipped service `{name}`: {reason}."));
+                }
+            }
+        }
         if self.migrate_apart {
             lines.push(format!("  Migrate first, at each deploy: {migrate}"));
         }
@@ -417,7 +543,7 @@ impl Built {
     }
 
     fn to_value(&self) -> Value {
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let mut fields = vec![("built".to_string(), Value::Bool(true))];
         let size = match &self.made {
             Made::Image { tags, size, .. } => {
@@ -449,6 +575,30 @@ impl Built {
         if let Some(size) = size {
             fields.push(("size".to_string(), Value::Number(Number::Unsigned(*size))));
         }
+        let services = self
+            .services
+            .iter()
+            .map(|service| match service {
+                MadeService::Built { name, tags, size } => {
+                    let mut item = vec![
+                        ("name".to_string(), text(name)),
+                        (
+                            "images".to_string(),
+                            Value::Array(tags.iter().map(|tag| text(tag)).collect()),
+                        ),
+                    ];
+                    if let Some(size) = size {
+                        item.push(("size".to_string(), Value::Number(Number::Unsigned(*size))));
+                    }
+                    Value::Object(item)
+                }
+                MadeService::Skipped { name, reason } => Value::Object(vec![
+                    ("name".to_string(), text(name)),
+                    ("skipped".to_string(), text(reason)),
+                ]),
+            })
+            .collect();
+        fields.push(("services".to_string(), Value::Array(services)));
         Value::Object(fields)
     }
 }
@@ -506,6 +656,7 @@ mod tests {
                 size: Some(11_530_000),
                 storage: "shop-storage".into(),
             },
+            services: Vec::new(),
             port: 3000,
             secrets: vec![
                 "DATABASE_URL".into(),
@@ -534,6 +685,7 @@ mod tests {
                 binary: "target/balise/shop".into(),
                 size: Some(7_700_000),
             },
+            services: Vec::new(),
             port: 3000,
             secrets: Vec::new(),
             required: Vec::new(),
@@ -563,8 +715,8 @@ mod tests {
         let modules = Value::Object(vec![(
             "secrets".into(),
             Value::Array(vec![
-                Value::String("DATABASE_URL".into()),
-                Value::String("SMTP_URL".into()),
+                Value::Text("DATABASE_URL".into()),
+                Value::Text("SMTP_URL".into()),
             ]),
         )]);
         assert_eq!(secrets_from(&modules), vec!["DATABASE_URL", "SMTP_URL"]);
@@ -572,8 +724,8 @@ mod tests {
         let with_app = Value::Object(vec![(
             "secrets".into(),
             Value::Array(vec![
-                Value::String("DATABASE_URL".into()),
-                Value::String("BALISE_CRON_TOKEN".into()),
+                Value::Text("DATABASE_URL".into()),
+                Value::Text("BALISE_CRON_TOKEN".into()),
             ]),
         )]);
         assert_eq!(
@@ -588,6 +740,145 @@ mod tests {
         assert_eq!(
             errors(stderr),
             "#12 1.2 error[E0425]: cannot find value `x`; ERROR: failed to solve: process did not complete successfully"
+        );
+    }
+
+    #[test]
+    fn extra_build_services_are_read_from_compose_config() {
+        let config = r#"{
+            "name": "shop",
+            "services": {
+                "app": { "build": { "context": "/proj", "dockerfile": "Dockerfile", "target": "dev" } },
+                "db": { "image": "postgres:19" },
+                "browser": { "image": "chromedp/headless-shell:1", "build": { "context": "/proj/b" } },
+                "redis": { "image": "redis:7" },
+                "render": {
+                    "build": {
+                        "context": "/proj/services/render",
+                        "dockerfile": "Dockerfile.prod",
+                        "target": "prod",
+                        "args": { "NODE_ENV": "production", "TOKEN": null }
+                    },
+                    "image": "ghcr.io/acme/render:v1"
+                },
+                "worker": {
+                    "build": {
+                        "context": "/proj/services/worker",
+                        "dockerfile": "Dockerfile"
+                    }
+                }
+            }
+        }"#;
+        let extras = crate::dev::docker::parse_build_services(config);
+        assert_eq!(
+            extras,
+            vec![
+                Extra {
+                    name: "render".into(),
+                    context: "/proj/services/render".into(),
+                    dockerfile: Some("Dockerfile.prod".into()),
+                    target: Some("prod".into()),
+                    args: vec![
+                        ("NODE_ENV".into(), Some("production".into())),
+                        ("TOKEN".into(), None),
+                    ],
+                    image: Some("ghcr.io/acme/render:v1".into()),
+                },
+                Extra {
+                    name: "worker".into(),
+                    context: "/proj/services/worker".into(),
+                    dockerfile: Some("Dockerfile".into()),
+                    target: None,
+                    args: Vec::new(),
+                    image: None,
+                },
+            ]
+        );
+        assert_eq!(
+            service_repository("shop", &extras[0]),
+            "ghcr.io/acme/render"
+        );
+        assert_eq!(service_repository("shop", &extras[1]), "shop-worker");
+        assert_eq!(
+            repository("localhost:5000/render:v2"),
+            "localhost:5000/render"
+        );
+        assert_eq!(repository("localhost:5000/render"), "localhost:5000/render");
+        assert_eq!(
+            repository("registry.example:5000/org/render:v1@sha256:abc"),
+            "registry.example:5000/org/render"
+        );
+        let render_tags = tags(&service_repository("shop", &extras[0]), Some("3f2a1c9"));
+        assert_eq!(
+            service_args(&extras[0], &render_tags).join(" "),
+            "build --tag ghcr.io/acme/render:latest --tag ghcr.io/acme/render:3f2a1c9 --target prod --build-arg NODE_ENV=production --build-arg TOKEN -f /proj/services/render/Dockerfile.prod /proj/services/render"
+        );
+        let worker_tags = tags(&service_repository("shop", &extras[1]), None);
+        assert_eq!(
+            service_args(&extras[1], &worker_tags).join(" "),
+            "build --tag shop-worker:latest -f /proj/services/worker/Dockerfile /proj/services/worker"
+        );
+    }
+
+    #[test]
+    fn built_output_includes_extra_services_and_skipped_case() {
+        let image = Built {
+            made: Made::Image {
+                tags: vec!["shop:latest".into(), "shop:3f2a1c9".into()],
+                size: Some(11_530_000),
+                storage: "shop-storage".into(),
+            },
+            services: vec![MadeService::Built {
+                name: "render".into(),
+                tags: vec!["shop-render:latest".into(), "shop-render:3f2a1c9".into()],
+                size: Some(112_000_000),
+            }],
+            port: 3000,
+            secrets: Vec::new(),
+            required: Vec::new(),
+            migrate_apart: false,
+        };
+        assert_eq!(
+            image.render(Painter(false)),
+            "✓ Built `shop:latest` and `shop:3f2a1c9`, 11.5 MB: the binary alone, static, run by a user without rights.\n  \
+             Run it: docker run --rm -p 3000:3000 -v shop-storage:/app/storage shop:latest\n  \
+             Also built: `shop-render:latest` and `shop-render:3f2a1c9`, 112.0 MB (service `render`)."
+        );
+        let mut json = String::new();
+        balise_core::json::write_value(&mut json, &image.to_value());
+        assert!(
+            json.contains(
+                r#""services":[{"name":"render","images":["shop-render:latest","shop-render:3f2a1c9"],"size":112000000}]"#
+            ),
+            "{json}"
+        );
+
+        let binary = Built {
+            made: Made::Binary {
+                binary: "target/balise/shop".into(),
+                size: Some(7_700_000),
+            },
+            services: vec![MadeService::Skipped {
+                name: "render".into(),
+                reason: "build.output is binary",
+            }],
+            port: 3000,
+            secrets: Vec::new(),
+            required: Vec::new(),
+            migrate_apart: false,
+        };
+        assert!(
+            binary
+                .render(Painter(false))
+                .ends_with("  Skipped service `render`: build.output is binary."),
+            "{}",
+            binary.render(Painter(false))
+        );
+        let mut json = String::new();
+        balise_core::json::write_value(&mut json, &binary.to_value());
+        assert!(
+            json.contains(r#""services":[{"name":"render","skipped":"build.output is binary"}]"#),
+            "{json}"
         );
     }
 }

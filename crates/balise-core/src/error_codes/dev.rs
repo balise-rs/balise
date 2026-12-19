@@ -405,9 +405,10 @@ route that is slow on this machine, and not wrong, gets a longer `call.timeout`.
         fix: "{fix}",
         explanation: r#"
 `--fill "label=value"` and `--click "text"` find what they act on by what the page shows,
-compared without case and without extra spaces, and the whole of it: a field by its label, else
-its `name`, else its placeholder; a button, a link or another control by its visible text or
-its `aria-label`; the text of a checkbox or a radio is its label's.
+compared without case and without extra spaces, and the whole of it: a field by its accessible
+name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name`,
+else its placeholder; a button, a link or another control by its accessible name; the name of a
+checkbox or a radio is its label's.
 
 Nothing matched. The page may not show it yet (an earlier action leads to it: put that one
 first), a text may be written differently (`Add line` is not `Add`), or the page is another
@@ -539,6 +540,66 @@ This error means that the removal lasts longer than that: the stop is stuck, or 
 busy. `docker compose ps --all` shows the container in the state `removing`; `docker compose
 down` in the folder ends it, and `docker rm --force` on the container when Docker does not
 answer.
+"#,
+    }
+    DEV0041 {
+        title: "`--inspect` matched nothing",
+        message: "`--inspect \"{selector}\"` {cause}",
+        fix: "Use a selector of an element the page shows, such as one of the ids and classes listed here; if the element appears after an action (a click, a form sent), run that action first with `--click` or `--fill`.",
+        explanation: r#"
+`balise page --inspect <selector>` reads the box and the computed style of the elements the
+selector matches, once the page has settled and its actions have run. The selector is a CSS
+selector, as `document.querySelectorAll` takes it. This error means that it is not one (the
+cause says so), or that nothing of the page matches it. The report lists the ids and classes
+the page has, to pick from.
+
+An element that a script adds later, after a request or a timer, may not be there yet when
+the page is said to have settled; an element a click reveals needs the click first.
+"#,
+    }
+    DEV0042 {
+        title: "The headless browser refused a command",
+        message: "Driving the headless browser failed: {cause}",
+        fix: "Run `balise dev stop`, then the command again: the browser starts again. If it keeps failing, the image of the `browser` service in `compose.yaml` is too old or too new for this version of Balise: use the one `balise new` writes.",
+        explanation: r#"
+`balise page` drives the headless browser through its DevTools protocol, over a WebSocket,
+to give the page a size, a colour scheme, a time zone and safe-area insets, and to take a
+screenshot. This error means that the connection could not be opened, that the browser closed
+it, or that the browser answered a command with an error, which the cause quotes.
+
+The browser of the `browser` service may have crashed, or be of a version that does not know
+a command. `balise dev stop` removes it, and the next `balise page` starts it again.
+"#,
+    }
+    DEV0043 {
+        title: "The headless browser cannot emulate a safe area",
+        message: "The headless browser cannot emulate the safe area (`--safe-area` or `--phone`): {cause}",
+        fix: "Use the image of the `browser` service that `balise new` writes in `compose.yaml` (a recent Chromium), run `balise dev stop`, then the command again. Without `--safe-area` and `--phone`, the page is rendered with no safe area.",
+        explanation: r#"
+`env(safe-area-inset-top)` and the other three are set by the device, and a page's script
+cannot set them: only the browser can, through `Emulation.setSafeAreaInsetsOverride` of its
+DevTools protocol, which is recent. This error means that the browser of the `browser` service
+refused it, so that the page would have been rendered with no safe area while the report
+said otherwise. Balise stops instead of ignoring the option.
+"#,
+    }
+    DEV0044 {
+        title: "The dev database is still recovering",
+        message: "The `db` container is still not healthy after 120 s",
+        fix: "PostgreSQL is replaying its write-ahead log after an unclean stop: run the command again, or watch it with `docker compose logs db`. If it does not end, `balise dev stop --volumes` recreates the database (its data is lost).",
+        explanation: r#"
+After a stop that did not let PostgreSQL finish, the database replays its write-ahead log
+before it accepts connections ("database system was not properly shut down; automatic
+recovery in progress"). It takes 10 to 60 s, longer on a loaded machine. Balise waits for it
+up to 120 s, then stops with this error.
+
+The usual cause is a stop that Docker killed once `stop_grace_period` (10 s by default)
+passed, while PostgreSQL was ending with a checkpoint. A project created before this version
+should give the `db` service of its `compose.yaml` `stop_grace_period: 60s`, and
+`start_period: 120s` in its `healthcheck`, as `balise new` now writes them.
+
+`docker inspect <project>-db-1 --format '{{.State.Health.Status}}'` shows the state of the
+container, and `docker compose logs db` the progress of the recovery.
 "#,
     }
 }

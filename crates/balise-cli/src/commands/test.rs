@@ -82,7 +82,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let failed = run
         .failed
         .iter()
-        .map(|(name, _)| Value::String(name.clone()))
+        .map(|(name, _)| Value::Text(name.clone()))
         .collect();
     Ok(Report {
         text,

@@ -116,6 +116,66 @@ mod orders {
         Ok(NoContent)
     }
 
+    pub const LOCKED_LINE: u32 = line!() + 8;
+
+    /// The user read, an order locked, the user read twice: the read after the lock is not a
+    /// duplicate of the first, the two after it are.
+    #[get("/locked_again")]
+    async fn locked_again(db: Db) -> Result<NoContent> {
+        let id = User::query().limit(1).all(db).await?.remove(0).id;
+        let order = Order::query().limit(1).all(db).await?.remove(0).id;
+        User::get(db, id).await?;
+        Order::get(db, order).for_update().await?;
+        User::get(db, id).await?;
+        User::get(db, id).await?;
+        Ok(NoContent)
+    }
+
+    pub static COMMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// A task that reads, commits, and reads the same row again.
+    #[post("/committed")]
+    async fn committed(_db: Db) -> Result<NoContent> {
+        balise::spawn(async move |db: Db| {
+            let id = User::query().limit(1).all(db).await?.remove(0).id;
+            User::get(db, id).await?;
+            db.commit().await?;
+            User::get(db, id).await?;
+            COMMITTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        Ok(NoContent)
+    }
+
+    pub static SHARED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// A route that reads a user, and the task it starts reads the same user: two transactions,
+    /// no duplicate.
+    #[post("/shared")]
+    async fn shared(db: Db) -> Result<NoContent> {
+        let id = User::query().limit(1).all(db).await?.remove(0).id;
+        User::get(db, id).await?;
+        balise::spawn(async move |db: Db| {
+            User::get(db, id).await?;
+            SHARED.store(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        Ok(NoContent)
+    }
+
+    /// A task that reads the same user twice: its own duplicate.
+    #[post("/task_twice")]
+    async fn task_twice(_db: Db) -> Result<NoContent> {
+        balise::spawn(async move |db: Db| {
+            let id = User::query().limit(1).all(db).await?.remove(0).id;
+            User::get(db, id).await?;
+            User::get(db, id).await?;
+            SHARED.store(2, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        Ok(NoContent)
+    }
+
     pub const INSERT_LINE: u32 = line!() + 7;
 
     /// One insert per row, then the same rows in one.
@@ -495,6 +555,109 @@ async fn reads_are_a_loop_from_three_and_a_duplicate_until_a_write() {
                 && logged.contains("; warning PERF0003)"),
             "{engine:?}\n{logged}"
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_after_a_lock_is_not_a_duplicate_of_one_before() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("locked") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        call(&server(), "GET", "/locked_again").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        // Only the two reads after the lock are the same rows twice.
+        let after = format!("at crates/balise/tests/perf.rs:{}", orders::LOCKED_LINE + 3);
+        let before = format!("at crates/balise/tests/perf.rs:{}", orders::LOCKED_LINE + 2);
+        assert!(
+            logged.contains("PERF0003  Duplicate query: the same query with the same values ran 2 times in one request")
+                && logged.contains(&after)
+                && !logged.contains(&before),
+            "{engine:?}\n{logged}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_shared_by_a_route_and_its_task_is_not_a_duplicate() {
+    use std::sync::atomic::Ordering;
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("shared") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        orders::SHARED.store(0, Ordering::SeqCst);
+        call(&server(), "POST", "/shared").await;
+        for _ in 0..200 {
+            if orders::SHARED.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(orders::SHARED.load(Ordering::SeqCst), 1, "{engine:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("PERF0003"), "{engine:?}\n{logged}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finding_of_a_task_names_a_task_and_the_route_that_started_it() {
+    use std::sync::atomic::Ordering;
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("task_twice") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        orders::SHARED.store(0, Ordering::SeqCst);
+        call(&server(), "POST", "/task_twice").await;
+        for _ in 0..200 {
+            if orders::SHARED.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(orders::SHARED.load(Ordering::SeqCst), 2, "{engine:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(logged.contains("PERF0003"), "{engine:?}\n{logged}");
+        assert!(
+            logged.contains("in a task, request")
+                && logged.contains("started_by: POST /task_twice"),
+            "{engine:?}\n{logged}"
+        );
+        assert!(
+            !logged.contains("in orders::task_twice"),
+            "{engine:?}\n{logged}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_after_a_commit_is_not_a_duplicate_of_one_before() {
+    use std::sync::atomic::Ordering;
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("committed") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        orders::COMMITTED.store(false, Ordering::SeqCst);
+        call(&server(), "POST", "/committed").await;
+        for _ in 0..200 {
+            if orders::COMMITTED.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            orders::COMMITTED.load(Ordering::SeqCst),
+            "{engine:?}: the task did not end"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(!logged.contains("PERF0003"), "{engine:?}\n{logged}");
     }
 }
 

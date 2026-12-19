@@ -304,7 +304,7 @@ macro_rules! as_text {
 
             fn from_json(value: crate::json::Value) -> Option<$t> {
                 match value {
-                    crate::json::Value::String(text) => text.parse().ok(),
+                    crate::json::Value::Text(text) => text.parse().ok(),
                     _ => None,
                 }
             }
@@ -336,7 +336,7 @@ macro_rules! as_text {
 
         impl crate::log::LogValue for $t {
             fn to_log_value(&self) -> crate::json::Value {
-                crate::json::Value::String(self.to_string())
+                crate::json::Value::Text(self.to_string())
             }
         }
     )*};
@@ -437,11 +437,11 @@ mod tests {
     fn fields_read_and_write_dates_as_text() {
         use crate::input::InputValue;
         use crate::json::Value;
-        let at = DateTime::from_json(Value::String("2026-10-19T12:00:00Z".into())).unwrap();
+        let at = DateTime::from_json(Value::Text("2026-10-19T12:00:00Z".into())).unwrap();
         let mut out = String::new();
         crate::output::OutputValue::write_json(&at, &mut out);
         assert_eq!(out, r#""2026-10-19T12:00:00Z""#);
-        assert_eq!(DateTime::from_json(Value::String("tomorrow".into())), None);
+        assert_eq!(DateTime::from_json(Value::Text("tomorrow".into())), None);
         assert_eq!(Date::from_text("2026-10-19"), "2026-10-19".parse().ok());
     }
 

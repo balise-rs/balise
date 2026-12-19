@@ -91,14 +91,14 @@ impl Checked {
             ),
             (
                 "waiting".into(),
-                Value::Array(self.waiting.iter().cloned().map(Value::String).collect()),
+                Value::Array(self.waiting.iter().cloned().map(Value::Text).collect()),
             ),
             ("errors".into(), count(self.errors())),
             ("warnings".into(), count(self.warnings())),
             ("known".into(), count(self.known)),
             (
                 "notes".into(),
-                Value::Array(self.notes.iter().cloned().map(Value::String).collect()),
+                Value::Array(self.notes.iter().cloned().map(Value::Text).collect()),
             ),
             (
                 "unsized_models".into(),
@@ -106,7 +106,7 @@ impl Checked {
                     self.unsized_models
                         .iter()
                         .cloned()
-                        .map(Value::String)
+                        .map(Value::Text)
                         .collect(),
                 ),
             ),

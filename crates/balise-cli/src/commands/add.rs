@@ -676,7 +676,7 @@ fn report(
             "note: a new dependency is a sensitive decision, pending until the user approves `{id}` with `balise approve` in their terminal: tell them what you added, and why."
         ),
     });
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let list = |items: &[String]| Value::Array(items.iter().map(|i| text(i)).collect());
     let data = Value::Object(vec![
         ("ecosystem".into(), text(ecosystem.name())),

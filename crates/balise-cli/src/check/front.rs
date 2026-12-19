@@ -94,13 +94,21 @@ impl Runner {
     }
 }
 
+/// The shell version of `frontend::adopt_store`, run in `frontend/` before the install: the
+/// CLI cannot be called here (it is the container's, and this script has to work with any
+/// `balise-cli` the image has). It rewrites the `storeDir` entry of `node_modules/.modules.yaml`
+/// when it names another path's `node_modules/.pnpm-store`, and keeps the file's mtime.
+const ADOPT_STORE: &str = r#"if [ -f node_modules/.modules.yaml ]; then ref=$(mktemp) && cp -p node_modules/.modules.yaml "$ref" && sed -i -E 's|("?storeDir"?: *"?)/[^"]*/node_modules/\.pnpm-store/|\1'"$PWD"'/node_modules/.pnpm-store/|' node_modules/.modules.yaml && touch -r "$ref" node_modules/.modules.yaml; rm -f "$ref"; fi"#;
+
 /// `tsc` in a temporary container, the packages installed first, in the container as `balise
 /// dev` installs them; up to date, it takes a second.
 fn in_temporary(compose: &Compose) -> std::io::Result<Output> {
     const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
-    let script = r#"cd frontend && if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#;
+    let script = format!(
+        r#"cd frontend && {ADOPT_STORE}; if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#
+    );
     compose
-        .run_in(false, script, &ARGS)
+        .run_in(false, &script, &ARGS)
         .map(|(_, output)| output)
         .map_err(|failure| std::io::Error::other(failure.message))
 }
@@ -970,5 +978,54 @@ mod tests {
             Runner::of(&installed, &running),
             Runner::Container(_)
         ));
+    }
+
+    /// The script of the temporary container adopts a store recorded under another path,
+    /// and keeps the file's modification time.
+    #[test]
+    fn the_temporary_container_adopts_the_store() {
+        let dir = std::env::temp_dir().join(format!("balise-adopt-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        let file = dir.join("node_modules/.modules.yaml");
+        std::fs::write(
+            &file,
+            "{\n  \"storeDir\": \"/host/p/frontend/node_modules/.pnpm-store/v11\",\n  \"x\": 1\n}\n",
+        )
+        .unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg(ADOPT_STORE)
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains(&format!(
+                "\"{}/node_modules/.pnpm-store/v11\"",
+                dir.display()
+            )),
+            "{text}"
+        );
+        assert!(text.contains("\"x\": 1"));
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), old);
+        // The same script as the library's: a store already here is not touched.
+        let before = text.clone();
+        Command::new("sh")
+            .arg("-c")
+            .arg(ADOPT_STORE)
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

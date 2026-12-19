@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use balise_core::config::SETTINGS;
 use balise_core::config::load::variable_name;
-use balise_core::error_codes::{DEV0004, DEV0005, DEV0006, DEV0007, DEV0040};
+use balise_core::error_codes::{DEV0004, DEV0005, DEV0006, DEV0007, DEV0040, DEV0044};
 use balise_core::router::HEALTH_PATHS;
 
 use balise_core::json;
@@ -40,6 +40,10 @@ const BROWSER_PORT: &str = "9222";
 const REMOVAL_LIMIT: Duration = Duration::from_secs(30);
 const REMOVAL_POLL: Duration = Duration::from_millis(500);
 
+/// How long a command waits for a database that recovers from an unclean stop (PostgreSQL
+/// replays its write-ahead log for 10 to 60 s), polled at `REMOVAL_POLL`.
+const RECOVERY_LIMIT: Duration = Duration::from_secs(120);
+
 /// How much of compose's standard error a failure keeps: its last lines, bounded.
 const TAIL_LINES: usize = 20;
 const TAIL_BYTES: usize = 4096;
@@ -55,6 +59,26 @@ pub struct Compose {
     built: bool,
     /// How often, and how long, to look at a container that is being removed.
     patience: (Duration, Duration),
+    recovery_limit: Duration,
+}
+
+/// The state of a service of `compose.yaml`, read from `docker compose ps`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub name: String,
+    pub state: String,
+    pub healthy: bool,
+}
+
+/// An extra service of `compose.yaml` that has a `build:` section, resolved by compose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Extra {
+    pub name: String,
+    pub context: String,
+    pub dockerfile: Option<String>,
+    pub target: Option<String>,
+    pub args: Vec<(String, Option<String>)>,
+    pub image: Option<String>,
 }
 
 impl Compose {
@@ -76,7 +100,9 @@ impl Compose {
             ("BALISE_DEV_STOP_GRACE", format!("{}ms", grace.as_millis())),
             ("BALISE_DEV_USER", user()),
         ];
-        write_env(root, &variables);
+        let mut written = variables.clone();
+        written.extend(compose_files(root));
+        write_env(root, &written);
         // The `target` volume is mounted at `target/` of the project: missing, Docker would
         // create it as root, and nothing built on this machine could write there.
         let _ = std::fs::create_dir_all(root.join("target"));
@@ -93,6 +119,7 @@ impl Compose {
                 .collect(),
             built: false,
             patience: (REMOVAL_POLL, REMOVAL_LIMIT),
+            recovery_limit: RECOVERY_LIMIT,
         })
     }
 
@@ -107,6 +134,7 @@ impl Compose {
     #[cfg(test)]
     fn with_patience(mut self, poll: Duration, limit: Duration) -> Compose {
         self.patience = (poll, limit);
+        self.recovery_limit = limit;
         self
     }
 
@@ -173,9 +201,42 @@ impl Compose {
             && response.starts_with("HTTP/1.1 200")
     }
 
-    /// Builds the image and starts the container: in the foreground, its logs relayed until
-    /// Ctrl-C stops it, or in the background. `quiet` hides compose's progress: nobody
-    /// watches it, and an agent would pay for every line.
+    /// Every service of `compose.yaml` to start with the app: `app` first, `browser` left out
+    /// (it stays lazy for `balise page`). Services under `profiles:` are omitted by
+    /// `docker compose config --services` (so neither started nor built). Falls back to `[app]`
+    /// if compose fails.
+    pub fn services(&self, machine: &dyn Machine) -> Vec<String> {
+        let args = ["compose", "config", "--services"];
+        match machine.output("docker", &args, &self.root, &self.variables) {
+            Ok(text) => parse_services(&text),
+            Err(_) => vec![SERVICE.to_string()],
+        }
+    }
+
+    /// The state of every service of `compose.yaml` other than the app and `balise page`'s
+    /// browser, read from `docker compose ps`.
+    pub fn service_statuses(&self, machine: &dyn Machine) -> Vec<ServiceStatus> {
+        let args = ["compose", "ps", "--all", "--format", "json"];
+        let Ok(text) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return Vec::new();
+        };
+        parse_service_statuses(&text)
+    }
+
+    /// Extra services of `compose.yaml` (other than `app` and `browser`) that declare a
+    /// `build:` section, resolved by `docker compose config --format json`. Services under
+    /// `profiles:` are omitted by compose's config (so neither started nor built).
+    pub fn build_services(&self, machine: &dyn Machine) -> Vec<Extra> {
+        let args = ["compose", "config", "--format", "json"];
+        let Ok(text) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return Vec::new();
+        };
+        parse_build_services(&text)
+    }
+
+    /// Builds the images and starts the containers: in the foreground, their logs relayed
+    /// until Ctrl-C stops them, or in the background. `quiet` hides compose's progress:
+    /// nobody watches it, and an agent would pay for every line.
     pub fn up(&self, machine: &dyn Machine, detach: bool, quiet: bool) -> Result<(), Failure> {
         // A container of this project already holds the port: compose attaches to it.
         if !self.running(machine)? && TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)).is_err() {
@@ -187,16 +248,13 @@ impl Compose {
                 &[("other", &other), ("stop", &stop)],
             ));
         }
-        // The app's service: compose starts what it depends on (the database), without
-        // showing its logs.
-        let args: &[&str] = match detach {
-            true => &["up", "--build", "--detach", "--wait", SERVICE],
-            false => &["up", "--build", "--no-log-prefix", SERVICE],
-        };
+        let services = self.services(machine);
+        let owned = up_args(detach, &services);
+        let args: Vec<&str> = owned.iter().map(String::as_str).collect();
         // Docker would create the mount point of `target/` itself, as root on Linux, where
         // `cargo` on this machine could not write any more.
         let _ = std::fs::create_dir_all(self.root.join("target"));
-        self.run(args, quiet)
+        self.run(&args, quiet)
     }
 
     /// Who holds the port, and how to stop it: the dev app of another project, which agents
@@ -372,25 +430,86 @@ impl Compose {
             .ok_or_else(|| failed("port", "the browser publishes no port"))
     }
 
-    /// Starts the dev database, and waits until it accepts connections. Already running and
-    /// healthy, it is left as it is: `up --wait` takes 0.7 s even then, `ps` 0.1 s.
+    /// Starts the dev database, and waits until it accepts connections. Already running,
+    /// healthy and on the image `compose.yaml` names, it is left as it is: `up --wait` takes
+    /// 0.7 s even then, `ps` 0.1 s. On another image (a merge changed it), `up` recreates the
+    /// container and keeps the volume.
     pub fn database_up(&self, machine: &dyn Machine) -> Result<(), Failure> {
-        let healthy = self
-            .states(machine, DATABASE)
+        let states = self.states(machine, DATABASE);
+        let healthy = states
+            .as_deref()
             .is_some_and(|text| text.lines().any(is_healthy));
-        if healthy {
+        if healthy && self.image_is_current(machine, states.as_deref().unwrap_or_default()) {
             return Ok(());
         }
         // A stop that has not returned is still removing the container: `up` then fails
         // with an error of Docker's that says nothing about waiting.
         self.wait_removed(machine, DATABASE)?;
-        match self.run(&["up", "--detach", "--wait", DATABASE], true) {
+        match self.up_database(machine) {
             // The removal began between the look and `up`: once more, after it.
             Err(_) if self.is_removing(machine, DATABASE) => {
                 self.wait_removed(machine, DATABASE)?;
-                self.run(&["up", "--detach", "--wait", DATABASE], true)
+                self.up_database(machine)
             }
             other => other,
+        }
+    }
+
+    /// `up --wait` on the database, then, when it failed because the container is still
+    /// recovering, the wait for the end of the recovery.
+    fn up_database(&self, machine: &dyn Machine) -> Result<(), Failure> {
+        match self.run(&["up", "--detach", "--wait", DATABASE], true) {
+            Err(error) => self.wait_recovered(machine, error),
+            ok => ok,
+        }
+    }
+
+    /// After a failed `up`: while the database container runs without being healthy yet,
+    /// PostgreSQL is replaying its log after an unclean stop, and Docker goes on probing it.
+    /// Waits until it is healthy; `DEV0044` after the limit. A container that is not running
+    /// is a real failure: `error`, Docker's own, is returned.
+    fn wait_recovered(&self, machine: &dyn Machine, error: Failure) -> Result<(), Failure> {
+        let poll = self.patience.0;
+        let started = Instant::now();
+        let mut said = false;
+        loop {
+            let Some(text) = self.states(machine, DATABASE) else {
+                return Err(error);
+            };
+            if said && text.lines().any(is_healthy) {
+                return Ok(());
+            }
+            // Healthy before any wait is a container `up` failed on for another reason.
+            if !text.lines().any(is_recovering) {
+                return Err(error);
+            }
+            if started.elapsed() >= self.recovery_limit {
+                return Err(Failure::problem(DEV0044, &[], &[]));
+            }
+            if !said {
+                said = true;
+                eprintln!(
+                    "The dev database is recovering from an unclean shutdown; waiting for it (up to {} s)…",
+                    self.recovery_limit.as_secs()
+                );
+            }
+            std::thread::sleep(poll);
+        }
+    }
+
+    /// Whether the container `ps_output` describes runs the image `compose.yaml` names for
+    /// the database. A check that cannot answer says yes: it must not recreate a container.
+    fn image_is_current(&self, machine: &dyn Machine, ps_output: &str) -> bool {
+        let Some(running) = ps_output.lines().find_map(image_of) else {
+            return true;
+        };
+        let args = ["compose", "config", "--images", DATABASE];
+        let Ok(images) = machine.output("docker", &args, &self.root, &self.variables) else {
+            return true;
+        };
+        match images.lines().map(str::trim).find(|l| !l.is_empty()) {
+            Some(wanted) => wanted == running,
+            None => true,
         }
     }
 
@@ -649,6 +768,28 @@ fn published_port(line: &str) -> Option<u16> {
         .filter(|port| *port > 0)
 }
 
+/// The variables that make compose read the file of the app's settings (`balise dev` writes it
+/// after a build) next to `compose.yaml`: none while the app declares no setting. Setting
+/// `COMPOSE_FILE` turns off compose's own pick-up of `compose.override.yaml`, so it is listed
+/// when it exists.
+fn compose_files(root: &Path) -> Vec<(&'static str, String)> {
+    if !root.join(super::APP_VARIABLES).is_file() {
+        return Vec::new();
+    }
+    let mut files = vec!["compose.yaml"];
+    if let Some(over) = ["compose.override.yaml", "compose.override.yml"]
+        .into_iter()
+        .find(|name| root.join(name).is_file())
+    {
+        files.push(over);
+    }
+    files.push(super::APP_VARIABLES);
+    vec![
+        ("COMPOSE_PATH_SEPARATOR", ":".to_string()),
+        ("COMPOSE_FILE", files.join(":")),
+    ]
+}
+
 /// The block of `.env` that `balise dev` writes, between these lines.
 const ENV_START: &str =
     "# Written by `balise dev` from balise.toml, for `docker compose`: change balise.toml instead.";
@@ -745,10 +886,192 @@ fn is_removing(line: &str) -> bool {
     compact.contains(r#""State":"removing""#)
 }
 
+/// Whether a line of `docker compose ps --format json` is a container running whose health
+/// is not settled: starting, or unhealthy (Docker keeps probing it).
+fn is_recovering(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains(r#""State":"running""#)
+        && (compact.contains(r#""Health":"starting""#)
+            || compact.contains(r#""Health":"unhealthy""#))
+}
+
 /// Whether a line of `docker compose ps --format json` is a container running and healthy.
 fn is_healthy(line: &str) -> bool {
     let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
     compact.contains(r#""State":"running""#) && compact.contains(r#""Health":"healthy""#)
+}
+
+/// The image of a line of `docker compose ps --format json`, when it names one.
+fn image_of(line: &str) -> Option<String> {
+    let value = json::parse(line.trim().as_bytes()).ok()?;
+    let image = crate::value::text(&value, "Image")?;
+    (!image.is_empty()).then(|| image.to_string())
+}
+
+/// Services to start, from `docker compose config --services`: `app` first, `browser` left
+/// out; falls back to `[app]` when empty.
+fn parse_services(text: &str) -> Vec<String> {
+    let mut others = Vec::new();
+    let mut any = false;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        any = true;
+        if line != SERVICE && line != BROWSER && !others.iter().any(|s| s == line) {
+            others.push(line.to_string());
+        }
+    }
+    if !any {
+        return vec![SERVICE.to_string()];
+    }
+    let mut services = Vec::with_capacity(others.len() + 1);
+    services.push(SERVICE.to_string());
+    services.extend(others);
+    services
+}
+
+/// The `docker compose` arguments for [`Compose::up`].
+fn up_args(detach: bool, services: &[String]) -> Vec<String> {
+    let base: &[&str] = match detach {
+        true => &["up", "--build", "--detach", "--wait"],
+        false => &["up", "--build", "--no-log-prefix"],
+    };
+    let mut args: Vec<String> = base.iter().map(|arg| (*arg).to_string()).collect();
+    args.extend(services.iter().cloned());
+    args
+}
+
+/// Reads the state of extra services from `docker compose ps --all --format json` (one JSON
+/// object per line, or a JSON array).
+fn parse_service_statuses(text: &str) -> Vec<ServiceStatus> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut statuses = Vec::new();
+    if trimmed.starts_with('[')
+        && let Ok(json::Value::Array(items)) = json::parse(trimmed.as_bytes())
+    {
+        for item in &items {
+            if let Some(status) = service_status_from(item) {
+                statuses.push(status);
+            }
+        }
+    } else {
+        for line in trimmed.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(value) = json::parse(line.as_bytes())
+                && let Some(status) = service_status_from(&value)
+            {
+                statuses.push(status);
+            }
+        }
+    }
+    statuses.sort_by(|a, b| a.name.cmp(&b.name));
+    statuses
+}
+
+fn service_status_from(value: &json::Value) -> Option<ServiceStatus> {
+    let name = crate::value::text(value, "Service")?;
+    if name.is_empty() || name == SERVICE || name == BROWSER {
+        return None;
+    }
+    let state = crate::value::text(value, "State").unwrap_or_default();
+    let health = crate::value::text(value, "Health").unwrap_or_default();
+    let healthy = state == "running" && health == "healthy";
+    Some(ServiceStatus {
+        name: name.to_string(),
+        state: state.to_string(),
+        healthy,
+    })
+}
+
+/// Reads the extra services with a `build:` section from `docker compose config --format json`.
+pub(crate) fn parse_build_services(text: &str) -> Vec<Extra> {
+    let Ok(root) = json::parse(text.as_bytes()) else {
+        return Vec::new();
+    };
+    let Some(json::Value::Object(services)) = crate::value::get(&root, "services") else {
+        return Vec::new();
+    };
+    let mut extras = Vec::new();
+    for (name, service) in services {
+        if name == SERVICE || name == BROWSER {
+            continue;
+        }
+        let Some(build) = crate::value::get(service, "build") else {
+            continue;
+        };
+        let (context, dockerfile, target, args) = match build {
+            json::Value::Text(context) if !context.is_empty() => {
+                (context.clone(), None, None, Vec::new())
+            }
+            json::Value::Object(_) => {
+                let Some(context) = crate::value::text(build, "context")
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let dockerfile = crate::value::text(build, "dockerfile")
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string);
+                let target = crate::value::text(build, "target")
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string);
+                let args = parse_build_args(crate::value::get(build, "args"));
+                (context, dockerfile, target, args)
+            }
+            _ => continue,
+        };
+        let image = crate::value::text(service, "image")
+            .filter(|i| !i.is_empty())
+            .map(str::to_string);
+        extras.push(Extra {
+            name: name.clone(),
+            context,
+            dockerfile,
+            target,
+            args,
+            image,
+        });
+    }
+    extras.sort_by(|a, b| a.name.cmp(&b.name));
+    extras
+}
+
+fn parse_build_args(value: Option<&json::Value>) -> Vec<(String, Option<String>)> {
+    let mut args = Vec::new();
+    match value {
+        Some(json::Value::Object(fields)) => {
+            for (key, val) in fields {
+                let rendered = match val {
+                    json::Value::Null => None,
+                    json::Value::Text(s) => Some(s.clone()),
+                    json::Value::Bool(b) => Some(b.to_string()),
+                    json::Value::Number(json::Number::Integer(n)) => Some(n.to_string()),
+                    json::Value::Number(json::Number::Unsigned(n)) => Some(n.to_string()),
+                    json::Value::Number(json::Number::Float(n)) => Some(n.to_string()),
+                    _ => None,
+                };
+                args.push((key.clone(), rendered));
+            }
+            args.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        Some(json::Value::Array(items)) => {
+            for item in items {
+                if let json::Value::Text(entry) = item {
+                    match entry.split_once('=') {
+                        Some((k, v)) => args.push((k.to_string(), Some(v.to_string()))),
+                        None => args.push((entry.clone(), None)),
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    args
 }
 
 #[cfg(test)]
@@ -771,6 +1094,8 @@ mod tests {
     /// A machine that says what `compose ps` answers, and counts the asks.
     struct Asked {
         said: &'static str,
+        /// What `compose config --images` answers; `None` makes it fail.
+        images: Option<&'static str>,
         asked: std::sync::Mutex<Vec<String>>,
     }
 
@@ -795,6 +1120,9 @@ mod tests {
             _: &[(String, String)],
         ) -> Result<String, String> {
             self.asked.lock().unwrap().push(args.join(" "));
+            if args.contains(&"--images") {
+                return self.images.map(str::to_string).ok_or("failed".to_string());
+            }
             Ok(self.said.to_string())
         }
     }
@@ -858,6 +1186,53 @@ mod tests {
     }
 
     #[test]
+    fn a_database_that_recovers_is_waited_for() {
+        let unhealthy = r#"{"Service":"db","State":"running","Health":"unhealthy"}"#;
+        let healthy = r#"{"Service":"db","State":"running","Health":"healthy"}"#;
+        let machine = Sequence {
+            states: vec![unhealthy, unhealthy, unhealthy, unhealthy, healthy],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-recovering", &machine);
+        // `up` fails for real (no compose file here); the recovery then ends.
+        compose.database_up(&machine).unwrap();
+        assert!(*machine.asked.lock().unwrap() >= 5);
+    }
+
+    #[test]
+    fn a_database_that_never_recovers_is_its_own_error() {
+        let machine = Sequence {
+            states: vec![r#"{"Service":"db","State":"running","Health":"starting"}"#],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-never", &machine);
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_eq!(error.code.code(), "DEV0044", "{}", error.report());
+    }
+
+    #[test]
+    fn a_database_that_exited_keeps_docker_s_error() {
+        let machine = Sequence {
+            states: vec![r#"{"Service":"db","State":"exited","Health":""}"#],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-database-exited", &machine);
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_ne!(error.code.code(), "DEV0044", "{}", error.report());
+    }
+
+    #[test]
+    fn only_a_running_unsettled_database_is_recovering() {
+        assert!(is_recovering(r#"{"State":"running","Health":"starting"}"#));
+        assert!(is_recovering(
+            r#"{"State": "running", "Health": "unhealthy"}"#
+        ));
+        assert!(!is_recovering(r#"{"State":"running","Health":"healthy"}"#));
+        assert!(!is_recovering(r#"{"State":"exited","Health":"unhealthy"}"#));
+        assert!(!is_recovering(r#"{"State":"running","Health":""}"#));
+    }
+
+    #[test]
     fn a_container_removed_too_long_is_its_own_error() {
         let machine = Sequence {
             states: vec![r#"{"Service":"db","State":"removing"}"#],
@@ -904,13 +1279,22 @@ mod tests {
         assert!(run_capturing(command, |_| true).unwrap().is_none());
     }
 
-    #[test]
-    fn a_healthy_database_is_not_started_again() {
-        let root = std::env::temp_dir().join("balise-database-up");
+    const HEALTHY_POSTGRES: &str =
+        r#"{"Service":"db","State":"running","Health":"healthy","Image":"postgres:19"}"#;
+
+    fn asked_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_healthy_database_is_not_started_again() {
+        let root = asked_root("balise-database-up");
         let machine = Asked {
-            said: r#"{"Service":"db","State":"running","Health":"healthy"}"#,
+            said: HEALTHY_POSTGRES,
+            images: Some("postgres:19\n"),
             asked: Default::default(),
         };
         let compose = Compose::new(&root, &machine, false).unwrap();
@@ -919,8 +1303,51 @@ mod tests {
         compose.database_up(&machine).unwrap();
         assert_eq!(
             *machine.asked.lock().unwrap(),
-            ["compose ps --all --format json db"]
+            [
+                "compose ps --all --format json db",
+                "compose config --images db"
+            ]
         );
+    }
+
+    #[test]
+    fn a_database_on_another_image_is_started_again() {
+        let root = asked_root("balise-database-image");
+        let machine = Asked {
+            said: HEALTHY_POSTGRES,
+            images: Some("postgis/postgis:19-3.7\n"),
+            asked: Default::default(),
+        };
+        let compose = Compose::new(&root, &machine, false).unwrap();
+        // `up` runs for real and fails: there is no compose file here.
+        let error = compose.database_up(&machine).unwrap_err();
+        assert_ne!(error.code.code(), "DEV0040", "{}", error.report());
+    }
+
+    #[test]
+    fn a_check_that_cannot_answer_leaves_the_database_alone() {
+        let root = asked_root("balise-database-unsure");
+        let failing = Asked {
+            said: HEALTHY_POSTGRES,
+            images: None,
+            asked: Default::default(),
+        };
+        let compose = Compose::new(&root, &failing, false).unwrap();
+        compose.database_up(&failing).unwrap();
+        let no_image = Asked {
+            said: r#"{"Service":"db","State":"running","Health":"healthy"}"#,
+            images: Some("postgis/postgis:19-3.7\n"),
+            asked: Default::default(),
+        };
+        compose.database_up(&no_image).unwrap();
+    }
+
+    #[test]
+    fn the_image_of_a_container_is_read_whole() {
+        let line = r#"{"Service":"db","Image":"postgres:19@sha256:abc123","State":"running"}"#;
+        assert_eq!(image_of(line).as_deref(), Some("postgres:19@sha256:abc123"));
+        assert_eq!(image_of(r#"{"Service":"db","Image":""}"#), None);
+        assert_eq!(image_of("not json"), None);
     }
 
     #[test]
@@ -943,5 +1370,139 @@ mod tests {
             text,
             format!("SECRET=1\n\n{ENV_START}\nBALISE_DEV_PORT=3001\n{ENV_END}\n")
         );
+    }
+
+    #[test]
+    fn the_env_block_lists_the_compose_files_only_with_the_app_settings() {
+        let root = std::env::temp_dir().join("balise-env-files");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".balise/dev")).unwrap();
+        assert!(compose_files(&root).is_empty());
+        std::fs::write(root.join(super::super::APP_VARIABLES), "x").unwrap();
+        assert_eq!(
+            compose_files(&root),
+            vec![
+                ("COMPOSE_PATH_SEPARATOR", ":".to_string()),
+                (
+                    "COMPOSE_FILE",
+                    "compose.yaml:.balise/dev/compose.app.yaml".to_string()
+                )
+            ]
+        );
+        std::fs::write(root.join("compose.override.yaml"), "x").unwrap();
+        assert_eq!(
+            compose_files(&root)[1].1,
+            "compose.yaml:compose.override.yaml:.balise/dev/compose.app.yaml"
+        );
+        write_env(&root, &compose_files(&root));
+        assert!(
+            std::fs::read_to_string(root.join(".env"))
+                .unwrap()
+                .contains("COMPOSE_FILE=")
+        );
+        std::fs::remove_file(root.join(super::super::APP_VARIABLES)).unwrap();
+        write_env(&root, &compose_files(&root));
+        let text = std::fs::read_to_string(root.join(".env")).unwrap();
+        assert!(!text.contains("COMPOSE_FILE"));
+    }
+
+    struct Failing;
+
+    impl Machine for Failing {
+        fn installed(&self, _: &str) -> bool {
+            true
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            "Linux".into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Err("failed".into())
+        }
+        fn output(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            Err("failed".into())
+        }
+    }
+
+    #[test]
+    fn services_removes_browser_and_puts_app_first() {
+        let machine = Sequence {
+            states: vec!["db\nbrowser\nrender\napp\n"],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-services-order", &machine);
+        assert_eq!(compose.services(&machine), vec!["app", "db", "render"]);
+    }
+
+    #[test]
+    fn services_falls_back_to_app_on_error_or_empty() {
+        let failing = Failing;
+        let root = std::env::temp_dir().join("balise-services-fallback");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let compose = Compose::new(&root, &failing, false).unwrap();
+        assert_eq!(compose.services(&failing), vec!["app"]);
+
+        let empty = Sequence {
+            states: vec![""],
+            asked: Default::default(),
+        };
+        assert_eq!(compose.services(&empty), vec!["app"]);
+    }
+
+    #[test]
+    fn up_arguments_include_extras_detached_and_foreground() {
+        let services = vec!["app".into(), "db".into(), "render".into()];
+        assert_eq!(
+            up_args(true, &services),
+            vec!["up", "--build", "--detach", "--wait", "app", "db", "render"]
+        );
+        assert_eq!(
+            up_args(false, &services),
+            vec!["up", "--build", "--no-log-prefix", "app", "db", "render"]
+        );
+    }
+
+    #[test]
+    fn service_statuses_are_read_from_ps_json_lines_and_arrays() {
+        let ndjson = concat!(
+            r#"{"Service":"app","State":"running","Health":""}"#,
+            "\n",
+            r#"{"Service":"browser","State":"running","Health":""}"#,
+            "\n",
+            r#"{"Service":"render","State":"running","Health":""}"#,
+            "\n",
+            r#"{"Service":"db","State":"running","Health":"healthy"}"#,
+            "\n",
+        );
+        let machine = Sequence {
+            states: vec![ndjson],
+            asked: Default::default(),
+        };
+        let compose = quick("balise-service-statuses", &machine);
+        let expected = vec![
+            ServiceStatus {
+                name: "db".into(),
+                state: "running".into(),
+                healthy: true,
+            },
+            ServiceStatus {
+                name: "render".into(),
+                state: "running".into(),
+                healthy: false,
+            },
+        ];
+        assert_eq!(compose.service_statuses(&machine), expected);
+
+        let array = r#"[{"Service":"app","State":"running","Health":""},{"Service":"render","State":"running","Health":""},{"Service":"db","State":"running","Health":"healthy"}]"#;
+        assert_eq!(parse_service_statuses(array), expected);
     }
 }

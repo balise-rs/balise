@@ -38,3 +38,6 @@ pub use tokens::{invalid_link, link, link_requirements, redeem};
 pub use user::normalize;
 #[doc(hidden)]
 pub use user::{AuthUser, authenticate};
+
+// Production sessions use a `Secure` cookie, which requires HTTPS outside bare loopback.
+balise_core::__register_config_check!(AUTH_CONFIG, settings::requirements);

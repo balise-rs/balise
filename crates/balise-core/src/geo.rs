@@ -161,7 +161,7 @@ impl Point {
     fn to_value(self) -> Value {
         Value::Object(vec![
             ("coordinates".into(), self.position()),
-            ("type".into(), Value::String("Point".into())),
+            ("type".into(), Value::Text("Point".into())),
         ])
     }
 
@@ -183,8 +183,8 @@ fn geojson<'a>(value: &'a Value, types: &[&str]) -> Result<&'a Value, String> {
     };
     let get = |name: &str| entries.iter().find(|(key, _)| key == name).map(|(_, v)| v);
     match get("type") {
-        Some(Value::String(found)) if types.contains(&found.as_str()) => {}
-        Some(Value::String(found)) => {
+        Some(Value::Text(found)) if types.contains(&found.as_str()) => {}
+        Some(Value::Text(found)) => {
             return Err(format!(
                 "GeoJSON of type `{found}`, where {} is expected",
                 types.join(" or ")
@@ -293,7 +293,7 @@ impl Polygon {
 
     fn from_value(value: &Value) -> Result<Polygon, String> {
         let coordinates = geojson(value, &["Polygon", "MultiPolygon"])?;
-        let multi = matches!(value, Value::Object(e) if e.iter().any(|(k, v)| k == "type" && *v == Value::String("MultiPolygon".into())));
+        let multi = matches!(value, Value::Object(e) if e.iter().any(|(k, v)| k == "type" && *v == Value::Text("MultiPolygon".into())));
         let list = |value: &Value, what: &str| -> Result<Vec<Value>, String> {
             match value {
                 Value::Array(items) => Ok(items.clone()),
@@ -333,7 +333,7 @@ impl Polygon {
         };
         Value::Object(vec![
             ("coordinates".into(), coordinates),
-            ("type".into(), Value::String(kind.into())),
+            ("type".into(), Value::Text(kind.into())),
         ])
     }
 

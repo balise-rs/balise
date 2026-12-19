@@ -25,6 +25,7 @@ services:
       - 127.0.0.1:${BALISE_DEV_PORT:?run `balise dev` once, which writes it in .env}:${BALISE_DEV_PORT}
     environment:
       - CLICOLOR_FORCE
+      # The settings the app declares (`#[derive(Settings)]`) are passed by `.balise/dev/compose.app.yaml`, which `balise dev` writes.
       # The port of `balise dev`: balise.toml's, or `BALISE_PORT` on the machine.
       - BALISE_PORT=${BALISE_DEV_PORT}
 {{#if postgres}}      # The dev database, below. Elsewhere, its URL is a secret.
@@ -48,11 +49,16 @@ services:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise
       - POSTGRES_DB=app
+    # PostgreSQL's fast shutdown ends with a checkpoint: Docker's 10 s default can kill it
+    # mid-checkpoint, and the next start then replays its WAL (10 to 60 s).
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "balise", "-d", "app"]
       interval: 1s
       timeout: 3s
       retries: 30
+      # Recovery after a crash is not a failure: its probes do not count for 2 minutes.
+      start_period: 120s
     volumes:
       - db:/var/lib/postgresql
 {{/if}}{{#if postgis}}
@@ -64,11 +70,16 @@ services:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise
       - POSTGRES_DB=app
+    # PostgreSQL's fast shutdown ends with a checkpoint: Docker's 10 s default can kill it
+    # mid-checkpoint, and the next start then replays its WAL (10 to 60 s).
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "balise", "-d", "app"]
       interval: 1s
       timeout: 3s
       retries: 30
+      # Recovery after a crash is not a failure: its probes do not count for 2 minutes.
+      start_period: 120s
     volumes:
       - db:/var/lib/postgresql
 {{/if}}{{#if front}}
@@ -82,6 +93,16 @@ services:
     extra_hosts:
       - host.docker.internal:host-gateway
 {{/if}}
+  # Extra services: every other service starts with `balise dev`, and a service with
+  # `build:` is also built as an image by `balise build` (`profiles:` keeps a service
+  # out of both `balise dev` and `balise build`; `browser` is reserved for `balise page`).
+  # Pass its URL to `app` in `environment:` as a setting
+  # (e.g. `BALISE_RENDER_URL=http://render:8080`):
+  # render:
+  #   build: ./services/render
+  #   expose:
+  #     - "8080"
+
 volumes:
   target:
   registry:

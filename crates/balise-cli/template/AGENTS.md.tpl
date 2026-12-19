@@ -36,11 +36,13 @@ under the same names: use the tools when you have them.
    `balise explain <CODE>`.
    Every setting of `balise.toml`: `balise explain config` for Balise's, `balise config check` for the app's own.
 3. Check what you changed on the running app: `balise check` sees neither a wrong status nor
-   a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) returns once the app
+   a wrong value. `balise dev start` (the `dev` tool, `action: "start"`) starts the app and
+   every extra service declared in `compose.yaml` (except `browser`) and returns once the app
    answers, pages included when there is a front end, or with why it does not (it does not build,
    it stopped, the front end does not install); then call the routes you
-   changed. After a change, `balise dev status` waits for the rebuild the same way.
-   `balise dev stop` stops it.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
+   changed. After a change, `balise dev status` waits for the rebuild the same way and reports
+   the other running services too.
+   `balise dev stop` stops them all. `balise test` and `balise dev` leave their containers running; before deleting a project folder or a worktree, run `balise dev stop --volumes`, which removes its containers, network and volumes.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
    a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
    the test database first.
@@ -53,8 +55,10 @@ under the same names: use the tools when you have them.
    tables filled to their declared size (`--rows 100000` for the others), and reports the
    queries that grow with the rows.{{/if}}
 6. When the user asks for a release, `balise build` builds the production image with
-   Docker: the binary alone{{#if front}}, the front end inside{{/if}}; with `build.output = "binary"` in
-   `balise.toml`, that binary only, in `target/balise/`. It refuses a project with errors{{#if orm}}, and the draft migration: freeze it first, `balise
+   Docker: the binary alone{{#if front}}, the front end inside{{/if}}, plus one image for each
+   extra service of `compose.yaml` (except `browser`) that has a `build:` section; with
+   `build.output = "binary"` in `balise.toml`, that binary only, in `target/balise/` (extra
+   services skipped). It refuses a project with errors{{#if orm}}, and the draft migration: freeze it first, `balise
    migrate freeze`{{/if}}.{{#if orm}}
 7. You never read production yourself: ask the user to run the binary's `report` command
    where the app runs, `docker exec <container> /app/<name> report > report.json`, and to
@@ -101,7 +105,9 @@ user's, or `--public`, rows everyone reads and a signed-in user writes; `--publi
 everyone reads and only the user who wrote each changes (`#[model(public, owned_by = User)]`: read
 with `Post::get(db, id)`, write through `Post::owned_by(&user)`, never by checking the user by
 hand); writes only some users may make, such as staff, are checked in a guard.{{/if}} Outside its folder, what it writes is between
-`balise:<name>` marks, above the `balise:generate` lines it writes at: keep both.
+`balise:<name>` marks, above the `balise:generate` lines it writes at: keep both.{{#if front}}
+The one in `Home.tsx` is optional: without it, no link is added. Its pages are in English: rewrite
+their text to your app's language.{{/if}}
 
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
 lines in the datasets, between `// balise:<name>` and `// /balise:<name>`, and its tables
@@ -110,6 +116,18 @@ says where. `balise remove module <name>` turns off `mail`, `http`, `jobs` or `a
 the manifest, its settings in `balise.toml`, its tables{{#if orm}} (in the draft migration, so its rows go){{/if}} and its blocks of this
 file, between `<!-- balise:module <name> -->` marks; it refuses while code uses its API, and says where.
 It lists the lines of this file that still name the module: edit them by hand.
+
+### Extra services
+
+To run a sidecar or companion service alongside the app (a PDF renderer, a headless browser of
+the app's own, a cache…), declare it in `compose.yaml`; place custom service code in a top-level
+`services/<name>/` folder (ignored by the app's `.dockerignore`). Every service of `compose.yaml`
+except `browser` (reserved for `balise page`) starts with `balise dev` and `balise dev start`,
+appears in `balise dev status`, and stops with `balise dev stop`; Compose's `profiles:` keeps a
+service out of both `balise dev` and `balise build`. With `build.output = "image"`, `balise build`
+also builds every extra service that has a `build:` section (named from its `image:` repository, or
+`<app>-<service>`). Pass a service's URL to the app as a `#[derive(Settings)]` variable in `app`'s
+`environment:` (e.g. `BALISE_RENDER_URL=http://render:8080`), never as a constant.
 
 ## API in brief
 
@@ -121,7 +139,7 @@ It lists the lines of this file that still name the module: edit them by hand.
   `State<T>` for shared state; `RequestId`; `Headers` (`headers.bearer()`, `headers.get("x-api-key")`, `headers.bearer_is(cron.token.expose())`); a struct of settings (below).
 - A value that changes between deployments or environments (a service's address, a token, a switch such as "sign-up open") is a setting, never a constant, and never `std::env::var`:
   `#[derive(Settings)] #[settings(section = "cron")] pub struct Cron { pub token: Secret, pub render_url: String, #[setting(default = "30s")] pub render_timeout: Duration, pub notify: Option<String> }`.
-  It is a parameter of a handler, a guard, a task or a startup function: `cron: Cron`; `cron.token.expose()` is the secret's text (its `Debug` is `***`). A field without a default that is not an `Option` is required (`CFG0014`); a `Secret` is required in production only, and is never written in `balise.toml`. Values: `[cron] render_url = "…"` in `balise.toml`, `[env.prod.cron]` for one environment (`[env.test.cron]` for tests), or the variable `BALISE_CRON_RENDER_URL` (`BALISE_CRON_TOKEN`, or `BALISE_CRON_TOKEN_FILE`, for a secret). The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists them with where each is declared. A test sets one for itself, never with `std::env::set_var`: `app.setting("cron.token", "s3cret")`.
+  It is a parameter of a handler, a guard, a task or a startup function: `cron: Cron`; `cron.token.expose()` is the secret's text (its `Debug` is `***`). A field without a default that is not an `Option` is required (`CFG0014`); a `Secret` is required in production only, and is never written in `balise.toml`. Values: `[cron] render_url = "…"` in `balise.toml`, `[env.prod.cron]` for one environment (`[env.test.cron]` for tests), or the variable `BALISE_CRON_RENDER_URL` (`BALISE_CRON_TOKEN`, or `BALISE_CRON_TOKEN_FILE`, for a secret). The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists them with where each is declared. In dev, set a variable in the shell or in `.env`, then run `balise dev start`: it passes the variables the app declares to its container. A test sets one for itself, never with `std::env::set_var`: `app.setting("cron.token", "s3cret")`.
 - Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`,
   `Redirect` or a `StoredFile`, or `Result<…>` of one of these: the status comes from the type. Errors are an
   enum that derives `AppError`, each variant with
@@ -202,13 +220,16 @@ It lists the lines of this file that still name the module: edit them by hand.
 - Another service (the `"http"` feature, already in this project): `http: Http`, then
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
-  object of any keys, `{"USD": 1.08}`. Read keys from settings (`#[derive(Settings)]`), never write them in the code.
+  object of any keys, `{"USD": 1.08}`; `JsonValue` is any JSON, read with `value["a"][0].as_str()`
+  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
   `.send().await?` and `response.status()`. In tests nothing reaches the network:
   `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")` limits it),
-  `.status(503).empty()`, `.timeout()`, and `app.http_calls()`; a call with no fake fails with
-  `UPS0008`. An `AppError` may be a `502`, `503` or `504` for a service the route depends on.
+  `.status(503).empty()`, `.timeout()`, `.query("codePostal", "75001")` to answer by parameter,
+  `.once()` to answer one call, in order, and `app.http_calls()` (`call.query("name")`); a call
+  with no fake fails with `UPS0008`, one after its `.once()` fakes `UPS0010`. An `AppError` may
+  be a `502`, `503` or `504` for a service the route depends on.
   JSON kept as text is read by `from_json_text(&text)?` on any `Input`.
 <!-- /balise:module http -->
 
@@ -219,7 +240,7 @@ It lists the lines of this file that still name the module: edit them by hand.
   another model. `balise schema` shows each table with the SQL type of each column.
 - Field types: text, integers up to `i64`, `bool`, `f64`, `DateTime`, `Date`, `Time`, enums
   that derive `Enum`, `Option` of them; `Json<T>` for a document, `T` deriving `Input` and
-  `Output`. Amounts are integers of minor units: `price_cents: i64`, never `f64`.
+  `Output`, or `JsonValue` for a document of any shape. Amounts are integers of minor units: `price_cents: i64`, never `f64`.
 - A file kept with a row: an `Input` field `#[input(max_size = "2MB", types("image/png"))]
   logo: File`, then `input.logo.store("shops/logos").await?`, a `StoredFile` the model holds,
   `pub logo: Option<StoredFile>`. A route that returns it sends the file, behind its guards;
@@ -361,7 +382,9 @@ It lists the lines of this file that still name the module: edit them by hand.
   with `User::authenticate(db, identifier, password)`, which counts the failures, then
   `sessions: Sessions` and `sessions.sign_in(&user.id)`; `sessions.sign_out()`,
   `sessions.revoke_all(&user.id)` after a password change. Identifiers are kept as
-  `auth::normalize` writes them.
+  `auth::normalize` writes them. In production, sessions use a `Secure` cookie
+  (`__Host-balise_session`) and require HTTPS: an `http://` `app.url` outside bare loopback
+  is refused (`AUTH0007`).
 - Rows of each user: `#[model(owned_by = User)]` with `user: BelongsTo<User>`, as
   `src/orders/` does. Read them with `Order::owned_by(&user)`, then `.get(db, id)` or
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
@@ -378,7 +401,8 @@ It lists the lines of this file that still name the module: edit them by hand.
   `{app.url}/reset-password?token=…`, or none after 3 in an hour, then send no mail;
   `User::redeem(db, purpose, &token)` gives the user once. In dev, `balise mails` shows the
   last mails with their links: follow them to test a sign-up. In tests, `app.mails().await`
-  and `mail.links()`. In production, `app.url` is the address users open the app at.
+  and `mail.links()`. In production, `app.url` is the address users open the app at, and
+  must use `https://` outside `localhost`.
 {{/if}}{{#if username}}- In dev, sign in as `ann`, password `password`: the `dev` dataset creates this account.
 - Without mail, a forgotten password cannot be reset by the user: nothing proves who they are.
 {{/if}}{{#if auth_front}}- On the front end, `useCurrentUser()` from `src/pages/auth/useCurrentUser.ts` gives the
@@ -403,13 +427,21 @@ It lists the lines of this file that still name the module: edit them by hand.
   To see a page as a user sees it, `balise page /orders --as <user>` renders it in a
   headless browser, signed in as a user of the dev database (`--as` left out: a visitor):
   its text, its links with where they lead, the values of its fields, its console errors
-  at their line, its calls with their status, and the channels it listens to. Run it after
-  a change of a page, before saying it works; a detail page is opened by a link of the list.
+  at their line, its calls with their status, and the channels it listens to; a map,
+  canvas or video that has no size is listed under `No size`: read it before saying a
+  screen works. Run it after a change of a page, before saying it works; a detail page is
+  opened by a link of the list.
   To type and press as a person does, add `--fill "Quantity=2"` and `--click "Create"`,
   as many as needed, run in order once the page has settled: the report is of the page
   they lead to, with the calls they made and the errors the page shows under its fields
   (a label or a text must match whole, a list's lines by `name`: `lines.1.product`). One
-  budget, `page.timeout`, covers the whole run.
+  budget, `page.timeout`, covers the whole run. The window is 1280×800, light, in the
+  machine's time zone; the first line says what the page measured. Check the layouts people
+  use: `--phone` (390×844, safe area 47 top and 34 bottom), `--theme dark`, `--width`,
+  `--height`, `--timezone Europe/Paris`, `--safe-area top=47,bottom=34`. `--inspect
+  ".shell"` gives the box and computed style of what the selector matches (`--style
+  height,top` adds properties), `--screenshot` writes a PNG under `.balise/dev/screenshots/`
+  and says its path: read it with your file tool.
 - `frontend/pnpm-workspace.yaml` protects the project from compromised packages: no version
   under 7 days old, no trust downgrade, no install script. When pnpm refuses a package
   (`DEP0001` to `DEP0003`, or `DEP0013` for a package that came with the one you added), follow the fix; never lower these settings yourself: it is the
@@ -550,11 +582,14 @@ Investigate through Balise, never inside its dependencies:
   links to follow (it waits for one just queued, up to `call.settle`){{/if}}{{#if mail_front}}; a link of the app
   comes with `balise page '<path>'` to open it and press its button{{/if}}{{#if mail}};
 <!-- /balise:module mail -->
-{{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>]`:
+{{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>] [--phone] [--theme dark] [--inspect <selector>] [--screenshot]`:
   a page of the front end rendered in a headless browser, signed in as a user of the dev
   database or as a visitor: its text, links, fields, console errors, calls to the API, each
   failed one with its `request_id`, and channels. `--fill` and `--click` act on it in order
-  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`){{/if}}{{#if mail_front}}, and a mail's
+  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`); `--phone`,
+  `--width`, `--height`, `--theme`, `--timezone` and `--safe-area` set the window, the
+  colour scheme, the time zone and the safe area, `--inspect` and `--style` read the box
+  and computed style of elements, `--screenshot` writes a PNG{{/if}}{{#if mail_front}}, and a mail's
   link, `balise page '<path>'` as `balise mails` says, is opened and pressed the same way{{/if}}{{#if front}}.
   A session lasts across commands only when asked: `--session <name>` on `balise page` and
   `balise call` keeps the sign-in of `--as` and the cookies the app sets (a confirmation

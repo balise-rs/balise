@@ -45,7 +45,7 @@ impl Finding {
 
     /// As the report writes it.
     pub fn to_value(&self) -> Value {
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let number = |n: u64| Value::Number(Number::Unsigned(n));
         let mut fields = vec![
             ("code".to_string(), text(&self.code)),
@@ -116,7 +116,7 @@ fn of(event: &Event) -> Option<Finding> {
         .iter()
         .find(|(name, _)| name == "query")
         .and_then(|(_, value)| match value {
-            Value::String(query) => Some(query.clone()),
+            Value::Text(query) => Some(query.clone()),
             _ => None,
         })
         .unwrap_or_default();

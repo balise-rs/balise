@@ -54,7 +54,9 @@ second query only returns what the first one did. It often comes from two functi
 each load what they need, such as the shop of an order.
 
 Read the rows once and pass them to what needs them. A read after a write to the same
-table is not reported: it sees what the write changed.
+table is not reported: it sees what the write changed. A read after a lock (`.for_update()`,
+on any table) or after `db.commit()` is not reported either: it sees what changed while the
+lock was not held.
 "#,
     }
     PERF0004 {

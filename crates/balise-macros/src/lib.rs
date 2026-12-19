@@ -35,8 +35,9 @@ pub fn channel(attr: TokenStream, item: TokenStream) -> TokenStream {
     route::channel(attr, item)
 }
 
-/// `#[get("/orders/{id}")]`: a handler for `GET` requests on this path.
-#[doc(alias("route", "endpoint", "handler"))]
+/// `#[get("/orders/{id}")]`: a handler for `GET` requests on this path; answers `HEAD` as
+/// well, with the same status and headers and no body.
+#[doc(alias("route", "endpoint", "handler", "head"))]
 #[proc_macro_attribute]
 pub fn get(attr: TokenStream, item: TokenStream) -> TokenStream {
     route("Get", attr, item)
@@ -108,13 +109,15 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 /// them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
 /// `Patch<T>` tells an absent field from `null`; `Map<T>` is an object of any keys,
-/// `{"USD": 1.08}`. A field the struct does not declare is an error, unless the struct has
-/// `#[input(allow_unknown_fields)]`.
+/// `{"USD": 1.08}`; `JsonValue` is any JSON, of a shape the struct does not declare:
+/// `parcel.geometry["type"].as_str()`. A field the struct does not declare is an error, unless
+/// the struct has `#[input(allow_unknown_fields)]`.
 ///
 /// JSON kept as text is read with the same rules by `from_json_text`, which the derive gives
 /// the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
 /// JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
-/// without the rules.
+/// without the rules; a root list is `json::<Vec<T>>()`, and JSON of any shape is
+/// `json::<JsonValue>()`.
 ///
 /// Options it reads:
 ///
@@ -529,7 +532,7 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   photo per property, any number of others. Conditions are separated by commas and all
 ///   must hold; each is `field = value` or `field != value`, with `true`, `false`, `None`
 ///   (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a
-///   partial `UNIQUE` index on both engines, and not a key to `upsert` on (`DB0031`).
+///   partial `UNIQUE` index on both engines, and not a key to `upsert` on (`CMP0065`).
 ///   Search words: composite key, unique together, composite unique, unique constraint, multi column, partial unique, conditional unique, unique where, only one, one per, one cover, soft delete.
 /// - `#[index(a, b)]`: on the model, a non-unique index over the fields, in that order, in
 ///   the migration. `balise fix` writes the one a query needs (`PERF0007`). It takes the same

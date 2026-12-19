@@ -414,13 +414,15 @@ The rules of a field, in `#[input(…)]`:
 Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
 `Patch<T>` tells an absent field from `null`; `Map<T>` is an object of any keys,
-`{"USD": 1.08}`. A field the struct does not declare is an error, unless the struct has
-`#[input(allow_unknown_fields)]`.
+`{"USD": 1.08}`; `JsonValue` is any JSON, of a shape the struct does not declare:
+`parcel.geometry["type"].as_str()`. A field the struct does not declare is an error, unless
+the struct has `#[input(allow_unknown_fields)]`.
 
 JSON kept as text is read with the same rules by `from_json_text`, which the derive gives
 the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
-without the rules.
+without the rules; a root list is `json::<Vec<T>>()`, and JSON of any shape is
+`json::<JsonValue>()`.
 
 Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(at_least_one)]`, `#[input(default)]`, `#[input(fake)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
@@ -628,7 +630,8 @@ attribute, in the prelude
 
 attribute, in the prelude
 
-`#[get("/orders/{id}")]`: a handler for `GET` requests on this path.
+`#[get("/orders/{id}")]`: a handler for `GET` requests on this path; answers `HEAD` as
+well, with the same status and headers and no body.
 
 ### #[patch]
 
@@ -809,6 +812,11 @@ async fn sign_in(db: Db, sessions: Sessions, body: Body<SignIn>) -> Result<NoCon
 Its cookie is sent once the request succeeds, after its transaction is committed: a
 request that fails starts no session.
 
+In production the cookie is `Secure` and named `__Host-balise_session`, so the app must
+be served over HTTPS (behind a TLS-terminating reverse proxy): over HTTP, browsers drop
+it and later requests stay anonymous (`401` `AUTH0004`). In dev and tests it is
+`balise_session` without `Secure`.
+
 ### Sessions::sign_in
 
 `pub async fn sign_in(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
@@ -830,6 +838,97 @@ Ends the session the request came with, and removes its cookie.
 Ends every session of `user`, on every device, with their subscriptions: after a
 password reset, `sessions.revoke_all(&user.id)`. A session started after, in the same
 request, stays.
+
+### JsonValue
+
+`pub enum JsonValue` · in the prelude
+
+A JSON value of any shape, read, kept or written as it is: the field of an `Input`, an
+`Output` or a model, or what `.json::<JsonValue>()` reads from a service. It is
+`balise::JsonValue`.
+
+```
+#[derive(Input)]
+pub struct Parcel { pub id: String, pub geometry: JsonValue }
+
+let ring = parcel.geometry["coordinates"][0].as_array();
+```
+
+Reading never panics: `value["a"]["b"][0]` is `null` where a key, an index or a level is
+missing, and `get`, `at` and the `as_…` functions give `None`. Object keys are in
+alphabetical order: the order sent is not kept.
+
+### JsonValue::parse
+
+`pub fn parse(text: &str) -> Result<Value, crate::error::Error>` · method of `JsonValue`
+
+Parses JSON text of any root: an object, a list or a scalar (`VAL0010` when it is not
+JSON).
+
+### JsonValue::object
+
+`pub fn object(entries: impl IntoIterator<Item = (String, Value)>) -> Value` · method of `JsonValue`
+
+An object; its keys are put in alphabetical order, as when it is read, and a key
+given twice keeps the last value.
+
+### JsonValue::array
+
+`pub fn array(items: impl IntoIterator<Item = Value>) -> Value` · method of `JsonValue`
+
+A list.
+
+### JsonValue::is_null
+
+`pub fn is_null(&self) -> bool` · method of `JsonValue`
+
+### JsonValue::as_bool
+
+`pub fn as_bool(&self) -> Option<bool>` · method of `JsonValue`
+
+### JsonValue::as_str
+
+`pub fn as_str(&self) -> Option<&str>` · method of `JsonValue`
+
+### JsonValue::as_i64
+
+`pub fn as_i64(&self) -> Option<i64>` · method of `JsonValue`
+
+A whole number that fits an `i64`; a number written with a fraction is not one.
+
+### JsonValue::as_u64
+
+`pub fn as_u64(&self) -> Option<u64>` · method of `JsonValue`
+
+A whole number that is not negative; a number written with a fraction is not one.
+
+### JsonValue::as_f64
+
+`pub fn as_f64(&self) -> Option<f64>` · method of `JsonValue`
+
+Any number; whole numbers convert.
+
+### JsonValue::as_array
+
+`pub fn as_array(&self) -> Option<&[Value]>` · method of `JsonValue`
+
+### JsonValue::get
+
+`pub fn get(&self, key: &str) -> Option<&Value>` · method of `JsonValue`
+
+The value of `key`; `None` for a value that is not an object, or has no such key.
+
+### JsonValue::at
+
+`pub fn at(&self, index: usize) -> Option<&Value>` · method of `JsonValue`
+
+The item at `index`; `None` for a value that is not a list, or is shorter.
+
+### JsonValue::kind
+
+`pub fn kind(&self) -> &'static str` · method of `JsonValue`
+
+The kind of value, as messages name it: `a string`, `a number`…
 
 ### State
 
@@ -943,7 +1042,9 @@ async fn rates(http: Http) -> Result<Json<Rates>> {
 ```
 
 The answer is read as an `Input`: its types, not its rules, and the fields it does not
-declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
+declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
+the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
+A service that fails is an error with a code, `502` (`UPS0001`,
 `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
 it; in production the body is the generic one and the code is in the logs. A call has
 `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
@@ -1034,11 +1135,12 @@ too much is an error.
 
 ### HttpRequest::json
 
-`pub async fn json<T: Input>(mut self) -> Result<T, Error>` · method of `HttpRequest`
+`pub async fn json<T: Upstream>(mut self) -> Result<T, Error>` · method of `HttpRequest`
 
-Makes the call and reads the answer as `T`, an `Input`: `let rates: Rates = …`. Its
-types are checked, not its rules, and a field `T` does not declare is ignored. An
-answer that is not a success is an error, see `HttpResponse::json`.
+Makes the call and reads the answer as `T`, an `Input`, a `Vec` of them, or a
+`JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
+`T` does not declare is ignored. An answer that is not a success is an error, see
+`HttpResponse::json`.
 
 ### HttpRequest::text
 
@@ -1080,11 +1182,12 @@ A header of the answer, by name, whatever its case: `response.header("retry-afte
 
 ### HttpResponse::json
 
-`pub fn json<T: Input>(&self) -> Result<T, Error>` · method of `HttpResponse`
+`pub fn json<T: Upstream>(&self) -> Result<T, Error>` · method of `HttpResponse`
 
-The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
-does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
-`403`, `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+The answer as `T`, an `Input`, a `Vec` of them (an answer whose root is a list), or a
+`JsonValue` (any root): its types are checked, not its rules, and a field `T` does not
+declare is ignored. A status that is not a success is `UPS0005` for `401` and `403`,
+`UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
 
 ### HttpResponse::text
 
@@ -1747,7 +1850,7 @@ on a `HasMany`, the field of the other model that refers to this one, when it ha
 
 `#[unique(a, b)]` · option of `#[derive(Model)]`
 
-on the model, a `UNIQUE` index over the fields; no two rows hold the same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile error. For one field, `#[field(unique)]`. The key can hold for some rows only, with `when(…)` as its last item: `#[unique(property, when(is_cover = true))]` is one cover photo per property, any number of others. Conditions are separated by commas and all must hold; each is `field = value` or `field != value`, with `true`, `false`, `None` (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a partial `UNIQUE` index on both engines, and not a key to `upsert` on (`DB0031`).
+on the model, a `UNIQUE` index over the fields; no two rows hold the same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile error. For one field, `#[field(unique)]`. The key can hold for some rows only, with `when(…)` as its last item: `#[unique(property, when(is_cover = true))]` is one cover photo per property, any number of others. Conditions are separated by commas and all must hold; each is `field = value` or `field != value`, with `true`, `false`, `None` (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a partial `UNIQUE` index on both engines, and not a key to `upsert` on (`CMP0065`).
 
 ### #[index(a, b)]
 
@@ -2753,7 +2856,7 @@ Inserts rows in one query per few thousand, and returns them as written, in orde
 
 ### query::Write::upsert
 
-`fn upsert<K: Key<Self>>(db: Db, new: impl NewRow<Model = Self>, key: impl FnOnce(&Self::Columns) -> K) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
+`fn upsert<K: Key<Self>>(db: Db, new: impl NewRow<Model = Self>, key: impl FnOnce(&Self::KeyColumns) -> K) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
 
 Inserts a row, or updates the row with the same values in a unique key the model
 declares: `Order::upsert(db, new_order, |o| o.reference)`, `|o| (o.shop, o.day)` for
@@ -2841,6 +2944,13 @@ app.setting("signup.open", false);
 A `GET` of `path`, written as in the route's attribute: `/orders/{id}` filled in,
 without the API's prefix.
 
+### test::TestApp::head
+
+`pub fn head(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
+
+A `HEAD` of `path`: reaches the path's `GET` route and keeps its status and
+headers (including `Content-Length`) with an empty body.
+
 ### test::TestApp::post
 
 `pub fn post(&self, path: &str) -> TestRequest<'_>` · method of `test::TestApp`
@@ -2900,7 +3010,8 @@ assert!(app.jobs().failed().await.is_empty());
 `pub fn fake_http(&self, url: &str) -> FakeHttp` · method of `test::TestApp`
 
 Declares what a service the app calls answers; the test never reaches the network.
-The URL is without its query, and the fake ends with what the service answers:
+The URL is without its query (a `?` in it panics: use `.query(…)`), and the fake ends
+with what the service answers:
 
 ```
 app.fake_http("https://api.frankfurter.dev/v1/latest")
@@ -2916,8 +3027,33 @@ assert!(app.http_calls()[0].body().unwrap().contains("items"));
 A fake answers every method, `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `.method("POST")`
 limits it to one, to answer one method differently from the others. The body a call sent is `app.http_calls()[0].body()`.
 
-The newest fake that matches a call answers it, so a test changes what a service says:
-a fake without `.method(…)` replaces the older fakes of the URL, whatever their method. A call no fake answers fails the test: `UPS0008`.
+A fake that asks for parameters answers only the calls that send them: `.query(name,
+value)`, once per parameter, decoded; a call may send more. One endpoint called by town
+code, then by point and radius, has a fake for each, and a fake without `.query(…)` is
+the fallback for the other calls of the URL, also when it is declared later:
+
+```
+app.fake_http("https://api.geo.example/communes")
+    .query("codePostal", "75001").json(json!({ "towns": [{ "name": "Paris" }] }));
+app.fake_http("https://api.geo.example/communes")
+    .query("lat", "48.8").query("lon", "2.3").json(json!({ "towns": [{ "name": "Lutetia" }] }));
+```
+
+`.once()` answers one call, and the `.once()` fakes of a URL answer in the order
+declared, before the others, which answer the calls left:
+
+```
+app.fake_http(url).once().status(503).empty();      // the 1st call
+app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
+app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
+```
+
+Among the fakes that match a call, the `.once()` ones answer first, then the one that
+asks for the most parameters, the newest among equals. A fake replaces the older ones
+with the same URL, method rule and `.query(…)` set, so a test changes what a service
+says; a fake without `.method(…)` replaces those of any method. A call no fake
+answers fails the test: `UPS0008`, with the names of the parameters it sent and those
+the fakes ask for; one that comes after its `.once()` fakes are used up is `UPS0010`.
 
 ### test::TestApp::http_calls
 
@@ -2929,6 +3065,7 @@ and body.
 ```
 let calls = app.http_calls();
 assert_eq!(calls[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
+assert_eq!(calls[0].query("base"), Some("EUR")); // decoded, the first of that name
 ```
 
 ### test::TestApp::file_exists
@@ -3196,6 +3333,33 @@ jobs are taken again by the next `run()`.
 
 Answers only this method, `"POST"`; any method by default.
 
+### test::FakeHttp::query
+
+`pub fn query(mut self, name: &str, value: impl ToString) -> FakeHttp` · method of `test::FakeHttp`
+
+Answers only a call whose query has this parameter, decoded: a call may send more
+parameters than the fakes ask for. Without any `.query(…)`, the fake answers every
+call of the URL, and a fake that asks for more wins over one that asks for less:
+
+```
+app.fake_http("https://api.geo.example/communes").query("codePostal", "75001").json(json!([ … ]));
+app.fake_http("https://api.geo.example/communes").json(json!([]));
+```
+
+### test::FakeHttp::once
+
+`pub fn once(mut self) -> FakeHttp` · method of `test::FakeHttp`
+
+Answers one call only, then is used up. The `.once()` fakes of a URL answer its
+calls in the order declared, before any fake without `.once()`, which answers the
+calls left; once all are used up and no other fake is left, a call fails as `UPS0010`:
+
+```
+app.fake_http(url).once().status(503).empty();      // the 1st call
+app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
+app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
+```
+
 ### test::FakeHttp::status
 
 `pub fn status(mut self, status: u16) -> FakeHttp` · method of `test::FakeHttp`
@@ -3262,6 +3426,13 @@ The URL with its query: `https://api.example.com/v1/latest?base=EUR`.
 
 A header the app sent, by name, whatever its case: `call.header("authorization")`.
 
+### test::HttpCall::query
+
+`pub fn query(&self, name: &str) -> Option<&str>` · method of `test::HttpCall`
+
+A parameter of the query the app sent, decoded: `call.query("base")` is
+`Some("EUR")` for `?base=EUR`. The first one when the name is repeated.
+
 ### test::HttpCall::body
 
 `pub fn body(&self) -> Option<&str>` · method of `test::HttpCall`
@@ -3325,7 +3496,7 @@ None of these exists in Balise; write what follows instead.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
-- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.
+- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.query(name, value)` for one parameter's answer, `.once()` for the next call only, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
 - `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
 - `save()` (Rails, Django and SeaORM), `save_changes()`, `insert_into` (Diesel), `create!`, `destroy()` (Rails): Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.
@@ -3384,7 +3555,7 @@ call.timeout = "15s"
 call.settle = "2s"
   a duration such as `2s` or `500ms`, or `0s` to not wait; variable BALISE_CALL_SETTLE
 app.url = "http://localhost:3000" in dev, test; (not set) in prod
-  the address users open the app at: `https://shop.example.com`; variable BALISE_APP_URL
+  the address users open the app at: `https://shop.example.com` (in production, `https://` is required outside `localhost` because the session cookie is `Secure`); variable BALISE_APP_URL
 auth.confirm_ttl = "1d"
   a duration such as `24h` or `3d`; variable BALISE_AUTH_CONFIRM_TTL
 auth.lockout = "15min"
@@ -3450,6 +3621,7 @@ session.lifetime = "30d"
 - `AUTH0004` Not signed in
 - `AUTH0005` A link that no longer works
 - `AUTH0006` No public URL for the links of mails
+- `AUTH0007` Production session requires HTTPS
 - `CFG0001` Unknown setting
 - `CFG0002` Invalid setting value
 - `CFG0003` Unknown environment
@@ -3499,6 +3671,7 @@ session.lifetime = "30d"
 - `CLI0029` A module used by the code
 - `CLI0030` A module that cannot be removed
 - `CLI0031` A manifest that cannot be edited
+- `CLI0032` An extra service image could not be built
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route
@@ -3562,6 +3735,8 @@ session.lifetime = "30d"
 - `CMP0061` A job payload Balise cannot store
 - `CMP0062` A schedule Balise cannot read
 - `CMP0063` A bound that does not fit its field's type
+- `CMP0064` Answer type not readable
+- `CMP0065` An upsert key no unique key of the model has
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -3614,6 +3789,7 @@ session.lifetime = "30d"
 - `DB0054` Clearing a field that is not optional
 - `DB0055` A request cannot commit part of its writes
 - `DB0056` A transaction cannot commit in the middle
+- `DB0057` A column cannot change to that type in place
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` Install script refused by pnpm
@@ -3667,6 +3843,10 @@ session.lifetime = "30d"
 - `DEV0038` The db image is not the one of the template
 - `DEV0039` The database could not be switched to PostGIS
 - `DEV0040` A container is still being stopped
+- `DEV0041` `--inspect` matched nothing
+- `DEV0042` The headless browser refused a command
+- `DEV0043` The headless browser cannot emulate a safe area
+- `DEV0044` The dev database is still recovering
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -3752,6 +3932,7 @@ session.lifetime = "30d"
 - `UPS0007` Invalid service URL
 - `UPS0008` No fake for this call
 - `UPS0009` Service answered a redirect
+- `UPS0010` Fakes used up
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type
@@ -3761,6 +3942,7 @@ session.lifetime = "30d"
 - `VAL0007` Unknown field
 - `VAL0008` Text is not a JSON object
 - `VAL0009` Not a valid place or area
+- `VAL0010` Text is not JSON
 - `WEB0001` The API called without the generated client
 - `WEB0002` An error in the page
 - `WEB0003` A call to the API by hand allowed without a reason
@@ -3768,7 +3950,7 @@ session.lifetime = "30d"
 ## Commands
 
 - `balise new <name>`: Create a project. In a terminal, it asks what its options do not say.
-- `balise dev [start|status|stop]`: Run the app in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs it in the background, then `balise dev status` and `balise dev stop`.
+- `balise dev [start|status|stop]`: Run the app (and any extra services in `compose.yaml`) in dev: rebuilt and restarted at each change, one stream of logs. `balise dev start` (or `--detach`) runs them in the background, then `balise dev status` and `balise dev stop`.
 - `balise check`: Compile and lint the project: each problem with its code, where to fix it and how.
 - `balise introspect`: Show the map of the project: each route with its input, status and output and its name in the TypeScript client (`orders.list`), each model, and each page of the front end with the routes it calls, by resource; with `--resource`, the details of one: parameters, fields and rules, errors, limits, tests. Answers from the last build that succeeded while the code does not compile.
 - `balise search <name>`: Find a name in Balise's API, with its doc, or what to write instead of a name from another framework: `balise search Json`.
@@ -3783,12 +3965,12 @@ session.lifetime = "30d"
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
 - `balise audit`: Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.
 - `balise fix [<code>]`: Apply the safe fixes of the findings of `balise check` and of the last `balise audit`: the index a query needs added to its model, the draft migration written again (`PERF0005`, `PERF0007`); an estimated total on a large table (`PERF0008`). `balise fix PERF0007` applies those of one code, its information too.
-- `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights; or that binary only, written to `target/balise/`. Refuses a project with errors or a draft migration.
+- `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights, plus an image for each extra service of `compose.yaml` with a `build:` section; or that binary only, written to `target/balise/` (extra services skipped). Refuses a project with errors or a draft migration.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
 - `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
 - `balise jobs [retry <id> | cancel <id>]`: Show the job queue of the dev database, put a job given up back in it, or remove one: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`, `balise jobs cancel <id>`.
-- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`.
+- `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.
 - `balise call <METHOD> <path>`: Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.
 - `balise trace <request_id>`: Show what happened to a request in dev: its route, parameters, limits and events.
 - `balise config check`: Check the configuration without starting the app: `balise config check --env prod`. Every problem is an error.

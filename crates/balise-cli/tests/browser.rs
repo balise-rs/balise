@@ -35,12 +35,13 @@ fn a_page_is_rendered_signed_in_or_not() {
         .join("../..")
         .canonicalize()
         .unwrap();
+    let name = support::unique("rendered");
     let cwd = support::temp("balise-browser-tests");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let args = [
         "new",
-        "rendered",
+        &name,
         "--db",
         "sqlite",
         "--front",
@@ -51,10 +52,56 @@ fn a_page_is_rendered_signed_in_or_not() {
     ];
     let (out, code) = balise(&cwd, &args);
     assert_eq!(code, 0, "{out}");
-    let root = cwd.join("rendered");
+    let root = cwd.join(&name);
     // A port of its own, as `balise dev` reads it.
     let config = std::fs::read_to_string(root.join("balise.toml")).unwrap();
-    std::fs::write(root.join("balise.toml"), format!("port = 3458\n\n{config}")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    std::fs::write(
+        root.join("balise.toml"),
+        format!("port = {port}\n\n{config}"),
+    )
+    .unwrap();
+
+    // What a page can only show once the browser is given a size, a scheme and a safe area.
+    let styles = root.join("frontend/src/styles.css");
+    let css = std::fs::read_to_string(&styles).unwrap();
+    std::fs::write(
+        &styles,
+        format!(
+            "{css}\nbody {{ padding-top: env(safe-area-inset-top); }}\n@media (prefers-color-scheme: dark) {{ body {{ background-color: rgb(1, 2, 3); }} }}\n@media (max-width: 500px) {{ h1 {{ font-size: 11px; }} }}\n"
+        ),
+    )
+    .unwrap();
+
+    // What a page can have with no size: one canvas that draws nothing, and four boxes that
+    // are empty on purpose, which the report leaves out.
+    let index = root.join("frontend/index.html");
+    let html = std::fs::read_to_string(&index).unwrap();
+    let fixtures = concat!(
+        r#"<div id="shell" style="width:300px"><canvas id="lost" style="display:block;width:300px;height:0"></canvas></div>"#,
+        r#"<canvas id="hidden" style="display:none"></canvas>"#,
+        r#"<div style="height:0;overflow:hidden"><canvas id="folded" style="display:block;width:10px;height:0"></canvas></div>"#,
+        r#"<svg width="0" height="0"></svg><img alt="" width="1" height="1" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">"#,
+        // Hidden, off-screen, and accessible-name fixtures (#140).
+        r#"<span id="recharts_measurement_span" aria-hidden="true" style="position:absolute;top:-20000px;left:0">0 k€</span>"#,
+        r#"<span style="position:absolute;top:-20000px;left:0">offscreen measurement</span>"#,
+        r#"<span aria-hidden="true">decorative badge</span>"#,
+        r#"<div style="display:none"><label>Ghost field<input name="ghost" /></label></div>"#,
+        r#"<form><label><span>Prix (€)<span aria-hidden="true">lu sur l'annonce</span></span><input name="prix" /></label></form>"#,
+        r#"<button type="button" aria-label="Dismiss banner" onclick="document.getElementById('banner-state').textContent='Banner dismissed'"><span aria-hidden="true">×</span></button><span id="banner-state"></span>"#,
+    );
+    std::fs::write(
+        &index,
+        html.replace(
+            r#"<div id="root"></div>"#,
+            &format!(r#"<div id="root"></div>{fixtures}"#),
+        ),
+    )
+    .unwrap();
 
     let (mut out, mut code) = balise(&root, &["dev", "start"]);
     // A first build, on a slow machine, takes longer than the 90 s `dev start` waits: it
@@ -120,11 +167,71 @@ fn a_page_is_rendered_signed_in_or_not() {
                 &root,
                 &["page", "/orders/new", "--as", "ann", "--fill", "Colour=red"],
             ),
+            // A phone, in the dark, in Tokyo: measured, read and photographed.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders",
+                    "--as",
+                    "ann",
+                    "--phone",
+                    "--theme",
+                    "dark",
+                    "--timezone",
+                    "Asia/Tokyo",
+                    "--inspect",
+                    "body",
+                    "--inspect",
+                    "h1",
+                    "--style",
+                    "background-color",
+                    "--screenshot",
+                ],
+            ),
+            // The same page by default: a desktop, light, with no safe area.
+            balise(
+                &root,
+                &["page", "/orders", "--as", "ann", "--inspect", "body"],
+            ),
+            // A size that overrides the preset, a safe area given whole, a selector that matches
+            // nothing and a time zone nobody knows.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders",
+                    "--as",
+                    "ann",
+                    "--phone",
+                    "--width",
+                    "430",
+                    "--safe-area",
+                    "top=59",
+                    "--inspect",
+                    "#no-such-element",
+                ],
+            ),
+            balise(&root, &["page", "/", "--timezone", "Mars/Base"]),
+            // Accessible names: a label with an aria-hidden mark, and an aria-label button.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders",
+                    "--as",
+                    "ann",
+                    "--fill",
+                    "Prix (€)=1",
+                    "--click",
+                    "Dismiss banner",
+                ],
+            ),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
     let _ = Command::new("docker")
-        .args(["rmi", "rendered-app"])
+        .args(["rmi", &format!("{name}-app")])
         .output();
     assert_eq!(code, 0, "{out}");
     let [
@@ -137,15 +244,27 @@ fn a_page_is_rendered_signed_in_or_not() {
         (listed, listed_code),
         (left, left_code),
         (missing, missing_code),
+        (phone, phone_code),
+        (desktop, desktop_code),
+        (none, none_code),
+        (mars, mars_code),
+        (accessible, accessible_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
     assert!(
-        signed_in.starts_with("/orders, signed in as ann\n\nText:\n"),
+        signed_in.starts_with("/orders, signed in as ann — 1280×800 px, light, "),
         "{signed_in}"
     );
     assert!(signed_in.contains("  Orders\n"), "{signed_in}");
     assert!(signed_in.contains("Console errors: none"), "{signed_in}");
+    // The canvas with no size is said once, the boxes empty on purpose are not.
+    assert!(
+        signed_in.contains("\nNo size (1):\n  canvas#lost is 300×0 px, in div#shell (300×0 px); "),
+        "{signed_in}"
+    );
+    assert!(!signed_in.contains("canvas#hidden"), "{signed_in}");
+    assert!(!signed_in.contains("canvas#folded"), "{signed_in}");
     assert!(
         signed_in.contains("\n  GET /api/orders → 200"),
         "{signed_in}"
@@ -164,7 +283,10 @@ fn a_page_is_rendered_signed_in_or_not() {
     assert!(form.contains("\n  Note: (empty)\n"), "{form}");
 
     assert_eq!(visitor_code, 0, "{visitor}");
-    assert!(visitor.starts_with("/, as a visitor\n"), "{visitor}");
+    assert!(
+        visitor.starts_with("/, as a visitor — 1280×800 px, light, "),
+        "{visitor}"
+    );
     assert!(visitor.contains("  Sign in"), "{visitor}");
     assert!(
         visitor.contains("GET /api/auth/me → 401 AUTH0004, `balise trace req_"),
@@ -207,4 +329,62 @@ fn a_page_is_rendered_signed_in_or_not() {
     assert_eq!(missing_code, 1, "{missing}");
     assert!(missing.contains("DEV0031"), "{missing}");
     assert!(missing.contains("quantity"), "{missing}");
+
+    assert_eq!(phone_code, 0, "{phone}");
+    assert!(
+        phone.starts_with(
+            "/orders, signed in as ann — 390×844 px, dark, Asia/Tokyo, safe area 47 0 34 0\nscreenshot: .balise/dev/screenshots/orders-390x844-dark.png (390×844)\n"
+        ),
+        "{phone}"
+    );
+    // The safe area reached the page's `env()`, the scheme its media query, the width its own.
+    assert!(
+        phone.contains("  body (1 match): x 8, y 8, 359×")
+            && phone.contains("padding: 47px 0px 0px;"),
+        "{phone}"
+    );
+    assert!(phone.contains("background-color: rgb(1, 2, 3)"), "{phone}");
+    assert!(phone.contains("font-size: 11px"), "{phone}");
+    let shot = root.join(".balise/dev/screenshots/orders-390x844-dark.png");
+    let png = std::fs::read(&shot).unwrap_or_else(|e| panic!("{}: {e}", shot.display()));
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(png[16..24], [0, 0, 1, 134, 0, 0, 3, 76]);
+
+    assert_eq!(desktop_code, 0, "{desktop}");
+    assert!(!desktop.contains("safe area"), "{desktop}");
+    assert!(!desktop.contains("screenshot:"), "{desktop}");
+    assert!(desktop.contains("padding: 0px"), "{desktop}");
+    assert!(!desktop.contains("rgb(1, 2, 3)"), "{desktop}");
+
+    assert_eq!(none_code, 1, "{none}");
+    assert!(none.contains("DEV0041"), "{none}");
+    assert!(
+        none.contains("`--inspect \"#no-such-element\"` matches nothing"),
+        "{none}"
+    );
+    assert!(none.contains("— 430×844 px, light, "), "{none}");
+    assert!(none.contains("safe area 59 0 0 0"), "{none}");
+
+    assert_eq!(mars_code, 2, "{mars}");
+    assert!(mars.contains("CLI0004"), "{mars}");
+    assert!(mars.contains("--timezone"), "{mars}");
+
+    // Hidden and off-screen elements stay out of Text and Fields; accessible names drive actions.
+    for absent in [
+        "0 k€",
+        "offscreen measurement",
+        "decorative badge",
+        "lu sur l'annonce",
+        "Ghost field",
+    ] {
+        assert!(!signed_in.contains(absent), "{absent} in {signed_in}");
+    }
+    assert!(signed_in.contains("\n  Prix (€): (empty)\n"), "{signed_in}");
+    assert_eq!(accessible_code, 0, "{accessible}");
+    assert!(
+        accessible.contains("\nActions:\n  fill Prix (€)=1\n  click Dismiss banner\n"),
+        "{accessible}"
+    );
+    assert!(accessible.contains("\n  Prix (€): \"1\"\n"), "{accessible}");
+    assert!(accessible.contains("  Banner dismissed\n"), "{accessible}");
 }

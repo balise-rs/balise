@@ -92,7 +92,7 @@ that never closes them, or a handler that never finishes.
         fix: "Use one of the allowed methods, or add a route for this method.",
         explanation: r#"
 A route matches this path, but not with this method, so Balise answered `405` with an
-`Allow` header listing the methods the path accepts.
+`Allow` header listing the methods the path accepts (`GET` routes also accept `HEAD`).
 
 A common cause is a form or a client sending `POST` where the route expects `PUT` or `PATCH`.
 `balise routes` lists every route with its method.

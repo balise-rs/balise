@@ -199,8 +199,8 @@ fn run_set(kind: &str, who: &str, context: &mut Context) -> Result<Report, Failu
     Ok(Report {
         text: format!("{kind}: {decides} from now on (.balise/policy.toml)."),
         data: Value::Object(vec![
-            ("type".into(), Value::String((*kind).into())),
-            ("who".into(), Value::String(who.into())),
+            ("type".into(), Value::Text((*kind).into())),
+            ("who".into(), Value::Text(who.into())),
         ]),
         exit: 0,
     })
@@ -230,7 +230,7 @@ fn run_preset(preset: &str, context: &mut Context) -> Result<Report, Failure> {
     write(&root, preset)?;
     Ok(Report {
         text: format!("The policy is now {preset}: .balise/policy.toml"),
-        data: Value::Object(vec![("preset".into(), Value::String(preset.into()))]),
+        data: Value::Object(vec![("preset".into(), Value::Text(preset.into()))]),
         exit: 0,
     })
 }

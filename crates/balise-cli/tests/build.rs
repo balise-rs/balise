@@ -94,8 +94,8 @@ fn the_production_image_holds_the_app_and_its_front_end() {
     assert!(!root.join("target/balise/built").exists());
 
     let port = free_port();
-    let name = "balise-build-test";
-    let _ = Command::new("docker").args(["rm", "-f", name]).output();
+    let name = &support::unique("balise-build-test");
+    let _ = Command::new("docker").args(["rm", "-fv", name]).output();
     let started = Command::new("docker")
         .args(["run", "-d", "--rm", "--name", name, "-e"])
         .arg(format!("BALISE_PORT={port}"))

@@ -132,6 +132,8 @@ pub use relation::{
 };
 pub use schema::{Engine, Table, check, tables, to_value};
 pub use settings::{ENGINE, MIGRATIONS, URL};
+#[doc(hidden)]
+pub use write::KeyColumn;
 pub use write::{
     Assignments, Independent, Key, Locked, NewRow, NotLocked, Number, Set, Writable, Write,
 };

@@ -179,12 +179,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             p.command("balise check")
         )),
     }
-    let list = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
+    let list = |items: Vec<String>| Value::Array(items.into_iter().map(Value::Text).collect());
     Ok(Report::new(
         lines.join("\n"),
         Value::Object(vec![
-            ("resource".into(), Value::String(name.to_string())),
-            ("model".into(), Value::String(model)),
+            ("resource".into(), Value::Text(name.to_string())),
+            ("model".into(), Value::Text(model)),
             ("written".into(), list(written)),
             ("edited".into(), list(edited)),
         ]),
@@ -445,6 +445,11 @@ fn plan(
             Access::Signed | Access::Written => page == "Form",
             Access::Open => false,
         };
+        let app = root.join("frontend/src/App.tsx");
+        let text = read(root, &app)?;
+        // Under a parent route that already needs a user, a page is not guarded twice.
+        let guarded = guarded(&text, ROUTES);
+        let signed_in = |page: &str| !guarded && signed_in(page);
         let element = |page: &str| match signed_in(page) {
             true => format!("<RequireUser><{model}{page} /></RequireUser>"),
             false => format!("<{model}{page} />"),
@@ -463,8 +468,6 @@ fn plan(
                 element("Detail")
             ));
         }
-        let app = root.join("frontend/src/App.tsx");
-        let text = read(root, &app)?;
         // Outside the resource's marks: another resource may use it, and keeps it.
         let text = match kept.iter().any(|page| signed_in(page))
             && !text.contains("import { RequireUser }")
@@ -488,19 +491,45 @@ fn plan(
         let text = above(root, &app, &text, ROUTES, &marked(resource, &routes, true))?;
         edits.push((app, text));
 
+        // The home page may be gone, or have no anchor: the link is optional.
         let home = root.join("frontend/src/pages/Home.tsx");
-        let text = read(root, &home)?;
-        let title = names
-            .values()
-            .into_iter()
-            .find(|(key, _)| *key == "Title")
-            .map(|(_, title)| title)
-            .unwrap_or_default();
-        let link = format!("{{ path: \"/{resource}\", title: \"{title}\" }},");
-        let text = above(root, &home, &text, LINKS, &marked(resource, &[link], false))?;
-        edits.push((home, text));
+        let text = std::fs::read_to_string(&home)
+            .ok()
+            .filter(|text| text.lines().any(|line| line.trim() == LINKS));
+        if let Some(text) = text {
+            let title = names
+                .values()
+                .into_iter()
+                .find(|(key, _)| *key == "Title")
+                .map(|(_, title)| title)
+                .unwrap_or_default();
+            let link = format!("{{ path: \"/{resource}\", title: \"{title}\" }},");
+            let text = above(root, &home, &text, LINKS, &marked(resource, &[link], false))?;
+            edits.push((home, text));
+        }
     }
     Ok(Plan { files, edits })
+}
+
+/// Whether the line `anchor` of `text` sits inside a `<Route>` whose `element` has a
+/// `RequireUser`. A textual scan, like the marks: a guard inside a layout component is not seen.
+fn guarded(text: &str, anchor: &str) -> bool {
+    let mut open: Vec<bool> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line == anchor {
+            return open.iter().any(|guard| *guard);
+        }
+        if line.starts_with("//") || line.starts_with("{/*") {
+            continue;
+        }
+        if line.starts_with("</Route>") {
+            open.pop();
+        } else if line.starts_with("<Route") && !line.ends_with("/>") {
+            open.push(line.contains("element=") && line.contains("RequireUser"));
+        }
+    }
+    false
 }
 
 /// `lines` between the marks of `resource`, in JSX with `jsx`.
@@ -822,6 +851,21 @@ fn check_taken(root: &Path, names: &Names) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_route_under_a_guarded_parent_is_guarded() {
+        let anchor = ROUTES;
+        let app = |body: &str| format!("<Routes>\n{body}\n  {anchor}\n</Routes>");
+        let guard = "<Route element={<RequireUser><Layout /></RequireUser>}>";
+        assert!(guarded(&app(&format!("  {guard}")), anchor));
+        assert!(!guarded(&app(&format!("  {guard}\n  </Route>")), anchor));
+        assert!(!guarded(
+            &app("  <Route path=\"/\" element={<RequireUser><A /></RequireUser>} />"),
+            anchor
+        ));
+        assert!(!guarded(&app(&format!("  // {guard}")), anchor));
+        assert!(!guarded(&app("  <Route element={<Layout />}>"), anchor));
+    }
 
     #[test]
     fn a_model_is_the_singular_of_its_resource() {

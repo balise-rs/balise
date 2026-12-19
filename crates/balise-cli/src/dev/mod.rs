@@ -4,6 +4,7 @@
 
 pub(crate) mod app;
 mod build;
+pub mod cdp;
 pub mod docker;
 pub mod front;
 pub mod ready;
@@ -156,8 +157,20 @@ pub fn supervise(
                         }
                     }
                     // The client of the front end follows the API before the app starts.
-                    if client::wanted(root)
-                        && let Some(event) = generate_client(root, &binary)
+                    // One `describe` serves the client and the variables the container gets.
+                    let described = crate::app::run_built(&binary, root, "dev", &["describe"])
+                        .and_then(|answer| answer.json("dev"));
+                    if client::wanted(root) {
+                        let event = match &described {
+                            Ok(description) => generate_client(root, description),
+                            Err(failure) => Some(failure_event(failure, None)),
+                        };
+                        if let Some(event) = event {
+                            say(out, event);
+                        }
+                    }
+                    if let Ok(description) = &described
+                        && let Some(event) = write_settings(root, description)
                     {
                         say(out, event);
                     }
@@ -296,24 +309,15 @@ fn rewrite_draft(root: &Path, binary: &Path) -> (Vec<Event>, Draft) {
 
 /// After a build, the client of the front end written again from the app's description:
 /// what it changed, or why it cannot be.
-fn generate_client(root: &Path, binary: &Path) -> Option<Event> {
+fn generate_client(root: &Path, description: &balise_core::json::Value) -> Option<Event> {
     let generated = (|| {
-        let alone = |failure| (failure, None);
-        let answer = crate::app::run_built(binary, root, "dev", &["describe"]).map_err(alone)?;
-        let description = answer.json("dev").map_err(alone)?;
         let files =
-            client::generate(root, &description).map_err(|(failure, at)| (failure, Some(at)))?;
-        client::write(root, &files).map_err(alone)
+            client::generate(root, description).map_err(|(failure, at)| (failure, Some(at)))?;
+        client::write(root, &files).map_err(|failure| (failure, None))
     })();
     let written = match generated {
         Ok(written) => written,
-        Err((failure, at)) => {
-            return Some(Event {
-                fix: Some(failure.fix),
-                location: at,
-                ..Event::new(Level::Error, failure.message).with_code(failure.code)
-            });
-        }
+        Err((failure, at)) => return Some(failure_event(&failure, at)),
     };
     (!written.is_empty()).then(|| {
         Event::new(
@@ -325,6 +329,61 @@ fn generate_client(root: &Path, binary: &Path) -> Option<Event> {
             ),
         )
     })
+}
+
+fn failure_event(failure: &Failure, at: Option<String>) -> Event {
+    Event {
+        fix: Some(failure.fix.clone()),
+        location: at,
+        ..Event::new(Level::Error, failure.message.clone()).with_code(failure.code)
+    }
+}
+
+/// The file `balise dev` writes for compose: the variables of the settings the app declares,
+/// by name only. Compose reads each value from the shell or from `.env`.
+pub const APP_VARIABLES: &str = ".balise/dev/compose.app.yaml";
+
+/// After a build, the variables of the app's own settings written for the container, from the
+/// app's description. Says once, when the set changes, that a start passes them on.
+fn write_settings(root: &Path, description: &balise_core::json::Value) -> Option<Event> {
+    let names: Vec<&str> = crate::value::array(description, "variables")
+        .iter()
+        .filter_map(|name| match name {
+            balise_core::json::Value::Text(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let path = root.join(APP_VARIABLES);
+    let before = std::fs::read_to_string(&path).ok();
+    if names.is_empty() {
+        if before.is_some() {
+            let _ = std::fs::remove_file(&path);
+        }
+        return None;
+    }
+    let mut text = String::from(
+        "# Written by `balise dev` from the app's #[derive(Settings)]: names only.\nservices:\n  app:\n    environment:\n",
+    );
+    for name in &names {
+        text.push_str(&format!("      - {name}\n"));
+    }
+    if before.as_deref() == Some(text.as_str()) {
+        return None;
+    }
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::write(&path, text).ok()?;
+    Some(Event::new(
+        Level::Info,
+        format!(
+            "The app declares {}. Set them in the shell or in `.env`, then run `balise dev start`: it passes them to the app's container",
+            names
+                .iter()
+                .filter(|name| !name.ends_with("_FILE"))
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    ))
 }
 
 /// How the supervisor's messages start, which [`ready`] reads back from the journal.
@@ -364,4 +423,68 @@ fn start(
 /// Whether Ctrl-C or `SIGTERM` asked the supervisor to stop.
 pub fn stop_requested() -> bool {
     signal::requested()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use balise_core::json::Value;
+
+    fn described(names: &[&str]) -> Value {
+        Value::Object(vec![(
+            "variables".into(),
+            Value::Array(names.iter().map(|n| Value::Text(n.to_string())).collect()),
+        )])
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("balise-settings-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_variables_are_written_as_names_only() {
+        let root = folder("render");
+        let event = write_settings(
+            &root,
+            &described(&["BALISE_CRON_TOKEN", "BALISE_CRON_TOKEN_FILE"]),
+        );
+        assert!(event.unwrap().message.contains("`BALISE_CRON_TOKEN`"));
+        assert_eq!(
+            std::fs::read_to_string(root.join(APP_VARIABLES)).unwrap(),
+            "# Written by `balise dev` from the app's #[derive(Settings)]: names only.\nservices:\n  app:\n    environment:\n      - BALISE_CRON_TOKEN\n      - BALISE_CRON_TOKEN_FILE\n"
+        );
+    }
+
+    #[test]
+    fn nothing_is_said_or_rewritten_while_the_names_stay() {
+        let root = folder("same");
+        let names = described(&["BALISE_CRON_TOKEN"]);
+        assert!(write_settings(&root, &names).is_some());
+        let modified = std::fs::metadata(root.join(APP_VARIABLES))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(write_settings(&root, &names).is_none());
+        assert_eq!(
+            std::fs::metadata(root.join(APP_VARIABLES))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            modified
+        );
+        assert!(
+            write_settings(&root, &described(&["BALISE_CRON_TOKEN", "BALISE_CRON_URL"])).is_some()
+        );
+    }
+
+    #[test]
+    fn the_file_goes_when_the_app_declares_nothing() {
+        let root = folder("none");
+        write_settings(&root, &described(&["BALISE_CRON_TOKEN"]));
+        assert!(write_settings(&root, &described(&[])).is_none());
+        assert!(!root.join(APP_VARIABLES).exists());
+    }
 }
