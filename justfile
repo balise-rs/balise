@@ -30,7 +30,7 @@ test-postgres *args:
     image=$(sed -n 's/^ *image: \(postgis\/postgis:[^ ]*\)$/\1/p' crates/balise-cli/template/compose.yaml.tpl)
     test -n "$image" || { echo "no PostGIS image in compose.yaml.tpl" >&2; exit 1; }
     name=balise-test-postgres-$$
-    trap 'docker rm -f "$name" > /dev/null 2>&1' EXIT
+    trap 'docker rm -fv "$name" > /dev/null 2>&1' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     # An empty host port: Docker picks a free one
