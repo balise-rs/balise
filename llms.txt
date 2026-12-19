@@ -811,6 +811,11 @@ async fn sign_in(db: Db, sessions: Sessions, body: Body<SignIn>) -> Result<NoCon
 Its cookie is sent once the request succeeds, after its transaction is committed: a
 request that fails starts no session.
 
+In production the cookie is `Secure` and named `__Host-balise_session`, so the app must
+be served over HTTPS (behind a TLS-terminating reverse proxy): over HTTP, browsers drop
+it and later requests stay anonymous (`401` `AUTH0004`). In dev and tests it is
+`balise_session` without `Secure`.
+
 ### Sessions::sign_in
 
 `pub async fn sign_in(&self, user: &impl FromParam) -> Result<(), Error>` · method of `Sessions`
@@ -3542,7 +3547,7 @@ call.timeout = "15s"
 call.settle = "2s"
   a duration such as `2s` or `500ms`, or `0s` to not wait; variable BALISE_CALL_SETTLE
 app.url = "http://localhost:3000" in dev, test; (not set) in prod
-  the address users open the app at: `https://shop.example.com`; variable BALISE_APP_URL
+  the address users open the app at: `https://shop.example.com` (in production, `https://` is required outside `localhost` because the session cookie is `Secure`); variable BALISE_APP_URL
 auth.confirm_ttl = "1d"
   a duration such as `24h` or `3d`; variable BALISE_AUTH_CONFIRM_TTL
 auth.lockout = "15min"
@@ -3608,6 +3613,7 @@ session.lifetime = "30d"
 - `AUTH0004` Not signed in
 - `AUTH0005` A link that no longer works
 - `AUTH0006` No public URL for the links of mails
+- `AUTH0007` Production session requires HTTPS
 - `CFG0001` Unknown setting
 - `CFG0002` Invalid setting value
 - `CFG0003` Unknown environment
