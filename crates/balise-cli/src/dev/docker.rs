@@ -193,8 +193,9 @@ impl Compose {
     }
 
     /// Every service of `compose.yaml` to start with the app: `app` first, `browser` left out
-    /// (it stays lazy for `balise page`). Services with `profiles:` are already omitted by
-    /// `compose config --services`. Falls back to `[app]` if compose fails.
+    /// (it stays lazy for `balise page`). Services under `profiles:` are omitted by
+    /// `docker compose config --services` (so neither started nor built). Falls back to `[app]`
+    /// if compose fails.
     pub fn services(&self, machine: &dyn Machine) -> Vec<String> {
         let args = ["compose", "config", "--services"];
         match machine.output("docker", &args, &self.root, &self.variables) {
@@ -214,7 +215,8 @@ impl Compose {
     }
 
     /// Extra services of `compose.yaml` (other than `app` and `browser`) that declare a
-    /// `build:` section, resolved by `docker compose config --format json`.
+    /// `build:` section, resolved by `docker compose config --format json`. Services under
+    /// `profiles:` are omitted by compose's config (so neither started nor built).
     pub fn build_services(&self, machine: &dyn Machine) -> Vec<Extra> {
         let args = ["compose", "config", "--format", "json"];
         let Ok(text) = machine.output("docker", &args, &self.root, &self.variables) else {
