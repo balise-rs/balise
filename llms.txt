@@ -414,13 +414,15 @@ The rules of a field, in `#[input(…)]`:
 Its fields are `String`, `bool`, integers (`u32`, `i64`, `usize`…), `f64`, and `Vec` of
 them; in a body, `File` and `Vec<File>` too. `Option<T>` makes a field optional;
 `Patch<T>` tells an absent field from `null`; `Map<T>` is an object of any keys,
-`{"USD": 1.08}`. A field the struct does not declare is an error, unless the struct has
-`#[input(allow_unknown_fields)]`.
+`{"USD": 1.08}`; `JsonValue` is any JSON, of a shape the struct does not declare:
+`parcel.geometry["type"].as_str()`. A field the struct does not declare is an error, unless
+the struct has `#[input(allow_unknown_fields)]`.
 
 JSON kept as text is read with the same rules by `from_json_text`, which the derive gives
 the struct: `CreateOrder::from_json_text(&payload)?` (`422`, `VAL0008` when it is not a
 JSON object). The JSON another service answers is read by `http.get(url).json::<T>()`,
-without the rules.
+without the rules; a root list is `json::<Vec<T>>()`, and JSON of any shape is
+`json::<JsonValue>()`.
 
 Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(at_least_one)]`, `#[input(default)]`, `#[input(fake)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
@@ -831,6 +833,97 @@ Ends every session of `user`, on every device, with their subscriptions: after a
 password reset, `sessions.revoke_all(&user.id)`. A session started after, in the same
 request, stays.
 
+### JsonValue
+
+`pub enum JsonValue` · in the prelude
+
+A JSON value of any shape, read, kept or written as it is: the field of an `Input`, an
+`Output` or a model, or what `.json::<JsonValue>()` reads from a service. It is
+`balise::JsonValue`.
+
+```
+#[derive(Input)]
+pub struct Parcel { pub id: String, pub geometry: JsonValue }
+
+let ring = parcel.geometry["coordinates"][0].as_array();
+```
+
+Reading never panics: `value["a"]["b"][0]` is `null` where a key, an index or a level is
+missing, and `get`, `at` and the `as_…` functions give `None`. Object keys are in
+alphabetical order: the order sent is not kept.
+
+### JsonValue::parse
+
+`pub fn parse(text: &str) -> Result<Value, crate::error::Error>` · method of `JsonValue`
+
+Parses JSON text of any root: an object, a list or a scalar (`VAL0010` when it is not
+JSON).
+
+### JsonValue::object
+
+`pub fn object(entries: impl IntoIterator<Item = (String, Value)>) -> Value` · method of `JsonValue`
+
+An object; its keys are put in alphabetical order, as when it is read, and a key
+given twice keeps the last value.
+
+### JsonValue::array
+
+`pub fn array(items: impl IntoIterator<Item = Value>) -> Value` · method of `JsonValue`
+
+A list.
+
+### JsonValue::is_null
+
+`pub fn is_null(&self) -> bool` · method of `JsonValue`
+
+### JsonValue::as_bool
+
+`pub fn as_bool(&self) -> Option<bool>` · method of `JsonValue`
+
+### JsonValue::as_str
+
+`pub fn as_str(&self) -> Option<&str>` · method of `JsonValue`
+
+### JsonValue::as_i64
+
+`pub fn as_i64(&self) -> Option<i64>` · method of `JsonValue`
+
+A whole number that fits an `i64`; a number written with a fraction is not one.
+
+### JsonValue::as_u64
+
+`pub fn as_u64(&self) -> Option<u64>` · method of `JsonValue`
+
+A whole number that is not negative; a number written with a fraction is not one.
+
+### JsonValue::as_f64
+
+`pub fn as_f64(&self) -> Option<f64>` · method of `JsonValue`
+
+Any number; whole numbers convert.
+
+### JsonValue::as_array
+
+`pub fn as_array(&self) -> Option<&[Value]>` · method of `JsonValue`
+
+### JsonValue::get
+
+`pub fn get(&self, key: &str) -> Option<&Value>` · method of `JsonValue`
+
+The value of `key`; `None` for a value that is not an object, or has no such key.
+
+### JsonValue::at
+
+`pub fn at(&self, index: usize) -> Option<&Value>` · method of `JsonValue`
+
+The item at `index`; `None` for a value that is not a list, or is shorter.
+
+### JsonValue::kind
+
+`pub fn kind(&self) -> &'static str` · method of `JsonValue`
+
+The kind of value, as messages name it: `a string`, `a number`…
+
 ### State
 
 `pub struct State<T>` · in the prelude
@@ -943,7 +1036,9 @@ async fn rates(http: Http) -> Result<Json<Rates>> {
 ```
 
 The answer is read as an `Input`: its types, not its rules, and the fields it does not
-declare are ignored. A service that fails is an error with a code, `502` (`UPS0001`,
+declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
+the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
+A service that fails is an error with a code, `502` (`UPS0001`,
 `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
 it; in production the body is the generic one and the code is in the logs. A call has
 `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
@@ -1034,11 +1129,12 @@ too much is an error.
 
 ### HttpRequest::json
 
-`pub async fn json<T: Input>(mut self) -> Result<T, Error>` · method of `HttpRequest`
+`pub async fn json<T: Upstream>(mut self) -> Result<T, Error>` · method of `HttpRequest`
 
-Makes the call and reads the answer as `T`, an `Input`: `let rates: Rates = …`. Its
-types are checked, not its rules, and a field `T` does not declare is ignored. An
-answer that is not a success is an error, see `HttpResponse::json`.
+Makes the call and reads the answer as `T`, an `Input`, a `Vec` of them, or a
+`JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
+`T` does not declare is ignored. An answer that is not a success is an error, see
+`HttpResponse::json`.
 
 ### HttpRequest::text
 
@@ -1080,11 +1176,12 @@ A header of the answer, by name, whatever its case: `response.header("retry-afte
 
 ### HttpResponse::json
 
-`pub fn json<T: Input>(&self) -> Result<T, Error>` · method of `HttpResponse`
+`pub fn json<T: Upstream>(&self) -> Result<T, Error>` · method of `HttpResponse`
 
-The answer as `T`, an `Input`: its types are checked, not its rules, and a field `T`
-does not declare is ignored. A status that is not a success is `UPS0005` for `401` and
-`403`, `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+The answer as `T`, an `Input`, a `Vec` of them (an answer whose root is a list), or a
+`JsonValue` (any root): its types are checked, not its rules, and a field `T` does not
+declare is ignored. A status that is not a success is `UPS0005` for `401` and `403`,
+`UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
 
 ### HttpResponse::text
 
@@ -3623,6 +3720,7 @@ session.lifetime = "30d"
 - `CMP0061` A job payload Balise cannot store
 - `CMP0062` A schedule Balise cannot read
 - `CMP0063` A bound that does not fit its field's type
+- `CMP0064` Answer type not readable
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -3826,6 +3924,7 @@ session.lifetime = "30d"
 - `VAL0007` Unknown field
 - `VAL0008` Text is not a JSON object
 - `VAL0009` Not a valid place or area
+- `VAL0010` Text is not JSON
 - `WEB0001` The API called without the generated client
 - `WEB0002` An error in the page
 - `WEB0003` A call to the API by hand allowed without a reason

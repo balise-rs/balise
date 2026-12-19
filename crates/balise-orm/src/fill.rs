@@ -201,8 +201,8 @@ pub async fn counted(db: Db, rows: u64) -> Result<Vec<Value>, Event> {
 fn record(table: &Table, target: u64, outcome: Result<u64, String>) -> Value {
     let count = |n: u64| Value::Number(Number::Unsigned(n));
     let mut record = vec![
-        ("kind".to_string(), Value::String("fill".into())),
-        ("table".to_string(), Value::String(table.name.into())),
+        ("kind".to_string(), Value::Text("fill".into())),
+        ("table".to_string(), Value::Text(table.name.into())),
         ("target".to_string(), count(target)),
     ];
     if let Some(declared) = table.expected_rows {
@@ -212,7 +212,7 @@ fn record(table: &Table, target: u64, outcome: Result<u64, String>) -> Value {
         Ok(rows) => record.push(("rows".to_string(), count(rows))),
         Err(cause) => {
             record.push(("rows".to_string(), count(0)));
-            record.push(("error".to_string(), Value::String(cause)));
+            record.push(("error".to_string(), Value::Text(cause)));
         }
     }
     Value::Object(record)

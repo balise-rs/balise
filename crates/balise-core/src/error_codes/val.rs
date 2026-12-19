@@ -169,4 +169,17 @@ system (Lambert 93, Web Mercator) are converted before they reach Balise. Balise
 shape of the geometry, not that it is simple: a polygon that crosses itself is stored as it is.
 "#,
     }
+    VAL0010 {
+        title: "Text is not JSON",
+        message: "The text is not valid JSON: {cause}",
+        fix: "Give `JsonValue::parse` JSON text: an object, a list, a string, a number, `true`, `false` or `null`, with its quotes and brackets closed. To read an object as an `Input`, use `from_json_text`.",
+        explanation: r#"
+`JsonValue::parse(text)` reads JSON text kept by the app, such as a raw answer stored as text,
+as a `JsonValue`. Any JSON value is accepted as the root: an object, a list, a scalar. The
+text is not valid JSON, and the cause gives the line and column where reading stopped. The
+answer is `422`.
+
+An answer of another service is read by `.json::<JsonValue>()`, whose failure is `UPS0004`.
+"#,
+    }
 }

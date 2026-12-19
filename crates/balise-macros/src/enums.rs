@@ -174,7 +174,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
 
         impl #private::LogValue for #name {
             fn to_log_value(&self) -> #private::Value {
-                #private::Value::String(#private::enums::text(self).into())
+                #private::Value::Text(#private::enums::text(self).into())
             }
         }
     })

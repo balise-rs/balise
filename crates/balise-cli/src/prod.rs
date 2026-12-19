@@ -685,7 +685,7 @@ impl Imported<'_> {
             .iter()
             .zip(self.statuses)
             .map(|(finding, s)| {
-                let text = |text: &str| Value::String(text.to_string());
+                let text = |text: &str| Value::Text(text.to_string());
                 let number = |n: u64| Value::Number(Number::Unsigned(n));
                 Value::Object(vec![
                     ("id".into(), text(&finding.id)),
@@ -831,8 +831,8 @@ pub fn accept(root: &Path, id: &str, reason: &str, context: &Context) -> Result<
 
 fn handled_value(id: &str, state: &str) -> Value {
     Value::Object(vec![
-        ("id".into(), Value::String(id.into())),
-        ("state".into(), Value::String(state.into())),
+        ("id".into(), Value::Text(id.into())),
+        ("state".into(), Value::Text(state.into())),
     ])
 }
 

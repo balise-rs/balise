@@ -288,7 +288,7 @@ fn report(mut event: Event, query: &str, same: &[&Record]) {
     let total: Duration = same.iter().map(|record| record.elapsed).sum();
     event
         .fields
-        .push(("query".into(), Value::String(query.into())));
+        .push(("query".into(), Value::Text(query.into())));
     event.fields.push((
         "repeated".into(),
         Value::Number(Number::Unsigned(same.len() as u64)),
@@ -435,9 +435,7 @@ fn report_scans(sql: &str, plan: Plan, at: &'static Location<'static>) {
         if let Some(event) = full_scan(sql, &scan, plan.sorted) {
             let mut event = event;
             event.location = Some(located(at));
-            event
-                .fields
-                .push(("query".into(), Value::String(shown(sql))));
+            event.fields.push(("query".into(), Value::Text(shown(sql))));
             emit(event);
         }
     }
@@ -619,7 +617,7 @@ fn full_scan(sql: &str, scan: &Scan, sorted: bool) -> Option<Event> {
     );
     // What `balise fix` adds to the model.
     if !names.is_empty() {
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         event.fields.push((
             "index".into(),
             Value::Object(vec![

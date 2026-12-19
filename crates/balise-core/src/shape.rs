@@ -17,7 +17,7 @@ pub enum Shape {
     DateTime,
     Date,
     Time,
-    /// A JSON document: `Json<T>`.
+    /// A JSON document: `Json<T>`, or `JsonValue` of any shape.
     Json,
     /// A place on Earth: `Point`.
     Point,
@@ -109,7 +109,7 @@ pub fn unexpected(value: &Stored, expected: &str) -> String {
 #[diagnostic::on_unimplemented(
     message = "CMP0010: `{Self}` cannot be a field of a model",
     label = "Balise cannot store this type",
-    note = "fix: Use text, numbers, booleans, `DateTime`, `Date`, `Time`, an enum that derives `Enum`, an id, `BelongsTo<T>`, `Json<T>`, `StoredFile`, `Point`, `Polygon`, and `Option` of them.",
+    note = "fix: Use text, numbers, booleans, `DateTime`, `Date`, `Time`, an enum that derives `Enum`, an id, `BelongsTo<T>`, `Json<T>`, `JsonValue`, `StoredFile`, `Point`, `Polygon`, and `Option` of them.",
     note = "more: balise explain CMP0010"
 )]
 pub trait Shaped: Sized {

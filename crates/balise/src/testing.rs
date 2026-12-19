@@ -954,7 +954,7 @@ impl TestResponse {
             );
         };
         let text = |key: &str| match error.iter().find(|(k, _)| k == key) {
-            Some((_, Value::String(text))) => text.clone(),
+            Some((_, Value::Text(text))) => text.clone(),
             _ => String::new(),
         };
         let fields = match error.iter().find(|(k, _)| k == "fields") {
@@ -1043,7 +1043,7 @@ fn lookup<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 fn text_of(object: &[(String, Value)], key: &str) -> String {
     match object.iter().find(|(k, _)| k == key) {
-        Some((_, Value::String(text))) => text.clone(),
+        Some((_, Value::Text(text))) => text.clone(),
         _ => String::new(),
     }
 }
@@ -1055,7 +1055,7 @@ fn params_of(object: &[(String, Value)]) -> Vec<(String, String)> {
             .iter()
             .map(|(name, value)| {
                 let shown = match value {
-                    Value::String(text) => text.clone(),
+                    Value::Text(text) => text.clone(),
                     other => {
                         let mut out = String::new();
                         balise_core::json::write_value(&mut out, other);

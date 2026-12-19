@@ -174,7 +174,7 @@ pub fn why(
                 Value::Object(
                     params
                         .into_iter()
-                        .map(|(name, value)| (name, Value::String(value)))
+                        .map(|(name, value)| (name, Value::Text(value)))
                         .collect(),
                 ),
             ));
@@ -194,8 +194,8 @@ pub fn why(
                 "instead".into(),
                 match instead {
                     Some((path, reason)) => Value::Object(vec![
-                        ("path".into(), Value::String(path)),
-                        ("reason".into(), Value::String(reason)),
+                        ("path".into(), Value::Text(path)),
+                        ("reason".into(), Value::Text(reason)),
                     ]),
                     None => Value::Null,
                 },
@@ -215,8 +215,8 @@ pub fn why(
                         })
                         .collect();
                     Value::Object(vec![
-                        ("path".into(), Value::String(near.path)),
-                        ("reason".into(), Value::String(near.reason)),
+                        ("path".into(), Value::Text(near.path)),
+                        ("reason".into(), Value::Text(near.reason)),
                         ("routes".into(), Value::Array(routes)),
                     ])
                 })
@@ -342,7 +342,7 @@ pub(crate) fn failed(event: &Event) -> i32 {
 }
 
 fn text(text: &str) -> Value {
-    Value::String(text.to_string())
+    Value::Text(text.to_string())
 }
 
 pub(crate) fn print(value: &Value) {

@@ -328,11 +328,11 @@ impl Error {
                         let entry = Value::Object(vec![
                             (
                                 "code".to_string(),
-                                Value::String(field.code.code().to_string()),
+                                Value::Text(field.code.code().to_string()),
                             ),
-                            ("rule".to_string(), Value::String(field.rule.to_string())),
+                            ("rule".to_string(), Value::Text(field.rule.to_string())),
                             ("params".to_string(), field.params.to_value()),
-                            ("message".to_string(), Value::String(field.message.clone())),
+                            ("message".to_string(), Value::Text(field.message.clone())),
                         ]);
                         (field.field.clone(), entry)
                     })

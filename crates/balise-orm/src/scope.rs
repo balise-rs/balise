@@ -372,7 +372,7 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
 pub(crate) fn report(error: Error, field: &str, at: &'static Location<'static>) {
     let mut event = error.event();
     let at = format!("{}:{}", at.file(), at.line());
-    event.fields.push((field.into(), Value::String(at)));
+    event.fields.push((field.into(), Value::Text(at)));
     event.emit();
 }
 

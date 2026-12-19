@@ -365,7 +365,7 @@ pub fn read_rules(root: &Path) -> Option<InputRules> {
 
 fn text_of(value: &Value) -> Option<&str> {
     match value {
-        Value::String(text) => Some(text),
+        Value::Text(text) => Some(text),
         _ => None,
     }
 }
@@ -377,7 +377,7 @@ pub fn write_rules(root: &Path, rules: &InputRules) {
         .map(|(input, fields)| {
             let fields = fields
                 .iter()
-                .map(|(field, rules)| (field.clone(), Value::String(rules.clone())))
+                .map(|(field, rules)| (field.clone(), Value::Text(rules.clone())))
                 .collect();
             (input.clone(), Value::Object(fields))
         })

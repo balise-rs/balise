@@ -345,7 +345,7 @@ fn command_line(
 /// A parameter as the command line writes it: text as it is, anything else as JSON.
 fn as_argument(value: &Value) -> String {
     match value {
-        Value::String(text) => text.clone(),
+        Value::Text(text) => text.clone(),
         value => {
             let mut out = String::new();
             json::write_value(&mut out, value);
@@ -361,7 +361,7 @@ fn answer(text: String, is_error: bool) -> Value {
             "content",
             Value::Array(vec![object(vec![
                 ("type", string("text")),
-                ("text", Value::String(text)),
+                ("text", Value::Text(text)),
             ])]),
         ),
         ("isError", Value::Bool(is_error)),
@@ -392,7 +392,7 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 }
 
 fn string(text: &str) -> Value {
-    Value::String(text.to_string())
+    Value::Text(text.to_string())
 }
 
 #[cfg(test)]
@@ -584,7 +584,7 @@ mod tests {
         let why = schema("why");
         assert_eq!(
             array(&why, "required"),
-            [Value::String("method".into()), Value::String("path".into())]
+            [Value::Text("method".into()), Value::Text("path".into())]
         );
         let check = schema("check");
         let properties = get(&check, "properties").unwrap();
@@ -667,19 +667,19 @@ mod tests {
         assert_eq!(
             theme,
             &Value::Array(vec![
-                Value::String("light".into()),
-                Value::String("dark".into())
+                Value::Text("light".into()),
+                Value::Text("dark".into())
             ])
         );
         let given = vec![
-            ("path".to_string(), Value::String("/orders".into())),
+            ("path".to_string(), Value::Text("/orders".into())),
             ("phone".to_string(), Value::Bool(true)),
-            ("theme".to_string(), Value::String("dark".into())),
+            ("theme".to_string(), Value::Text("dark".into())),
             (
                 "safe_area".to_string(),
-                Value::String("top=47,bottom=34".into()),
+                Value::Text("top=47,bottom=34".into()),
             ),
-            ("inspect".to_string(), Value::String(".phone-shell".into())),
+            ("inspect".to_string(), Value::Text(".phone-shell".into())),
             ("screenshot".to_string(), Value::Bool(true)),
         ];
         assert_eq!(
@@ -700,14 +700,14 @@ mod tests {
     fn the_actions_of_a_page_are_one_ordered_array_of_the_command_lines_words() {
         let (command, args) = tools().find(|(command, _)| command.name == "page").unwrap();
         let given = vec![
-            ("path".to_string(), Value::String("/orders/new".into())),
-            ("session".to_string(), Value::String("ann".into())),
+            ("path".to_string(), Value::Text("/orders/new".into())),
+            ("session".to_string(), Value::Text("ann".into())),
             (
                 "actions".to_string(),
                 Value::Array(vec![
-                    Value::String("fill Quantity=2".into()),
-                    Value::String("click Add".into()),
-                    Value::String("click Create".into()),
+                    Value::Text("fill Quantity=2".into()),
+                    Value::Text("click Add".into()),
+                    Value::Text("click Create".into()),
                 ]),
             ),
         ];
@@ -725,7 +725,7 @@ mod tests {
         // An action that is neither is the command line's own refusal.
         let wait = vec![(
             "actions".to_string(),
-            Value::Array(vec![Value::String("wait 3".into())]),
+            Value::Array(vec![Value::Text("wait 3".into())]),
         )];
         let argv = command_line(command, args, &wait).unwrap();
         assert_eq!(argv, ["page", "--wait=3"]);
@@ -735,7 +735,7 @@ mod tests {
             "actions",
         );
         assert_eq!(text(actions.unwrap(), "type"), Some("array"));
-        let not_a_list = vec![("actions".to_string(), Value::String("fill a=b".into()))];
+        let not_a_list = vec![("actions".to_string(), Value::Text("fill a=b".into()))];
         assert!(command_line(command, args, &not_a_list).is_err());
     }
 }

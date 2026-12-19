@@ -639,7 +639,7 @@ pub async fn answer_measured(
 #[cfg(feature = "dev")]
 fn audited(line: &RequestLine, request_id: &str, route: &Route, measured: &Measured) {
     use balise_core::json::{Number, Value};
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let count = |n: u64| Value::Number(Number::Unsigned(n));
     let mut record = vec![
         ("kind".to_string(), text("request")),
@@ -704,7 +704,7 @@ fn log_request(
         true => Some("health check".to_string()),
         false => route.map(Route::handler_name),
     };
-    let page = page.map(|page| ("page".to_string(), balise_core::json::Value::String(page)));
+    let page = page.map(|page| ("page".to_string(), balise_core::json::Value::Text(page)));
     let error = response.error.take();
     if let Some(error) = &error
         && error.status() >= 500

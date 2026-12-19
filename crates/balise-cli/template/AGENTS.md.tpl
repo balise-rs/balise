@@ -204,7 +204,8 @@ It lists the lines of this file that still name the module: edit them by hand.
 - Another service (the `"http"` feature, already in this project): `http: Http`, then
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
-  object of any keys, `{"USD": 1.08}`. Read keys from settings (`#[derive(Settings)]`), never write them in the code.
+  object of any keys, `{"USD": 1.08}`; `JsonValue` is any JSON, read with `value["a"][0].as_str()`
+  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
   `.send().await?` and `response.status()`. In tests nothing reaches the network:
@@ -223,7 +224,7 @@ It lists the lines of this file that still name the module: edit them by hand.
   another model. `balise schema` shows each table with the SQL type of each column.
 - Field types: text, integers up to `i64`, `bool`, `f64`, `DateTime`, `Date`, `Time`, enums
   that derive `Enum`, `Option` of them; `Json<T>` for a document, `T` deriving `Input` and
-  `Output`. Amounts are integers of minor units: `price_cents: i64`, never `f64`.
+  `Output`, or `JsonValue` for a document of any shape. Amounts are integers of minor units: `price_cents: i64`, never `f64`.
 - A file kept with a row: an `Input` field `#[input(max_size = "2MB", types("image/png"))]
   logo: File`, then `input.logo.store("shops/logos").await?`, a `StoredFile` the model holds,
   `pub logo: Option<StoredFile>`. A route that returns it sends the file, behind its guards;

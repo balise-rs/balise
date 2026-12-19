@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(parse::<Status>("pending"), Some(Status::Pending));
         assert_eq!(parse::<Status>("Pending"), None);
         assert_eq!(
-            from_json::<Status>(Value::String("in_progress".into())),
+            from_json::<Status>(Value::Text("in_progress".into())),
             Some(Status::InProgress)
         );
         assert_eq!(expected::<Status>(), "one of `pending`, `in_progress`");

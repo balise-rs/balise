@@ -2500,9 +2500,9 @@ mod cursor {
         json::write_value(
             &mut body,
             &Value::Array(vec![
-                Value::String(signature(table, sorts)),
+                Value::Text(signature(table, sorts)),
                 Value::Array(values),
-                Value::String(direction.into()),
+                Value::Text(direction.into()),
             ]),
         );
         let sum = checksum(&body);
@@ -2526,9 +2526,9 @@ mod cursor {
             return Err(invalid_cursor());
         };
         let [
-            Value::String(signed),
+            Value::Text(signed),
             Value::Array(values),
-            Value::String(direction),
+            Value::Text(direction),
         ] = parts.as_slice()
         else {
             return Err(invalid_cursor());
@@ -2668,15 +2668,15 @@ mod cursor {
     }
 
     fn to_json(value: &Stored) -> Value {
-        let tagged = |tag: &str, value: Value| Value::Array(vec![Value::String(tag.into()), value]);
+        let tagged = |tag: &str, value: Value| Value::Array(vec![Value::Text(tag.into()), value]);
         match value {
             Stored::Null => Value::Null,
             Stored::Bool(b) => tagged("b", Value::Bool(*b)),
             Stored::Integer(n) => tagged("i", Value::Number(Number::Integer(*n))),
             Stored::Float(n) => tagged("f", Value::Number(Number::Float(*n))),
-            Stored::Text(text) => tagged("t", Value::String(text.clone())),
-            Stored::Bytes(bytes) => tagged("x", Value::String(hex(bytes))),
-            Stored::Uuid(bits) => tagged("u", Value::String(format!("{bits:032x}"))),
+            Stored::Text(text) => tagged("t", Value::Text(text.clone())),
+            Stored::Bytes(bytes) => tagged("x", Value::Text(hex(bytes))),
+            Stored::Uuid(bits) => tagged("u", Value::Text(format!("{bits:032x}"))),
             Stored::DateTime(at) => tagged("d", Value::Number(Number::Integer(at.as_micros()))),
             Stored::Date(date) => tagged(
                 "c",
@@ -2694,7 +2694,7 @@ mod cursor {
         let Value::Array(pair) = value else {
             return (*value == Value::Null).then_some(Stored::Null);
         };
-        let [Value::String(tag), value] = pair.as_slice() else {
+        let [Value::Text(tag), value] = pair.as_slice() else {
             return None;
         };
         let integer = |value: &Value| match value {
@@ -2707,9 +2707,9 @@ mod cursor {
             ("i", value) => Stored::Integer(integer(value)?),
             ("f", Value::Number(Number::Float(n))) => Stored::Float(*n),
             ("f", value) => Stored::Float(integer(value)? as f64),
-            ("t", Value::String(text)) => Stored::Text(text.clone()),
-            ("x", Value::String(text)) => Stored::Bytes(unhex(text)?),
-            ("u", Value::String(text)) => Stored::Uuid(u128::from_str_radix(text, 16).ok()?),
+            ("t", Value::Text(text)) => Stored::Text(text.clone()),
+            ("x", Value::Text(text)) => Stored::Bytes(unhex(text)?),
+            ("u", Value::Text(text)) => Stored::Uuid(u128::from_str_radix(text, 16).ok()?),
             ("d", value) => {
                 Stored::DateTime(balise_core::time::DateTime::from_micros(integer(value)?)?)
             }

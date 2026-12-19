@@ -28,7 +28,7 @@ pub enum Edit {
 
 impl Edit {
     pub fn to_value(&self) -> Value {
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         match self {
             Edit::Index {
                 model,

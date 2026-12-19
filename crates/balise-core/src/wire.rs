@@ -215,6 +215,12 @@ impl<T: ReadJson> ReadJson for Map<T> {
     }
 }
 
+impl ReadJson for Value {
+    fn read_json(value: Value) -> Result<Value, String> {
+        Ok(value)
+    }
+}
+
 impl<T: ReadJson> ReadJson for Json<T> {
     fn read_json(value: Value) -> Result<Json<T>, String> {
         T::read_json(value).map(Json)

@@ -102,7 +102,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                     data: Value::Object(vec![
                         ("running".into(), Value::Bool(false)),
                         ("answers".into(), Value::Bool(false)),
-                        ("url".into(), Value::String(compose.url())),
+                        ("url".into(), Value::Text(compose.url())),
                     ]),
                     exit: 1,
                 });
@@ -207,7 +207,7 @@ fn waited(
         data: Value::Object(vec![
             ("running".into(), Value::Bool(true)),
             ("answers".into(), Value::Bool(answers)),
-            ("url".into(), Value::String(url)),
+            ("url".into(), Value::Text(url)),
         ]),
         exit,
     })

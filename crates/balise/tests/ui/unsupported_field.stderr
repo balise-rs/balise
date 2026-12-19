@@ -9,7 +9,7 @@ help: the trait `balise::__private::InputValue` is not implemented for `Money`
   |
 3 | struct Money;
   | ^^^^^^^^^^^^
-  = note: fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `File` field declares `max_size` and `types`. A `StoredFile` stays on the server: a route of its own returns it.
+  = note: fix: Use text, numbers, booleans and lists of them; `JsonValue` for JSON of any shape; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `File` field declares `max_size` and `types`. A `StoredFile` stays on the server: a route of its own returns it.
   = note: more: balise explain CMP0010
   = help: the following other types implement trait `balise::__private::InputValue`:
             CreateOrder
@@ -17,9 +17,9 @@ help: the trait `balise::__private::InputValue` is not implemented for `Money`
             DateTime
             Id<T>
             Json<T>
+            JsonValue
             Point
             Polygon
-            String
           and $N others
   = note: required for `Money` to implement `balise::__private::InputField`
 note: required by a bound in `balise::__private::Fields::read`
@@ -44,7 +44,7 @@ help: the trait `balise::__private::Output` is not implemented for `Money`
    |
  3 | struct Money;
    | ^^^^^^^^^^^^
-   = note: fix: Use text, numbers, booleans and lists of them; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `StoredFile` stays on the server: a route of its own returns it.
+   = note: fix: Use text, numbers, booleans and lists of them; `JsonValue` for JSON of any shape; `Option<T>` and `Patch<T>` in an `Input`; another `Output` in an `Output`. A `StoredFile` stays on the server: a route of its own returns it.
    = note: more: balise explain CMP0010
 help: the following other types implement trait `balise::__private::Output`
   --> tests/ui/unsupported_field.rs:10:10

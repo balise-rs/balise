@@ -90,14 +90,14 @@ fn names_that_meet_are_refused() {
     };
     let mut twin = types
         .iter()
-        .find(|t| matches!(t, Value::Object(f) if f.iter().any(|(k, v)| k == "name" && *v == Value::String("OrderView".into()))))
+        .find(|t| matches!(t, Value::Object(f) if f.iter().any(|(k, v)| k == "name" && *v == Value::Text("OrderView".into()))))
         .unwrap()
         .clone();
     if let Value::Object(fields) = &mut twin {
         for (key, value) in fields.iter_mut() {
             match key.as_str() {
-                "path" => *value = Value::String("demo::shops::OrderView".into()),
-                "location" => *value = Value::String("src/shops/mod.rs:70".into()),
+                "path" => *value = Value::Text("demo::shops::OrderView".into()),
+                "location" => *value = Value::Text("src/shops/mod.rs:70".into()),
                 _ => {}
             }
         }
@@ -204,8 +204,8 @@ fn a_headers_service_is_not_in_the_client() {
                     for (key, params) in route.iter_mut() {
                         if let (true, Value::Array(params)) = (key == "params", params) {
                             params.push(Value::Object(vec![
-                                ("in".into(), Value::String("service".into())),
-                                ("name".into(), Value::String("Headers".into())),
+                                ("in".into(), Value::Text("service".into())),
+                                ("name".into(), Value::Text("Headers".into())),
                             ]));
                             changed += 1;
                         }
@@ -456,4 +456,60 @@ fn the_rule_names_of_the_client_are_the_apis() {
         in_client, in_api,
         "`Rule` in client.ts and RULES in balise-core differ"
     );
+}
+
+/// A `JsonValue` field is `JsonValue` in the client, imported from the client's own file, in an
+/// input, an output and inside lists and options; its keys are never renamed.
+#[test]
+fn a_json_value_is_a_json_value_in_the_client() {
+    let description = json::parse(
+        br#"{
+            "base": "/api",
+            "types": [
+                {
+                    "path": "demo::api::Parcel",
+                    "name": "Parcel",
+                    "location": "src/api.rs:1",
+                    "input": {
+                        "model": null,
+                        "fields": [
+                            { "name": "geometry", "type": { "kind": "json" }, "absent": "required", "rules": {}, "inherited": {} },
+                            { "name": "note", "type": { "kind": "optional", "of": { "kind": "json" } }, "absent": "null", "rules": {}, "inherited": {} }
+                        ]
+                    },
+                    "output": {
+                        "from": null,
+                        "fields": [
+                            { "name": "geometry", "type": { "kind": "json" } },
+                            { "name": "history", "type": { "kind": "list", "of": { "kind": "json" } } }
+                        ]
+                    }
+                }
+            ],
+            "routes": []
+        }"#,
+    )
+    .unwrap();
+    let files = generate(&description, None).unwrap();
+    let file = |name: &str| {
+        files
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+            .text
+            .clone()
+    };
+    let types = file("types.ts");
+    assert!(
+        types.contains("import type { JsonValue } from \"./client.ts\";"),
+        "{types}"
+    );
+    assert!(types.contains("  geometry: JsonValue;"), "{types}");
+    assert!(types.contains("  note?: JsonValue | null;"), "{types}");
+    assert!(types.contains("  history: JsonValue[];"), "{types}");
+    assert!(
+        file("client.ts")
+            .contains("export type JsonValue = null | boolean | number | string | JsonValue[]")
+    );
+    assert!(file("index.ts").contains("JsonValue"));
 }

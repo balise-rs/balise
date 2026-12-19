@@ -227,13 +227,13 @@ fn listed(root: &Path, pending: &[Pending]) -> Value {
             .iter()
             .map(|decision| {
                 Value::Object(vec![
-                    ("id".into(), Value::String(decision.id.clone())),
-                    ("type".into(), Value::String(decision.kind.into())),
-                    ("what".into(), Value::String(decision.what.clone())),
-                    ("location".into(), Value::String(decision.location.clone())),
+                    ("id".into(), Value::Text(decision.id.clone())),
+                    ("type".into(), Value::Text(decision.kind.into())),
+                    ("what".into(), Value::Text(decision.what.clone())),
+                    ("location".into(), Value::Text(decision.location.clone())),
                     (
                         "decides".into(),
-                        Value::String(decisions::who(root, decision.kind).into()),
+                        Value::Text(decisions::who(root, decision.kind).into()),
                     ),
                 ])
             })
@@ -243,14 +243,14 @@ fn listed(root: &Path, pending: &[Pending]) -> Value {
 
 pub fn to_value(approval: &Approval) -> Value {
     Value::Object(vec![
-        ("id".into(), Value::String(approval.id.clone())),
-        ("type".into(), Value::String(approval.kind.clone())),
+        ("id".into(), Value::Text(approval.id.clone())),
+        ("type".into(), Value::Text(approval.kind.clone())),
         (
             "value".into(),
             Value::Number(Number::Unsigned(approval.value)),
         ),
-        ("reason".into(), Value::String(approval.reason.clone())),
-        ("author".into(), Value::String(approval.author.clone())),
-        ("date".into(), Value::String(approval.date.clone())),
+        ("reason".into(), Value::Text(approval.reason.clone())),
+        ("author".into(), Value::Text(approval.author.clone())),
+        ("date".into(), Value::Text(approval.date.clone())),
     ])
 }

@@ -103,5 +103,5 @@ fn shown(value: Stored) -> String {
 }
 
 fn text(text: &str) -> Value {
-    Value::String(text.to_string())
+    Value::Text(text.to_string())
 }

@@ -101,7 +101,7 @@ impl Cdp {
             &mut body,
             &Value::Object(vec![
                 ("id".into(), Value::Number(Number::Unsigned(id))),
-                ("method".into(), Value::String(method.into())),
+                ("method".into(), Value::Text(method.into())),
                 ("params".into(), params),
             ]),
         );

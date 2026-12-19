@@ -128,14 +128,14 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         text.push_str(&format!("\n\nnote: {note}"));
     }
     let stale_since = match built {
-        Some(built) => Value::String(rfc3339(built)),
+        Some(built) => Value::Text(rfc3339(built)),
         None => Value::Null,
     };
     let mut fields = vec![
-        ("project".into(), Value::String(name)),
+        ("project".into(), Value::Text(name)),
         (
             "balise".into(),
-            Value::String(env!("CARGO_PKG_VERSION").into()),
+            Value::Text(env!("CARGO_PKG_VERSION").into()),
         ),
         ("stale_since".into(), stale_since),
     ];
@@ -159,7 +159,7 @@ fn with_clients(mut description: Value) -> Value {
             });
             if let (Some(call), Value::Object(fields)) = (client, route) {
                 fields.retain(|(k, _)| k != "client");
-                fields.push(("client".into(), Value::String(call.client())));
+                fields.push(("client".into(), Value::Text(call.client())));
             }
         }
     }
@@ -203,7 +203,7 @@ fn resources(description: &Value) -> Vec<&str> {
 
 /// A page as data, with its resource.
 fn page_value(page: &Page, resources: &[&str]) -> Value {
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let calls = page
         .calls
         .iter()
@@ -230,7 +230,7 @@ fn page_value(page: &Page, resources: &[&str]) -> Value {
 
 /// A call to the API by hand, allowed, as data.
 fn hand_value(hand: &HandCall) -> Value {
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     Value::Object(vec![
         ("file".into(), text(&hand.file)),
         (
@@ -524,6 +524,7 @@ fn type_name(ty: &Value) -> String {
         "file" => "File".into(),
         "point" => "Point".into(),
         "polygon" => "Polygon".into(),
+        "json" => "JsonValue".into(),
         "stored_file" => "StoredFile".into(),
         "optional" => format!("Option<{}>", of()),
         "list" => format!("Vec<{}>", of()),
@@ -1035,13 +1036,13 @@ fn only(
         .iter()
         .map(|(location, name)| {
             Value::Object(vec![
-                ("name".into(), Value::String(name.clone())),
-                ("location".into(), Value::String(location.clone())),
+                ("name".into(), Value::Text(name.clone())),
+                ("location".into(), Value::Text(location.clone())),
             ])
         })
         .collect();
     Value::Object(vec![
-        ("resource".into(), Value::String(resource.to_string())),
+        ("resource".into(), Value::Text(resource.to_string())),
         (
             "base".into(),
             get(description, "base").cloned().unwrap_or(Value::Null),

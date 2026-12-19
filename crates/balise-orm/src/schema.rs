@@ -560,7 +560,7 @@ pub fn check() -> Result<(), Event> {
 
 /// The schema as JSON: the form of a migration's snapshot, and what `balise schema` renders.
 pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let tables = tables
         .iter()
         .map(|table| {
@@ -656,11 +656,11 @@ pub fn to_value(engine: Engine, tables: &[Table]) -> Value {
 
 pub(crate) fn owner(ownership: Ownership) -> Value {
     match ownership {
-        Ownership::Public => Value::String("public".into()),
+        Ownership::Public => Value::Text("public".into()),
         Ownership::OwnedBy { owner, field } => {
-            Value::String(format!("owned by {owner}, through `{field}`"))
+            Value::Text(format!("owned by {owner}, through `{field}`"))
         }
-        Ownership::OwnedThrough { field } => Value::String(format!("owned through `{field}`")),
+        Ownership::OwnedThrough { field } => Value::Text(format!("owned through `{field}`")),
     }
 }
 

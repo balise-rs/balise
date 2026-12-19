@@ -127,15 +127,15 @@ impl Item {
 
     pub fn to_value(&self) -> Value {
         Value::Object(vec![
-            ("doc".into(), Value::String(self.doc.clone())),
-            ("kind".into(), Value::String(self.kind.clone())),
-            ("name".into(), Value::String(self.name.clone())),
-            ("path".into(), Value::String(self.path.clone())),
+            ("doc".into(), Value::Text(self.doc.clone())),
+            ("kind".into(), Value::Text(self.kind.clone())),
+            ("name".into(), Value::Text(self.name.clone())),
+            ("path".into(), Value::Text(self.path.clone())),
             ("prelude".into(), Value::Bool(self.prelude)),
-            ("signature".into(), Value::String(self.signature.clone())),
+            ("signature".into(), Value::Text(self.signature.clone())),
             (
                 "members".into(),
-                Value::Array(self.members.iter().cloned().map(Value::String).collect()),
+                Value::Array(self.members.iter().cloned().map(Value::Text).collect()),
             ),
         ])
     }
@@ -169,7 +169,7 @@ fn strings(entry: &Value, key: &str) -> Vec<String> {
     crate::value::array(entry, key)
         .iter()
         .filter_map(|value| match value {
-            Value::String(text) => Some(text.clone()),
+            Value::Text(text) => Some(text.clone()),
             _ => None,
         })
         .collect()

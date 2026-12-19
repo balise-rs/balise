@@ -205,7 +205,7 @@ impl Failure {
         };
         let text = |key: &str| {
             error.iter().find_map(|(k, v)| match (k == key, v) {
-                (true, Value::String(text)) => Some(text.clone()),
+                (true, Value::Text(text)) => Some(text.clone()),
                 _ => None,
             })
         };
@@ -221,9 +221,9 @@ impl Failure {
         Value::Object(vec![(
             "error".into(),
             Value::Object(vec![
-                ("code".into(), Value::String(self.code.code().into())),
-                ("message".into(), Value::String(self.message.clone())),
-                ("fix".into(), Value::String(self.fix.clone())),
+                ("code".into(), Value::Text(self.code.code().into())),
+                ("message".into(), Value::Text(self.message.clone())),
+                ("fix".into(), Value::Text(self.fix.clone())),
             ]),
         )])
     }
@@ -293,7 +293,7 @@ fn dispatch(args: &[String], context: &mut Context) -> Result<Report, Failure> {
 
 /// A report that is only text.
 pub(crate) fn text(text: String) -> Report {
-    Report::new(text.clone(), Value::String(text))
+    Report::new(text.clone(), Value::Text(text))
 }
 
 /// `balise help`, or `balise help <command>`.

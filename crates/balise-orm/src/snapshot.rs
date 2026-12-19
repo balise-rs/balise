@@ -172,7 +172,7 @@ impl Snapshot {
                     let columns = array(index, "columns")?
                         .iter()
                         .filter_map(|c| match c {
-                            Value::String(c) => Some(c.clone()),
+                            Value::Text(c) => Some(c.clone()),
                             _ => None,
                         })
                         .collect();
@@ -221,12 +221,12 @@ impl Snapshot {
                         out.push_str(",\n");
                     }
                     out.push_str("        ");
-                    let columns = index.columns.iter().map(|c| Value::String(c.clone()));
+                    let columns = index.columns.iter().map(|c| Value::Text(c.clone()));
                     json::write_value(
                         &mut out,
                         &Value::Object(
                             vec![
-                                ("name".into(), Value::String(index.name.clone())),
+                                ("name".into(), Value::Text(index.name.clone())),
                                 ("columns".into(), Value::Array(columns.collect())),
                                 ("unique".into(), Value::Bool(index.unique)),
                             ]
@@ -235,7 +235,7 @@ impl Snapshot {
                                 index
                                     .when
                                     .as_ref()
-                                    .map(|when| ("when".to_string(), Value::String(when.clone()))),
+                                    .map(|when| ("when".to_string(), Value::Text(when.clone()))),
                             )
                             .chain(index.gist.then(|| ("gist".to_string(), Value::Bool(true))))
                             .collect(),
@@ -256,7 +256,7 @@ impl Snapshot {
 
 impl SnapshotColumn {
     fn to_value(&self) -> Value {
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let mut fields = vec![
             ("name".into(), text(&self.name)),
             ("type".into(), text(&self.sql)),
@@ -295,7 +295,7 @@ fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     match get(value, key) {
-        Some(Value::String(text)) => Some(text),
+        Some(Value::Text(text)) => Some(text),
         _ => None,
     }
 }

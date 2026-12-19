@@ -59,8 +59,8 @@ impl Rehearsal {
                         .iter()
                         .map(|(table, cause)| {
                             Value::Object(vec![
-                                ("table".into(), Value::String(table.clone())),
-                                ("cause".into(), Value::String(cause.clone())),
+                                ("table".into(), Value::Text(table.clone())),
+                                ("cause".into(), Value::Text(cause.clone())),
                             ])
                         })
                         .collect(),
@@ -72,7 +72,7 @@ impl Rehearsal {
                 "stopped".into(),
                 Value::Object(vec![
                     ("line".into(), Value::Number(Number::Unsigned(*line as u64))),
-                    ("cause".into(), Value::String(cause.clone())),
+                    ("cause".into(), Value::Text(cause.clone())),
                 ]),
             ));
         }

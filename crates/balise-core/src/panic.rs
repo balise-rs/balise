@@ -77,7 +77,7 @@ impl PanicReport {
 }
 
 pub(crate) fn backtrace_value(lines: &[String]) -> Value {
-    Value::Array(lines.iter().cloned().map(Value::String).collect())
+    Value::Array(lines.iter().cloned().map(Value::Text).collect())
 }
 
 thread_local! {
@@ -286,11 +286,11 @@ fn write_crash_report(report: &PanicReport) {
         .map_or(0, |d| d.as_millis() as u64);
     let location = report
         .location
-        .map(|(file, line)| Value::String(format!("{file}:{line}")))
+        .map(|(file, line)| Value::Text(format!("{file}:{line}")))
         .unwrap_or(Value::Null);
     let value = Value::Object(vec![
-        ("time_ms".into(), Value::String(time_ms.to_string())),
-        ("message".into(), Value::String(report.message.clone())),
+        ("time_ms".into(), Value::Text(time_ms.to_string())),
+        ("message".into(), Value::Text(report.message.clone())),
         ("location".into(), location),
         ("backtrace".into(), backtrace_value(&report.backtrace)),
     ]);
@@ -337,7 +337,7 @@ fn crash_event(text: &[u8]) -> Option<Event> {
     };
     let get = |key: &str| entries.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     let text = |key: &str| match get(key) {
-        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(text.clone()),
         _ => None,
     };
     let time_ms: u64 = text("time_ms")?.parse().ok()?;

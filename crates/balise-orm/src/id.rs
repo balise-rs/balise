@@ -168,7 +168,7 @@ impl<T: Model> FromParam for Id<T> {
 
 impl<T: Model> LogValue for Id<T> {
     fn to_log_value(&self) -> Value {
-        Value::String(self.to_string())
+        Value::Text(self.to_string())
     }
 }
 
@@ -302,7 +302,7 @@ mod tests {
         let shop = Id::<Shop>::new().to_string();
         assert_eq!(Id::<Order>::parse(&shop), None);
         assert_eq!(
-            Id::<Order>::read_json(Value::String(shop.clone())),
+            Id::<Order>::read_json(Value::Text(shop.clone())),
             Err(format!("`{shop}`"))
         );
     }

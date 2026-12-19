@@ -14,7 +14,7 @@ pub fn original(module: &str, line: usize, column: usize) -> Option<(usize, usiz
     let encoded = data.strip_prefix("base64,")?;
     let encoded = encoded.split(|c: char| c.is_whitespace()).next()?;
     let map = json::parse(&base64(encoded)?).ok()?;
-    let Some(Value::String(mappings)) = field(&map, "mappings") else {
+    let Some(Value::Text(mappings)) = field(&map, "mappings") else {
         return None;
     };
     find(mappings, line.checked_sub(1)?, column.saturating_sub(1))

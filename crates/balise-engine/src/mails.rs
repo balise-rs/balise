@@ -16,7 +16,7 @@ pub fn page() -> Response<crate::Body> {
             .iter()
             .find(|(k, _)| k == key)
             .and_then(|(_, v)| match v {
-                Value::String(text) => Some(text.clone()),
+                Value::Text(text) => Some(text.clone()),
                 _ => None,
             }),
         _ => None,

@@ -75,9 +75,9 @@ impl Trap {
     pub fn to_value(&self) -> balise_core::json::Value {
         use balise_core::json::Value;
         Value::Object(vec![
-            ("instead".into(), Value::String(self.instead.into())),
-            ("name".into(), Value::String(self.written())),
-            ("origin".into(), Value::String(self.origin.into())),
+            ("instead".into(), Value::Text(self.instead.into())),
+            ("name".into(), Value::Text(self.written())),
+            ("origin".into(), Value::Text(self.origin.into())),
         ])
     }
 }

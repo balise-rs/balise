@@ -154,11 +154,11 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             let links = links(mail);
             let pages = links
                 .iter()
-                .map(|link| page_of(link).map_or(Value::Null, Value::String))
+                .map(|link| page_of(link).map_or(Value::Null, Value::Text))
                 .collect();
             fields.push((
                 "links".into(),
-                Value::Array(links.into_iter().map(Value::String).collect()),
+                Value::Array(links.into_iter().map(Value::Text).collect()),
             ));
             fields.push(("page".into(), Value::Array(pages)));
             Value::Object(fields)
