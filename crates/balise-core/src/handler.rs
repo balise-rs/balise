@@ -96,11 +96,13 @@ impl Response {
     }
 }
 
-/// The HTTP methods a route can declare.
+/// The HTTP methods a request or route uses. Routes declare `GET`, `POST`, `PUT`, `PATCH`, or
+/// `DELETE`; every non-channel `GET` route also answers `HEAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Method {
     #[default]
     Get,
+    Head,
     Post,
     Put,
     Patch,
@@ -111,6 +113,7 @@ impl Method {
     pub fn as_str(self) -> &'static str {
         match self {
             Method::Get => "GET",
+            Method::Head => "HEAD",
             Method::Post => "POST",
             Method::Put => "PUT",
             Method::Patch => "PATCH",
@@ -118,10 +121,11 @@ impl Method {
         }
     }
 
-    /// The method named `name`, if a route can declare it.
+    /// The method named `name`, if Balise routes it.
     pub fn parse(name: &str) -> Option<Method> {
         match name {
             "GET" => Some(Method::Get),
+            "HEAD" => Some(Method::Head),
             "POST" => Some(Method::Post),
             "PUT" => Some(Method::Put),
             "PATCH" => Some(Method::Patch),

@@ -242,6 +242,12 @@ impl TestApp {
         self.request("GET", path)
     }
 
+    /// A `HEAD` of `path`: reaches the path's `GET` route and keeps its status and
+    /// headers (including `Content-Length`) with an empty body.
+    pub fn head(&self, path: &str) -> TestRequest<'_> {
+        self.request("HEAD", path)
+    }
+
     pub fn post(&self, path: &str) -> TestRequest<'_> {
         self.request("POST", path)
     }

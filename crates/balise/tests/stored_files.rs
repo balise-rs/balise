@@ -446,6 +446,96 @@ async fn a_file_missing_from_the_disk_is_an_error_of_the_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn head_on_a_stored_file_sends_metadata_without_reading_the_file() {
+    let _one = ONE.lock().await;
+    let address = start().await;
+    for (engine, url) in databases("head") {
+        let db = test_database(engine, &url).await.unwrap();
+        let cookie = session(address).await;
+        let shop = Shop::create(
+            db,
+            NewShop {
+                name: "Eve's".into(),
+                logo: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            upload(address, &cookie, &shop, PNG).await.status,
+            204,
+            "{engine:?}"
+        );
+        let head_path = format!("HEAD /api/shops/{}/logo", shop.id);
+        let head = send(address, &head_path, &[&cookie], b"").await;
+        assert_eq!(head.status, 200, "{engine:?}");
+        assert!(head.body.is_empty(), "HEAD must send 0 bytes");
+        assert_eq!(head.header("content-type"), Some("image/png"));
+        let length = PNG.len().to_string();
+        assert_eq!(head.header("content-length"), Some(length.as_str()));
+        assert_eq!(head.header("cache-control"), Some("private, no-cache"));
+        assert_eq!(head.header("x-content-type-options"), Some("nosniff"));
+        let etag = head.header("etag").unwrap().to_string();
+        assert!(etag.starts_with('"') && etag.len() == 34, "{etag}");
+
+        // Matching If-None-Match answers 304 without Content-Length or body.
+        let if_none_match = format!("If-None-Match: {etag}");
+        let fresh = send(address, &head_path, &[&if_none_match, &cookie], b"").await;
+        assert_eq!(fresh.status, 304);
+        assert!(fresh.body.is_empty());
+        assert_eq!(fresh.header("etag"), Some(etag.as_str()));
+        assert_eq!(fresh.header("content-length"), None);
+
+        // Guard still runs on HEAD.
+        let refused = send(address, &head_path, &[], b"").await;
+        assert_eq!(refused.status, 401);
+        assert!(refused.body.is_empty());
+        let refused_len: usize = refused
+            .header("content-length")
+            .expect("content-length on 401")
+            .parse()
+            .unwrap();
+        assert!(refused_len > 0);
+
+        // Verify the engine drops `response.file` on HEAD (never opens or reads the file).
+        let config = Config::defaults(Environment::Test);
+        let router = Router::build(routes(), &config.api_base()).unwrap();
+        let server = Arc::new(Server::new(router, &config));
+        let cookie_value = cookie.strip_prefix("Cookie: ").unwrap().to_string();
+        let call = balise_engine::Call {
+            method: "HEAD".to_string(),
+            path: format!("/api/shops/{}/logo", shop.id),
+            query: String::new(),
+            headers: vec![("cookie".to_string(), cookie_value)],
+            body: balise_engine::CallBody::Bytes(Vec::new()),
+        };
+        let answered = balise_engine::answer(server, call, false).await;
+        assert_eq!(answered.status, 200);
+        assert!(answered.file.is_none(), "HEAD must not keep response.file");
+        assert!(answered.body.is_empty());
+        assert!(
+            answered
+                .headers
+                .iter()
+                .any(|(n, v)| *n == "content-length" && v == &length)
+        );
+
+        // Missing file on disk still reports 500 with Content-Length > 0 and empty body.
+        let stored = Shop::get(db, shop.id).await.unwrap().logo.unwrap();
+        std::fs::remove_file(storage().join(stored.path())).unwrap();
+        let missing = send(address, &head_path, &[&cookie], b"").await;
+        assert_eq!(missing.status, 500, "{engine:?}");
+        assert!(missing.body.is_empty());
+        let missing_len: usize = missing
+            .header("content-length")
+            .expect("content-length on 500")
+            .parse()
+            .unwrap();
+        assert!(missing_len > 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_path_that_was_not_stored_is_not_read_back() {
     let _one = ONE.lock().await;
     for (engine, url) in databases("path") {

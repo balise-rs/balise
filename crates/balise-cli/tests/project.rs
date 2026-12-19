@@ -147,6 +147,7 @@ fn routes_and_why_answer_as_the_app_routes() {
         "{out}"
     );
     assert!(out.ends_with("5 routes under /api"), "{out}");
+    assert!(!out.contains("HEAD"), "{out}");
 
     let (out, _) = balise(&root, &["why", "GET", "/api/orders/5"], false);
     assert!(
@@ -158,6 +159,12 @@ fn routes_and_why_answer_as_the_app_routes() {
         out.ends_with("a value of the wrong type answers `404` (HTTP0010)."),
         "{out}"
     );
+    let (out, _) = balise(&root, &["why", "HEAD", "/api/orders/5"], false);
+    assert!(
+        out.starts_with("HEAD /api/orders/5 → orders::get (src/orders/mod.rs:"),
+        "{out}"
+    );
+    assert!(out.contains("  params  id = 5\n"), "{out}");
     // A route without parameters has nothing to convert.
     let (out, _) = balise(&root, &["why", "GET", "/api/orders"], false);
     assert!(!out.contains("HTTP0010"), "{out}");
@@ -167,9 +174,19 @@ fn routes_and_why_answer_as_the_app_routes() {
         out,
         "GET /health → Balise (200 while the process runs, for orchestrators)"
     );
+    let (out, _) = balise(&root, &["why", "HEAD", "/health"], false);
+    assert_eq!(
+        out,
+        "HEAD /health → Balise (200 while the process runs, for orchestrators)"
+    );
     let (out, _) = balise(&root, &["why", "GET", "/ready"], false);
     assert!(
         out.starts_with("GET /ready → Balise (200 while it accepts traffic"),
+        "{out}"
+    );
+    let (out, _) = balise(&root, &["why", "HEAD", "/ready"], false);
+    assert!(
+        out.starts_with("HEAD /ready → Balise (200 while it accepts traffic"),
         "{out}"
     );
 
@@ -182,7 +199,7 @@ fn routes_and_why_answer_as_the_app_routes() {
     let (out, _) = balise(&root, &["why", "DELETE", "/api/orders"], false);
     assert_eq!(
         out,
-        "HTTP0008  DELETE /api/orders answers 405: the path exists, with GET, POST only"
+        "HTTP0008  DELETE /api/orders answers 405: the path exists, with GET, HEAD, POST only"
     );
     let (out, _) = balise(&root, &["why", "GET", "/api/ordres", "--json"], false);
     let value = json_of(&out);
@@ -809,8 +826,27 @@ fn tests_and_datasets_have_databases_of_their_own() {
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!((out.as_str(), code), ("✓ 3 tests pass", 0));
 
-    // A failing test says how to draw its fake values again.
+    // `TestApp::head` reaches GET routes and keeps their headers without a body.
     let tests = root.join("src/orders/tests.rs");
+    let head_test = std::fs::read_to_string(&tests).unwrap()
+        + r#"
+#[balise::test]
+async fn head_matches_get_headers_without_a_body(app: TestApp) {
+    let get = app.get("/orders").send().await;
+    get.assert_status(200);
+    let head = app.head("/orders").send().await;
+    head.assert_status(200);
+    assert_eq!(head.header("content-type"), Some("application/json"));
+    let expected_len = get.raw_body().len().to_string();
+    assert_eq!(head.header("content-length"), Some(expected_len.as_str()));
+    assert!(head.raw_body().is_empty());
+}
+"#;
+    std::fs::write(&tests, head_test).unwrap();
+    let (out, code) = balise(&root, &["test", "head_matches_get"], false);
+    assert_eq!((out.as_str(), code), ("✓ 1 test passes", 0));
+
+    // A failing test says how to draw its fake values again.
     let failing = std::fs::read_to_string(&tests).unwrap()
         + "\n#[balise::test]\nasync fn fails(db: Db) -> Result<()> {\n    let order = Order::fake().create(db).await?;\n    assert_eq!(order.quantity, 1000);\n    Ok(())\n}\n";
     std::fs::write(&tests, failing).unwrap();

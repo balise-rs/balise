@@ -67,7 +67,7 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
 }
 ```
  
-- Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`.
+- Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`. Every `#[get]` route answers `HEAD` too, with the same status and headers (including `Content-Length`) and no body; a `StoredFile` route reads only its metadata on `HEAD`.
 - Path parameters are written `{name}` and read with `Path<T>`, in the order they appear.
 - Paths never include the API prefix: `#[get("/orders")]` is served at `/api/orders` by default. The prefix and an optional version are set once in `balise.toml` (`[api] prefix = "/api"`, `version = 1` for `/api/v1`).
 - A route lives in the resource of what it returns: `GET /shops/{shop_id}/orders` returns orders, so it goes in `orders/`. Its handler is named `<verb>_in_<parent>`: `list_in_shop`.
@@ -772,7 +772,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 ```
  
 - With `app: TestApp`, a test calls the app's routes in the process, as the server runs them: limits, transactions and errors included. Its requests use the test's database, which `db: Db` reads too, and states of its own. It keeps the cookies its responses set and sends them with the next requests, as a browser does: a test signed in stays signed in until it signs out.
-- Paths are written without the API prefix, as in route attributes: the test client adds it. `.query("status=paid")` adds to the query string, `.header(name, value)` a header.
+- Paths are written without the API prefix, as in route attributes: the test client adds it (`app.get`, `app.head`, `app.post`, `app.put`, `app.patch`, `app.delete`). `.query("status=paid")` adds to the query string, `.header(name, value)` a header.
 - Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation.
 - A route whose input holds files is sent a form: `.field("caption", "New")` for each other field, `.file("logo", TestFile::sample("logo.png"))` for each file, given again for a `Vec<File>`. `TestFile::sample` writes the least content of the type its extension names, since the route checks a file's content; `.size(3 * 1024 * 1024)` makes it that long, for a route's limits; `TestFile::new("a.txt", "some text")` sends a given content.
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()`, `param("max")` for an argument of the message, and `fields()`; `res.error().field("quantity")` gives one field with its `code()`, `rule()`, `param("min")` and `message()`.

@@ -363,3 +363,19 @@ async fn a_channel_kept_across_a_change_misses_no_event_and_gets_none_twice() {
         (1..=80).collect::<Vec<_>>()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn head_on_a_channel_is_not_allowed() {
+    let (address, _stop) = start(Duration::from_secs(60)).await;
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(b"HEAD /api/shops/1/orders HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 405"), "{response}");
+    assert!(response.contains("allow: GET\r\n"), "{response}");
+    assert!(!response.contains("text/event-stream"), "{response}");
+    assert!(response.ends_with("\r\n\r\n"), "{response}");
+}

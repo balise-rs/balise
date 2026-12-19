@@ -35,8 +35,9 @@ pub fn channel(attr: TokenStream, item: TokenStream) -> TokenStream {
     route::channel(attr, item)
 }
 
-/// `#[get("/orders/{id}")]`: a handler for `GET` requests on this path.
-#[doc(alias("route", "endpoint", "handler"))]
+/// `#[get("/orders/{id}")]`: a handler for `GET` requests on this path; answers `HEAD` as
+/// well, with the same status and headers and no body.
+#[doc(alias("route", "endpoint", "handler", "head"))]
 #[proc_macro_attribute]
 pub fn get(attr: TokenStream, item: TokenStream) -> TokenStream {
     route("Get", attr, item)
