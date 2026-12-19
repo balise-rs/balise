@@ -357,6 +357,8 @@ fn postgis_is_postgres_with_the_postgis_image() {
         "{compose}"
     );
     assert!(compose.contains("DATABASE_URL=postgres://"), "{compose}");
+    assert!(compose.contains("stop_grace_period: 60s"), "{compose}");
+    assert!(compose.contains("start_period: 120s"), "{compose}");
 
     let (out, code, _) = balise(
         &cwd,

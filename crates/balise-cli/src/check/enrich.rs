@@ -4,11 +4,13 @@
 use std::path::Path;
 
 use balise_core::error_codes::{
-    CMP0021, CMP0022, CMP0023, CMP0024, CMP0025, CMP0026, CMP0037, CMP0041,
+    CMP0021, CMP0022, CMP0023, CMP0024, CMP0025, CMP0026, CMP0037, CMP0041, CMP0065,
 };
 use balise_core::json::Value;
+use syn::ext::IdentExt;
 
 use super::diagnostic::{Diagnostic, Severity, array, is_local, message_children, text};
+use super::source;
 use crate::traps::{self, Kind, Trap};
 
 /// Rewrites `diagnostic`, read from `message`, when Balise knows better.
@@ -21,6 +23,8 @@ pub fn rustc(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
             && let Some(trap) = traps::find(type_name(ty), Kind::Type)
         {
             diagnostic.fix = Some(trap.instead.to_string());
+        } else if diagnostic.code == "CMP0065" {
+            upsert_key(root, message, diagnostic);
         }
         return;
     }
@@ -169,8 +173,8 @@ fn renamed(root: &Path, diagnostic: &mut Diagnostic) -> bool {
     true
 }
 
-/// The model of a type the derive writes for it: `Order` for `&OrderColumns`, `NewOrder`,
-/// `OrderInsert` or `OrderRelations`.
+/// The model of a type the derive writes for it: `Order` for `&OrderColumns`, `&OrderKeyColumns`,
+/// `NewOrder`, `OrderInsert` or `OrderRelations`.
 fn model_of(ty: &str) -> Option<String> {
     let ty = ty.trim_start_matches('&').trim_start_matches("mut ").trim();
     let ty = last_segment(ty.split('<').next().unwrap_or(ty));
@@ -178,7 +182,7 @@ fn model_of(ty: &str) -> Option<String> {
         .strip_prefix("New")
         .filter(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()))
         .unwrap_or(ty);
-    let ty = ["Columns", "Relations", "Insert"]
+    let ty = ["KeyColumns", "Columns", "Relations", "Insert"]
         .iter()
         .find_map(|suffix| ty.strip_suffix(suffix).filter(|rest| !rest.is_empty()))
         .unwrap_or(ty);
@@ -361,6 +365,331 @@ fn not_send(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
     diagnostic.label = Some(format!("kept until the `.await` on line {await_line}"));
 }
 
+/// Enriches `CMP0065` with the exact field names (including the owner on an owned model)
+/// and the `#[unique(…)]` or partial-key fix when the model and its `KeyColumn` indices can
+/// be resolved unambiguously from the project's source.
+fn upsert_key(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
+    let Some(first) = quoted(&diagnostic.message) else {
+        return;
+    };
+    let Some(model_path) = first.strip_suffix("::upsert") else {
+        return;
+    };
+    let model = last_segment(model_path);
+    let Some(indices) = key_column_indices(message, model) else {
+        return;
+    };
+    let Some(info) = find_model(root, diagnostic.file.as_deref(), model) else {
+        return;
+    };
+    let mut fields: Vec<String> = Vec::new();
+    for idx in indices {
+        let Some(name) = info.columns.get(idx) else {
+            return;
+        };
+        if !fields.contains(name) {
+            fields.push(name.clone());
+        }
+    }
+    if let Some(owner) = &info.owner_field
+        && !fields.contains(owner)
+    {
+        fields.insert(0, owner.clone());
+    }
+    let shown: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+    let shown = shown.join(" and ");
+    let joined = fields.join(", ");
+    let matches_partial = info.partial_keys.iter().any(|partial| {
+        let mut unique_partial: Vec<&str> = Vec::new();
+        for f in partial {
+            if !unique_partial.contains(&f.as_str()) {
+                unique_partial.push(f.as_str());
+            }
+        }
+        unique_partial.len() == fields.len()
+            && fields.iter().all(|f| unique_partial.contains(&f.as_str()))
+    });
+    let model = model.to_string();
+    diagnostic.recode(
+        CMP0065,
+        &[("model", &model), ("columns", &shown)],
+        &[("fields", &joined)],
+    );
+    if matches_partial {
+        diagnostic.fix = Some(format!(
+            "A partial key (`when(…)`) cannot be an upsert key: insert, or read the row by its condition and update it, or declare a full `#[unique({joined})]`."
+        ));
+    }
+}
+
+/// Extracts `KeyColumn<Model, N>` indices from rustc's "the trait `…` is not implemented for `…`"
+/// child note. Returns `None` if no such child exists or any part of the key type is not a
+/// `KeyColumn` of `model`.
+fn key_column_indices(message: &Value, model: &str) -> Option<Vec<usize>> {
+    for child in message_children(message) {
+        let Some(msg) = text(child, "message") else {
+            continue;
+        };
+        let Some((_, rest)) = msg.split_once("is not implemented for ") else {
+            continue;
+        };
+        let Some(self_ty) = quoted(rest) else {
+            continue;
+        };
+        if let Some(indices) = parse_key_column_indices(self_ty, model) {
+            return Some(indices);
+        }
+    }
+    None
+}
+
+/// Parses `KeyColumn<M, 2>` or `(KeyColumn<M, 1>, KeyColumn<M, 2>)` into `[2]` or `[1, 2]`.
+fn parse_key_column_indices(ty: &str, model: &str) -> Option<Vec<usize>> {
+    let ty = ty.trim();
+    let items: Vec<&str> =
+        if let Some(inner) = ty.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            split_top_level(inner)
+                .into_iter()
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect()
+        } else {
+            vec![ty]
+        };
+    if items.is_empty() {
+        return None;
+    }
+    let mut indices = Vec::with_capacity(items.len());
+    for item in items {
+        let (_, rest) = item.split_once("KeyColumn<")?;
+        let inner = rest.strip_suffix('>')?;
+        let (arg, idx) = inner.rsplit_once(',')?;
+        let arg_name = last_segment(arg.trim().split('<').next().unwrap_or(arg.trim()));
+        if arg_name != model {
+            return None;
+        }
+        let idx = idx
+            .trim()
+            .trim_end_matches("usize")
+            .trim_end_matches('_')
+            .parse::<usize>()
+            .ok()?;
+        indices.push(idx);
+    }
+    Some(indices)
+}
+
+/// Splits `text` by `,` at `<…>` / `(…)` depth 0.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth: usize = 0;
+    let mut start = 0;
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+struct ModelKeyInfo {
+    columns: Vec<String>,
+    owner_field: Option<String>,
+    partial_keys: Vec<Vec<String>>,
+}
+
+/// Finds the unique `#[derive(Model)] struct <model>` in the project's source.
+fn find_model(root: &Path, file: Option<&str>, model: &str) -> Option<ModelKeyInfo> {
+    let mut found = Vec::new();
+    let in_tests = file.is_some_and(|f| f.starts_with("tests/"));
+    if in_tests {
+        if let Some(f) = file {
+            collect_models_in_file(&root.join(f), model, &mut found);
+        }
+        if found.is_empty() {
+            collect_models_in_src(root, model, &mut found);
+        }
+    } else {
+        collect_models_in_src(root, model, &mut found);
+        if found.is_empty()
+            && let Some(f) = file
+        {
+            collect_models_in_file(&root.join(f), model, &mut found);
+        }
+    }
+    (found.len() == 1).then(|| found.pop().expect("checked length"))
+}
+
+fn collect_models_in_src(root: &Path, model: &str, out: &mut Vec<ModelKeyInfo>) {
+    let mut files = Vec::new();
+    source::collect(&root.join("src"), &mut files);
+    files.sort();
+    for path in files {
+        collect_models_in_file(&path, model, out);
+    }
+}
+
+fn collect_models_in_file(path: &Path, model: &str, out: &mut Vec<ModelKeyInfo>) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(file) = syn::parse_file(&text) else {
+        return;
+    };
+    collect_models_in_items(&file.items, model, out);
+}
+
+fn collect_models_in_items(items: &[syn::Item], model: &str, out: &mut Vec<ModelKeyInfo>) {
+    for item in items {
+        match item {
+            syn::Item::Struct(s) if s.ident == model && derives_model(&s.attrs) => {
+                if let Some(info) = extract_model_key_info(s) {
+                    out.push(info);
+                }
+            }
+            syn::Item::Mod(m) => {
+                if let Some((_, nested)) = &m.content {
+                    collect_models_in_items(nested, model, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn derives_model(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter(|a| a.path().is_ident("derive"))
+        .any(|attr| {
+            let mut found = false;
+            let _ = attr.parse_nested_meta(|meta| {
+                if meta
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == "Model")
+                {
+                    found = true;
+                }
+                Ok(())
+            });
+            found
+        })
+}
+
+fn extract_model_key_info(s: &syn::ItemStruct) -> Option<ModelKeyInfo> {
+    let syn::Fields::Named(named) = &s.fields else {
+        return None;
+    };
+    let mut columns = Vec::new();
+    let mut belongs_to: Vec<(String, String)> = Vec::new();
+    for field in &named.named {
+        if generic_of(&field.ty, "HasMany").is_some() {
+            continue;
+        }
+        let name = field.ident.as_ref()?.unraw().to_string();
+        if let Some(target) = generic_of(&field.ty, "BelongsTo").and_then(last_type_ident) {
+            belongs_to.push((name.clone(), target.unraw().to_string()));
+        }
+        columns.push(name);
+    }
+
+    let mut owned_by: Option<String> = None;
+    let mut owned_through: Option<String> = None;
+    for attr in s.attrs.iter().filter(|a| a.path().is_ident("model")) {
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("owned_by") {
+                let user: syn::Ident = meta.value()?.parse()?;
+                owned_by = Some(user.unraw().to_string());
+            } else if meta.path.is_ident("owned_through") {
+                let field: syn::Ident = meta.value()?.parse()?;
+                owned_through = Some(field.unraw().to_string());
+            } else if meta.input.peek(syn::Token![=]) {
+                let _value: syn::Expr = meta.value()?.parse()?;
+            } else if meta.input.peek(syn::token::Paren) {
+                let _content;
+                syn::parenthesized!(_content in meta.input);
+            }
+            Ok(())
+        });
+    }
+    let owner_field = if let Some(user) = owned_by {
+        belongs_to
+            .into_iter()
+            .find(|(_, target)| *target == user)
+            .map(|(field, _)| field)
+    } else {
+        owned_through
+    };
+
+    let mut partial_keys = Vec::new();
+    for attr in s.attrs.iter().filter(|a| a.path().is_ident("unique")) {
+        if let Ok(Some(fields)) = attr.parse_args_with(parse_partial_unique_fields) {
+            partial_keys.push(fields);
+        }
+    }
+
+    Some(ModelKeyInfo {
+        columns,
+        owner_field,
+        partial_keys,
+    })
+}
+
+fn parse_partial_unique_fields(input: syn::parse::ParseStream) -> syn::Result<Option<Vec<String>>> {
+    let mut fields = Vec::new();
+    let mut has_when = false;
+    while !input.is_empty() {
+        let ident: syn::Ident = input.parse()?;
+        if ident == "when" && input.peek(syn::token::Paren) {
+            has_when = true;
+            let _content;
+            syn::parenthesized!(_content in input);
+            // Consume remaining tokens inside `when(...)`.
+            let _: proc_macro2::TokenStream = _content.parse()?;
+            break;
+        }
+        fields.push(ident.unraw().to_string());
+        if input.is_empty() {
+            break;
+        }
+        input.parse::<syn::Token![,]>()?;
+    }
+    Ok((has_when && !fields.is_empty()).then_some(fields))
+}
+
+fn last_type_ident(ty: &syn::Type) -> Option<&syn::Ident> {
+    match ty {
+        syn::Type::Path(path) => path.path.segments.last().map(|s| &s.ident),
+        _ => None,
+    }
+}
+
+fn generic_of<'a>(ty: &'a syn::Type, wrapper: &str) -> Option<&'a syn::Type> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let last = path.path.segments.last()?;
+    if last.ident != wrapper {
+        return None;
+    }
+    match &last.arguments {
+        syn::PathArguments::AngleBracketed(args) => match args.args.first()? {
+            syn::GenericArgument::Type(inner) => Some(inner),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The first name between backticks.
 fn quoted(text: &str) -> Option<&str> {
     let (_, rest) = text.split_once('`')?;
@@ -399,6 +728,7 @@ mod tests {
     #[test]
     fn a_renamed_field_is_found_from_the_types_of_its_model() {
         assert_eq!(model_of("&OrderColumns").as_deref(), Some("Order"));
+        assert_eq!(model_of("&OrderKeyColumns").as_deref(), Some("Order"));
         assert_eq!(model_of("NewOrderLine").as_deref(), Some("OrderLine"));
         assert_eq!(model_of("app::orders::Order").as_deref(), Some("Order"));
         assert_eq!(model_of("u32"), None);
@@ -420,5 +750,204 @@ mod tests {
             Some(("store".into(), "the draft migration".into()))
         );
         assert_eq!(rename_of(&renames, "Order", "colour"), None);
+    }
+
+    #[test]
+    fn key_column_indices_parse_single_and_tuple_types() {
+        assert_eq!(
+            parse_key_column_indices("KeyColumn<PropertyBudget, 2>", "PropertyBudget"),
+            Some(vec![2])
+        );
+        assert_eq!(
+            parse_key_column_indices(
+                "(balise::__private::orm::KeyColumn<app::budgets::PropertyBudget, 1>, balise::__private::orm::KeyColumn<app::budgets::PropertyBudget, 2_usize>)",
+                "PropertyBudget"
+            ),
+            Some(vec![1, 2])
+        );
+        assert_eq!(parse_key_column_indices("String", "PropertyBudget"), None);
+        assert_eq!(
+            parse_key_column_indices("(KeyColumn<PropertyBudget, 1>, i32)", "PropertyBudget"),
+            None
+        );
+        assert_eq!(
+            parse_key_column_indices("KeyColumn<OtherModel, 1>", "PropertyBudget"),
+            None
+        );
+    }
+
+    fn cmp0065_diagnostic(model: &str, self_ty: &str, file: &str) -> (Value, Diagnostic) {
+        let message = Value::Object(vec![(
+            "children".into(),
+            Value::Array(vec![
+                Value::Object(vec![(
+                    "message".into(),
+                    Value::Text(format!(
+                        "the trait `Key<{model}>` is not implemented for `{self_ty}`"
+                    )),
+                )]),
+                Value::Object(vec![(
+                    "message".into(),
+                    Value::Text("the following other types implement trait `Key<M>`:\n  <KeyColumn<Order, 0> as Key<Order>>".into()),
+                )]),
+            ]),
+        )]);
+        let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0065, &[], &[]);
+        diagnostic.message =
+            format!("`{model}::upsert` is on columns that no unique key of `{model}` has");
+        diagnostic.fix = Some("default fix".into());
+        diagnostic.file = Some(file.into());
+        (message, diagnostic)
+    }
+
+    #[test]
+    fn upsert_key_enriches_owned_partial_and_fallback_cases() {
+        let dir = std::env::temp_dir().join(format!("balise-enrich-upsert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/models.rs"),
+            r#"
+#[derive(Model)]
+#[model(owned_by = User)]
+#[unique(property)]
+pub struct PropertyBudget {
+    pub id: PropertyBudgetId,
+    pub notes: HasMany<Note>,
+    pub user: BelongsTo<User>,
+    pub property: BelongsTo<Property>,
+    pub amount: i64,
+}
+
+#[derive(Model)]
+#[model(owned_through = order)]
+#[unique(sku)]
+pub struct Line {
+    pub id: LineId,
+    pub order: BelongsTo<Order>,
+    pub sku: String,
+}
+
+#[derive(Model)]
+#[model(public, owned_by = User)]
+pub struct Listing {
+    pub id: ListingId,
+    pub owner: BelongsTo<User>,
+    pub slug: String,
+}
+
+#[derive(Model)]
+#[model(public)]
+#[unique(property, when(is_cover = true))]
+pub struct Photo {
+    pub id: PhotoId,
+    pub property: BelongsTo<Property>,
+    pub is_cover: bool,
+}
+
+#[derive(Model)]
+#[model(public)]
+pub struct Ambiguous {
+    pub id: AmbiguousId,
+    pub name: String,
+}
+
+mod other {
+    #[derive(Model)]
+    #[model(public)]
+    pub struct Ambiguous {
+        pub id: AmbiguousId,
+        pub name: String,
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        // owned_by: omits owner (HasMany skipped, so user=1, property=2)
+        let (msg, mut diag) = cmp0065_diagnostic(
+            "PropertyBudget",
+            "KeyColumn<PropertyBudget, 2>",
+            "src/budgets/mod.rs",
+        );
+        rustc(&dir, &msg, &mut diag);
+        assert_eq!(
+            diag.message,
+            "`PropertyBudget::upsert` is on `user` and `property`, which no unique key of `PropertyBudget` has"
+        );
+        assert_eq!(
+            diag.fix.as_deref(),
+            Some(
+                "Declare the key on the model, `#[unique(user, property)]`, or upsert on a key it has."
+            )
+        );
+
+        // owned_by with explicit tuple + duplicate column deduplicated
+        let (msg, mut diag) = cmp0065_diagnostic(
+            "PropertyBudget",
+            "(KeyColumn<PropertyBudget, 1>, KeyColumn<PropertyBudget, 2>, KeyColumn<PropertyBudget, 2>)",
+            "src/budgets/mod.rs",
+        );
+        rustc(&dir, &msg, &mut diag);
+        assert_eq!(
+            diag.message,
+            "`PropertyBudget::upsert` is on `user` and `property`, which no unique key of `PropertyBudget` has"
+        );
+
+        // owned_through: prepends parent field `order`
+        let (msg, mut diag) = cmp0065_diagnostic("Line", "KeyColumn<Line, 2>", "src/lines.rs");
+        rustc(&dir, &msg, &mut diag);
+        assert_eq!(
+            diag.message,
+            "`Line::upsert` is on `order` and `sku`, which no unique key of `Line` has"
+        );
+        assert_eq!(
+            diag.fix.as_deref(),
+            Some(
+                "Declare the key on the model, `#[unique(order, sku)]`, or upsert on a key it has."
+            )
+        );
+
+        // public, owned_by = User: still prepends owner field `owner`
+        let (msg, mut diag) =
+            cmp0065_diagnostic("Listing", "KeyColumn<Listing, 2>", "src/listings.rs");
+        rustc(&dir, &msg, &mut diag);
+        assert_eq!(
+            diag.message,
+            "`Listing::upsert` is on `owner` and `slug`, which no unique key of `Listing` has"
+        );
+        assert_eq!(
+            diag.fix.as_deref(),
+            Some(
+                "Declare the key on the model, `#[unique(owner, slug)]`, or upsert on a key it has."
+            )
+        );
+
+        // partial unique key: specialized partial-key fix
+        let (msg, mut diag) = cmp0065_diagnostic("Photo", "KeyColumn<Photo, 1>", "src/photos.rs");
+        rustc(&dir, &msg, &mut diag);
+        assert_eq!(
+            diag.message,
+            "`Photo::upsert` is on `property`, which no unique key of `Photo` has"
+        );
+        assert_eq!(
+            diag.fix.as_deref(),
+            Some(
+                "A partial key (`when(…)`) cannot be an upsert key: insert, or read the row by its condition and update it, or declare a full `#[unique(property)]`."
+            )
+        );
+
+        // ambiguous model name: leaves default diagnostic untouched
+        let (msg, mut diag) =
+            cmp0065_diagnostic("Ambiguous", "KeyColumn<Ambiguous, 1>", "src/models.rs");
+        rustc(&dir, &msg, &mut diag);
+        assert_eq!(diag.fix.as_deref(), Some("default fix"));
+
+        // non-KeyColumn return type: leaves default diagnostic untouched
+        let (msg, mut diag) = cmp0065_diagnostic("PropertyBudget", "String", "src/budgets/mod.rs");
+        rustc(&dir, &msg, &mut diag);
+        assert_eq!(diag.fix.as_deref(), Some("default fix"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

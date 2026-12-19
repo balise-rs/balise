@@ -9,10 +9,13 @@
 //! data step forgets; the second filled. Their values differ from one row to the other, and
 //! hold the `CHECK`s Balise writes: a list of values, a minimum and a maximum, a length. A
 //! reference points to a row of its table, filled first; a `CHECK` written by hand that the
-//! made-up values break leaves its table with fewer rows, as the answer says.
+//! made-up values break leaves its table with fewer rows, which the answer reports when the
+//! draft touches that table (or an empty parent that blocked it).
 
 // Once per freeze: the size of an `Event` costs nothing there.
 #![allow(clippy::result_large_err)]
+
+use std::collections::{HashMap, HashSet};
 
 use balise_core::config::Config;
 use balise_core::config::load::Files;
@@ -22,6 +25,7 @@ use balise_core::json::{Number, Value};
 
 use crate::apply::{self, Migrations, constraint};
 use crate::database::Connection;
+use crate::diff::Change;
 use crate::schema::Engine;
 use crate::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};
 use crate::sql::ident;
@@ -37,7 +41,8 @@ pub struct Rehearsal {
     pub ran: bool,
     /// The rows written, every table together.
     pub rows: usize,
-    /// The tables that hold fewer rows than the others, with why: `products`, a `CHECK`.
+    /// The tables the draft touches (and any empty parent that blocked them) that hold fewer
+    /// rows than the others, with why: `products`, a `CHECK`.
     pub fewer: Vec<(String, String)>,
     /// What stopped the draft on the made-up rows, at its line of `up.sql`, other than a
     /// constraint: a cast of a value.
@@ -94,7 +99,14 @@ pub async fn rehearse(config: &Config, files: &Files) -> Result<Rehearsal, Event
         for frozen in &migrations.frozen {
             apply::run(&db, frozen.name, frozen.sql).await?;
         }
-        let mut rehearsal = fill(&db, &last.schema).await;
+        let (mut rehearsal, written) = fill(&db, &last.schema).await;
+        retain_touched(
+            &mut rehearsal.fewer,
+            &last.schema,
+            &draft.schema,
+            draft.sql,
+            &written,
+        );
         rehearsal.ran = true;
         rehearsal.stopped = run_draft(&db, draft.sql).await?;
         Ok(rehearsal)
@@ -115,8 +127,9 @@ pub fn command(config: &Config, files: &Files, _: &[String]) -> Result<Value, Ev
     Ok(runtime.block_on(rehearse(config, files))?.to_value())
 }
 
-/// Writes the rows of every table of `schema`, its parents first: what was written.
-async fn fill(db: &Connection, schema: &Snapshot) -> Rehearsal {
+/// Writes the rows of every table of `schema`, its parents first: what was written, and the
+/// row indices written per table.
+async fn fill(db: &Connection, schema: &Snapshot) -> (Rehearsal, Vec<(String, Vec<usize>)>) {
     let engine = schema.engine;
     let mut rehearsal = Rehearsal::default();
     // The ids of the rows written, by table.
@@ -140,7 +153,223 @@ async fn fill(db: &Connection, schema: &Snapshot) -> Rehearsal {
         rehearsal.rows += rows.len();
         written.push((table.name.clone(), rows));
     }
-    rehearsal
+    (rehearsal, written)
+}
+
+/// Keeps in `fewer` only the tables the draft touches, plus any empty parent table whose lack
+/// of rows kept a touched child from holding rows.
+fn retain_touched(
+    fewer: &mut Vec<(String, String)>,
+    last: &Snapshot,
+    draft_schema: &Snapshot,
+    draft_sql: &str,
+    written: &[(String, Vec<usize>)],
+) {
+    if fewer.is_empty() {
+        return;
+    }
+    let mut relevant = touched_tables(last, draft_schema, draft_sql);
+    let fewer_set: HashSet<&str> = fewer.iter().map(|(table, _)| table.as_str()).collect();
+    let empty = |name: &str| {
+        written
+            .iter()
+            .find(|(table, _)| table == name)
+            .is_some_and(|(_, rows)| rows.is_empty())
+    };
+    loop {
+        let mut added = Vec::new();
+        for table in &last.tables {
+            if !relevant.contains(&table.name) || !fewer_set.contains(table.name.as_str()) {
+                continue;
+            }
+            for column in &table.columns {
+                if !column.nullable
+                    && let Some(parent) = &column.references
+                    && empty(parent)
+                    && !relevant.contains(parent)
+                {
+                    added.push(parent.clone());
+                }
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        relevant.extend(added);
+    }
+    fewer.retain(|(table, _)| relevant.contains(table));
+}
+
+/// The tables of `last` that the draft touches, by their name in `last`. Conservative: when
+/// the diff cannot be computed, every table of `last` is treated as touched so no warning is
+/// hidden.
+fn touched_tables(last: &Snapshot, draft_schema: &Snapshot, draft_sql: &str) -> HashSet<String> {
+    let parsed = crate::migration::parse(draft_sql);
+    let Ok(diff) = crate::diff::diff(last, draft_schema, &parsed.decisions) else {
+        return last.tables.iter().map(|t| t.name.clone()).collect();
+    };
+    let mut renamed: HashMap<&str, &str> = HashMap::new();
+    for change in &diff.changes {
+        if let Change::RenameTable { from, to } = change {
+            renamed.insert(to.as_str(), from.as_str());
+        }
+    }
+    let old_name =
+        |name: &str| -> String { renamed.get(name).copied().unwrap_or(name).to_string() };
+
+    let mut touched = HashSet::new();
+    for change in &diff.changes {
+        match change {
+            Change::CreateTable(_) => {}
+            Change::DropTable(table) => {
+                touched.insert(table.clone());
+                for other in &last.tables {
+                    if other
+                        .columns
+                        .iter()
+                        .any(|c| c.references.as_deref() == Some(table.as_str()))
+                    {
+                        touched.insert(other.name.clone());
+                    }
+                }
+            }
+            Change::RenameTable { from, .. } => {
+                touched.insert(from.clone());
+            }
+            Change::AddColumn { table, column } => {
+                touched.insert(old_name(table));
+                if let Some(parent) = &column.references {
+                    touched.insert(old_name(parent));
+                }
+            }
+            Change::AlterColumn { table, to, .. } => {
+                touched.insert(old_name(table));
+                if let Some(parent) = &to.references {
+                    touched.insert(old_name(parent));
+                }
+            }
+            Change::DropColumn { table, .. }
+            | Change::RenameColumn { table, .. }
+            | Change::AddIndex { table, .. }
+            | Change::DropIndex { table, .. }
+            | Change::RenameIndex { table, .. } => {
+                touched.insert(old_name(table));
+            }
+        }
+    }
+
+    let has_markers = draft_sql.lines().any(|line| {
+        line == "-- generated"
+            || line == "-- sql: written by hand"
+            || line.starts_with("-- data: ")
+            || line.starts_with("-- before drop: ")
+    });
+    let mut scan = |sql: &str| {
+        let stripped = strip_sql_comments(sql);
+        for table in &last.tables {
+            if !touched.contains(&table.name) && contains_word(&stripped, &table.name) {
+                touched.insert(table.name.clone());
+            }
+        }
+    };
+    if has_markers {
+        for (_, body) in &parsed.data {
+            scan(body);
+        }
+        for (_, body) in &parsed.moved {
+            scan(body);
+        }
+        if let Some(sql) = &parsed.sql {
+            scan(sql);
+        }
+    } else {
+        scan(draft_sql);
+    }
+    touched
+}
+
+/// Strips SQL line (`-- ...`) and nested block (`/* ... */`) comments while keeping `'...'`
+/// and `"..."` literals intact.
+fn strip_sql_comments(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        if depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                depth += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    out.push(' ');
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            let ch = sql[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            if ch == q as char {
+                if i < bytes.len() && bytes[i] == q {
+                    out.push(q as char);
+                    i += 1;
+                } else {
+                    quote = None;
+                }
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push(' ');
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth = 1;
+            i += 2;
+        } else if bytes[i] == b'\'' || bytes[i] == b'"' {
+            quote = Some(bytes[i]);
+            out.push(bytes[i] as char);
+            i += 1;
+        } else {
+            let ch = sql[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Whether `haystack` contains `needle` as a whole identifier word (case-insensitive, bounded
+/// by non-`[a-zA-Z0-9_]`).
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let haystack = haystack.to_ascii_lowercase();
+    let needle = needle.to_ascii_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(&needle) {
+        let at = start + offset;
+        let end = at + needle.len();
+        let before = at > 0 && is_word(bytes[at - 1]);
+        let after = end < bytes.len() && is_word(bytes[end]);
+        if !before && !after {
+            return true;
+        }
+        start = at + haystack[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 /// The tables, each after those its required references point to; a cycle, in their order.
@@ -236,6 +465,9 @@ fn value(column: &SnapshotColumn, row: usize, engine: Engine) -> String {
     if sql.ends_with("[]") {
         return "'{}'".to_string();
     }
+    if let Some(geometry) = spatial(&sql, row) {
+        return geometry;
+    }
     let number = |rules: &Rules| {
         let low = rules.min.unwrap_or(0.0);
         let value = low + row as f64;
@@ -262,6 +494,86 @@ fn value(column: &SnapshotColumn, row: usize, engine: Engine) -> String {
         _ if rules.json => quote(&format!("{{\"row\": {row}}}")),
         _ => quote(&text(row, &rules, &sql)),
     }
+}
+
+/// A valid, distinct PostGIS EWKT/WKT literal for a `geography` or `geometry` column, or
+/// `None` if `sql` is not a PostGIS spatial type. `sql` is lowercased.
+fn spatial(sql: &str, row: usize) -> Option<String> {
+    let sql = sql.trim();
+    let sql = sql.strip_prefix("public.").unwrap_or(sql);
+    let (is_geography, rest) = if let Some(rest) = sql.strip_prefix("geography") {
+        (true, rest)
+    } else {
+        (false, sql.strip_prefix("geometry")?)
+    };
+    let rest = rest.trim();
+    let typmod = if rest.is_empty() {
+        None
+    } else {
+        Some(rest.strip_prefix('(')?.strip_suffix(')')?)
+    };
+    let (kind, srid) = match typmod {
+        None => ("", None),
+        Some(inner) => match inner.split_once(',') {
+            Some((kind, srid)) => {
+                let srid = srid.trim();
+                let srid = if srid.is_empty() {
+                    None
+                } else {
+                    Some(srid.parse::<u32>().ok()?)
+                };
+                (kind.trim(), srid)
+            }
+            None => (inner.trim(), None),
+        },
+    };
+    let srid = match srid.filter(|&n| n > 0) {
+        Some(n) => Some(n),
+        None if is_geography => Some(4326),
+        None => None,
+    };
+    let (base, dim, tail) = if let Some(base) = kind
+        .strip_suffix("zm")
+        .map(str::trim_end)
+        .filter(|b| !b.is_empty())
+    {
+        (base, " ZM", " 0 0")
+    } else if let Some(base) = kind
+        .strip_suffix('z')
+        .map(str::trim_end)
+        .filter(|b| !b.is_empty())
+    {
+        (base, " Z", " 0")
+    } else if let Some(base) = kind
+        .strip_suffix('m')
+        .map(str::trim_end)
+        .filter(|b| !b.is_empty())
+    {
+        (base, " M", " 0")
+    } else {
+        (kind, "", "")
+    };
+    let c = (row % 40) * 2;
+    let c1 = c + 1;
+    let wkt = match base {
+        "point" | "geometry" | "" => format!("POINT{dim}({c} {c}{tail})"),
+        "linestring" => format!("LINESTRING{dim}({c} {c}{tail}, {c1} {c1}{tail})"),
+        "polygon" => format!(
+            "POLYGON{dim}(({c} {c}{tail}, {c1} {c}{tail}, {c1} {c1}{tail}, {c} {c1}{tail}, {c} {c}{tail}))"
+        ),
+        "multipoint" => format!("MULTIPOINT{dim}(({c} {c}{tail}))"),
+        "multilinestring" => format!("MULTILINESTRING{dim}(({c} {c}{tail}, {c1} {c1}{tail}))"),
+        "multipolygon" => format!(
+            "MULTIPOLYGON{dim}((({c} {c}{tail}, {c1} {c}{tail}, {c1} {c1}{tail}, {c} {c1}{tail}, {c} {c}{tail})))"
+        ),
+        "geometrycollection" => format!("GEOMETRYCOLLECTION{dim}(POINT{dim}({c} {c}{tail}))"),
+        _ => return None,
+    };
+    let ewkt = match srid {
+        Some(n) => format!("SRID={n};{wkt}"),
+        None => wkt,
+    };
+    Some(quote(&ewkt))
 }
 
 /// A text of row `row`: a date and a time, which SQLite's dates are, within the lengths.
@@ -492,5 +804,302 @@ mod tests {
             .map(|table| table.name.as_str())
             .collect();
         assert_eq!(names, ["shops", "orders"]);
+    }
+
+    #[test]
+    fn spatial_columns_get_valid_distinct_geometries() {
+        let val =
+            |sql: &str, row: usize| value(&column("g", sql, false, None), row, Engine::Postgres);
+
+        assert_eq!(val("geography(Point,4326)", 0), "'SRID=4326;POINT(0 0)'");
+        assert_eq!(val("geography(Point,4326)", 1), "'SRID=4326;POINT(2 2)'");
+        assert_eq!(
+            val("geography(MultiPolygon,4326)", 0),
+            "'SRID=4326;MULTIPOLYGON(((0 0, 1 0, 1 1, 0 1, 0 0)))'"
+        );
+        assert_eq!(
+            val("geography(MultiPolygon,4326)", 1),
+            "'SRID=4326;MULTIPOLYGON(((2 2, 3 2, 3 3, 2 3, 2 2)))'"
+        );
+        assert_ne!(
+            val("geography(MultiPolygon,4326)", 0),
+            val("geography(MultiPolygon,4326)", 1)
+        );
+        assert_eq!(val("geography(Point, 4326)", 0), "'SRID=4326;POINT(0 0)'");
+        assert_eq!(
+            val("GEOGRAPHY(Polygon, 4326)", 0),
+            "'SRID=4326;POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))'"
+        );
+        assert_eq!(val("geometry(Point, 2154)", 0), "'SRID=2154;POINT(0 0)'");
+        assert_eq!(
+            val("geometry(LineString, 4326)", 0),
+            "'SRID=4326;LINESTRING(0 0, 1 1)'"
+        );
+        assert_eq!(
+            val("geometry(MultiPoint, 4326)", 0),
+            "'SRID=4326;MULTIPOINT((0 0))'"
+        );
+        assert_eq!(
+            val("geometry(MultiLineString, 4326)", 0),
+            "'SRID=4326;MULTILINESTRING((0 0, 1 1))'"
+        );
+        assert_eq!(
+            val("geometry(GeometryCollection, 4326)", 0),
+            "'SRID=4326;GEOMETRYCOLLECTION(POINT(0 0))'"
+        );
+        assert_eq!(val("geography", 0), "'SRID=4326;POINT(0 0)'");
+        assert_eq!(val("geometry", 0), "'POINT(0 0)'");
+        assert_eq!(val("geometry(Point)", 0), "'POINT(0 0)'");
+        assert_eq!(
+            val("geography(PointZ, 4326)", 0),
+            "'SRID=4326;POINT Z(0 0 0)'"
+        );
+        assert_eq!(
+            val("geometry(PointZM, 4326)", 0),
+            "'SRID=4326;POINT ZM(0 0 0 0)'"
+        );
+        assert_eq!(val("geometry(PointM)", 0), "'POINT M(0 0 0)'");
+        assert_eq!(
+            val("public.geography(Point,4326)", 0),
+            "'SRID=4326;POINT(0 0)'"
+        );
+        assert_eq!(val("geography(Point,4326)[]", 0), "'{}'");
+        assert_eq!(val("geography_note", 0), "'2026-01-01T10:00:00Z'");
+    }
+
+    fn table(name: &str, columns: Vec<SnapshotColumn>) -> SnapshotTable {
+        SnapshotTable {
+            name: name.into(),
+            columns,
+            indexes: Vec::new(),
+        }
+    }
+
+    fn fk(name: &str, parent: &str, nullable: bool) -> SnapshotColumn {
+        SnapshotColumn {
+            references: Some(parent.into()),
+            ..column(name, "uuid", nullable, None)
+        }
+    }
+
+    fn snapshot(tables: Vec<SnapshotTable>) -> Snapshot {
+        Snapshot {
+            engine: Engine::Postgres,
+            tables,
+        }
+    }
+
+    #[test]
+    fn fewer_keeps_only_tables_touched_by_the_draft() {
+        let base = snapshot(vec![
+            table(
+                "properties",
+                vec![
+                    column("id", "uuid", false, None),
+                    column("name", "text", false, None),
+                ],
+            ),
+            table(
+                "properties_archive",
+                vec![column("id", "uuid", false, None)],
+            ),
+            table(
+                "bookings",
+                vec![
+                    column("id", "uuid", false, None),
+                    fk("property_id", "properties", false),
+                ],
+            ),
+            table("notes", vec![column("id", "uuid", false, None)]),
+        ]);
+        let all_written = vec![
+            ("properties".into(), vec![]),
+            ("properties_archive".into(), vec![]),
+            ("bookings".into(), vec![]),
+            ("notes".into(), vec![0, 1]),
+        ];
+
+        // CreateTable referencing an existing table does not mark the existing table touched.
+        let mut with_new_table = base.clone();
+        with_new_table.tables.push(table(
+            "visits",
+            vec![
+                column("id", "uuid", false, None),
+                fk("property_id", "properties", false),
+            ],
+        ));
+        let mut fewer = vec![("properties".into(), "check failed".into())];
+        retain_touched(
+            &mut fewer,
+            &base,
+            &with_new_table,
+            "-- generated\nCREATE TABLE visits (id uuid PRIMARY KEY, property_id uuid REFERENCES properties(id));\n",
+            &all_written,
+        );
+        assert!(fewer.is_empty(), "{fewer:?}");
+
+        // AddColumn on an unrelated table drops untouched tables from fewer.
+        let mut altered_notes = base.clone();
+        altered_notes
+            .tables
+            .iter_mut()
+            .find(|t| t.name == "notes")
+            .unwrap()
+            .columns
+            .push(column("tag", "text", true, None));
+        let mut fewer = vec![
+            ("properties".into(), "check failed".into()),
+            ("bookings".into(), "no row".into()),
+        ];
+        retain_touched(
+            &mut fewer,
+            &base,
+            &altered_notes,
+            "-- generated\nALTER TABLE notes ADD COLUMN tag text;\n",
+            &all_written,
+        );
+        assert!(fewer.is_empty(), "{fewer:?}");
+
+        // RenameTable + AddColumn keeps the old table name from last.schema.
+        let mut renamed = base.clone();
+        let props = renamed
+            .tables
+            .iter_mut()
+            .find(|t| t.name == "properties")
+            .unwrap();
+        props.name = "listings".into();
+        props.columns.push(column("title", "text", true, None));
+        let mut fewer = vec![
+            ("properties".into(), "check failed".into()),
+            ("properties_archive".into(), "check failed".into()),
+        ];
+        retain_touched(
+            &mut fewer,
+            &base,
+            &renamed,
+            "-- rename: properties=listings\n\n-- generated\nALTER TABLE properties RENAME TO listings;\nALTER TABLE listings ADD COLUMN title text;\n",
+            &all_written,
+        );
+        assert_eq!(
+            fewer.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            ["properties"]
+        );
+
+        // DropTable keeps both the dropped table and its FK child.
+        let mut dropped = base.clone();
+        dropped.tables.retain(|t| t.name != "properties");
+        let mut fewer = vec![
+            ("properties".into(), "check failed".into()),
+            ("bookings".into(), "no row".into()),
+            ("properties_archive".into(), "check failed".into()),
+        ];
+        retain_touched(
+            &mut fewer,
+            &base,
+            &dropped,
+            "-- drop: properties\n\n-- generated\nDROP TABLE properties;\n",
+            &all_written,
+        );
+        assert_eq!(
+            fewer.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            ["properties", "bookings"]
+        );
+
+        // Hand-written -- data: and -- sql: mark referenced tables while ignoring comments
+        // and substring matches (e.g. `properties` inside `properties_archive` or comments).
+        let sql_hand = "\
+-- generated
+ALTER TABLE notes ADD COLUMN tag text;
+
+-- data: notes.tag
+-- properties_archive should be ignored here
+/* nested /* properties_archive */ still ignored */
+UPDATE notes SET tag = '-- not a comment' FROM properties WHERE notes.id = properties.id;
+
+-- sql: written by hand
+SELECT count(*) FROM \"bookings\";
+";
+        let mut fewer = vec![
+            ("properties".into(), "check failed".into()),
+            ("properties_archive".into(), "check failed".into()),
+            ("bookings".into(), "no row".into()),
+        ];
+        retain_touched(&mut fewer, &base, &altered_notes, sql_hand, &all_written);
+        assert_eq!(
+            fewer.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            ["properties", "bookings"]
+        );
+        assert!(!contains_word(
+            "SELECT * FROM properties_archive",
+            "properties"
+        ));
+        assert!(!contains_word(
+            "SELECT * FROM properties_archive",
+            "property"
+        ));
+        assert!(contains_word("SELECT * FROM PROPERTIES", "properties"));
+
+        // Root-cause parent propagation: touched child fails due to 0-row required parent -> both kept.
+        let mut altered_bookings = base.clone();
+        altered_bookings
+            .tables
+            .iter_mut()
+            .find(|t| t.name == "bookings")
+            .unwrap()
+            .columns
+            .push(column("note", "text", true, None));
+        let mut fewer = vec![
+            ("properties".into(), "check failed".into()),
+            (
+                "bookings".into(),
+                "`properties`, which `property_id` refers to, holds no row".into(),
+            ),
+            ("properties_archive".into(), "check failed".into()),
+        ];
+        retain_touched(
+            &mut fewer,
+            &base,
+            &altered_bookings,
+            "-- generated\nALTER TABLE bookings ADD COLUMN note text;\n",
+            &all_written,
+        );
+        assert_eq!(
+            fewer.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            ["properties", "bookings"]
+        );
+
+        // Touched child succeeds despite a 1-row parent -> neither reported.
+        let partial_written = vec![
+            ("properties".into(), vec![0]),
+            ("properties_archive".into(), vec![]),
+            ("bookings".into(), vec![0, 1]),
+            ("notes".into(), vec![0, 1]),
+        ];
+        let mut fewer = vec![("properties".into(), "row 1 failed".into())];
+        retain_touched(
+            &mut fewer,
+            &base,
+            &altered_bookings,
+            "-- generated\nALTER TABLE bookings ADD COLUMN note text;\n",
+            &partial_written,
+        );
+        assert!(fewer.is_empty(), "{fewer:?}");
+
+        // Conservative fallback when diff fails (e.g. undecided rename/drop): keep every table.
+        let mut fewer = vec![
+            ("properties".into(), "check failed".into()),
+            ("properties_archive".into(), "check failed".into()),
+        ];
+        retain_touched(
+            &mut fewer,
+            &base,
+            &renamed,
+            "-- generated\nALTER TABLE properties RENAME TO listings;\n",
+            &all_written,
+        );
+        assert_eq!(
+            fewer.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            ["properties", "properties_archive"]
+        );
     }
 }

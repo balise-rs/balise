@@ -1,0 +1,119 @@
+error[E0277]: CMP0065: `PropertyBudget::upsert` is on columns that no unique key of `PropertyBudget` has
+  --> tests/ui-orm/upsert_missing_owner.rs:29:5
+   |
+29 |     PropertyBudget::upsert(db, new, |b| b.property).await
+   |     ^^^^^^^^^^^^^^ not a unique key of `PropertyBudget`
+   |
+   = help: the trait `Key<PropertyBudget>` is not implemented for `balise::__private::orm::KeyColumn<PropertyBudget, 2>`
+   = note: fix: Declare a full `#[unique(…)]` key on `PropertyBudget` with these fields (including the owner field on an owned model), or upsert on a key it has. A partial key (`when(…)`) cannot be an upsert key.
+   = note: more: balise explain CMP0065
+help: the trait `Key<User>` is implemented for `balise::__private::orm::KeyColumn<User, 1>`
+  --> tests/ui-orm/upsert_missing_owner.rs:3:10
+   |
+ 3 | #[derive(Model)]
+   |          ^^^^^
+note: required by a bound in `upsert`
+  --> $WORKSPACE/crates/balise-orm/src/write.rs
+   |
+   | pub trait Write: Model {
+...
+   |     fn upsert<K: Key<Self>>(
+   |                  ^^^^^^^^^ required by this bound in `Write::upsert`
+   = note: this error originates in the derive macro `Model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0065: `PropertyBudget::upsert` is on columns that no unique key of `PropertyBudget` has
+  --> tests/ui-orm/upsert_missing_owner.rs:29:5
+   |
+29 |     PropertyBudget::upsert(db, new, |b| b.property).await
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a unique key of `PropertyBudget`
+   |
+   = help: the trait `Key<PropertyBudget>` is not implemented for `balise::__private::orm::KeyColumn<PropertyBudget, 2>`
+   = note: fix: Declare a full `#[unique(…)]` key on `PropertyBudget` with these fields (including the owner field on an owned model), or upsert on a key it has. A partial key (`when(…)`) cannot be an upsert key.
+   = note: more: balise explain CMP0065
+help: the trait `Key<User>` is implemented for `balise::__private::orm::KeyColumn<User, 1>`
+  --> tests/ui-orm/upsert_missing_owner.rs:3:10
+   |
+ 3 | #[derive(Model)]
+   |          ^^^^^
+note: required by a bound in `upsert`
+  --> $WORKSPACE/crates/balise-orm/src/write.rs
+   |
+   | pub trait Write: Model {
+...
+   |     fn upsert<K: Key<Self>>(
+   |                  ^^^^^^^^^ required by this bound in `Write::upsert`
+   = note: this error originates in the derive macro `Model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0065: `PropertyBudget::upsert` is on columns that no unique key of `PropertyBudget` has
+  --> tests/ui-orm/upsert_missing_owner.rs:29:53
+   |
+29 |     PropertyBudget::upsert(db, new, |b| b.property).await
+   |                                                     ^^^^^ not a unique key of `PropertyBudget`
+   |
+   = help: the trait `Key<PropertyBudget>` is not implemented for `balise::__private::orm::KeyColumn<PropertyBudget, 2>`
+   = note: fix: Declare a full `#[unique(…)]` key on `PropertyBudget` with these fields (including the owner field on an owned model), or upsert on a key it has. A partial key (`when(…)`) cannot be an upsert key.
+   = note: more: balise explain CMP0065
+help: the trait `Key<User>` is implemented for `balise::__private::orm::KeyColumn<User, 1>`
+  --> tests/ui-orm/upsert_missing_owner.rs:3:10
+   |
+ 3 | #[derive(Model)]
+   |          ^^^^^
+note: required by a bound in `upsert`
+  --> $WORKSPACE/crates/balise-orm/src/write.rs
+   |
+   | pub trait Write: Model {
+...
+   |     fn upsert<K: Key<Self>>(
+   |                  ^^^^^^^^^ required by this bound in `Write::upsert`
+   = note: this error originates in the derive macro `Model` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0065: `PropertyBudget::upsert` is on columns that no unique key of `PropertyBudget` has
+  --> tests/ui-orm/upsert_missing_owner.rs:33:5
+   |
+33 |     PropertyBudget::upsert(db, new, |b| (b.user, b.property)).await
+   |     ^^^^^^^^^^^^^^ not a unique key of `PropertyBudget`
+   |
+   = help: the trait `Key<PropertyBudget>` is not implemented for `(balise::__private::orm::KeyColumn<PropertyBudget, 1>, balise::__private::orm::KeyColumn<PropertyBudget, 2>)`
+   = note: fix: Declare a full `#[unique(…)]` key on `PropertyBudget` with these fields (including the owner field on an owned model), or upsert on a key it has. A partial key (`when(…)`) cannot be an upsert key.
+   = note: more: balise explain CMP0065
+note: required by a bound in `upsert`
+  --> $WORKSPACE/crates/balise-orm/src/write.rs
+   |
+   | pub trait Write: Model {
+...
+   |     fn upsert<K: Key<Self>>(
+   |                  ^^^^^^^^^ required by this bound in `Write::upsert`
+
+error[E0277]: CMP0065: `PropertyBudget::upsert` is on columns that no unique key of `PropertyBudget` has
+  --> tests/ui-orm/upsert_missing_owner.rs:33:5
+   |
+33 |     PropertyBudget::upsert(db, new, |b| (b.user, b.property)).await
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a unique key of `PropertyBudget`
+   |
+   = help: the trait `Key<PropertyBudget>` is not implemented for `(balise::__private::orm::KeyColumn<PropertyBudget, 1>, balise::__private::orm::KeyColumn<PropertyBudget, 2>)`
+   = note: fix: Declare a full `#[unique(…)]` key on `PropertyBudget` with these fields (including the owner field on an owned model), or upsert on a key it has. A partial key (`when(…)`) cannot be an upsert key.
+   = note: more: balise explain CMP0065
+note: required by a bound in `upsert`
+  --> $WORKSPACE/crates/balise-orm/src/write.rs
+   |
+   | pub trait Write: Model {
+...
+   |     fn upsert<K: Key<Self>>(
+   |                  ^^^^^^^^^ required by this bound in `Write::upsert`
+
+error[E0277]: CMP0065: `PropertyBudget::upsert` is on columns that no unique key of `PropertyBudget` has
+  --> tests/ui-orm/upsert_missing_owner.rs:33:63
+   |
+33 |     PropertyBudget::upsert(db, new, |b| (b.user, b.property)).await
+   |                                                               ^^^^^ not a unique key of `PropertyBudget`
+   |
+   = help: the trait `Key<PropertyBudget>` is not implemented for `(balise::__private::orm::KeyColumn<PropertyBudget, 1>, balise::__private::orm::KeyColumn<PropertyBudget, 2>)`
+   = note: fix: Declare a full `#[unique(…)]` key on `PropertyBudget` with these fields (including the owner field on an owned model), or upsert on a key it has. A partial key (`when(…)`) cannot be an upsert key.
+   = note: more: balise explain CMP0065
+note: required by a bound in `upsert`
+  --> $WORKSPACE/crates/balise-orm/src/write.rs
+   |
+   | pub trait Write: Model {
+...
+   |     fn upsert<K: Key<Self>>(
+   |                  ^^^^^^^^^ required by this bound in `Write::upsert`

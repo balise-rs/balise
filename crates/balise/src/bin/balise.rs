@@ -7,7 +7,7 @@
 //! on Balise itself.
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -122,10 +122,91 @@ fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+fn non_empty_env(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Cargo's `bin` directory (`$CARGO_HOME/bin`, else `$HOME/.cargo/bin` or
+/// `%USERPROFILE%\.cargo\bin`), when it exists on disk.
+fn cargo_bin() -> Option<PathBuf> {
+    let base = non_empty_env("CARGO_HOME").or_else(|| {
+        non_empty_env("HOME")
+            .or_else(|| non_empty_env("USERPROFILE"))
+            .map(|dir| dir.join(".cargo"))
+    })?;
+    let bin = base.join("bin");
+    bin.is_dir().then_some(bin)
+}
+
+/// Returns `current` with `cargo_bin` appended when `cargo_bin` is present and not already
+/// in `current`; returns `None` if `PATH` needs no change.
+fn path_with_cargo_bin(current: Option<&OsStr>, cargo_bin: Option<&Path>) -> Option<OsString> {
+    let bin = cargo_bin?;
+    let mut entries: Vec<PathBuf> = match current {
+        Some(path) if !path.is_empty() => env::split_paths(path).collect(),
+        _ => Vec::new(),
+    };
+    if entries.iter().any(|entry| entry == bin) {
+        return None;
+    }
+    entries.push(bin.to_path_buf());
+    env::join_paths(entries).ok()
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Resolves the `cargo` executable: existing `PATH` entries first, then `cargo_bin`, falling
+/// back to bare `cargo`.
+fn cargo_program(current_path: Option<&OsStr>, cargo_bin: Option<&Path>) -> PathBuf {
+    let name = format!("cargo{}", env::consts::EXE_SUFFIX);
+    if let Some(path) = current_path.filter(|value| !value.is_empty()) {
+        for dir in env::split_paths(path) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            let candidate = dir.join(&name);
+            if is_executable(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    if let Some(dir) = cargo_bin {
+        let candidate = dir.join(&name);
+        if is_executable(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from("cargo")
+}
+
 /// Installs the CLI of `version` into `root`, once.
 fn install(version: &str, root: &Path) -> Result<(), String> {
     eprintln!("Installing the Balise CLI {version}, once for this version…");
-    let status = Command::new("cargo")
+    let current_path = env::var_os("PATH");
+    let bin = cargo_bin();
+    let mut command = Command::new(cargo_program(current_path.as_deref(), bin.as_deref()));
+    if let Some(path) = path_with_cargo_bin(current_path.as_deref(), bin.as_deref()) {
+        command.env("PATH", path);
+    }
+    let status = command
         .args(["install", "balise-cli", "--locked", "--quiet", "--version"])
         .arg(format!("={version}"))
         .arg("--root")
@@ -144,6 +225,11 @@ fn install(version: &str, root: &Path) -> Result<(), String> {
 fn run(cli: &Path, args: &[OsString]) -> ExitCode {
     let mut command = Command::new(cli);
     command.args(args);
+    let current_path = env::var_os("PATH");
+    let bin = cargo_bin();
+    if let Some(path) = path_with_cargo_bin(current_path.as_deref(), bin.as_deref()) {
+        command.env("PATH", path);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -208,5 +294,96 @@ mod tests {
         assert_eq!(args, ["new", "shop", "--no-front"].map(OsString::from));
         let mut args = vec![OsString::from("--balise-version")];
         assert_eq!(take_option(&mut args, "--balise-version"), Err(()));
+    }
+
+    #[test]
+    fn path_with_cargo_bin_appends_only_when_missing() {
+        let cargo_bin = Path::new("/home/test/.cargo/bin");
+        let current =
+            env::join_paths([Path::new("/usr/local/bin"), Path::new("/usr/bin")]).unwrap();
+        let augmented = path_with_cargo_bin(Some(&current), Some(cargo_bin)).unwrap();
+        let entries: Vec<PathBuf> = env::split_paths(&augmented).collect();
+        assert_eq!(
+            entries,
+            vec![
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                cargo_bin.to_path_buf(),
+            ]
+        );
+
+        // Already present (exact or with trailing slash): untouched.
+        assert_eq!(path_with_cargo_bin(Some(&augmented), Some(cargo_bin)), None);
+        let with_slash =
+            env::join_paths([Path::new("/usr/bin"), Path::new("/home/test/.cargo/bin/")]).unwrap();
+        assert_eq!(
+            path_with_cargo_bin(Some(&with_slash), Some(cargo_bin)),
+            None
+        );
+
+        // No cargo_bin: untouched.
+        assert_eq!(path_with_cargo_bin(Some(&current), None), None);
+
+        // Missing or empty PATH: only cargo_bin, with no leading separator.
+        for empty in [None, Some(OsStr::new(""))] {
+            let only = path_with_cargo_bin(empty, Some(cargo_bin)).unwrap();
+            assert_eq!(only, cargo_bin.as_os_str());
+        }
+    }
+
+    #[test]
+    fn cargo_program_prefers_existing_path_then_cargo_bin() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = TempDir(
+            env::temp_dir().join(format!("balise-launcher-cargo-test-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&root.0);
+        let first = root.0.join("first");
+        let fallback = root.0.join("cargo-bin");
+        let empty = root.0.join("empty");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&fallback).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+
+        let name = format!("cargo{}", env::consts::EXE_SUFFIX);
+        let first_cargo = first.join(&name);
+        let fallback_cargo = fallback.join(&name);
+        let make_exec = |path: &Path| {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        make_exec(&first_cargo);
+        make_exec(&fallback_cargo);
+
+        // Prefers existing PATH entry over cargo_bin.
+        let with_first = env::join_paths([&empty, &first]).unwrap();
+        assert_eq!(
+            cargo_program(Some(&with_first), Some(&fallback)),
+            first_cargo
+        );
+
+        // Falls back to cargo_bin when PATH has no cargo.
+        let without_cargo = env::join_paths([&empty]).unwrap();
+        assert_eq!(
+            cargo_program(Some(&without_cargo), Some(&fallback)),
+            fallback_cargo
+        );
+
+        // Falls back to bare "cargo" when neither has it.
+        assert_eq!(
+            cargo_program(Some(&without_cargo), Some(&empty)),
+            PathBuf::from("cargo")
+        );
+        assert_eq!(cargo_program(None, None), PathBuf::from("cargo"));
     }
 }

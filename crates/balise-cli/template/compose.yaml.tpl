@@ -48,11 +48,16 @@ services:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise
       - POSTGRES_DB=app
+    # PostgreSQL's fast shutdown ends with a checkpoint: Docker's 10 s default can kill it
+    # mid-checkpoint, and the next start then replays its WAL (10 to 60 s).
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "balise", "-d", "app"]
       interval: 1s
       timeout: 3s
       retries: 30
+      # Recovery after a crash is not a failure: its probes do not count for 2 minutes.
+      start_period: 120s
     volumes:
       - db:/var/lib/postgresql
 {{/if}}{{#if postgis}}
@@ -64,11 +69,16 @@ services:
       - POSTGRES_USER=balise
       - POSTGRES_PASSWORD=balise
       - POSTGRES_DB=app
+    # PostgreSQL's fast shutdown ends with a checkpoint: Docker's 10 s default can kill it
+    # mid-checkpoint, and the next start then replays its WAL (10 to 60 s).
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "balise", "-d", "app"]
       interval: 1s
       timeout: 3s
       retries: 30
+      # Recovery after a crash is not a failure: its probes do not count for 2 minutes.
+      start_period: 120s
     volumes:
       - db:/var/lib/postgresql
 {{/if}}{{#if front}}

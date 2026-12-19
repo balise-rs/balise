@@ -1850,7 +1850,7 @@ on a `HasMany`, the field of the other model that refers to this one, when it ha
 
 `#[unique(a, b)]` · option of `#[derive(Model)]`
 
-on the model, a `UNIQUE` index over the fields; no two rows hold the same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile error. For one field, `#[field(unique)]`. The key can hold for some rows only, with `when(…)` as its last item: `#[unique(property, when(is_cover = true))]` is one cover photo per property, any number of others. Conditions are separated by commas and all must hold; each is `field = value` or `field != value`, with `true`, `false`, `None` (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a partial `UNIQUE` index on both engines, and not a key to `upsert` on (`DB0031`).
+on the model, a `UNIQUE` index over the fields; no two rows hold the same values. A duplicate is `409`, `DB0027`; a field the model does not have is a compile error. For one field, `#[field(unique)]`. The key can hold for some rows only, with `when(…)` as its last item: `#[unique(property, when(is_cover = true))]` is one cover photo per property, any number of others. Conditions are separated by commas and all must hold; each is `field = value` or `field != value`, with `true`, `false`, `None` (empty: `when(deleted_at = None)`) or a variant of an enum, `Status::Archived`. It is a partial `UNIQUE` index on both engines, and not a key to `upsert` on (`CMP0065`).
 
 ### #[index(a, b)]
 
@@ -2856,7 +2856,7 @@ Inserts rows in one query per few thousand, and returns them as written, in orde
 
 ### query::Write::upsert
 
-`fn upsert<K: Key<Self>>(db: Db, new: impl NewRow<Model = Self>, key: impl FnOnce(&Self::Columns) -> K) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
+`fn upsert<K: Key<Self>>(db: Db, new: impl NewRow<Model = Self>, key: impl FnOnce(&Self::KeyColumns) -> K) -> impl Future<Output = Result<Self, Error>> + Send` · method of `query::Write`
 
 Inserts a row, or updates the row with the same values in a unique key the model
 declares: `Order::upsert(db, new_order, |o| o.reference)`, `|o| (o.shop, o.day)` for
@@ -3736,6 +3736,7 @@ session.lifetime = "30d"
 - `CMP0062` A schedule Balise cannot read
 - `CMP0063` A bound that does not fit its field's type
 - `CMP0064` Answer type not readable
+- `CMP0065` An upsert key no unique key of the model has
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -3845,6 +3846,7 @@ session.lifetime = "30d"
 - `DEV0041` `--inspect` matched nothing
 - `DEV0042` The headless browser refused a command
 - `DEV0043` The headless browser cannot emulate a safe area
+- `DEV0044` The dev database is still recovering
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type

@@ -596,6 +596,8 @@ an upsert never touches another owner's row.
 A key that holds only for some rows, `#[unique(property, when(is_cover = true))]`, is not a
 key to upsert on: no argument says which of the rows it holds for, so the database could not
 tell whether the row exists. Insert, or read the row by its condition and update it.
+
+Invalid upsert keys are now caught at compile time (`CMP0065`).
 "#,
     }
     DB0032 {

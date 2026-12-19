@@ -107,6 +107,8 @@ pub(crate) fn write(event: Event) {
 pub struct RequestContext {
     pub request_id: String,
     pub handler: String,
+    /// The route, as `GET /orders/{id}`: what a task it starts says it was started by.
+    pub route: String,
 }
 
 static CONTEXT: OnceLock<fn() -> Option<RequestContext>> = OnceLock::new();
