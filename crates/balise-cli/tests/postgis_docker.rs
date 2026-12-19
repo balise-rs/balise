@@ -107,6 +107,7 @@ fn the_dev_database_is_switched_with_its_data_and_a_failed_check_is_undone() {
         .join("../..")
         .canonicalize()
         .unwrap();
+    let name = support::unique("postgis-switch");
     let cwd = support::temp("balise-postgis-docker-tests");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
@@ -114,7 +115,7 @@ fn the_dev_database_is_switched_with_its_data_and_a_failed_check_is_undone() {
         &cwd,
         &[
             "new",
-            "postgis-switch",
+            &name,
             "--db",
             "postgres",
             "--no-front",
@@ -125,7 +126,7 @@ fn the_dev_database_is_switched_with_its_data_and_a_failed_check_is_undone() {
         ],
     );
     assert_eq!(code, 0, "{out}");
-    let root = cwd.join("postgis-switch");
+    let root = cwd.join(&name);
     let original = std::fs::read_to_string(root.join("compose.yaml")).unwrap();
     assert!(
         original.contains("image: postgres:19@sha256:"),
@@ -212,6 +213,7 @@ fn a_running_database_is_recreated_when_compose_yaml_names_another_image() {
         .join("../..")
         .canonicalize()
         .unwrap();
+    let name = support::unique("image-change");
     let cwd = support::temp("balise-image-change-docker-tests");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
@@ -219,7 +221,7 @@ fn a_running_database_is_recreated_when_compose_yaml_names_another_image() {
         &cwd,
         &[
             "new",
-            "image-change",
+            &name,
             "--db",
             "postgres",
             "--no-front",
@@ -230,7 +232,7 @@ fn a_running_database_is_recreated_when_compose_yaml_names_another_image() {
         ],
     );
     assert_eq!(code, 0, "{out}");
-    let root = cwd.join("image-change");
+    let root = cwd.join(&name);
     let original = std::fs::read_to_string(root.join("compose.yaml")).unwrap();
     let postgres = pinned("postgres:");
     let postgis = pinned("postgis/postgis:");
