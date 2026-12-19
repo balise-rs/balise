@@ -2900,7 +2900,8 @@ assert!(app.jobs().failed().await.is_empty());
 `pub fn fake_http(&self, url: &str) -> FakeHttp` · method of `test::TestApp`
 
 Declares what a service the app calls answers; the test never reaches the network.
-The URL is without its query, and the fake ends with what the service answers:
+The URL is without its query (a `?` in it panics: use `.query(…)`), and the fake ends
+with what the service answers:
 
 ```
 app.fake_http("https://api.frankfurter.dev/v1/latest")
@@ -2916,8 +2917,33 @@ assert!(app.http_calls()[0].body().unwrap().contains("items"));
 A fake answers every method, `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `.method("POST")`
 limits it to one, to answer one method differently from the others. The body a call sent is `app.http_calls()[0].body()`.
 
-The newest fake that matches a call answers it, so a test changes what a service says:
-a fake without `.method(…)` replaces the older fakes of the URL, whatever their method. A call no fake answers fails the test: `UPS0008`.
+A fake that asks for parameters answers only the calls that send them: `.query(name,
+value)`, once per parameter, decoded; a call may send more. One endpoint called by town
+code, then by point and radius, has a fake for each, and a fake without `.query(…)` is
+the fallback for the other calls of the URL, also when it is declared later:
+
+```
+app.fake_http("https://api.geo.example/communes")
+    .query("codePostal", "75001").json(json!({ "towns": [{ "name": "Paris" }] }));
+app.fake_http("https://api.geo.example/communes")
+    .query("lat", "48.8").query("lon", "2.3").json(json!({ "towns": [{ "name": "Lutetia" }] }));
+```
+
+`.once()` answers one call, and the `.once()` fakes of a URL answer in the order
+declared, before the others, which answer the calls left:
+
+```
+app.fake_http(url).once().status(503).empty();      // the 1st call
+app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
+app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
+```
+
+Among the fakes that match a call, the `.once()` ones answer first, then the one that
+asks for the most parameters, the newest among equals. A fake replaces the older ones
+with the same URL, method rule and `.query(…)` set, so a test changes what a service
+says; a fake without `.method(…)` replaces those of any method. A call no fake
+answers fails the test: `UPS0008`, with the names of the parameters it sent and those
+the fakes ask for; one that comes after its `.once()` fakes are used up is `UPS0010`.
 
 ### test::TestApp::http_calls
 
@@ -2929,6 +2955,7 @@ and body.
 ```
 let calls = app.http_calls();
 assert_eq!(calls[0].url(), "https://api.frankfurter.dev/v1/latest?base=EUR");
+assert_eq!(calls[0].query("base"), Some("EUR")); // decoded, the first of that name
 ```
 
 ### test::TestApp::file_exists
@@ -3196,6 +3223,33 @@ jobs are taken again by the next `run()`.
 
 Answers only this method, `"POST"`; any method by default.
 
+### test::FakeHttp::query
+
+`pub fn query(mut self, name: &str, value: impl ToString) -> FakeHttp` · method of `test::FakeHttp`
+
+Answers only a call whose query has this parameter, decoded: a call may send more
+parameters than the fakes ask for. Without any `.query(…)`, the fake answers every
+call of the URL, and a fake that asks for more wins over one that asks for less:
+
+```
+app.fake_http("https://api.geo.example/communes").query("codePostal", "75001").json(json!([ … ]));
+app.fake_http("https://api.geo.example/communes").json(json!([]));
+```
+
+### test::FakeHttp::once
+
+`pub fn once(mut self) -> FakeHttp` · method of `test::FakeHttp`
+
+Answers one call only, then is used up. The `.once()` fakes of a URL answer its
+calls in the order declared, before any fake without `.once()`, which answers the
+calls left; once all are used up and no other fake is left, a call fails as `UPS0010`:
+
+```
+app.fake_http(url).once().status(503).empty();      // the 1st call
+app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
+app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
+```
+
 ### test::FakeHttp::status
 
 `pub fn status(mut self, status: u16) -> FakeHttp` · method of `test::FakeHttp`
@@ -3262,6 +3316,13 @@ The URL with its query: `https://api.example.com/v1/latest?base=EUR`.
 
 A header the app sent, by name, whatever its case: `call.header("authorization")`.
 
+### test::HttpCall::query
+
+`pub fn query(&self, name: &str) -> Option<&str>` · method of `test::HttpCall`
+
+A parameter of the query the app sent, decoded: `call.query("base")` is
+`Some("EUR")` for `?base=EUR`. The first one when the name is repeated.
+
 ### test::HttpCall::body
 
 `pub fn body(&self) -> Option<&str>` · method of `test::HttpCall`
@@ -3325,7 +3386,7 @@ None of these exists in Balise; write what follows instead.
 - `anyhow`, `bail!` (anyhow), `thiserror`: Declare errors as an enum that derives `AppError`, each variant with `#[error(status = 409, code = "ORD0001", message = "…", fix = "…")]`; return `Result<T>`, and `?` converts any error.
 - `tracing`, `#[instrument]` (tracing), `log` (the `log` crate), `info!`, `warn!`, `error!`, `debug!`, `trace!` (tracing and the `log` crate): Log with `balise::log::info!(order_id = id, "Order {id} paid")`, and `debug!`, `warn!`, `error!`: fields first, then the message. Each line carries the request's ID and handler.
 - `dotenv`, `dotenvy`: Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.
-- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.
+- `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.query(name, value)` for one parameter's answer, `.once()` for the next call only, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
 - `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
 - `save()` (Rails, Django and SeaORM), `save_changes()`, `insert_into` (Diesel), `create!`, `destroy()` (Rails): Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.
@@ -3752,6 +3813,7 @@ session.lifetime = "30d"
 - `UPS0007` Invalid service URL
 - `UPS0008` No fake for this call
 - `UPS0009` Service answered a redirect
+- `UPS0010` Fakes used up
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type

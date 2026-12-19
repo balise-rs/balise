@@ -42,6 +42,23 @@ impl Target {
         }
     }
 
+    /// The query as decoded pairs, in order: `?a=1&b=x%20y` gives `("a", "1")` and
+    /// `("b", "x y")`; `+` is a space.
+    #[cfg_attr(not(feature = "test"), allow(dead_code))]
+    pub fn query_pairs(&self) -> Vec<(String, String)> {
+        let query = self.path_and_query.split_once('?').map_or("", |(_, q)| q);
+        query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                let decode =
+                    |text: &str| balise_core::text::percent_decode(&text.replace('+', " "));
+                (decode(name), decode(value))
+            })
+            .collect()
+    }
+
     #[cfg_attr(not(feature = "test"), allow(dead_code))]
     pub fn full(&self) -> String {
         let scheme = if self.tls { "https" } else { "http" };
@@ -177,6 +194,18 @@ mod tests {
         assert_eq!((local.port, local.path_and_query.as_str()), (8080, "/"));
         assert_eq!(parse("http://[::1]:3000/x").unwrap().host, "::1");
         assert_eq!(parse("http://h?a=1").unwrap().path_and_query, "/?a=1");
+    }
+
+    #[test]
+    fn a_query_is_read_decoded() {
+        let target = parse("https://h/p?a=1&b=x%20y&c=a+b&d&a=2").unwrap();
+        let pairs = target.query_pairs();
+        assert_eq!(pairs[0], ("a".to_string(), "1".to_string()));
+        assert_eq!(pairs[1], ("b".to_string(), "x y".to_string()));
+        assert_eq!(pairs[2], ("c".to_string(), "a b".to_string()));
+        assert_eq!(pairs[3], ("d".to_string(), String::new()));
+        assert_eq!(pairs.len(), 5);
+        assert!(parse("https://h/p").unwrap().query_pairs().is_empty());
     }
 
     #[test]
