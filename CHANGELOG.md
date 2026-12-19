@@ -51,7 +51,7 @@ What changed in each version of Balise, newest first, written for the people who
 
 ### New error codes
 
-30 codes are new, none was removed or renamed: `DB` 2 (`DB0055`, `DB0056`), `JOB` 11 (`JOB0001`–`JOB0011`), `CMP` 6 (`CMP0060`–`CMP0065`), `CLI` 5 (`CLI0028`–`CLI0032`), `DEV` 3 (`DEV0041`–`DEV0043`), `VAL` 1 (`VAL0010`), `UPS` 1 (`UPS0010`), `AUTH` 1 (`AUTH0007`).
+31 codes are new, none was removed or renamed: `DB` 2 (`DB0055`, `DB0056`), `JOB` 11 (`JOB0001`–`JOB0011`), `CMP` 6 (`CMP0060`–`CMP0065`), `CLI` 5 (`CLI0028`–`CLI0032`), `DEV` 4 (`DEV0041`–`DEV0044`), `VAL` 1 (`VAL0010`), `UPS` 1 (`UPS0010`), `AUTH` 1 (`AUTH0007`).
 
 ## 0.1.0-beta.2
 
