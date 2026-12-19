@@ -10,7 +10,7 @@ export function SignUp() {
   return (
     <main>
       <h1>Sign up</h1>
-      <form onSubmit={form.submit}>
+      <form noValidate onSubmit={form.submit}>
         <label>
           Username
           <input autoComplete="username" {...form.field("username")} />

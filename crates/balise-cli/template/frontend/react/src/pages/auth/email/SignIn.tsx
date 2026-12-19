@@ -11,7 +11,7 @@ export function SignIn() {
   return (
     <main>
       <h1>Sign in</h1>
-      <form onSubmit={form.submit}>
+      <form noValidate onSubmit={form.submit}>
         <label>
           Email
           <input type="email" autoComplete="email" {...form.field("email")} />

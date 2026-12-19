@@ -246,7 +246,7 @@ async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
 }
 ```
 
-`page.ids()` is also on a `Vec` read with `.limit(n)`, which bounds what goes with it as a page does. A list ordered by a value of another table is still a page: `Property::owned_by(&user).query().order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc()).page(db, page)` sorts the properties by their next visit in SQL, the ones without come last, and its cursor holds that value ([data.md](data.md#queries)). Never read the rows to sort them in Rust.
+`take` removes the value from the grouped one, so it is bound with `let mut`. `page.ids()` is also on a `Vec` read with `.limit(n)`, which bounds what goes with it as a page does. A list ordered by a value of another table is still a page: `Property::owned_by(&user).query().order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc()).page(db, page)` sorts the properties by their next visit in SQL, the ones without come last, and its cursor holds that value ([data.md](data.md#queries)). Never read the rows to sort them in Rust.
 
 A field of the model that is a relation becomes the view of what it loaded: `ShopView` for a `BelongsTo<Shop>`, `Vec<LineView>` for a `HasMany<Line>`, `Option<ShopView>` for an `Option<BelongsTo<Shop>>`. Load it with the row (`Order::owned_by(&user).get(db, id).with(|o| o.shop)`): a relation not loaded panics with `DB0032` ([data.md](data.md#loaded-data)).
  
@@ -386,7 +386,7 @@ async fn rates(http: Http) -> Result<RatesView> {
 - A service that fails is an error with its code, which `?` answers: `UPS0001` unreachable (`502`), `UPS0002` an error status (`502`), `UPS0009` a `3xx` that is not followed (`502`, see `http.max_redirects`), `UPS0005` credentials refused, `401` or `403` (`502`, never the `401` that would sign the user out), `UPS0004` an answer `T` cannot read (`502`), `UPS0006` an answer over `http.max_response` (`502`), `UPS0003` too slow (`504`), `UPS0007` a URL that cannot be called (`500`). In production the body of a `5xx` is the generic `HTTP0500` with that status, and the logs hold the code, the service's host and the cause; messages hold the host only, never the URL, whose query may hold a key. To answer with a code and a message of the app's own, map the error: `.await.map_err(|_| RatesError::Unavailable)?`, `RatesError` an `AppError` with `status = 503`.
 - Settings, the `[http]` table of `balise.toml` or `BALISE_HTTP_…`: `http.timeout` (`10s`, a whole call), `http.connect_timeout` (`5s`), `http.max_response` (`5MB`, an answer is read into memory), `http.max_redirects` (`0`, the default: no redirect is followed, and the `3xx` is `UPS0009`; a redirect with a `Location` is followed up to it, a `300` or `304` or a `3xx` without `Location` never, and once a redirect leaves for another host, or falls from `https` to `http`, every header but `Accept` and `Content-Type` is dropped, so no key follows). A route is also bound by `limits.timeout`. A call opens a connection, with TLS by rustls and the roots of Mozilla, and no retry is made: a call that may be repeated is repeated by the route.
 - A rate that does not change every second is kept: in `State<Shared<T>>` with the time it was read, and read again when it is older than the hour. Do not call the service for each request.
-- In a test, nothing reaches the network. `app.fake_http(url)` says what a service answers, for the URL without its query, ending with `.json(json!({ … }))`, `.text("…")`, `.bytes("image/jpeg", &bytes)` (an answer with its content type; a body over the call's limit is `UPS0006`), `.empty()`, `.timeout()` or `.unreachable()`; `.status(503)` before them sets the status, `.method("POST")` the method, `.header(name, value)` an answer's header. The newest fake that matches a call answers it: a fake without `.method(…)` replaces the older fakes of the URL, whatever their method, and one with a method replaces those of that method only. The scheme and host case and a default port (`:443`, `:80`) do not tell two URLs apart. `app.http_calls()` gives each call the app made, with `method()`, `url()`, `header(name)` and `body()`. A call no fake answers fails with `UPS0008`.
+- In a test, nothing reaches the network. `app.fake_http(url)` says what a service answers, for the URL without its query, ending with `.json(json!({ … }))`, `.text("…")`, `.bytes("image/jpeg", &bytes)` (an answer with its content type; a body over the call's limit is `UPS0006`), `.empty()`, `.timeout()` or `.unreachable()`; `.status(503)` before them sets the status, `.method("POST")` the method, `.header(name, value)` an answer's header. The newest fake that matches a call answers it: a fake without `.method(…)` replaces the older fakes of the URL, whatever their method, and one with a method replaces those of that method only. The scheme and host case and a default port (`:443`, `:80`) do not tell two URLs apart. `app.http_calls()` gives each call the app made, with `method()`, `url()`, `header(name)` and `body()`. A call no fake answers fails with `UPS0008`. A fake answers every method (`get`, `post`, `put`, `patch`, `delete`) unless `.method("POST")` limits it, to answer one method differently from the others; the body a call sent is `app.http_calls()[0].body()`, an `Option<&str>`.
 - A task spawned by a request answers from the same fakes, and its calls are in `app.http_calls()`.
 
 ```rust
@@ -405,6 +405,15 @@ async fn says_so_when_the_service_is_down(app: TestApp) {
     let res = app.get("/rates").send().await;
     res.assert_status(502);
     assert_eq!(res.error().code(), "UPS0002");
+}
+
+#[balise::test]
+async fn sends_the_quote_as_a_post(app: TestApp) {
+    app.fake_http("https://api.frankfurter.dev/v1/quote").json(json!({ "total": 42 }));
+    let res = app.post("/quotes").body(json!({ "items": 3 })).send().await;
+    res.assert_status(200);
+    assert_eq!(app.http_calls()[0].method(), "POST");
+    assert!(app.http_calls()[0].body().unwrap().contains("\"items\""));
 }
 ```
 

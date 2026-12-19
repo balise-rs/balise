@@ -395,6 +395,8 @@ type WithBody<R> = R & (NonNullable<ArgsOf<R>> extends { body: unknown } ? unkno
  * fields the body shares: its `updated_at`, which the next save sends back, with them.
  * When someone else saved the row first (`DB0049`, 409) and `read` is given, the values stay
  * and `form.conflict` holds the row as it is now: `keepMine()` or `takeCurrent()` ends it.
+ * Put `noValidate` on the `<form>`: otherwise the browser's own validation (`type="url"`,
+ * `type="email"`, `required`…) stops the submit before `submit` runs, with no call and no message.
  */
 export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
   route: WithBody<R>,

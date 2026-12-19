@@ -654,6 +654,8 @@ Data that is not a relation (an aggregate, rows read through another model, a va
 - `.index_by(key)` on a `Vec`: at most one value per key, the first in the list's order; `take(id)` gives an `Option`;
 - `.group_by(key)` on a `Vec`: every value of each key, in the list's order; `take(id)` gives a `Vec`, empty when absent.
 
+`take` removes the value, so it takes `&mut self`: the indexed or grouped value is bound with `let mut`. Both types are in the `query` section of `balise explain api`.
+
 ```rust
 let users = User::query().page(db, page).await?;
 let mut orders = Order::all_owners("the orders of a page of users")

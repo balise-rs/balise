@@ -365,7 +365,14 @@ impl TestApp {
     ///     .json(json!({ "base": "EUR", "rates": { "USD": 1.08 } }));
     /// app.fake_http("https://api.frankfurter.dev/v1/latest").status(503).empty();
     /// app.fake_http("https://api.frankfurter.dev/v1/latest").timeout();
+    /// app.fake_http("https://api.frankfurter.dev/v1/quote").json(json!({ "total": 42 }));
+    /// app.post("/quotes").body(json!({ "items": 3 })).send().await.assert_status(200);
+    /// assert_eq!(app.http_calls()[0].method(), "POST");
+    /// assert!(app.http_calls()[0].body().unwrap().contains("items"));
     /// ```
+    ///
+    /// A fake answers every method, `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `.method("POST")`
+    /// limits it to one, to answer one method differently from the others. The body a call sent is `app.http_calls()[0].body()`.
     ///
     /// The newest fake that matches a call answers it, so a test changes what a service says:
     /// a fake without `.method(…)` replaces the older fakes of the URL, whatever their method. A call no fake answers fails the test: `UPS0008`.

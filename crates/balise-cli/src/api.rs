@@ -249,6 +249,7 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "ShopView",
         "CreateOrder",
         "OrderView",
+        "LineView",
     ];
     let mut checked = 0;
     let mut unknown = Vec::new();

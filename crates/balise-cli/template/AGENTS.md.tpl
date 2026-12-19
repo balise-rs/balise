@@ -206,10 +206,10 @@ It lists the lines of this file that still name the module: edit them by hand.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
   `.send().await?` and `response.status()`. In tests nothing reaches the network:
-  `app.fake_http(url).json(json!({ … }))`, `.status(503).empty()`, `.timeout()`, and
-  `app.http_calls()`; a call with no fake fails with `UPS0008`. An `AppError` may be a `502`,
-  `503` or `504` for a service the route depends on. JSON kept as text is read by
-  `from_json_text(&text)?` on any `Input`.
+  `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")` limits it),
+  `.status(503).empty()`, `.timeout()`, and `app.http_calls()`; a call with no fake fails with
+  `UPS0008`. An `AppError` may be a `502`, `503` or `504` for a service the route depends on.
+  JSON kept as text is read by `from_json_text(&text)?` on any `Input`.
 <!-- /balise:module http -->
 
 {{#if orm}}## Data
@@ -250,8 +250,9 @@ It lists the lines of this file that still name the module: edit them by hand.
   `HasMany` is bounded like a query: `.with(|s| s.orders.order_by(…).limit(20))`, or
   `.unbounded("reason")`; to an owned model, it says whose: `s.orders.owned_by(owner)`.
   Reading a relation not loaded panics (`DB0032`): it never runs a query. A view with
-  `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, or, loaded or not,
-  into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
+  `#[output(from = Order)]` turns a loaded `shop` into its `ShopView` field, a loaded `HasMany`
+  such as `lines` into a `Vec<LineView>` field (no loop written by hand), or, loaded or not, a
+  relation into its id, `shop: ShopId`. A field the model does not have is computed from the row, on the
   field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`, not a conversion written by hand.
   A count or a sum over a `HasMany` is such a field,
   `#[output(from = |order| order.lines.loaded().len() as u64)] line_count: u64`, a display
@@ -261,7 +262,7 @@ It lists the lines of this file that still name the module: edit them by hand.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
   `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and
-  `take(user.id)` in `.map(…)`. `users` is a page, or a list read with `.limit(n)`: a `Vec` has
+  `take(user.id)` in `.map(…)` (`take` removes the value and needs `&mut`: `let mut orders = …`). `users` is a page, or a list read with `.limit(n)`: a `Vec` has
   `.ids()` too. That `.unbounded` is no decision for the user: the page or the list
   bounds it. Do not swap it for a `.with(…limit(n))` that truncates what you count.
 - What a query cannot say: `db.sql::<T>("SELECT …", (param,))` with `#[derive(Row)]` on `T`;
@@ -423,9 +424,11 @@ It lists the lines of this file that still name the module: edit them by hand.
     `update.mutate({ params: { id }, body: { quantity: 2 } })`; `update.isPending`,
     `update.error`;
   - a form: `const form = useForm(orders.update, { params: { id }, values, onSuccess })`,
-    `<form onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
+    `<form noValidate onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
     `form.errors.quantity?.message` under it, `form.error` for one of no field,
-    `form.isPending`. It checks the API's rules before sending, and puts the API's
+    `form.isPending`. `noValidate` is needed: without it the browser checks `type="url"`,
+    `type="email"`, `required`, `min`… first and refuses to submit, so `submit` never runs
+    and no message shows. It checks the API's rules before sending, and puts the API's
     refusals under their fields: write no validation of your own. A save refused as a
     concurrent edit (`DB0049`) keeps what was typed; with `read: orders.get` in its options
     `form.conflict` is `{ current, mine }`, then `form.keepMine()` or `form.takeCurrent()`:

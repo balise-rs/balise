@@ -11,7 +11,7 @@ export function ResetPassword() {
   return (
     <main>
       <h1>Choose a new password</h1>
-      <form onSubmit={form.submit}>
+      <form noValidate onSubmit={form.submit}>
         <label>
           New password
           <input type="password" autoComplete="new-password" {...form.field("password")} />

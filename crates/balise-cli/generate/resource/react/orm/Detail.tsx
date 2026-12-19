@@ -29,7 +29,7 @@ function NameForm({ {{model_camel}} }: { {{model_camel}}: {{Model}}View }) {
   });
 
   return (
-    <form onSubmit={form.submit}>
+    <form noValidate onSubmit={form.submit}>
       <label>
         Name
         <input {...form.field("name")} />

@@ -15,7 +15,7 @@ export function ConfirmEmail() {
   return (
     <main>
       <h1>Confirm your email</h1>
-      <form onSubmit={form.submit}>
+      <form noValidate onSubmit={form.submit}>
         {settings.data?.passwordAtSignUp === false && (
           <label>
             Choose a password
