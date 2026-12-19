@@ -154,7 +154,7 @@ fn an_agent_gets_defaults_and_a_strict_policy() {
     assert!(asked.is_empty(), "no question: {asked}");
     for expected in [
         "Created shop/",
-        "Defaults applied:\n  modules   orm, auth, mail change it: --no-orm, --no-auth or --no-mail\n  database  postgres        change it: --db sqlite or --db postgis (geographic data), or --no-orm\n  sign-in   email           change it: --auth username\n  example   orders          remove it later",
+        "Defaults applied:\n  modules   orm, auth, mail, jobs, http change it: --no-orm, --no-auth or --no-mail; remove http or jobs later: balise remove module http|jobs\n  database  postgres                    change it: --db sqlite or --db postgis (geographic data), or --no-orm\n  sign-in   email                       change it: --auth username\n  example   orders                      remove it later",
         "rm -r shop && balise new shop --no-front --db postgres",
         "Policy: strict",
         "balise policy preset autonomous",
@@ -213,6 +213,7 @@ fn a_person_is_asked_and_gets_the_equivalent_command() {
         asked.contains("Create the project with these settings?"),
         "{asked}"
     );
+    assert!(asked.contains("Modules   orm, auth, jobs, http"), "{asked}");
     let root = cwd.join("shop");
     assert!(!root.join("src/orders").exists());
     let model = std::fs::read_to_string(root.join("src/users/model.rs")).unwrap();

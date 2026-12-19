@@ -342,10 +342,16 @@ struct Modules {
 impl Modules {
     /// Their names, as `balise new` lists them.
     fn names(&self) -> Vec<&'static str> {
-        [(self.orm, "orm"), (self.auth, "auth"), (self.mail, "mail")]
-            .into_iter()
-            .filter_map(|(on, name)| on.then_some(name))
-            .collect()
+        [
+            (self.orm, "orm"),
+            (self.auth, "auth"),
+            (self.mail, "mail"),
+            (self.orm, "jobs"),
+            (true, "http"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
     }
 }
 
@@ -400,7 +406,7 @@ fn modules(
             defaults.push((
                 "modules",
                 all.names().join(", "),
-                "change it: --no-orm, --no-auth or --no-mail".to_string(),
+                "change it: --no-orm, --no-auth or --no-mail; remove http or jobs later: balise remove module http|jobs".to_string(),
             ));
         }
         return Ok(all);
