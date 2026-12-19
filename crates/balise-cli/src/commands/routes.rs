@@ -139,7 +139,7 @@ pub fn limits(route: &Value) -> String {
 
 pub fn as_text(value: &Value) -> Option<&str> {
     match value {
-        Value::String(text) => Some(text),
+        Value::Text(text) => Some(text),
         _ => None,
     }
 }

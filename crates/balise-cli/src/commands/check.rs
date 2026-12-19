@@ -129,7 +129,7 @@ fn baseline(root: &Path, context: &mut Context) -> Result<Report, Failure> {
     );
     let data = Value::Object(vec![(
         "known".into(),
-        Value::Array(known.iter().map(|k| Value::String(k.key.clone())).collect()),
+        Value::Array(known.iter().map(|k| Value::Text(k.key.clone())).collect()),
     )]);
     Ok(Report::new(p.success(&text), data))
 }
@@ -318,7 +318,7 @@ fn report(checked: &Checked, note: Option<&str>, ci: bool, p: Painter) -> Report
     parts.push(summary);
     let mut data = checked.to_value();
     if let (Value::Object(fields), Some(note)) = (&mut data, note) {
-        fields.push(("note".into(), Value::String(note.into())));
+        fields.push(("note".into(), Value::Text(note.into())));
     }
     Report {
         text: parts.join("\n\n"),

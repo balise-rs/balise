@@ -20,7 +20,7 @@ balise_core::__register_app_command!(
 );
 
 fn text(text: &str) -> Value {
-    Value::String(text.to_string())
+    Value::Text(text.to_string())
 }
 
 /// `jobs [--failed] [--job NAME]`, `jobs retry <id>`, `jobs retry --all-failed` and

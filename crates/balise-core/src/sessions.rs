@@ -54,14 +54,14 @@ impl Jar {
         };
         let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
         let user = match get("user") {
-            Some(Value::String(user)) => Some(user.clone()),
+            Some(Value::Text(user)) => Some(user.clone()),
             _ => None,
         };
         let mut cookies = Vec::new();
         if let Some(Value::Array(pairs)) = get("cookies") {
             for pair in pairs {
                 if let Value::Array(pair) = pair
-                    && let [Value::String(name), Value::String(value)] = pair.as_slice()
+                    && let [Value::Text(name), Value::Text(value)] = pair.as_slice()
                 {
                     cookies.push((name.clone(), value.clone()));
                 }
@@ -75,15 +75,12 @@ impl Jar {
         if !valid_name(name) {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
-        let user = self.user.clone().map_or(Value::Null, Value::String);
+        let user = self.user.clone().map_or(Value::Null, Value::Text);
         let cookies = self
             .cookies
             .iter()
             .map(|(name, value)| {
-                Value::Array(vec![
-                    Value::String(name.clone()),
-                    Value::String(value.clone()),
-                ])
+                Value::Array(vec![Value::Text(name.clone()), Value::Text(value.clone())])
             })
             .collect();
         let mut out = String::new();

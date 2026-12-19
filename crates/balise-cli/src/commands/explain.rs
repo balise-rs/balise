@@ -68,8 +68,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         let text = budgets();
         return Ok(Report {
             data: Value::Object(vec![
-                ("topic".into(), Value::String("budgets".into())),
-                ("explanation".into(), Value::String(text.clone())),
+                ("topic".into(), Value::Text("budgets".into())),
+                ("explanation".into(), Value::Text(text.clone())),
             ]),
             text,
             exit: 0,
@@ -107,13 +107,13 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     Ok(Report {
         text,
         data: Value::Object(vec![
-            ("code".into(), Value::String(found.code().into())),
-            ("title".into(), Value::String(found.title().into())),
-            ("message".into(), Value::String(found.message().into())),
-            ("fix".into(), Value::String(found.fix().into())),
+            ("code".into(), Value::Text(found.code().into())),
+            ("title".into(), Value::Text(found.title().into())),
+            ("message".into(), Value::Text(found.message().into())),
+            ("fix".into(), Value::Text(found.fix().into())),
             (
                 "explanation".into(),
-                Value::String(found.explanation().trim().into()),
+                Value::Text(found.explanation().trim().into()),
             ),
         ]),
         exit: 0,
@@ -194,8 +194,8 @@ fn rustc(code: &str) -> Result<Report, Failure> {
     };
     Ok(Report {
         data: Value::Object(vec![
-            ("code".into(), Value::String(code.into())),
-            ("explanation".into(), Value::String(text.clone())),
+            ("code".into(), Value::Text(code.into())),
+            ("explanation".into(), Value::Text(text.clone())),
         ]),
         text,
         exit: 0,
@@ -221,8 +221,8 @@ fn typescript(code: &str) -> Report {
     );
     Report {
         data: Value::Object(vec![
-            ("code".into(), Value::String(code.into())),
-            ("explanation".into(), Value::String(text.clone())),
+            ("code".into(), Value::Text(code.into())),
+            ("explanation".into(), Value::Text(text.clone())),
         ]),
         text,
         exit: 0,
@@ -485,12 +485,12 @@ pub(crate) fn config() -> Report {
             variables.join(" or ")
         ));
         data.push(Value::Object(vec![
-            ("default".into(), Value::String(default)),
-            ("expected".into(), Value::String(setting.expected.into())),
-            ("key".into(), Value::String(setting.key.into())),
+            ("default".into(), Value::Text(default)),
+            ("expected".into(), Value::Text(setting.expected.into())),
+            ("key".into(), Value::Text(setting.key.into())),
             (
                 "variables".into(),
-                Value::Array(variables.into_iter().map(Value::String).collect()),
+                Value::Array(variables.into_iter().map(Value::Text).collect()),
             ),
         ]));
     }

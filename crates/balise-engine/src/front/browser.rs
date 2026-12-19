@@ -93,7 +93,7 @@ pub async fn report(port: u16, request: Request<Incoming>) -> Response<Full<Byte
     };
     let text = |key| match &report {
         Value::Object(fields) => fields.iter().find_map(|(k, v)| match v {
-            Value::String(text) if k == key => Some(text.as_str()),
+            Value::Text(text) if k == key => Some(text.as_str()),
             _ => None,
         }),
         _ => None,
@@ -125,7 +125,7 @@ pub async fn report(port: u16, request: Request<Incoming>) -> Response<Full<Byte
         .map(str::trim)
         .filter(|line| line.contains("://"))
         .take(STACK_LINES)
-        .map(|line| Value::String(without_origin(line)))
+        .map(|line| Value::Text(without_origin(line)))
         .collect();
     if !lines.is_empty() {
         event.fields.push(("stack".into(), Value::Array(lines)));

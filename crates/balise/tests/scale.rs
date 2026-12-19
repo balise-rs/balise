@@ -77,7 +77,7 @@ async fn tables_are_filled_to_their_size_with_uneven_references() {
                     Value::Object(fields) => fields
                         .iter()
                         .find_map(|(k, v)| match (k.as_str(), v) {
-                            ("table", Value::String(table)) => Some(table.clone()),
+                            ("table", Value::Text(table)) => Some(table.clone()),
                             _ => None,
                         })
                         .unwrap_or_default(),

@@ -247,14 +247,14 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     lines.push(format!(
         "Next: `balise check` shows each use of `{field}` left in the code, with the new name"
     ));
-    let to_value = |text: Option<String>| text.map_or(Value::Null, Value::String);
+    let to_value = |text: Option<String>| text.map_or(Value::Null, Value::Text);
     Ok(Report {
         text: lines.join("\n"),
         data: Value::Object(vec![
-            ("model".into(), Value::String(model.clone())),
-            ("from".into(), Value::String(field.to_string())),
-            ("to".into(), Value::String(new.to_string())),
-            ("file".into(), Value::String(file.clone())),
+            ("model".into(), Value::Text(model.clone())),
+            ("from".into(), Value::Text(field.to_string())),
+            ("to".into(), Value::Text(new.to_string())),
+            ("file".into(), Value::Text(file.clone())),
             (
                 "recorded".into(),
                 to_value(recorded.as_ref().map(Decision::option)),

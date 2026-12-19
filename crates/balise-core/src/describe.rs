@@ -1254,7 +1254,7 @@ impl Described {
 }
 
 fn text(text: &str) -> Value {
-    Value::String(text.to_string())
+    Value::Text(text.to_string())
 }
 
 fn count(n: u64) -> Value {

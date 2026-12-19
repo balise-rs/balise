@@ -480,7 +480,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn string(value: &Value, key: &str) -> Option<String> {
     match field(value, key)? {
-        Value::String(text) => Some(text.clone()),
+        Value::Text(text) => Some(text.clone()),
         _ => None,
     }
 }

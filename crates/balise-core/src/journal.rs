@@ -165,7 +165,7 @@ mod writer {
         params: &[(String, String)],
         limits: &crate::limits::Limits,
     ) {
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let count = |n: u64| Value::Number(Number::Unsigned(n));
         let shown = |name: &str, value: &str| match is_secret(name) {
             true => text(REDACTED),

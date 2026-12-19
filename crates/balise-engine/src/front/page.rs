@@ -151,7 +151,7 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
     }
     if call {
         let mut body = String::new();
-        let cookie = session.map_or(Value::Null, Value::String);
+        let cookie = session.map_or(Value::Null, Value::Text);
         let mut answer = vec![("cookie".into(), cookie)];
         if !notes.is_empty() {
             answer.push(("notes".into(), notes_value(notes)));
@@ -167,8 +167,8 @@ pub async fn enter(query: &str) -> Response<Full<Bytes>> {
     // What the CLI says of this session, beside the report it waits for.
     if !notes.is_empty() {
         journal::record(&Value::Object(vec![
-            ("kind".into(), Value::String("page_note".into())),
-            ("token".into(), Value::String(token.clone())),
+            ("kind".into(), Value::Text("page_note".into())),
+            ("token".into(), Value::Text(token.clone())),
             ("notes".into(), notes_value(notes)),
         ]));
     }
@@ -211,7 +211,7 @@ pub fn keep_session(name: &str, cookies: impl Iterator<Item = String>) {
 }
 
 fn notes_value(notes: Vec<String>) -> Value {
-    Value::Array(notes.into_iter().map(Value::String).collect())
+    Value::Array(notes.into_iter().map(Value::Text).collect())
 }
 
 /// A sign-in that cannot be done: to `balise call`, the event as JSON; to a page, the
@@ -233,8 +233,8 @@ fn failed(token: &str, event: Event) -> Response<Full<Bytes>> {
     let message = event.message.clone();
     let event = json::parse(event.render_json().as_bytes()).unwrap_or(Value::Null);
     journal::record(&Value::Object(vec![
-        ("kind".into(), Value::String("page".into())),
-        ("token".into(), Value::String(token.to_string())),
+        ("kind".into(), Value::Text("page".into())),
+        ("token".into(), Value::Text(token.to_string())),
         ("failed".into(), event),
     ]));
     text(StatusCode::BAD_REQUEST, &message)
@@ -293,18 +293,18 @@ async fn keep(port: u16, body: &[u8]) -> Response<Full<Bytes>> {
     if let Some(Value::Array(seen)) = field(&report, "errors") {
         for error in seen {
             let message = string(error, "message").unwrap_or("an error without a message");
-            let mut fields = vec![("message".into(), Value::String(message.to_string()))];
+            let mut fields = vec![("message".into(), Value::Text(message.to_string()))];
             if let Some(location) = located(port, string(error, "stack").unwrap_or_default()).await
             {
-                fields.push(("location".into(), Value::String(location)));
+                fields.push(("location".into(), Value::Text(location)));
             }
             errors.push(Value::Object(fields));
         }
     }
     let kept = |key: &str| field(&report, key).cloned().unwrap_or(Value::Null);
     journal::record(&Value::Object(vec![
-        ("kind".into(), Value::String("page".into())),
-        ("token".into(), Value::String(token.to_string())),
+        ("kind".into(), Value::Text("page".into())),
+        ("token".into(), Value::Text(token.to_string())),
         ("page".into(), kept("page")),
         ("settled".into(), kept("settled")),
         ("text".into(), kept("text")),
@@ -343,7 +343,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     match field(value, key) {
-        Some(Value::String(text)) => Some(text),
+        Some(Value::Text(text)) => Some(text),
         _ => None,
     }
 }

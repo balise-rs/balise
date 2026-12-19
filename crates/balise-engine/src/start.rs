@@ -318,7 +318,7 @@ fn report(files: Files, build: Environment, variables: &[(String, String)]) -> i
         }
     };
     log::install(stderr(config.log_format));
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let settings = origins(&config, environment, variables)
         .into_iter()
         .map(|(key, value, origin)| {

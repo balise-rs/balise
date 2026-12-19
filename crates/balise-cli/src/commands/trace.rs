@@ -68,7 +68,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 let params: Vec<String> = params
                     .iter()
                     .map(|(name, value)| match value {
-                        Value::String(value) => format!("{name} = {value}"),
+                        Value::Text(value) => format!("{name} = {value}"),
                         _ => name.clone(),
                     })
                     .collect();

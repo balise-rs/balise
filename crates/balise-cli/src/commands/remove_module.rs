@@ -185,11 +185,11 @@ pub fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         );
     }
     lines.push(format!("Next: {}", p.command("balise check")));
-    let list = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
+    let list = |items: Vec<String>| Value::Array(items.into_iter().map(Value::Text).collect());
     Ok(Report::new(
         lines.join("\n"),
         Value::Object(vec![
-            ("module".into(), Value::String(name.to_string())),
+            ("module".into(), Value::Text(name.to_string())),
             ("removed".into(), list(removed)),
             ("tables".into(), list(tables)),
             (

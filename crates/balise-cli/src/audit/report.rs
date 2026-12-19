@@ -657,7 +657,7 @@ fn shown(item: &Item) -> String {
 /// What the next audit compares with: written at `ms`.
 pub fn last(audit: &Audit, ms: u64) -> Value {
     let count = |n: u64| Value::Number(Number::Unsigned(n));
-    let text = |text: &str| Value::String(text.to_string());
+    let text = |text: &str| Value::Text(text.to_string());
     let mut route_values = Vec::new();
     for route in &audit.routes {
         let mut fields = vec![
@@ -728,7 +728,7 @@ impl Audit {
     /// The report as data.
     pub fn to_value(&self) -> Value {
         let count = |n: u64| Value::Number(Number::Unsigned(n));
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let mut fields = vec![
             ("tests".into(), count(self.tests as u64)),
             (

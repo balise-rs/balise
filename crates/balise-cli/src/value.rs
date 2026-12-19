@@ -11,7 +11,7 @@ pub fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 pub fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     match get(value, key)? {
-        Value::String(text) => Some(text),
+        Value::Text(text) => Some(text),
         _ => None,
     }
 }

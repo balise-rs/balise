@@ -931,21 +931,21 @@ fn render(entries: &[Entry]) -> String {
         .iter()
         .map(|entry| {
             let value = Value::Object(vec![
-                ("name".into(), Value::String(entry.name.clone())),
-                ("path".into(), Value::String(entry.path.clone())),
-                ("kind".into(), Value::String(entry.kind.into())),
+                ("name".into(), Value::Text(entry.name.clone())),
+                ("path".into(), Value::Text(entry.path.clone())),
+                ("kind".into(), Value::Text(entry.kind.into())),
                 ("prelude".into(), Value::Bool(entry.prelude)),
-                ("signature".into(), Value::String(entry.signature.clone())),
-                ("doc".into(), Value::String(entry.doc.clone())),
+                ("signature".into(), Value::Text(entry.signature.clone())),
+                ("doc".into(), Value::Text(entry.doc.clone())),
                 (
                     "members".into(),
-                    Value::Array(entry.members.iter().cloned().map(Value::String).collect()),
+                    Value::Array(entry.members.iter().cloned().map(Value::Text).collect()),
                 ),
                 (
                     "aliases".into(),
-                    Value::Array(entry.aliases.iter().cloned().map(Value::String).collect()),
+                    Value::Array(entry.aliases.iter().cloned().map(Value::Text).collect()),
                 ),
-                ("section".into(), Value::String(entry.section.clone())),
+                ("section".into(), Value::Text(entry.section.clone())),
             ]);
             let mut out = String::new();
             write_value(&mut out, &value);

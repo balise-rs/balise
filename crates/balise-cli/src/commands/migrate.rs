@@ -278,18 +278,18 @@ fn report(rewrite: &Rewrite, frozen: Option<&str>, first: bool, p: Painter) -> R
         lines.push("Freeze it once the change is done: balise migrate freeze".to_string());
     }
 
-    let texts = |items: Vec<String>| Value::Array(items.into_iter().map(Value::String).collect());
+    let texts = |items: Vec<String>| Value::Array(items.into_iter().map(Value::Text).collect());
     let changes = rewrite
         .changes
         .iter()
         .map(|change| {
             Value::Object(vec![
                 ("breaking".into(), Value::Bool(change.breaking())),
-                ("change".into(), Value::String(change.summary())),
+                ("change".into(), Value::Text(change.summary())),
             ])
         })
         .collect();
-    let path = |text: Option<String>| text.map_or(Value::Null, Value::String);
+    let path = |text: Option<String>| text.map_or(Value::Null, Value::Text);
     Report {
         text: lines.join("\n"),
         data: Value::Object(vec![

@@ -109,7 +109,7 @@ fn n_plus_one_events() -> Vec<Event> {
     event.request_id = Some(REQUEST_ID_N_PLUS_ONE.into());
     let query = "SELECT … FROM users WHERE (id = $1) ORDER BY id ASC LIMIT 1";
     event.fields = vec![
-        ("query".into(), Value::String(query.into())),
+        ("query".into(), Value::Text(query.into())),
         ("repeated".into(), Value::Number(Number::Unsigned(20))),
         ("total_ms".into(), Value::Number(Number::Unsigned(38))),
     ];

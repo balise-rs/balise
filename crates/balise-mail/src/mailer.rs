@@ -56,7 +56,7 @@ fn queued_in_dev(mail: &Outgoing) {
         let Some(request) = balise_core::log::context() else {
             return;
         };
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);

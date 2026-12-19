@@ -43,7 +43,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         data: Value::Object(vec![
             (
                 "output".into(),
-                Value::String(answer.stdout.trim_end().into()),
+                Value::Text(answer.stdout.trim_end().into()),
             ),
             ("valid".into(), Value::Bool(valid)),
         ]),

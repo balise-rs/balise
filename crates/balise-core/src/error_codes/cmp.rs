@@ -1056,4 +1056,19 @@ Ranges: `u8` 0 to 255, `u16` 0 to 65535, `u32` 0 to 4294967295, `u64` and `usize
 reports a bound that does not fit it.
 "#,
     }
+    CMP0064 {
+        title: "Answer type not readable",
+        message: "`{type}` cannot be read from the answer of a service",
+        fix: "Read the answer as a struct that derives `Input`, as a `Vec` of them when the answer is a list, or as a `JsonValue` when its shape is not known: `let rows: Vec<Building> = http.get(url).json().await?`.",
+        explanation: r#"
+`.json::<T>()` reads the JSON a service answered, so Balise must know how to build `T` from
+it. It reads a struct that derives `Input` (an object: its types are checked, not its rules,
+and fields it does not declare are ignored), a `Vec` of such structs (an answer whose root is
+a list), and a `JsonValue` (any JSON, of any root). A `String`, a number, an `Option`, a
+`Map` or a `Vec` of anything else is not one of them: wrap what you want in a struct with a
+field, or read a `JsonValue` and take the value out of it, `answer["total"].as_f64()`.
+
+A failure at run time, an answer that does not fit the type, is `UPS0004`.
+"#,
+    }
 }

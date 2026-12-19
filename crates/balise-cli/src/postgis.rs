@@ -152,7 +152,7 @@ pub fn run(context: &mut Context, root: &Path) -> Result<Report, Failure> {
                 format!("The `db` service already uses `{image}`: nothing to change."),
                 Value::Object(vec![
                     ("changed".into(), Value::Bool(false)),
-                    ("image".into(), Value::String(image.to_string())),
+                    ("image".into(), Value::Text(image.to_string())),
                 ]),
             ));
         }
@@ -247,7 +247,7 @@ pub fn run(context: &mut Context, root: &Path) -> Result<Report, Failure> {
         text,
         Value::Object(vec![
             ("changed".into(), Value::Bool(true)),
-            ("image".into(), Value::String(images.postgis_tag().into())),
+            ("image".into(), Value::Text(images.postgis_tag().into())),
             (
                 "migrations".into(),
                 match applied.and_then(|count| count.parse::<i64>().ok()) {
@@ -255,7 +255,7 @@ pub fn run(context: &mut Context, root: &Path) -> Result<Report, Failure> {
                     None => Value::Null,
                 },
             ),
-            ("production".into(), Value::String(PRODUCTION.into())),
+            ("production".into(), Value::Text(PRODUCTION.into())),
         ]),
     ))
 }

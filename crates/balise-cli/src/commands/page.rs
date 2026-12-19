@@ -222,21 +222,21 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         .join(balise_core::journal::PAGES);
     let asked = pages.join(format!("{token}.json"));
     let mut request = vec![
-        ("to".to_string(), Value::String(path.clone())),
+        ("to".to_string(), Value::Text(path.clone())),
         (
             "settle_ms".to_string(),
             Value::Number(Number::Unsigned(config.page_timeout.as_millis() as u64)),
         ),
     ];
     if let Some(user) = user {
-        request.push(("as".to_string(), Value::String(user.to_string())));
+        request.push(("as".to_string(), Value::Text(user.to_string())));
     }
     if !actions.is_empty() {
-        let list = actions.iter().cloned().map(Value::String).collect();
+        let list = actions.iter().cloned().map(Value::Text).collect();
         request.push(("actions".to_string(), Value::Array(list)));
     }
     if let Some(name) = session {
-        request.push(("session".to_string(), Value::String(name.to_string())));
+        request.push(("session".to_string(), Value::Text(name.to_string())));
     }
     for (key, items) in [("inspect", &window.inspect), ("style", &window.style)] {
         if !items.is_empty() {
@@ -349,7 +349,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         let jar = Jar::read(&root.join(balise_core::journal::DIR), name);
         fields.push((
             "session".into(),
-            Value::String(session_line(name, jar.as_ref())),
+            Value::Text(session_line(name, jar.as_ref())),
         ));
     }
     if let Some(action) = get(&found, "failed_action").filter(|action| **action != Value::Null) {
@@ -920,7 +920,7 @@ fn refused_action(action: &Value, path: &str) -> Failure {
         Some(Value::Array(items)) => items
             .iter()
             .filter_map(|item| match item {
-                Value::String(item) => Some(format!("`{item}`")),
+                Value::Text(item) => Some(format!("`{item}`")),
                 _ => None,
             })
             .collect(),
@@ -1011,7 +1011,7 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
         );
     }
     for note in list(found, "notes") {
-        if let Value::String(note) = note {
+        if let Value::Text(note) = note {
             let _ = write!(out, "\nnote: {note}");
         }
     }
@@ -1042,7 +1042,7 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
     let visited: Vec<&str> = list(found, "visited")
         .iter()
         .filter_map(|page| match page {
-            Value::String(page) => Some(page.as_str()),
+            Value::Text(page) => Some(page.as_str()),
             _ => None,
         })
         .collect();
@@ -1303,10 +1303,10 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
     let (shown, cut) = page_text(found);
     let kept = |key: &str| get(found, key).cloned().unwrap_or(Value::Array(Vec::new()));
     Value::Object(vec![
-        ("page".into(), Value::String(path.to_string())),
+        ("page".into(), Value::Text(path.to_string())),
         (
             "as".into(),
-            user.map_or(Value::Null, |user| Value::String(user.to_string())),
+            user.map_or(Value::Null, |user| Value::Text(user.to_string())),
         ),
         ("notes".into(), kept("notes")),
         (
@@ -1315,7 +1315,7 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
         ),
         ("actions".into(), kept("actions")),
         ("visited".into(), kept("visited")),
-        ("text".into(), Value::String(shown)),
+        ("text".into(), Value::Text(shown)),
         (
             "text_cut".into(),
             Value::Number(Number::Unsigned(cut as u64)),

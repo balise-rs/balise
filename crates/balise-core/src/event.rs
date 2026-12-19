@@ -258,7 +258,7 @@ impl Event {
                 // A query's line carries how many times it ran and for how long:
                 // `query: SELECT … FROM users WHERE id = $1   × 20 · 38 ms in total`.
                 _ if query && (name == "repeated" || name == "total_ms") => {}
-                Value::String(sql) if name == "query" => {
+                Value::Text(sql) if name == "query" => {
                     let _ = write!(out, "\n{indent}query: {sql}");
                     if let Some(repeated) = field("repeated") {
                         let _ = write!(out, "   × {}", text_of(repeated));
@@ -343,7 +343,7 @@ impl Event {
                 if !line.warnings.is_empty() {
                     let codes = line.warnings.clone();
                     field(&mut out, "warnings", &move |out: &mut String| {
-                        let codes = codes.iter().map(|code| Value::String(code.to_string()));
+                        let codes = codes.iter().map(|code| Value::Text(code.to_string()));
                         json::write_value(out, &Value::Array(codes.collect()))
                     });
                 }
@@ -453,7 +453,7 @@ fn readable_duration(us: u64) -> String {
 /// A field's value in the terminal: text without quotes, an object's values side by side.
 fn text_of(value: &Value) -> String {
     match value {
-        Value::String(text) => text.clone(),
+        Value::Text(text) => text.clone(),
         // A field error reads `VAL0006 must be at most 100`: its `rule` and `params` are for
         // the JSON log, and for a client that shows its own text.
         Value::Object(entries) => entries

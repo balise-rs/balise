@@ -104,10 +104,10 @@ pub fn join_path(prefix: &str, name: &str) -> String {
 /// `JsonValue` of any root, or a list of `Input`s.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "CMP0010: `{Self}` cannot be read from the answer of a service",
+    message = "CMP0064: `{Self}` cannot be read from the answer of a service",
     label = "Balise cannot read this type from JSON",
     note = "fix: Read the answer as a struct that derives `Input`, as a `Vec` of them when it is a list, or as a `JsonValue` when its shape is not known.",
-    note = "more: balise explain CMP0010"
+    note = "more: balise explain CMP0064"
 )]
 pub trait Upstream: Sized {
     /// Reads the JSON an upstream service answered: types only, with no rule applied and no
@@ -591,7 +591,7 @@ pub trait InputValue: Sized {
 /// shown as received, `` `tomorrow` ``, other values by kind.
 pub fn read_text<T>(value: Value, parse: impl Fn(&str) -> Option<T>) -> Result<T, String> {
     match value {
-        Value::String(text) => parse(&text).ok_or_else(|| format!("`{text}`")),
+        Value::Text(text) => parse(&text).ok_or_else(|| format!("`{text}`")),
         other => Err(describe(&other)),
     }
 }
@@ -750,7 +750,7 @@ impl InputValue for String {
 
     fn from_json(value: Value) -> Option<String> {
         match value {
-            Value::String(text) => Some(text),
+            Value::Text(text) => Some(text),
             _ => None,
         }
     }

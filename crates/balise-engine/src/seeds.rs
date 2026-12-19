@@ -54,7 +54,7 @@ pub fn command(
         Ok(()) => {
             crate::introspect::print(&Value::Object(vec![(
                 "seed".into(),
-                Value::String(seed.name.to_string()),
+                Value::Text(seed.name.to_string()),
             )]));
             0
         }

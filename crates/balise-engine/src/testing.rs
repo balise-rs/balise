@@ -131,8 +131,8 @@ mod audit {
         };
         journal::testing(None);
         let mut record = vec![
-            ("kind".to_string(), Value::String("test".into())),
-            ("name".to_string(), Value::String(name.into())),
+            ("kind".to_string(), Value::Text("test".into())),
+            ("name".to_string(), Value::Text(name.into())),
             ("passed".to_string(), Value::Bool(panic.is_none())),
             (
                 "duration_ms".to_string(),
@@ -146,7 +146,7 @@ mod audit {
                 .or_else(|| panic.downcast_ref::<&str>().copied())
                 .unwrap_or("the test panicked");
             let first = message.lines().next().unwrap_or_default().trim();
-            record.push(("failure".to_string(), Value::String(first.to_string())));
+            record.push(("failure".to_string(), Value::Text(first.to_string())));
         }
         journal::record(&Value::Object(record));
     }

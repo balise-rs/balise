@@ -90,14 +90,14 @@ fn names_that_meet_are_refused() {
     };
     let mut twin = types
         .iter()
-        .find(|t| matches!(t, Value::Object(f) if f.iter().any(|(k, v)| k == "name" && *v == Value::String("OrderView".into()))))
+        .find(|t| matches!(t, Value::Object(f) if f.iter().any(|(k, v)| k == "name" && *v == Value::Text("OrderView".into()))))
         .unwrap()
         .clone();
     if let Value::Object(fields) = &mut twin {
         for (key, value) in fields.iter_mut() {
             match key.as_str() {
-                "path" => *value = Value::String("demo::shops::OrderView".into()),
-                "location" => *value = Value::String("src/shops/mod.rs:70".into()),
+                "path" => *value = Value::Text("demo::shops::OrderView".into()),
+                "location" => *value = Value::Text("src/shops/mod.rs:70".into()),
                 _ => {}
             }
         }
@@ -204,8 +204,8 @@ fn a_headers_service_is_not_in_the_client() {
                     for (key, params) in route.iter_mut() {
                         if let (true, Value::Array(params)) = (key == "params", params) {
                             params.push(Value::Object(vec![
-                                ("in".into(), Value::String("service".into())),
-                                ("name".into(), Value::String("Headers".into())),
+                                ("in".into(), Value::Text("service".into())),
+                                ("name".into(), Value::Text("Headers".into())),
                             ]));
                             changed += 1;
                         }

@@ -36,19 +36,19 @@ pub struct Escape {
 impl Escape {
     pub fn to_value(&self) -> Value {
         let mut fields = vec![
-            ("kind".into(), Value::String(self.kind.into())),
-            ("location".into(), Value::String(self.location.clone())),
+            ("kind".into(), Value::Text(self.kind.into())),
+            ("location".into(), Value::Text(self.location.clone())),
         ];
         if let Some(reason) = &self.reason {
-            fields.push(("reason".into(), Value::String(reason.clone())));
+            fields.push(("reason".into(), Value::Text(reason.clone())));
         }
         if let Some(reach) = &self.reach {
-            fields.push(("reach".into(), Value::String(reach.clone())));
+            fields.push(("reach".into(), Value::Text(reach.clone())));
         }
         if self.page_bounded {
             fields.push((
                 "bounded_by".into(),
-                Value::String("a page's or a bounded list's ids".into()),
+                Value::Text("a page's or a bounded list's ids".into()),
             ));
         }
         Value::Object(fields)

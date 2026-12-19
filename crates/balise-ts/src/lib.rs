@@ -1360,7 +1360,7 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 fn as_text(value: &Value) -> Option<&str> {
     match value {
-        Value::String(text) => Some(text),
+        Value::Text(text) => Some(text),
         _ => None,
     }
 }

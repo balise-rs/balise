@@ -287,8 +287,8 @@ fn sign_in(
     json::write_value(
         &mut request,
         &Value::Object(vec![
-            ("to".into(), Value::String("/".into())),
-            ("as".into(), Value::String(user.to_string())),
+            ("to".into(), Value::Text("/".into())),
+            ("as".into(), Value::Text(user.to_string())),
             ("call".into(), Value::Bool(true)),
         ]),
     );
@@ -318,7 +318,7 @@ fn sign_in(
                     Some(Value::Array(notes)) => notes
                         .iter()
                         .filter_map(|note| match note {
-                            Value::String(note) => Some(note.clone()),
+                            Value::Text(note) => Some(note.clone()),
                             _ => None,
                         })
                         .collect(),
@@ -575,18 +575,18 @@ fn data(
         None => (Value::Null, 0),
         Some((body, cut)) => match (cut, json::parse(body.as_bytes())) {
             (0, Ok(value)) if !body.is_empty() => (value, 0),
-            (_, _) => (Value::String(body), cut),
+            (_, _) => (Value::Text(body), cut),
         },
     };
-    let string = |value: Option<&str>| value.map_or(Value::Null, |v| Value::String(v.to_string()));
+    let string = |value: Option<&str>| value.map_or(Value::Null, |v| Value::Text(v.to_string()));
     Value::Object(vec![
-        ("method".into(), Value::String(method.to_string())),
-        ("path".into(), Value::String(path.to_string())),
+        ("method".into(), Value::Text(method.to_string())),
+        ("path".into(), Value::Text(path.to_string())),
         ("as".into(), string(user)),
         ("session".into(), string(session)),
         (
             "notes".into(),
-            Value::Array(notes.iter().cloned().map(Value::String).collect()),
+            Value::Array(notes.iter().cloned().map(Value::Text).collect()),
         ),
         (
             "status".into(),
@@ -613,8 +613,8 @@ fn data(
                     .iter()
                     .map(|queued| {
                         let mut fields = vec![
-                            ("to".into(), Value::String(queued.to.clone())),
-                            ("state".into(), Value::String(mails.state(queued).into())),
+                            ("to".into(), Value::Text(queued.to.clone())),
+                            ("state".into(), Value::Text(mails.state(queued).into())),
                         ];
                         if let Some(Value::Object(mail)) = &queued.mail {
                             fields.extend(
@@ -625,11 +625,11 @@ fn data(
                             let links = mails::links(queued.mail.as_ref().unwrap_or(&Value::Null));
                             let pages = links
                                 .iter()
-                                .map(|link| mails::page_of(link).map_or(Value::Null, Value::String))
+                                .map(|link| mails::page_of(link).map_or(Value::Null, Value::Text))
                                 .collect();
                             fields.push((
                                 "links".into(),
-                                Value::Array(links.into_iter().map(Value::String).collect()),
+                                Value::Array(links.into_iter().map(Value::Text).collect()),
                             ));
                             fields.push(("page".into(), Value::Array(pages)));
                         }
@@ -762,7 +762,7 @@ mod tests {
         );
         assert_eq!(
             get(&noted, "notes"),
-            Some(&Value::Array(vec![Value::String(note)]))
+            Some(&Value::Array(vec![Value::Text(note)]))
         );
         assert_eq!(
             get(&data(&reply, "GET", "/", None, &[], None, &none()), "notes"),
@@ -899,7 +899,7 @@ mod tests {
         assert_eq!(text(&list[0], "subject"), Some("Confirm"));
         assert_eq!(
             get(&list[0], "links"),
-            Some(&Value::Array(vec![Value::String(
+            Some(&Value::Array(vec![Value::Text(
                 "https://app.test/confirm?t=1".into()
             )]))
         );

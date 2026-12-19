@@ -243,11 +243,11 @@ fn error_summary(response: &Response) -> (String, Vec<(String, String)>) {
     let mut fields = Vec::new();
     for (k, v) in error {
         match (k.as_str(), v) {
-            ("code", Value::String(c)) => code = c,
+            ("code", Value::Text(c)) => code = c,
             ("fields", Value::Object(entries)) => {
                 for (name, detail) in entries {
                     if let Value::Object(parts) = detail
-                        && let Some((_, Value::String(fc))) =
+                        && let Some((_, Value::Text(fc))) =
                             parts.into_iter().find(|(pk, _)| pk == "code")
                     {
                         fields.push((name, fc));

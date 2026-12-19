@@ -191,7 +191,7 @@ fn routes_and_why_answer_as_the_app_routes() {
     };
     assert_eq!(
         field(&near[0], "reason"),
-        Some(&Value::String("`ordres` is not `orders`".into()))
+        Some(&Value::Text("`ordres` is not `orders`".into()))
     );
 }
 
@@ -1636,7 +1636,7 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
             .iter()
             .map(|(path, error)| {
                 let text = |key| match field(error, key) {
-                    Some(Value::String(s)) => s,
+                    Some(Value::Text(s)) => s,
                     _ => String::new(),
                 };
                 let mut params = String::new();
@@ -1853,20 +1853,20 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     let checked = json_of(&out);
     let unguarded: Vec<&Value> = items(&checked, "diagnostics")
         .iter()
-        .filter(|d| field(d, "code") == Some(&Value::String("DEV0022".into())))
+        .filter(|d| field(d, "code") == Some(&Value::Text("DEV0022".into())))
         .collect();
     let [unguarded] = unguarded.as_slice() else {
         panic!("{out}")
     };
     assert_eq!(
         field(unguarded, "message"),
-        Some(&Value::String("`all_owners(\"support staff read every order\")` reads the rows of every owner, in `GET /api/support/orders`, behind no guard: whoever calls it reads them".into())),
+        Some(&Value::Text("`all_owners(\"support staff read every order\")` reads the rows of every owner, in `GET /api/support/orders`, behind no guard: whoever calls it reads them".into())),
         "{out}"
     );
     // The user's to decide, said to the agent by the check: the hook does not block on it.
     assert_eq!(
         items(&checked, "waiting"),
-        [Value::String("support::every_order.all_owners".into())]
+        [Value::Text("support::every_order.all_owners".into())]
     );
     let (said, _) = hook(&root);
     assert!(!said.contains("DEV0022"), "{said}");
@@ -1879,7 +1879,7 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     assert!(!out.contains("DEV0022"), "{out}");
     assert_eq!(
         items(&checked, "waiting"),
-        [Value::String("support::every_order.all_owners".into())]
+        [Value::Text("support::every_order.all_owners".into())]
     );
     let (out, code) = balise(&root, &["approve"], false);
     assert_eq!(code, 0, "{out}");
@@ -1982,7 +1982,7 @@ fn mcp_text(result: &Value) -> String {
         panic!("{result:?}")
     };
     match field(&content[0], "text") {
-        Some(Value::String(text)) => text.clone(),
+        Some(Value::Text(text)) => text.clone(),
         _ => panic!("{result:?}"),
     }
 }
@@ -2076,7 +2076,7 @@ fn introspect_details_a_resource() {
     assert!(
         routes
             .iter()
-            .all(|route| matches!(field(route, "client"), Some(Value::String(c)) if c.starts_with("orders."))),
+            .all(|route| matches!(field(route, "client"), Some(Value::Text(c)) if c.starts_with("orders."))),
         "{out}"
     );
 
@@ -2754,7 +2754,7 @@ mod tests {
     let checked = json_of(&out);
     assert_eq!(
         items(&checked, "waiting"),
-        [Value::String("heavy::heavy.queries".into())]
+        [Value::Text("heavy::heavy.queries".into())]
     );
     let (out, code) = hook(&root);
     assert_eq!(code, 0, "shown by check: {out}");
@@ -2775,7 +2775,7 @@ mod tests {
     let codes: Vec<&str> = items(&checked, "diagnostics")
         .iter()
         .filter_map(|d| match field(d, "code") {
-            Some(Value::String(code)) => Some(code.as_str()),
+            Some(Value::Text(code)) => Some(code.as_str()),
             _ => None,
         })
         .collect();
@@ -2928,7 +2928,7 @@ fn a_production_report_is_imported_and_its_findings_handled() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         items(&json_of(&out), "waiting"),
-        [Value::String(format!("prod.{budget}"))]
+        [Value::Text(format!("prod.{budget}"))]
     );
 
     // Imported again, nothing new: what was handled is counted.
@@ -3036,7 +3036,7 @@ mod tests {{
     let route_of = |audit: &Value, handler: &str| {
         items(audit, "routes")
             .iter()
-            .find(|r| field(r, "handler") == Some(&Value::String(handler.into())))
+            .find(|r| field(r, "handler") == Some(&Value::Text(handler.into())))
             .cloned()
     };
     let recent = route_of(&audit, "recent::recent").expect("called by the test");
@@ -3045,7 +3045,7 @@ mod tests {{
         items(audit, "findings")
             .iter()
             .filter_map(|f| match field(f, "code") {
-                Some(Value::String(code)) => Some(code.clone()),
+                Some(Value::Text(code)) => Some(code.clone()),
                 _ => None,
             })
             .collect()
@@ -3054,9 +3054,9 @@ mod tests {{
     let escapes = items(&audit, "escapes");
     assert!(
         escapes.iter().any(|e| {
-            field(e, "kind") == Some(&Value::String("unbounded".into()))
-                && field(e, "location") == Some(&Value::String("src/recent/mod.rs:22".into()))
-                && field(e, "reason") == Some(&Value::String("the nightly export".into()))
+            field(e, "kind") == Some(&Value::Text("unbounded".into()))
+                && field(e, "location") == Some(&Value::Text("src/recent/mod.rs:22".into()))
+                && field(e, "reason") == Some(&Value::Text("the nightly export".into()))
         }),
         "{out}"
     );
@@ -3071,19 +3071,19 @@ mod tests {{
     let audit = json_of(&out);
     let grown = items(&audit, "findings")
         .iter()
-        .find(|f| field(f, "code") == Some(&Value::String("PERF0011".into())))
+        .find(|f| field(f, "code") == Some(&Value::Text("PERF0011".into())))
         .cloned()
         .unwrap_or_else(|| panic!("{out}"));
     assert_eq!(
         field(&grown, "message"),
-        Some(&Value::String(
+        Some(&Value::Text(
             "`recent::recent` ran 2 queries with the rows of the tests, 21 with the tables filled: a query runs per row".into()
         ))
     );
     let scale = field(&audit, "scale").unwrap();
     assert!(
         items(scale, "tables").iter().any(|t| {
-            field(t, "table") == Some(&Value::String("orders".into()))
+            field(t, "table") == Some(&Value::Text("orders".into()))
                 && whole(field(t, "rows")) == Some(60)
         }),
         "{out}"
@@ -3108,15 +3108,15 @@ mod tests {{
     let changes = field(&audit, "changes").unwrap();
     let fixed: Vec<&Value> = items(changes, "fixed").iter().collect();
     assert!(
-        fixed.contains(&&Value::String(
+        fixed.contains(&&Value::Text(
             "PERF0011 at src/recent/mod.rs:5 (recent::recent, at scale)".into()
         )),
         "{out}"
     );
     assert!(
-        items(changes, "routes").contains(&Value::String("recent::recent: 2 → 1 queries".into()))
+        items(changes, "routes").contains(&Value::Text("recent::recent: 2 → 1 queries".into()))
             || items(changes, "routes").iter().any(|r| match r {
-                Value::String(r) => r.starts_with("recent::recent: 2 → 1 queries, "),
+                Value::Text(r) => r.starts_with("recent::recent: 2 → 1 queries, "),
                 _ => false,
             }),
         "{out}"
@@ -3227,9 +3227,9 @@ async fn lookups(db: Db) -> Result<NoContent> {{
     let found = |out: &str| -> Vec<(String, u64)> {
         items(&json_of(out), "diagnostics")
             .iter()
-            .filter(|d| field(d, "file") == Some(&Value::String("src/lookups/mod.rs".into())))
+            .filter(|d| field(d, "file") == Some(&Value::Text("src/lookups/mod.rs".into())))
             .filter_map(|d| match field(d, "code") {
-                Some(Value::String(code)) => Some((code.clone(), whole(field(d, "line"))?)),
+                Some(Value::Text(code)) => Some((code.clone(), whole(field(d, "line"))?)),
                 _ => None,
             })
             .collect()
@@ -3239,8 +3239,7 @@ async fn lookups(db: Db) -> Result<NoContent> {{
     assert_eq!(code, 0, "{out}");
     assert_eq!(found(&out), [("PERF0007".to_string(), 7)], "{out}");
     assert!(
-        items(&json_of(&out), "waiting")
-            .contains(&Value::String("lookups::lookups.PERF0007".into())),
+        items(&json_of(&out), "waiting").contains(&Value::Text("lookups::lookups.PERF0007".into())),
         "{out}"
     );
 

@@ -301,7 +301,7 @@ fn secrets_from(description: &Value) -> Vec<String> {
     array(description, "secrets")
         .iter()
         .filter_map(|value| match value {
-            Value::String(name) => Some(name.clone()),
+            Value::Text(name) => Some(name.clone()),
             _ => None,
         })
         .collect()
@@ -417,7 +417,7 @@ impl Built {
     }
 
     fn to_value(&self) -> Value {
-        let text = |text: &str| Value::String(text.to_string());
+        let text = |text: &str| Value::Text(text.to_string());
         let mut fields = vec![("built".to_string(), Value::Bool(true))];
         let size = match &self.made {
             Made::Image { tags, size, .. } => {
@@ -563,8 +563,8 @@ mod tests {
         let modules = Value::Object(vec![(
             "secrets".into(),
             Value::Array(vec![
-                Value::String("DATABASE_URL".into()),
-                Value::String("SMTP_URL".into()),
+                Value::Text("DATABASE_URL".into()),
+                Value::Text("SMTP_URL".into()),
             ]),
         )]);
         assert_eq!(secrets_from(&modules), vec!["DATABASE_URL", "SMTP_URL"]);
@@ -572,8 +572,8 @@ mod tests {
         let with_app = Value::Object(vec![(
             "secrets".into(),
             Value::Array(vec![
-                Value::String("DATABASE_URL".into()),
-                Value::String("BALISE_CRON_TOKEN".into()),
+                Value::Text("DATABASE_URL".into()),
+                Value::Text("BALISE_CRON_TOKEN".into()),
             ]),
         )]);
         assert_eq!(

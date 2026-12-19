@@ -893,13 +893,13 @@ mod tests {
             .unwrap();
         assert_eq!(crate::value::text(server, "command"), Some("balise"));
         let args = crate::value::array(server, "args");
-        let [balise_core::json::Value::String(name)] = args else {
+        let [balise_core::json::Value::Text(name)] = args else {
             panic!("`.mcp.json` runs one command: {args:?}");
         };
         assert!(crate::COMMANDS.iter().any(|command| command.name == name));
         let settings = file(".claude/settings.json");
         let enabled = crate::value::array(&settings, "enabledMcpjsonServers");
-        assert_eq!(enabled, [balise_core::json::Value::String("balise".into())]);
+        assert_eq!(enabled, [balise_core::json::Value::Text("balise".into())]);
     }
 
     /// A plain YAML value cannot hold `: `: the messages of `compose.yaml`'s variables, in

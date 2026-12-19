@@ -159,7 +159,7 @@ async fn the_report_holds_every_instance_s_findings_and_the_database() {
             panic!("findings");
         };
         assert_eq!(findings.len(), 2, "{engine:?}");
-        assert_eq!(get(&findings[0], "code"), &Value::String("DB0019".into()));
+        assert_eq!(get(&findings[0], "code"), &Value::Text("DB0019".into()));
         let n = |n: u64| Value::Number(Number::Unsigned(n));
         assert_eq!(get(&findings[0], "count"), &n(5), "{engine:?}");
         // The last example, as its log line was parsed.
@@ -174,7 +174,7 @@ async fn the_report_holds_every_instance_s_findings_and_the_database() {
         };
         let shops = tables
             .iter()
-            .find(|table| get(table, "name") == &Value::String("shops".into()))
+            .find(|table| get(table, "name") == &Value::Text("shops".into()))
             .unwrap_or_else(|| panic!("{engine:?}: no `shops` in {tables:?}"));
         assert_eq!(get(shops, "expected_rows"), &n(1_000_000));
         // PostgreSQL's count is the estimate of its statistics, updated later.
@@ -187,7 +187,7 @@ async fn the_report_holds_every_instance_s_findings_and_the_database() {
                 matches!(get(indexes, "unused"), Value::Array(_)),
                 "{indexes:?}"
             );
-            assert!(matches!(get(indexes, "statistics_since"), Value::String(s) if !s.is_empty()));
+            assert!(matches!(get(indexes, "statistics_since"), Value::Text(s) if !s.is_empty()));
             let queries = get(database, "queries");
             match queries {
                 Value::Object(fields) if fields.iter().any(|(k, _)| k == "note") => {

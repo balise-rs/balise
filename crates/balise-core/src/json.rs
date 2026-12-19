@@ -25,7 +25,7 @@ pub enum Value {
     Null,
     Bool(bool),
     Number(Number),
-    String(String),
+    Text(String),
     Array(Vec<Value>),
     /// Keys in alphabetical order: the order sent by the client is not kept.
     Object(Vec<(String, Value)>),
@@ -82,7 +82,7 @@ impl Value {
 
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            Value::String(text) => Some(text),
+            Value::Text(text) => Some(text),
             _ => None,
         }
     }
@@ -147,7 +147,7 @@ impl Value {
             Value::Null => "null",
             Value::Bool(_) => "a boolean",
             Value::Number(_) => "a number",
-            Value::String(_) => "a string",
+            Value::Text(_) => "a string",
             Value::Array(_) => "a list",
             Value::Object(_) => "an object",
         }
@@ -162,7 +162,7 @@ impl Value {
             Value::Bool(_) => "boolean",
             Value::Number(Number::Float(_)) => "number",
             Value::Number(_) => "integer",
-            Value::String(_) => "text",
+            Value::Text(_) => "text",
             Value::Array(_) => "list",
             Value::Object(_) => "object",
         }
@@ -204,13 +204,13 @@ impl From<bool> for Value {
 
 impl From<&str> for Value {
     fn from(value: &str) -> Value {
-        Value::String(value.to_string())
+        Value::Text(value.to_string())
     }
 }
 
 impl From<String> for Value {
     fn from(value: String) -> Value {
-        Value::String(value)
+        Value::Text(value)
     }
 }
 
@@ -287,7 +287,7 @@ fn from_serde(value: serde_json::Value) -> Value {
             (None, Some(u)) => Number::Unsigned(u),
             _ => Number::Float(n.as_f64().unwrap_or(f64::NAN)),
         }),
-        serde_json::Value::String(s) => Value::String(s),
+        serde_json::Value::String(s) => Value::Text(s),
         serde_json::Value::Array(items) => {
             Value::Array(items.into_iter().map(from_serde).collect())
         }
@@ -312,7 +312,7 @@ pub fn write_value(out: &mut String, value: &Value) {
             let _ = write!(out, "{n}");
         }
         Value::Number(Number::Float(_)) => out.push_str("null"),
-        Value::String(text) => write_string(out, text),
+        Value::Text(text) => write_string(out, text),
         Value::Array(items) => {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
@@ -369,7 +369,7 @@ mod tests {
                 ("note".into(), Value::Null),
                 ("price".into(), Value::Number(Number::Float(-1.5))),
                 ("quantity".into(), Value::Number(Number::Integer(2))),
-                ("tags".into(), Value::Array(vec![Value::String("a".into())])),
+                ("tags".into(), Value::Array(vec![Value::Text("a".into())])),
             ]))
         );
         assert!(parse(b"{\"quantity\": }").unwrap_err().contains("line 1"));
