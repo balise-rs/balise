@@ -112,7 +112,8 @@ their text to your app's language.{{/if}}
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
 lines in the datasets, between `// balise:<name>` and `// /balise:<name>`, and its tables
 from the draft migration{{/if}}{{#if front}}, its pages and their routes{{/if}}. It refuses while other code uses it, and
-says where. `balise remove module <name>` turns off `mail`, `http`, `jobs` or `auth`: its feature in
+says where. `balise add module <name>` turns on `mail`, `http`, `jobs` or `auth` (`--from` for `mail`);
+`balise remove module <name>` turns one off: its feature in
 the manifest, its settings in `balise.toml`, its tables{{#if orm}} (in the draft migration, so its rows go){{/if}} and its blocks of this
 file, between `<!-- balise:module <name> -->` marks; it refuses while code uses its API, and says where.
 It lists the lines of this file that still name the module: edit them by hand.
@@ -213,10 +214,9 @@ also builds every extra service that has a `build:` section (named from its `ima
   `channels.publish(shop_orders(shop_id), event)`, sent once the request succeeds. Clients
   send through routes. In tests, `app.subscribe(path).await`, then `.next().await`.
 - Mails, with the `"mail"` feature of the `balise` dependency, added when the user asks for
-  it. Without the module (`Mailer` does not compile), add it first: `"mail"` to the features
-  of `balise` in the manifest, `[mail]` with `from = "App <no-reply@example.com>"` in
-  `balise.toml` (required in production), then `balise migrate` for its outbox table, and
-  allow the command `balise mails` in `.claude/settings.json`. Then `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
+  it. Without the module (`Mailer` does not compile), turn it on with
+  `balise add module mail` (with `--from "App <no-reply@example.com>"` when the sender is
+  known). Then `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
   `app.mails().await`. To turn it off again: `balise remove module mail`.
 <!-- balise:module http -->

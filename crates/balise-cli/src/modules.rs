@@ -6,10 +6,12 @@
 
 use std::path::Path;
 
-/// A module `balise remove module` turns off.
+/// A module `balise add module` turns on and `balise remove module` turns off.
 pub struct Module {
     /// The name, the feature of `balise`: `mail`.
     pub name: &'static str,
+    /// Whether the module depends on `orm` (`jobs` and `auth`).
+    pub requires_orm: bool,
     /// The tables of `balise.toml` it owns: `[mail]`, `[env.prod.mail]`, `mail.from = …`.
     pub settings: &'static str,
     /// Its tables in the database, with the `orm` module.
@@ -27,6 +29,7 @@ pub struct Module {
 pub const MODULES: &[Module] = &[
     Module {
         name: "mail",
+        requires_orm: false,
         settings: "mail",
         tables: &["balise_outbox"],
         api: &["Mailer", "Mail", ".mails(", "balise::mail", "mail::"],
@@ -36,6 +39,7 @@ pub const MODULES: &[Module] = &[
     },
     Module {
         name: "http",
+        requires_orm: false,
         settings: "http",
         tables: &[],
         api: &[
@@ -51,6 +55,7 @@ pub const MODULES: &[Module] = &[
     },
     Module {
         name: "jobs",
+        requires_orm: true,
         settings: "jobs",
         tables: &["balise_jobs", "balise_job_schedules"],
         api: &[
@@ -67,6 +72,7 @@ pub const MODULES: &[Module] = &[
     },
     Module {
         name: "auth",
+        requires_orm: true,
         settings: "auth",
         tables: &[
             "balise_sessions",
@@ -159,6 +165,84 @@ pub fn without_feature(manifest: &str, feature: &str) -> Result<String, String> 
         true => Ok(out),
         false => Err("`balise` has no `features` in `[dependencies]`".to_string()),
     }
+}
+
+/// `manifest` with `feature` added to the `features` of `balise` in `[dependencies]`, in
+/// both layouts, or why it cannot be edited. Everything else stays byte for byte.
+pub fn with_feature(manifest: &str, feature: &str) -> Result<String, String> {
+    let quoted = format!("\"{feature}\"");
+    let mut section = String::new();
+    let mut out = String::new();
+    let mut done = false;
+    for line in manifest.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let mut edited = None;
+        if trimmed.starts_with('[') {
+            section = trimmed.to_string();
+        } else if !done {
+            let own = section == "[dependencies.balise]" && trimmed.starts_with("features");
+            let inline = section == "[dependencies]"
+                && trimmed.starts_with("balise")
+                && trimmed[6..].trim_start().starts_with('=');
+            if own || inline {
+                let at = line
+                    .find("features")
+                    .ok_or("the `features` of `balise` are not on the line of the dependency")?;
+                let open = line[at..]
+                    .find('[')
+                    .map(|i| at + i)
+                    .ok_or("the `features` of `balise` are not an array on one line")?;
+                let close = line[open..]
+                    .find(']')
+                    .map(|i| open + i)
+                    .ok_or("the `features` of `balise` run over several lines")?;
+                let mut items: Vec<&str> = line[open + 1..close]
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .collect();
+                if items.contains(&quoted.as_str()) {
+                    return Err(format!("the `features` of `balise` already list {quoted}"));
+                }
+                items.push(&quoted);
+                edited = Some(format!(
+                    "{}{}{}",
+                    &line[..open + 1],
+                    items.join(", "),
+                    &line[close..]
+                ));
+                done = true;
+            }
+        }
+        out.push_str(edited.as_deref().unwrap_or(line));
+    }
+    match done {
+        true => Ok(out),
+        false => Err("`balise` has no `features` in `[dependencies]`".to_string()),
+    }
+}
+
+/// `text` of `balise.toml` with the `[mail]` table appended, matching `balise.toml.tpl`.
+pub fn with_mail_settings(text: &str, project_name: &str, from: Option<&str>) -> String {
+    let mut out = text.trim_end_matches('\n').to_string();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(
+        "[mail]\n# The sender of the app's mails, required in production; the mail server's URL is a secret,\n# from `SMTP_URL`. In dev, mails are captured: `balise mails`.\n",
+    );
+    match from {
+        Some(sender) => {
+            let escaped = sender.replace('\\', "\\\\").replace('"', "\\\"");
+            out.push_str(&format!("from = \"{escaped}\"\n"));
+        }
+        None => {
+            out.push_str(&format!(
+                "# from = \"{project_name} <no-reply@example.com>\"\n"
+            ));
+        }
+    }
+    out
 }
 
 /// `text` of `balise.toml` without the settings of `module`: its table, the `[env.…]` tables
@@ -268,6 +352,135 @@ pub fn without_allowed(text: &str, allowed: &[&str]) -> (String, usize) {
     (result, removed)
 }
 
+/// `text` of `.claude/settings.json` with each missing entry of `allowed` added to `"allow"`,
+/// and how many were added.
+pub fn with_allowed(text: &str, allowed: &[&str]) -> (String, usize) {
+    if allowed.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let present = |entry: &str| {
+        text.lines()
+            .any(|line| line.trim().trim_end_matches(',').trim_matches('"') == entry)
+    };
+    let missing: Vec<&str> = allowed.iter().copied().filter(|e| !present(e)).collect();
+    if missing.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let mut out: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some(allow_line) = out
+        .iter()
+        .position(|line| line.trim_start().starts_with("\"allow\"") && line.contains('['))
+    else {
+        return (text.to_string(), 0);
+    };
+    let Some(close_rel) = out[allow_line + 1..]
+        .iter()
+        .position(|line| line.trim_start().starts_with(']'))
+    else {
+        return (text.to_string(), 0);
+    };
+    let close = allow_line + 1 + close_rel;
+    let indent = if close > allow_line + 1 {
+        let prev = &out[close - 1];
+        let indent_len = prev.len() - prev.trim_start().len();
+        let indent = prev[..indent_len].to_string();
+        if !prev.trim_end().ends_with(',') {
+            out[close - 1] = format!("{},", prev.trim_end());
+        }
+        indent
+    } else {
+        let close_indent_len = out[close].len() - out[close].trim_start().len();
+        format!("{}  ", &out[close][..close_indent_len])
+    };
+    let count = missing.len();
+    let inserted: Vec<String> = missing
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let comma = if i + 1 < count { "," } else { "" };
+            format!("{indent}\"{entry}\"{comma}")
+        })
+        .collect();
+    out.splice(close..close, inserted);
+    let mut result = out.join("\n");
+    result.push('\n');
+    (result, count)
+}
+
+/// Where a module's marked block goes in `AGENTS.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockAnchor {
+    /// At the end of a `## ` section, right before the blank line before the next section.
+    EndOfSection(String),
+    /// As its own section, right before the first matching `## ` heading.
+    Before(&'static [&'static str]),
+}
+
+/// A rendered `<!-- balise:module <name> -->` … `<!-- /balise:module <name> -->` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuideBlock {
+    pub anchor: BlockAnchor,
+    pub content: String,
+}
+
+/// `text` of `AGENTS.md` with `blocks` inserted at their anchors, and how many were inserted.
+/// Skips if `text` already has marks of `module`.
+pub fn with_blocks(text: &str, module: &str, blocks: &[GuideBlock]) -> (String, usize) {
+    if blocks.is_empty() || text.contains(&open(module)) {
+        return (text.to_string(), 0);
+    }
+    let mut result = text.to_string();
+    let mut inserted = 0;
+    for block in blocks {
+        let mut content = block.content.clone();
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        let lines: Vec<&str> = result.split_inclusive('\n').collect();
+        let pos = match &block.anchor {
+            BlockAnchor::EndOfSection(heading) => lines
+                .iter()
+                .position(|l| l.trim() == heading.as_str())
+                .map(|start| {
+                    let next = lines[start + 1..]
+                        .iter()
+                        .position(|l| l.starts_with("## "))
+                        .map(|rel| start + 1 + rel)
+                        .unwrap_or(lines.len());
+                    let mut at = next;
+                    while at > start + 1 && lines[at - 1].trim().is_empty() {
+                        at -= 1;
+                    }
+                    at
+                }),
+            BlockAnchor::Before(headings) => headings
+                .iter()
+                .find_map(|h| lines.iter().position(|l| l.trim() == *h)),
+        };
+        match pos {
+            Some(at) => {
+                let offset: usize = lines[..at].iter().map(|l| l.len()).sum();
+                let mut insertion = content;
+                if matches!(block.anchor, BlockAnchor::Before(_)) {
+                    insertion.push('\n');
+                }
+                result.insert_str(offset, &insertion);
+            }
+            None => {
+                if !result.ends_with('\n') {
+                    result.push('\n');
+                }
+                if matches!(block.anchor, BlockAnchor::Before(_)) && !result.ends_with("\n\n") {
+                    result.push('\n');
+                }
+                result.push_str(&content);
+            }
+        }
+        inserted += 1;
+    }
+    (result, inserted)
+}
+
 fn open(module: &str) -> String {
     format!("<!-- balise:module {module} -->")
 }
@@ -333,8 +546,12 @@ pub fn named_in(text: &str, module: &Module) -> Vec<(usize, String)> {
         if line.starts_with("- ") || line.is_empty() || !line.starts_with(' ') {
             recipe = module.recipe.is_some_and(|start| line.starts_with(start));
         }
-        // The sentence that says how to remove a module names all of them.
-        if recipe || line.trim().starts_with("<!--") || line.contains("balise remove module") {
+        // The sentence that says how to add or remove a module names all of them.
+        if recipe
+            || line.trim().starts_with("<!--")
+            || line.contains("balise remove module")
+            || line.contains("balise add module")
+        {
             continue;
         }
         let names = line
@@ -470,5 +687,83 @@ mod tests {
             ),
             vec![2, 3]
         );
+    }
+
+    #[test]
+    fn with_and_without_feature_round_trip() {
+        let inline = "[package]\nname = \"a\"\n\n[dependencies]\nbalise = { version = \"=0.1.0\", features = [\"sqlite\", \"http\"] } # modules\n";
+        let added = with_feature(inline, "mail").unwrap();
+        assert_eq!(
+            added,
+            inline.replace("\"sqlite\", \"http\"", "\"sqlite\", \"http\", \"mail\"")
+        );
+        assert_eq!(without_feature(&added, "mail").unwrap(), inline);
+        assert!(with_feature(&added, "mail").is_err());
+
+        let empty = "[dependencies.balise]\nversion = \"=0.1.0\"\nfeatures = []\n";
+        let added = with_feature(empty, "mail").unwrap();
+        assert_eq!(
+            added,
+            "[dependencies.balise]\nversion = \"=0.1.0\"\nfeatures = [\"mail\"]\n"
+        );
+        assert_eq!(without_feature(&added, "mail").unwrap(), empty);
+
+        let several = "[dependencies.balise]\nfeatures = [\n  \"http\",\n]\n";
+        assert!(with_feature(several, "mail").is_err());
+    }
+
+    #[test]
+    fn with_and_without_mail_settings_round_trip() {
+        let base = "[env.dev]\nlog.level = \"debug\"\n\n[database]\nengine = \"sqlite\"\n";
+        let commented = with_mail_settings(base, "shop", None);
+        assert!(commented.contains("[mail]\n"));
+        assert!(commented.contains("# from = \"shop <no-reply@example.com>\"\n"));
+        assert_eq!(without_settings(&commented, "mail").0, base);
+
+        let explicit = with_mail_settings(base, "shop", Some("Shop <no-reply@shop.example>"));
+        assert!(explicit.contains("from = \"Shop <no-reply@shop.example>\"\n"));
+        assert_eq!(without_settings(&explicit, "mail").0, base);
+    }
+
+    #[test]
+    fn with_and_without_allowed_round_trip() {
+        let base = "{\n  \"allow\": [\n    \"Bash(balise logs)\"\n  ]\n}\n";
+        let entries = &["Bash(balise mails)", "Bash(balise mails:*)"];
+        let (added, n) = with_allowed(base, entries);
+        assert_eq!(n, 2);
+        assert_eq!(
+            added,
+            "{\n  \"allow\": [\n    \"Bash(balise logs)\",\n    \"Bash(balise mails)\",\n    \"Bash(balise mails:*)\"\n  ]\n}\n"
+        );
+        // Idempotent when already present.
+        assert_eq!(with_allowed(&added, entries), (added.clone(), 0));
+        assert_eq!(without_allowed(&added, entries), (base.to_string(), 2));
+    }
+
+    #[test]
+    fn with_and_without_blocks_round_trip() {
+        let base = "## API in brief\n\n- item\n\n## Data\n\n- data\n\n## Front end\n\n- ui\n\n## Debugging\n\n- `balise logs`\n";
+        let mail_blocks = crate::template::module_guide_blocks("mail", true, true);
+        let (with_mail, n) = with_blocks(base, "mail", &mail_blocks);
+        assert_eq!(n, 1);
+        assert!(with_mail.contains("<!-- balise:module mail -->"));
+        assert_eq!(with_blocks(&with_mail, "mail", &mail_blocks).1, 0);
+        assert_eq!(without_blocks(&with_mail, "mail"), (base.to_string(), 1));
+
+        let http_blocks = crate::template::module_guide_blocks("http", true, true);
+        let (with_http, n) = with_blocks(base, "http", &http_blocks);
+        assert_eq!(n, 1);
+        assert_eq!(without_blocks(&with_http, "http"), (base.to_string(), 1));
+
+        let jobs_blocks = crate::template::module_guide_blocks("jobs", true, true);
+        let (with_jobs, n) = with_blocks(base, "jobs", &jobs_blocks);
+        assert_eq!(n, 2);
+        assert_eq!(without_blocks(&with_jobs, "jobs"), (base.to_string(), 2));
+
+        let auth_blocks = crate::template::module_guide_blocks("auth", true, true);
+        let (with_auth, n) = with_blocks(base, "auth", &auth_blocks);
+        assert_eq!(n, 1);
+        assert!(with_auth.contains("<!-- balise:module auth -->\n## Users"));
+        assert_eq!(without_blocks(&with_auth, "auth"), (base.to_string(), 1));
     }
 }

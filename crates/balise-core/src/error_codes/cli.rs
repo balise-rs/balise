@@ -366,4 +366,47 @@ its `docker build` output, fix its Dockerfile, build context, or `build:` block 
 `compose.yaml`, and run `balise build` again.
 "#,
     }
+    CLI0033 {
+        title: "A module the project already uses",
+        message: "The project already uses the `{module}` module",
+        fix: "Nothing to add. The modules a project has are the `features` of `balise` in its `Cargo.toml`.",
+        explanation: r#"
+`balise add module <name>` turns on an optional module: `mail`, `http`, `jobs` or `auth`.
+A module is already on when its name is in the `features` of the `balise` dependency. One
+that is already on has nothing to add, and the command writes nothing.
+"#,
+    }
+    CLI0034 {
+        title: "A module that cannot be added",
+        message: "`{module}` cannot be added: {why}",
+        fix: "{fix}",
+        explanation: r#"
+`orm` and its drivers, `postgres` and `sqlite`, are the database layer of the project,
+chosen at creation; `jobs` and `auth` depend on `orm` and cannot be added to a project
+created with `--no-orm`. The realtime channels are part of Balise itself and have no
+feature to turn on.
+"#,
+    }
+    CLI0035 {
+        title: "A manifest that cannot be edited to add a module",
+        message: "`Cargo.toml` cannot be edited to turn on `{module}`: {cause}",
+        fix: "Write the `features` of `balise` on one line, `features = [\"orm\"]`, in `[dependencies]`, then run `balise add module {module}` again; nothing was written.",
+        explanation: r#"
+`balise add module` adds the module's name to the `features` of the `balise` dependency,
+and leaves the rest of the manifest as it is. It reads the array on one line, in
+`balise = { version = "…", features = [...] }` or after `[dependencies.balise]`. Any other
+layout, an array over several lines for instance, is refused, rather than edited by guess.
+"#,
+    }
+    CLI0036 {
+        title: "Settings already in balise.toml",
+        message: "`balise.toml:{line}` already has `{what}`, so `--from` was not written",
+        fix: "Edit `balise.toml:{line}` to set `mail.from`, or run `balise add module {module}` without `--from` to keep the existing settings; nothing was written.",
+        explanation: r#"
+`balise add module mail --from "<sender>"` writes a `[mail]` table with `from` set in
+`balise.toml`. When `balise.toml` already has a `[mail]` table or a `mail.*` setting,
+writing a second table would make the file invalid, and ignoring `--from` would drop the
+value you passed: the command refuses and names the line to edit.
+"#,
+    }
 }

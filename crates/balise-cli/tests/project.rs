@@ -1159,6 +1159,250 @@ fn check_reports_the_settings_of_a_module_that_is_off() {
         "{out}"
     );
     assert!(out.contains("balise remove module mail"), "{out}");
+    assert!(out.contains("balise add module mail"), "{out}");
+}
+
+#[test]
+fn adding_then_removing_mail_leaves_the_project_as_it_was() {
+    let root = new_project(
+        "add_remove_mail",
+        &["--db", "sqlite", "--no-example", "--no-mail"],
+    );
+    let before = snapshot(&root);
+
+    // Without --from, non-interactively: writes commented placeholder and a note.
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Added the module `mail`:"), "{out}");
+    assert!(out.contains("balise_outbox"), "{out}");
+    assert!(out.contains("mail.from"), "{out}");
+
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("\"mail\""), "{manifest}");
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(
+        toml.contains("[mail]")
+            && toml.contains("# from = \"app_add_remove_mail <no-reply@example.com>\""),
+        "{toml}"
+    );
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert!(
+        settings.contains("\"Bash(balise mails)\"")
+            && settings.contains("\"Bash(balise mails:*)\""),
+        "{settings}"
+    );
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(guide.contains("<!-- balise:module mail -->"), "{guide}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("CREATE TABLE balise_outbox ("), "{draft}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Removing mail restores every file byte-for-byte once cargo refreshes Cargo.lock.
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    assert_eq!(snapshot(&root), before);
+
+    // With --from: writes the sender uncommented, no note, and still round-trips cleanly.
+    let (out, code) = balise(
+        &root,
+        &[
+            "add",
+            "module",
+            "mail",
+            "--from",
+            "Shop <no-reply@shop.example>",
+        ],
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("is commented out"), "{out}");
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(
+        toml.contains("from = \"Shop <no-reply@shop.example>\""),
+        "{toml}"
+    );
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn adding_a_module_back_after_frozen_migrations_gives_a_correct_draft() {
+    let root = new_project("add_mail_frozen", &["--db", "sqlite", "--no-example"]);
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    // Freeze 0001 which includes balise_outbox.
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Case 1: frozen migration still has balise_outbox; remove wrote a draft dropping it.
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("DROP TABLE balise_outbox"), "{draft}");
+
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !root.join("migrations/draft").exists(),
+        "draft dropping balise_outbox should be removed when frozen migration still has it"
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Case 2: frozen migration dropped balise_outbox; adding mail back must recreate it in draft.
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!root.join("migrations/draft").exists());
+
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("CREATE TABLE balise_outbox ("), "{draft}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn adding_other_modules_and_refusals() {
+    let root = new_project("add_modules_other", &["--db", "sqlite", "--no-example"]);
+    // Remove and re-add jobs: 2 AGENTS.md blocks, 2 tables, allowed commands.
+    let (out, code) = balise(&root, &["remove", "module", "jobs"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["add", "module", "jobs"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("its 2 blocks in AGENTS.md"), "{out}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains("CREATE TABLE balise_jobs (")
+            && draft.contains("CREATE TABLE balise_job_schedules ("),
+        "{draft}"
+    );
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("\"Bash(balise jobs)\""), "{settings}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Remove and re-add http.
+    let (out, code) = balise(&root, &["remove", "module", "http"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["add", "module", "http"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("its block in AGENTS.md"), "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Refusals: nothing is written on any failure.
+    let before = snapshot(&root);
+    let (out, code) = balise(&root, &["add", "module", "http"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0033:"), "{out}");
+
+    let (out, code) = balise(&root, &["add", "module", "orm"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0034:"), "{out}");
+
+    let (out, code) = balise(&root, &["add", "module", "realtime"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0034:"), "{out}");
+
+    let (out, code) = balise(&root, &["add", "module", "nothing"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0004:"), "{out}");
+
+    let (out, code) = balise(
+        &root,
+        &["add", "module", "http", "--from", "a@b.example"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0002:"), "{out}");
+
+    let (out, code) = balise(&root, &["add", "module", "mail", "--dev"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0002:"), "{out}");
+    assert_eq!(snapshot(&root), before, "nothing was written on refusals");
+
+    // Refusal on invalid --from, and on existing [mail] or dotted mail.* with --from.
+    let root_no_mail = new_project(
+        "add_mail_refusals",
+        &["--db", "sqlite", "--no-example", "--no-mail"],
+    );
+    let before = snapshot(&root_no_mail);
+    let (out, code) = balise(
+        &root_no_mail,
+        &["add", "module", "mail", "--from", "not-an-email"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0004:"), "{out}");
+    assert_eq!(snapshot(&root_no_mail), before);
+
+    // Existing [mail] table + --from: refuses with CLI0036 naming the line, writes nothing.
+    let toml_path = root_no_mail.join("balise.toml");
+    let orig_toml = std::fs::read_to_string(&toml_path).unwrap();
+    std::fs::write(&toml_path, format!("{orig_toml}\n[mail]\n# from = \"x\"\n")).unwrap();
+    let before_table = snapshot(&root_no_mail);
+    let (out, code) = balise(
+        &root_no_mail,
+        &["add", "module", "mail", "--from", "Shop <a@b.example>"],
+        false,
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0036: `balise.toml:"), "{out}");
+    assert_eq!(snapshot(&root_no_mail), before_table);
+
+    // Existing dotted mail.* key at top level + --from: refuses with CLI0036 naming the line, writes nothing.
+    std::fs::write(&toml_path, format!("mail.poll = \"2s\"\n{orig_toml}")).unwrap();
+    let before_dotted = snapshot(&root_no_mail);
+    let (out, code) = balise(
+        &root_no_mail,
+        &["add", "module", "mail", "--from", "Shop <a@b.example>"],
+        false,
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0036: `balise.toml:"), "{out}");
+    assert_eq!(snapshot(&root_no_mail), before_dotted);
+
+    // jobs and auth cannot be added to a --no-orm project.
+    let no_orm = new_project("add_no_orm", &["--no-orm", "--no-example"]);
+    let before_no_orm = snapshot(&no_orm);
+    for module in ["jobs", "auth"] {
+        let (out, code) = balise(&no_orm, &["add", "module", module], false);
+        assert_eq!(code, 1, "{module}: {out}");
+        assert!(out.starts_with("CLI0034:"), "{module}: {out}");
+    }
+    assert_eq!(snapshot(&no_orm), before_no_orm);
+}
+
+#[test]
+fn agents_md_replaces_the_manual_mail_recipe_with_add_module() {
+    for flags in [
+        &["--db", "sqlite", "--no-example"][..],
+        &["--db", "sqlite", "--no-example", "--no-mail"][..],
+    ] {
+        let name = if flags.contains(&"--no-mail") {
+            "agents_recipe_no_mail"
+        } else {
+            "agents_recipe_mail"
+        };
+        let root = new_project(name, flags);
+        let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        assert!(guide.contains("`balise add module mail`"), "{guide}");
+        assert!(
+            !guide.contains("allow the command `balise mails`"),
+            "{guide}"
+        );
+    }
 }
 
 /// The files of a project, but what builds and tools write: to compare before and after.
