@@ -412,8 +412,10 @@ also builds every extra service that has a `build:` section (named from its `ima
 {{/if}}{{#if username}}- In dev, sign in as `ann`, password `password`: the `dev` dataset creates this account.
 - Without mail, a forgotten password cannot be reset by the user: nothing proves who they are.
 {{/if}}{{#if auth_front}}- On the front end, `useCurrentUser()` from `src/pages/auth/useCurrentUser.ts` gives the
-  signed-in user, `null` when nobody is; a page for signed-in users goes in
-  `<RequireUser>` in `App.tsx`, which sends anyone else to `/sign-in` and back.
+  signed-in user, `null` when nobody is; pages for signed-in users go under the guarded
+  layout route (`<Route element={<RequireUser><Outlet /></RequireUser>}>`) in `App.tsx`,
+  above `{/* balise:generate guarded routes */}`, which sends anyone else to `/sign-in`
+  and back.
 {{/if}}{{#if auth}}<!-- /balise:module auth -->
 
 {{/if}}{{#if front}}## Front end

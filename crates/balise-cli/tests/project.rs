@@ -2238,7 +2238,9 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
     }
 }
 
-/// The home page's link is optional, and a route under a guarded parent is not guarded twice.
+/// The home page's link is optional, signed-in routes go under the guarded layout's anchor
+/// whatever component guards it, removal restores `App.tsx`, and missing anchors refuse
+/// with `CLI0019` and write nothing.
 #[test]
 fn a_resource_adapts_to_a_front_end_that_changed() {
     let root = new_project(
@@ -2251,28 +2253,136 @@ fn a_resource_adapts_to_a_front_end_that_changed() {
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("Home.tsx"), "{out}");
     assert!(!home.exists());
-    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    let app_path = root.join("frontend/src/App.tsx");
+    let app = std::fs::read_to_string(&app_path).unwrap();
     assert!(
-        app.contains("<RequireUser><NoteList /></RequireUser>"),
+        app.contains("<Route path=\"/notes\" element={<NoteList />} />")
+            && !app.contains("<RequireUser><NoteList />"),
         "{app}"
     );
 
-    // The routes go under a parent that needs a user.
-    let anchor = "{/* balise:generate routes */}";
-    let guarded = app.replace(
-        anchor,
-        &format!("<Route element={{<RequireUser><Outlet /></RequireUser>}}>\n{anchor}\n</Route>"),
+    // Whatever layout component guards the anchor, generated routes land under it and
+    // removal brings `App.tsx` back byte-for-byte (both `--owned` and `--public`).
+    let custom = app.replace(
+        "<Route element={<RequireUser><Outlet /></RequireUser>}>",
+        "<Route element={<PrivateLayout />}>",
     );
-    std::fs::write(root.join("frontend/src/App.tsx"), guarded).unwrap();
+    std::fs::write(&app_path, &custom).unwrap();
+
     let (out, code) = balise(&root, &["generate", "resource", "tasks", "--owned"], false);
     assert_eq!(code, 0, "{out}");
-    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
-    assert!(app.contains("element={<TaskList />}"), "{app}");
-    assert!(!app.contains("<RequireUser><TaskList />"), "{app}");
-
-    // It still leaves with its removal.
+    let app = std::fs::read_to_string(&app_path).unwrap();
+    assert!(
+        app.contains("<Route path=\"/tasks\" element={<TaskList />} />")
+            && !app.contains("<RequireUser><TaskList />"),
+        "{app}"
+    );
     let (out, code) = balise(&root, &["remove", "resource", "tasks"], false);
     assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), custom);
+
+    let (out, code) = balise(&root, &["generate", "resource", "items", "--public"], false);
+    assert_eq!(code, 0, "{out}");
+    let app = std::fs::read_to_string(&app_path).unwrap();
+    let open_anchor = app.find("{/* balise:generate routes */}").unwrap();
+    let guarded_anchor = app.find("{/* balise:generate guarded routes */}").unwrap();
+    let list_pos = app
+        .find("<Route path=\"/items\" element={<ItemList />} />")
+        .unwrap();
+    let detail_pos = app
+        .find("<Route path=\"/items/:id\" element={<ItemDetail />} />")
+        .unwrap();
+    let form_pos = app
+        .find("<Route path=\"/items/new\" element={<ItemForm />} />")
+        .unwrap();
+    assert!(
+        list_pos < open_anchor
+            && detail_pos < open_anchor
+            && open_anchor < form_pos
+            && form_pos < guarded_anchor
+            && !app.contains("<RequireUser><ItemForm />"),
+        "{app}"
+    );
+    let (out, code) = balise(&root, &["remove", "resource", "items"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), custom);
+
+    // Without the guarded anchor, `--owned` and `--public` refuse with `CLI0019` and write nothing.
+    let main_before = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    let no_guarded = custom.replace("          {/* balise:generate guarded routes */}\n", "");
+    std::fs::write(&app_path, &no_guarded).unwrap();
+    for (name, flag) in [("tasks", "--owned"), ("items", "--public")] {
+        let (out, code) = balise(&root, &["generate", "resource", name, flag], false);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("CLI0019")
+                && out.contains("{/* balise:generate guarded routes */}")
+                && out.contains("inside a layout route that guards its children"),
+            "{out}"
+        );
+        assert!(!root.join("src").join(name).exists());
+        assert_eq!(std::fs::read_to_string(&app_path).unwrap(), no_guarded);
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            main_before
+        );
+    }
+
+    // Without the open anchor (alone or alongside the guarded one), `--public` writes nothing.
+    let no_open = custom.replace("        {/* balise:generate routes */}\n", "");
+    std::fs::write(&app_path, &no_open).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "items", "--public"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("CLI0019") && out.contains("{/* balise:generate routes */}"),
+        "{out}"
+    );
+    assert!(!root.join("src/items").exists());
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), no_open);
+
+    let no_routes = no_guarded.replace("        {/* balise:generate routes */}\n", "");
+    std::fs::write(&app_path, &no_routes).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "items", "--public"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("CLI0019"), "{out}");
+    assert!(!root.join("src/items").exists());
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), no_routes);
+
+    // A project that added `auth` later (`balise add module auth`) has no `RequireUser` or
+    // guarded anchor yet: `generate resource` refuses with `CLI0019` and writes nothing.
+    let added = new_project(
+        "generate_added_auth",
+        &[
+            "--no-auth",
+            "--no-example",
+            "--db",
+            "sqlite",
+            "--front",
+            "react",
+        ],
+    );
+    let (out, code) = balise(&added, &["add", "module", "auth"], false);
+    assert_eq!(code, 0, "{out}");
+    let added_app = std::fs::read_to_string(added.join("frontend/src/App.tsx")).unwrap();
+    assert!(!added_app.contains("RequireUser"), "{added_app}");
+    let added_main = std::fs::read_to_string(added.join("src/main.rs")).unwrap();
+    let (out, code) = balise(&added, &["generate", "resource", "notes", "--owned"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("CLI0019")
+            && out.contains("{/* balise:generate guarded routes */}")
+            && out.contains("inside a layout route that guards its children"),
+        "{out}"
+    );
+    assert!(!added.join("src/notes").exists());
+    assert_eq!(
+        std::fs::read_to_string(added.join("frontend/src/App.tsx")).unwrap(),
+        added_app
+    );
+    assert_eq!(
+        std::fs::read_to_string(added.join("src/main.rs")).unwrap(),
+        added_main
+    );
 }
 
 /// In an app with users, a resource says whose rows it holds: each user's, or everyone's,
@@ -2339,17 +2449,39 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     let (out, code) = balise(&root, &["generate", "resource", "tags", "--owner"], false);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("`--public` with `--owner`"), "{out}");
-    // The pages whose routes need a user send a signed-out visitor to sign in: every page
-    // of the notes, the form of the products. The import is kept outside both resources.
+    // The pages whose routes need a user sit under the guarded layout route, without
+    // wrapping each route in `<RequireUser>`: every page of the notes, the form of the
+    // products and posts; open pages sit above `{/* balise:generate routes */}`.
     let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
-    assert!(
-        app.contains("<Route path=\"/notes\" element={<RequireUser><NoteList /></RequireUser>} />"),
-        "{app}"
-    );
-    assert!(
-        app.contains("<Route path=\"/products\" element={<ProductList />} />\n        <Route path=\"/products/new\" element={<RequireUser><ProductForm /></RequireUser>} />"),
-        "{app}"
-    );
+    let open_anchor = app.find("{/* balise:generate routes */}").unwrap();
+    let guard = app
+        .find("<Route element={<RequireUser><Outlet /></RequireUser>}>")
+        .unwrap();
+    let guarded_anchor = app.find("{/* balise:generate guarded routes */}").unwrap();
+    assert!(open_anchor < guard && guard < guarded_anchor, "{app}");
+    for route in [
+        "<Route path=\"/products\" element={<ProductList />} />",
+        "<Route path=\"/products/:id\" element={<ProductDetail />} />",
+        "<Route path=\"/posts\" element={<PostList />} />",
+        "<Route path=\"/posts/:id\" element={<PostDetail />} />",
+    ] {
+        let pos = app.find(route).unwrap_or_else(|| panic!("{route}: {app}"));
+        assert!(pos < open_anchor, "{route} not above open anchor: {app}");
+    }
+    for route in [
+        "<Route path=\"/notes\" element={<NoteList />} />",
+        "<Route path=\"/notes/new\" element={<NoteForm />} />",
+        "<Route path=\"/notes/:id\" element={<NoteDetail />} />",
+        "<Route path=\"/products/new\" element={<ProductForm />} />",
+        "<Route path=\"/posts/new\" element={<PostForm />} />",
+    ] {
+        let pos = app.find(route).unwrap_or_else(|| panic!("{route}: {app}"));
+        assert!(
+            guard < pos && pos < guarded_anchor,
+            "{route} not inside guarded layout: {app}"
+        );
+    }
+    assert_eq!(app.matches("<RequireUser>").count(), 1, "{app}");
     assert_eq!(app.matches("import { RequireUser }").count(), 1, "{app}");
     assert!(
         !app.contains("// balise:notes\nimport { RequireUser }"),

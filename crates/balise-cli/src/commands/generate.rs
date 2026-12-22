@@ -68,6 +68,7 @@ const TAKEN: &[&str] = &["seeds", "generate"];
 const ROWS: &str = "// balise:generate rows";
 const IMPORTS: &str = "// balise:generate imports";
 const ROUTES: &str = "{/* balise:generate routes */}";
+const GUARDED_ROUTES: &str = "{/* balise:generate guarded routes */}";
 const LINKS: &str = "// balise:generate links";
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
@@ -438,49 +439,30 @@ fn plan(
                 format!("import {{ {model}{page} }} from \"./pages/{resource}/{model}{page}\";")
             })
             .collect();
-        // A page whose routes need a user sends a signed-out visitor to sign in, as the
-        // example's: every page of an owned resource, the form of one signed-in users write.
-        let signed_in = |page: &str| match access {
-            Access::Owned => true,
-            Access::Signed | Access::Written => page == "Form",
-            Access::Open => false,
-        };
+        // A page whose routes need a user goes under the guarded layout route's anchor:
+        // every page of an owned resource, the form of one signed-in users write.
         let app = root.join("frontend/src/App.tsx");
         let text = read(root, &app)?;
-        // Under a parent route that already needs a user, a page is not guarded twice.
-        let guarded = guarded(&text, ROUTES);
-        let signed_in = |page: &str| !guarded && signed_in(page);
-        let element = |page: &str| match signed_in(page) {
-            true => format!("<RequireUser><{model}{page} /></RequireUser>"),
-            false => format!("<{model}{page} />"),
+        let mut open_routes = Vec::new();
+        let mut guarded_routes = Vec::new();
+        let mut push_route = |path: &str, page: &str| {
+            let needs_user = match access {
+                Access::Owned => true,
+                Access::Signed | Access::Written => page == "Form",
+                Access::Open => false,
+            };
+            let line = format!("<Route path=\"{path}\" element={{<{model}{page} />}} />");
+            if needs_user {
+                guarded_routes.push(line);
+            } else {
+                open_routes.push(line);
+            }
         };
-        let mut routes = vec![format!(
-            "<Route path=\"/{resource}\" element={{{}}} />",
-            element("List")
-        )];
+        push_route(&format!("/{resource}"), "List");
         if orm {
-            routes.push(format!(
-                "<Route path=\"/{resource}/new\" element={{{}}} />",
-                element("Form")
-            ));
-            routes.push(format!(
-                "<Route path=\"/{resource}/:id\" element={{{}}} />",
-                element("Detail")
-            ));
+            push_route(&format!("/{resource}/new"), "Form");
+            push_route(&format!("/{resource}/:id"), "Detail");
         }
-        // Outside the resource's marks: another resource may use it, and keeps it.
-        let text = match kept.iter().any(|page| signed_in(page))
-            && !text.contains("import { RequireUser }")
-        {
-            true => above(
-                root,
-                &app,
-                &text,
-                IMPORTS,
-                &["import { RequireUser } from \"./pages/auth/RequireUser\";".to_string()],
-            )?,
-            false => text,
-        };
         let text = above(
             root,
             &app,
@@ -488,7 +470,26 @@ fn plan(
             IMPORTS,
             &marked(resource, &imports, false),
         )?;
-        let text = above(root, &app, &text, ROUTES, &marked(resource, &routes, true))?;
+        let text = match open_routes.is_empty() {
+            true => text,
+            false => above(
+                root,
+                &app,
+                &text,
+                ROUTES,
+                &marked(resource, &open_routes, true),
+            )?,
+        };
+        let text = match guarded_routes.is_empty() {
+            true => text,
+            false => above(
+                root,
+                &app,
+                &text,
+                GUARDED_ROUTES,
+                &marked(resource, &guarded_routes, true),
+            )?,
+        };
         edits.push((app, text));
 
         // The home page may be gone, or have no anchor: the link is optional.
@@ -509,27 +510,6 @@ fn plan(
         }
     }
     Ok(Plan { files, edits })
-}
-
-/// Whether the line `anchor` of `text` sits inside a `<Route>` whose `element` has a
-/// `RequireUser`. A textual scan, like the marks: a guard inside a layout component is not seen.
-fn guarded(text: &str, anchor: &str) -> bool {
-    let mut open: Vec<bool> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line == anchor {
-            return open.iter().any(|guard| *guard);
-        }
-        if line.starts_with("//") || line.starts_with("{/*") {
-            continue;
-        }
-        if line.starts_with("</Route>") {
-            open.pop();
-        } else if line.starts_with("<Route") && !line.ends_with("/>") {
-            open.push(line.contains("element=") && line.contains("RequireUser"));
-        }
-    }
-    false
 }
 
 /// `lines` between the marks of `resource`, in JSX with `jsx`.
@@ -580,10 +560,16 @@ fn above(
 
 fn missing_anchor(root: &Path, path: &Path, anchor: &str) -> Failure {
     let file = relative(root, path);
+    let where_ = match anchor {
+        GUARDED_ROUTES => {
+            "inside a layout route that guards its children (in the template, `<Route element={<RequireUser><Outlet /></RequireUser>}>`)"
+        }
+        _ => "back where the new lines go",
+    };
     Failure::problem(
         CLI0019,
         &[("file", &file), ("anchor", anchor)],
-        &[("anchor", anchor)],
+        &[("anchor", anchor), ("where", where_)],
     )
 }
 
@@ -853,21 +839,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_route_under_a_guarded_parent_is_guarded() {
-        let anchor = ROUTES;
-        let app = |body: &str| format!("<Routes>\n{body}\n  {anchor}\n</Routes>");
-        let guard = "<Route element={<RequireUser><Layout /></RequireUser>}>";
-        assert!(guarded(&app(&format!("  {guard}")), anchor));
-        assert!(!guarded(&app(&format!("  {guard}\n  </Route>")), anchor));
-        assert!(!guarded(
-            &app("  <Route path=\"/\" element={<RequireUser><A /></RequireUser>} />"),
-            anchor
-        ));
-        assert!(!guarded(&app(&format!("  // {guard}")), anchor));
-        assert!(!guarded(&app("  <Route element={<Layout />}>"), anchor));
-    }
-
-    #[test]
     fn a_model_is_the_singular_of_its_resource() {
         assert_eq!(model_of("shops").unwrap(), "Shop");
         assert_eq!(model_of("order_lines").unwrap(), "OrderLine");
@@ -970,6 +941,33 @@ mod tests {
         assert_eq!(
             failure.message,
             "`App.tsx` has no line `{/* balise:generate routes */}`, where `balise generate` writes"
+        );
+        assert_eq!(
+            failure.fix,
+            "Put the line `{/* balise:generate routes */}` back where the new lines go, then run the command again; nothing was written."
+        );
+        let failure = above(
+            Path::new("/p"),
+            Path::new("/p/App.tsx"),
+            "",
+            GUARDED_ROUTES,
+            &block,
+        )
+        .unwrap_err();
+        assert_eq!(failure.code.code(), "CLI0019");
+        assert_eq!(
+            failure.message,
+            "`App.tsx` has no line `{/* balise:generate guarded routes */}`, where `balise generate` writes"
+        );
+        assert!(
+            failure
+                .fix
+                .contains("inside a layout route that guards its children")
+                && failure
+                    .fix
+                    .contains("<Route element={<RequireUser><Outlet /></RequireUser>}>"),
+            "{}",
+            failure.fix
         );
     }
 }

@@ -195,12 +195,15 @@ with `--model Person`; its table keeps the resource's name, `#[model(table = "pe
     CLI0019 {
         title: "Where to write is gone",
         message: "`{file}` has no line `{anchor}`, where `balise generate` writes",
-        fix: "Put the line `{anchor}` back where the new lines go, then run the command again; nothing was written.",
+        fix: "Put the line `{anchor}` {where}, then run the command again; nothing was written.",
         explanation: r#"
 Outside the resource's folder, `balise generate resource` writes its lines above a line
 the template put there for it: `// balise:generate rows` in the dev dataset,
-`{/* balise:generate routes */}` among the routes of the front end. It never guesses where
-code goes: when one of these lines is gone, it writes nothing and names the file.
+`{/* balise:generate routes */}` for open routes, and `{/* balise:generate guarded routes */}`
+inside a layout route that guards its children (in the template,
+`<Route element={<RequireUser><Outlet /></RequireUser>}>`) for routes that need a signed-in
+user. It never guesses where code goes: when one of these lines is gone, it writes nothing
+and names the file.
 
 What it writes there is wrapped in `balise:<name>` marks, which `balise remove resource`
 takes away.
