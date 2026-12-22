@@ -22,7 +22,7 @@ pub struct Item {
     pub members: Vec<String>,
     /// Words people use for it: `upload` for `File`.
     pub aliases: Vec<String>,
-    /// Its section of `balise explain api`: `http`, `files`, `app`, `calls`, `settings`, `tasks`, `data`, `rules`, `query`, `write`, `test`.
+    /// Its section of `balise explain api`: `http`, `realtime`, `files`, `app`, `calls`, `settings`, `tasks`, `data`, `rules`, `query`, `write`, `test`.
     pub section: String,
 }
 
@@ -33,6 +33,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
     (
         "http",
         "routes, what they read and answer, their errors, pages",
+    ),
+    (
+        "realtime",
+        "channels pages subscribe to, publishing on them, their sources",
     ),
     (
         "files",

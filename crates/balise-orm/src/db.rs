@@ -137,7 +137,8 @@ fn scoped() -> Result<Db, Error> {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     {
         let scope = scope::current();
-        let database = scope::database_of(scope);
+        // Outside any scope, a test's source still has its database.
+        let database = scope::inherited();
         if current(database).is_some() {
             return Ok(Db { scope, database });
         }

@@ -107,6 +107,8 @@ pub fn run_with<Fut>(
             app,
         };
         let result = Catch(Box::pin(async { body(context).await.check() })).await;
+        // Before its database goes: a source may read it.
+        balise_realtime::stop_sources().await;
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
         if let Some(database) = database {
             database.close().await;
@@ -289,11 +291,24 @@ impl TestApp {
         };
         TestSubscription {
             path: path.to_string(),
-            _session: session,
+            session,
             frames,
             status,
             refusal,
         }
+    }
+
+    /// The paths of the channels whose source (`Channel::fed_by`) is running, sorted: one
+    /// whose last subscriber left is still listed until `realtime.source_linger` is over.
+    ///
+    /// ```ignore
+    /// let live = app.subscribe("/servers/srv_1/metrics").await;
+    /// assert_eq!(app.sources(), ["/servers/srv_1/metrics"]);
+    /// live.close().await;
+    /// assert!(app.sources().is_empty());
+    /// ```
+    pub fn sources(&self) -> Vec<String> {
+        balise_realtime::sources()
     }
 
     /// The mails its requests sent so far, in order: captured, never sent. Those still in
@@ -788,6 +803,9 @@ impl TestFile {
 /// How long [`TestSubscription::next`] waits for an event.
 const EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long [`TestSubscription::error`] waits for a channel to be closed.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A subscription of a test to a channel: the events published on it, in order.
 ///
 /// ```ignore
@@ -798,7 +816,7 @@ const EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 pub struct TestSubscription {
     path: String,
     /// Subscribed while it lives.
-    _session: Session,
+    session: Session,
     frames: Frames,
     status: u16,
     /// The error of the channel's handler, when it refused.
@@ -855,6 +873,45 @@ impl TestSubscription {
                 Frame::Subscribed { .. } => continue,
             }
         }
+    }
+
+    /// Unsubscribes. When it was the last subscriber of a channel with a source, the source
+    /// is stopped without its linger, and is gone when this returns.
+    pub async fn close(self) {
+        self.session.leave().await;
+    }
+
+    /// Why the channel was closed, or refused: waits for it, skipping the events that come
+    /// before, and fails the test when it is still open after 5 seconds.
+    ///
+    /// ```ignore
+    /// let mut live = app.subscribe("/servers/srv_1/metrics").await;
+    /// assert_eq!(live.error().await.code(), "SRV0001"); // its source failed
+    /// ```
+    pub async fn error(&mut self) -> TestError {
+        let (status, error) = if self.status >= 300 {
+            (self.status, self.refusal.clone())
+        } else {
+            let end = std::time::Instant::now() + CLOSE_WAIT;
+            loop {
+                let left = end.saturating_duration_since(std::time::Instant::now());
+                match self.frames.within(left).await {
+                    Some(Frame::Refused { status, error, .. }) => break (status, error),
+                    Some(Frame::Closed { code, message }) => panic!(
+                        "the connection of the subscription to `{}` was closed: {code} {message}",
+                        self.path
+                    ),
+                    Some(_) if !left.is_zero() => continue,
+                    _ => panic!("the subscription to `{}` is still open", self.path),
+                }
+            }
+        };
+        let response = TestResponse {
+            status,
+            headers: Vec::new(),
+            body: format!("{{\"error\":{error}}}").into_bytes(),
+        };
+        response.error()
     }
 }
 

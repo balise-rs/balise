@@ -3,8 +3,8 @@
 //! a subscription refused when checked again is closed, and the server closes them all when
 //! it stops.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use balise::__private::routes;
@@ -60,6 +60,90 @@ async fn fail(shop_id: Path<u32>, channels: Channels) -> Result<NoContent> {
         OrderEvent {
             id: 0,
             shop: shop_id,
+        },
+    );
+    Err(ShopError::NotYours.into())
+}
+
+/// What the sources of `feeds` did, by instance: started, then stopped.
+static RUNS: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+
+/// A source running, until it is dropped.
+struct Run(u32);
+
+impl Run {
+    fn start(feed: u32) -> Run {
+        RUNS.lock().unwrap().push((feed, true));
+        Run(feed)
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        RUNS.lock().unwrap().push((self.0, false));
+    }
+}
+
+/// How many sources of this instance started, and stopped.
+fn runs(feed: u32) -> (usize, usize) {
+    let runs = RUNS.lock().unwrap();
+    let count = |started| runs.iter().filter(|&&run| run == (feed, started)).count();
+    (count(true), count(false))
+}
+
+/// Waits until the sources of this instance did this, for two seconds at most.
+async fn until_runs(feed: u32, expected: (usize, usize)) {
+    for _ in 0..200 {
+        if runs(feed) == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(runs(feed), expected, "the sources of {feed}");
+}
+
+const FAILS: u32 = 100;
+const PANICS: u32 = 101;
+const ENDS: u32 = 102;
+/// Stops being allowed once `REVOKED_FEED` is set.
+const REVOCABLE: u32 = 103;
+static REVOKED_FEED: AtomicBool = AtomicBool::new(false);
+
+/// A feed with a source: feed `0` is no one's.
+#[channel("/feeds/{feed_id}")]
+async fn feeds(feed_id: Path<u32>) -> Result<Channel<OrderEvent>> {
+    if feed_id == 0 || (feed_id == REVOCABLE && REVOKED_FEED.load(Ordering::SeqCst)) {
+        return Err(ShopError::NotYours.into());
+    }
+    Ok(Channel::fed_by(async move |channels: Channels| {
+        let _run = Run::start(feed_id);
+        // Long enough for a second subscriber to join.
+        if matches!(feed_id, FAILS | PANICS | ENDS) {
+            balise::sleep(Duration::from_millis(200)).await;
+        }
+        match feed_id {
+            FAILS => return Err(ShopError::NotYours.into()),
+            PANICS => panic!("the source broke"),
+            ENDS => return Ok(()),
+            _ => {}
+        }
+        let mut id = 0;
+        loop {
+            id += 1;
+            channels.publish(feeds(feed_id), OrderEvent { id, shop: feed_id });
+            balise::sleep(Duration::from_millis(20)).await;
+        }
+    }))
+}
+
+/// Publishes on a fed channel, then fails: nothing goes.
+#[post("/feeds/{feed_id}/fail")]
+async fn fail_on_feed(feed_id: Path<u32>, channels: Channels) -> Result<NoContent> {
+    channels.publish(
+        feeds(feed_id),
+        OrderEvent {
+            id: 0,
+            shop: feed_id,
         },
     );
     Err(ShopError::NotYours.into())
@@ -378,4 +462,124 @@ async fn head_on_a_channel_is_not_allowed() {
     assert!(response.contains("allow: GET\r\n"), "{response}");
     assert!(!response.contains("text/event-stream"), "{response}");
     assert!(response.ends_with("\r\n\r\n"), "{response}");
+}
+
+fn lingering(linger: Duration) -> Config {
+    let mut config = Config::default();
+    config.realtime.source_linger = linger;
+    config
+}
+
+/// A connection subscribed to one feed, its `subscribed` frame read.
+async fn follow(address: std::net::SocketAddr, feed: u32) -> Subscription {
+    let (mut live, _) = Subscription::open(address, &format!("/feeds/{feed}")).await;
+    assert!(live.next().await.unwrap().contains("\"subscribed\":true"));
+    live
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_is_shared_by_an_instance_and_stops_after_the_last_subscriber() {
+    let (address, _stop) = start_with(lingering(Duration::from_millis(500))).await;
+    assert_eq!(runs(1), (0, 0), "nobody subscribed");
+    let mut one = follow(address, 1).await;
+    // Each event goes as it is sent, while the source runs.
+    for id in 1..=2 {
+        let frame = one.next().await.unwrap();
+        assert!(frame.contains(&format!(r#""id":{id},"shop":1"#)), "{frame}");
+    }
+    // A request that fails publishes nothing there, as anywhere.
+    assert!(
+        post(address, "/feeds/1/fail")
+            .await
+            .starts_with("HTTP/1.1 403")
+    );
+    for _ in 0..10 {
+        let frame = one.next().await.unwrap();
+        assert!(!frame.contains(r#""id":0,"#), "{frame}");
+    }
+    let mut two = follow(address, 1).await;
+    assert!(two.next().await.unwrap().contains(r#""shop":1"#));
+    let other = follow(address, 2).await;
+    until_runs(2, (1, 0)).await;
+    assert_eq!(runs(1), (1, 0), "shared by both pages");
+    drop(one);
+    drop(two);
+    // Back within the linger, as a page reloaded: the same source.
+    let again = follow(address, 1).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(runs(1), (1, 0));
+    drop(again);
+    until_runs(1, (1, 1)).await;
+    drop(other);
+    until_runs(2, (1, 1)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_fails_or_ends_tells_every_subscriber() {
+    let (address, _stop) = start(Duration::from_secs(60)).await;
+    for (feed, status, code) in [
+        (FAILS, 403, "SHP0001"),
+        (PANICS, 500, "HTTP0500"),
+        (ENDS, 410, "RT0007"),
+    ] {
+        let mut one = follow(address, feed).await;
+        let mut two = follow(address, feed).await;
+        for live in [&mut one, &mut two] {
+            let closed = live.next().await.unwrap();
+            let expected = format!(
+                r#"{{"channel":"/feeds/{feed}","status":{status},"error":{{"code":"{code}""#
+            );
+            assert!(closed.starts_with(&expected), "{closed}");
+        }
+        assert_eq!(runs(feed), (1, 1), "not started again by Balise");
+        let _three = follow(address, feed).await;
+        until_runs(feed, (2, 1)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_runs_for_allowed_subscribers_only() {
+    let mut config = lingering(Duration::from_millis(100));
+    config.realtime.recheck = Duration::from_millis(100);
+    let (address, _stop) = start_with(config).await;
+    let (mut refused, _) = Subscription::open(address, "/feeds/0").await;
+    assert!(refused.next().await.unwrap().contains(r#""status":403"#));
+    assert_eq!(runs(0), (0, 0));
+
+    let mut live = follow(address, REVOCABLE).await;
+    until_runs(REVOCABLE, (1, 0)).await;
+    REVOKED_FEED.store(true, Ordering::SeqCst);
+    let closed = loop {
+        let frame = live.next().await.expect("closed by the recheck");
+        if !frame.contains(r#""event":"#) {
+            break frame;
+        }
+    };
+    assert!(closed.contains(r#""code":"SHP0001""#), "{closed}");
+    until_runs(REVOCABLE, (1, 1)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_stops_its_sources_without_waiting() {
+    let mut config = lingering(Duration::from_secs(60));
+    config.shutdown_timeout = Duration::from_secs(60);
+    let server = Server::new(
+        Router::build(routes(), &config.api_base()).unwrap(),
+        &config,
+    );
+    let listener = balise_engine::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(balise_engine::serve(listener, Arc::new(server), async {
+        let _ = stopped.await;
+    }));
+    let mut live = follow(address, 3).await;
+    until_runs(3, (1, 0)).await;
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), serving)
+        .await
+        .expect("the server stops well before `shutdown.timeout`")
+        .unwrap();
+    assert_eq!(runs(3), (1, 1));
+    while live.next().await.is_some() {}
 }

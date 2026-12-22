@@ -208,14 +208,17 @@ For state that changes, return a `Shared<Type>` and read it with `State<Shared<T
     }
     CMP0016 {
         title: "Not a task",
-        message: "This cannot be spawned as a task",
-        fix: "Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules) and whose body ends with `Ok(())`; capture other values with `move`.",
+        message: "This cannot be run as a task or as the source of a channel",
+        fix: "Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules, never `CurrentUser`) and whose body returns `Result<()>`; capture other values with `move`.",
         explanation: r#"
 `balise::spawn` takes an `async move` closure, with at most four parameters, that returns
 `Result<()>`, so that `?` works inside and errors are logged. Its parameters are services
 Balise provides, like a handler's: `async move |cache: State<PriceCache>| …`. What comes from
 the request (its body, its path, the current user) is not a service: copy it into the
 task with `move`.
+
+The source of a channel, `Channel::fed_by`, is written the same way. It serves every
+subscriber of its instance: capture the path's values, nothing about who subscribes.
 "#,
     }
     CMP0017 {

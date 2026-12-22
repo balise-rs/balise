@@ -1775,6 +1775,10 @@ fn a_test_subscribes_to_a_channel() {
     .unwrap();
     let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
     std::fs::write(root.join("src/main.rs"), format!("mod live;\n{main}")).unwrap();
+    // Its source sends a mail, without a database.
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let manifest = manifest.replacen("features = [\"", "features = [\"mail\", \"", 1);
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");

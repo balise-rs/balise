@@ -109,6 +109,8 @@ pub struct RealtimeConfig {
     pub heartbeat: Duration,
     /// The channels one connection may subscribe to; those past it are refused.
     pub max_channels: usize,
+    /// How long a channel's source runs on once its last subscriber has left.
+    pub source_linger: Duration,
 }
 
 /// What protects the app's users, whatever the route.
@@ -187,6 +189,7 @@ impl Config {
                 recheck: Duration::from_secs(60),
                 heartbeat: Duration::from_secs(25),
                 max_channels: 50,
+                source_linger: Duration::from_secs(10),
             },
             security: SecurityConfig::default(),
             error_details: environment != Environment::Prod,
@@ -495,6 +498,20 @@ pub const SETTINGS: &[Setting] = &[
             _ => false,
         },
         value: |config| Some(config.realtime.max_channels.to_string()),
+    },
+    Setting {
+        key: "realtime.source_linger",
+        kind: Kind::Safe,
+        expected: "a duration such as `10s`, `0s` to stop a source at once",
+        also: &[],
+        apply: |config, raw| match raw.text().and_then(crate::text::parse_duration) {
+            Some(linger) => {
+                config.realtime.source_linger = linger;
+                true
+            }
+            None => false,
+        },
+        value: |config| Some(toml_duration(config.realtime.source_linger)),
     },
     Setting {
         key: "security.trusted_origins",

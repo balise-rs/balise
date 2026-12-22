@@ -73,7 +73,7 @@ export const orders = {
     limits: { bodySize: 2097152, timeoutMs: 30000 },
   }),
   /** CHANNEL /api/shops/{shop_id}/orders/live · src/orders/mod.rs:60 */
-  live: channel<{ params: { shopId: number } }, OrderView, "HTTP0010" | "HTTP0015" | "HTTP0500" | "RT0001" | "RT0002" | "RT0004" | "RT0005" | "SHP0001" | (string & {})>({
+  live: channel<{ params: { shopId: number } }, OrderView, "HTTP0010" | "HTTP0015" | "HTTP0500" | "RT0001" | "RT0002" | "RT0004" | "RT0005" | "RT0007" | "SHP0001" | (string & {})>({
     resource: "orders",
     path: "/api/shops/{shop_id}/orders/live",
     params: [["shop_id", "shopId"]],

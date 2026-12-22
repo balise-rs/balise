@@ -1,7 +1,7 @@
 //! Balise, a Rust web framework designed for AI coding agents.
 //!
 //! Each public name is under a `// Section: <name>.` line, its section of
-//! `balise explain api`: `http`, `files`, `app`, `calls`, `tasks`, `data`, `query` or `test`. The index of the API
+//! `balise explain api`: `http`, `realtime`, `files`, `app`, `calls`, `tasks`, `data`, `query` or `test`. The index of the API
 //! refuses a name without one.
 
 // Section: http.
@@ -63,7 +63,10 @@ pub use balise_core::map::Map;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_macros::guard;
-pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
+pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
+
+// Section: realtime. Channels pages subscribe to, publishing on them, and their sources.
+pub use balise_macros::channel;
 pub use balise_realtime::{Channel, Channels, Topic};
 
 // Section: files. Files received by a route, kept in storage and sent back.

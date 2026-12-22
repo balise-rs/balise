@@ -47,3 +47,29 @@ async fn live(user: Path<String>, me: SessionUser) -> Result<Channel<Me>> {
         false => Err(AccountError::NotYours.into()),
     }
 }
+
+#[derive(Model)]
+#[model(public)]
+pub struct Visit {
+    pub id: VisitId,
+    pub room: String,
+}
+
+#[derive(Output)]
+pub struct Visits {
+    pub count: u32,
+}
+
+/// Its source writes, then reads: each statement on the test's database.
+#[channel("/accounts/visits/{room}")]
+async fn visits(room: Path<String>) -> Result<Channel<Visits>> {
+    Ok(Channel::fed_by(async move |channels: Channels, db: Db| {
+        Visit::create(db, NewVisit { room: room.to_string() }).await?;
+        loop {
+            let all = Visit::query().unbounded("a test's few").all(db).await?;
+            let count = all.len() as u32;
+            channels.publish(visits(room.clone()), Visits { count });
+            balise::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }))
+}

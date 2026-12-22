@@ -37,6 +37,8 @@ pub fn run_test(name: &'static str, test: impl Future<Output = ()>) {
         .enable_all()
         .build()
         .expect("a runtime for the test");
+    // Its channels are its own: two tests on one path do not share a source.
+    balise_realtime::isolate(runtime.handle());
     let result = catch_unwind(AssertUnwindSafe(|| runtime.block_on(test)));
     #[cfg(feature = "dev")]
     audit::end(name, started, result.as_ref().err());

@@ -50,3 +50,31 @@ async fn post_later(room: Path<String>) -> Result<NoContent> {
     });
     Ok(NoContent)
 }
+
+fn line(room: &str) -> Result<String> {
+    match room {
+        "broken" => Err(RoomError::Private.into()),
+        room => Ok(format!("in the {room}")),
+    }
+}
+
+/// What happens in a room, read for as long as someone watches.
+#[channel("/rooms/{room}/feed")]
+async fn room_feed(room: Path<String>) -> Result<Channel<Note>> {
+    Ok(Channel::fed_by(async move |channels: Channels, mailer: Mailer| {
+        mailer
+            .send(Mail {
+                to: "keeper@example.com".into(),
+                subject: "Someone watches".into(),
+                text: room.to_string(),
+                html: None,
+            })
+            .await?;
+        // Nothing but `?` ends it: no `Ok(())` to write.
+        loop {
+            let text = line(&room)?;
+            channels.publish(room_feed(room.clone()), Note { text });
+            balise::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }))
+}

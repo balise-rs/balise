@@ -414,6 +414,8 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Fu
     }
     server.ready.store(false, Ordering::SeqCst);
     server.stopping.send_replace(true);
+    // They never end by themselves: cancelled, not waited for as tasks are.
+    let _ = tokio::time::timeout(server.shutdown_timeout, balise_realtime::stop_sources()).await;
     drop(listener);
     drop(stopping);
     shutdown::drain(server.shutdown_timeout, connections).await;
