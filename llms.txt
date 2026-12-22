@@ -3455,9 +3455,35 @@ with files is read. `.field("caption", "New")`.
 A file of a form: `.file("logo", TestFile::sample("logo.png"))`. Given again for a
 field that takes several, a `Vec<File>`.
 
+### test::TestRequest::during_call
+
+`pub fn during_call(mut self, url: &str, meanwhile: impl AsyncFnOnce() + 'a) -> Self` · method of `test::TestRequest`
+
+Pauses the request at its first call to `url`, runs `meanwhile`, then lets the call
+be answered: what another request writes between what this one read and what it does
+with the answer of a service.
+
+```
+app.fake_http(GEOCODER).json(json!({ "lat": 48.8 }));
+app.post("/properties/{id}/sources")
+    .during_call(GEOCODER, async || {
+        app.patch("/properties/{id}").body(moved).send().await.assert_status(200);
+    })
+    .send()
+    .await;
+```
+
+The call held is the first this `send()` makes to `url` (any method and query), from
+its handler, a task it spawned or a job it queued; an event stream is held as it
+opens. The calls of the requests `meanwhile` sends are not held. Its fake is chosen
+when the call arrives, so `.once()` fakes go to calls in that order. A request that
+never calls `url` fails the test, `UPS0016`; a failed assertion in `meanwhile` fails
+it as any other. `meanwhile` must not wait for what the held request holds, such as a
+row its transaction locked: it fails after 30 s. Once per request.
+
 ### test::TestRequest::send
 
-`pub async fn send(mut self) -> TestResponse` · method of `test::TestRequest`
+`pub async fn send(self) -> TestResponse` · method of `test::TestRequest`
 
 Sends it, through the app's routes, limits and handlers.
 
@@ -4280,6 +4306,7 @@ session.lifetime = "30d"
 - `UPS0013` Event stream cut
 - `UPS0014` Event stream silent
 - `UPS0015` Event too large
+- `UPS0016` Held call never made
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type
