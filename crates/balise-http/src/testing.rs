@@ -12,6 +12,7 @@ use balise_core::task::TaskFuture;
 use balise_core::wire::SendJson;
 
 use crate::client::{Call, Failure, Reply};
+use crate::pin;
 use crate::settings::Settings;
 use crate::url;
 
@@ -29,6 +30,8 @@ struct Fake {
     url: String,
     /// The pairs a call's query must hold, sorted: more of them is more specific.
     query: Vec<(String, String)>,
+    /// Optional SPKI SHA-256 digest this fake service presents during TLS.
+    key: Option<[u8; 32]>,
     /// Answers one call, then is spent: the answers of a URL come in the order declared.
     once: bool,
     spent: bool,
@@ -130,8 +133,10 @@ pub fn calls(shared: &Shared) -> Vec<HttpCall> {
 pub struct FakeHttp {
     shared: Shared,
     url: String,
+    tls: bool,
     method: Option<String>,
     query: Vec<(String, String)>,
+    key: Option<[u8; 32]>,
     once: bool,
     status: u16,
     headers: Vec<(String, String)>,
@@ -151,8 +156,10 @@ impl FakeHttp {
         FakeHttp {
             shared,
             url: target.match_key(),
+            tls: target.tls,
             method: None,
             query: Vec::new(),
+            key: None,
             once: false,
             status: 200,
             headers: Vec::new(),
@@ -203,6 +210,24 @@ impl FakeHttp {
     /// Answers with this header too: `.header("retry-after", "30")`.
     pub fn header(mut self, name: &str, value: &str) -> FakeHttp {
         self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// Declares the public key fingerprint (`"sha256:<64 hex>"`) this fake service shows,
+    /// compared against `.pinned(…)` on the call: same key answers, another key fails as `502`
+    /// `UPS0011`, and an unpinned call fails as `502` `UPS0001`. A fake without `.key(…)`
+    /// answers pinned and unpinned calls alike. Panics on a malformed fingerprint or `http://`.
+    #[doc(alias("pinned", "fingerprint", "tls", "self_signed", "wrong_key"))]
+    pub fn key(mut self, fingerprint: &str) -> FakeHttp {
+        let digest = pin::parse(fingerprint).unwrap_or_else(|reason| {
+            panic!(
+                "`fake_http().key(…)` needs a valid fingerprint (`sha256:` followed by 64 hexadecimal characters): {reason}"
+            )
+        });
+        if !self.tls {
+            panic!("`fake_http().key(…)` needs an `https://` URL");
+        }
+        self.key = Some(digest);
         self
     }
 
@@ -258,6 +283,7 @@ impl FakeHttp {
             method: self.method.clone(),
             url: self.url.clone(),
             query: self.query.clone(),
+            key: self.key,
             once: self.once,
             spent: false,
             answer,
@@ -267,7 +293,10 @@ impl FakeHttp {
 
 /// What a call finds among the fakes.
 enum Found {
-    Answer(Answer),
+    Answer {
+        key: Option<[u8; 32]>,
+        answer: Answer,
+    },
     /// Its `.once()` fakes all answered, and no other is left: how many did.
     Spent(usize),
     /// No fake asks for it: the names the fakes of the URL ask for, one list per fake.
@@ -306,7 +335,10 @@ impl Faked {
             .position(|fake| fake.once && !fake.spent && matches(fake));
         if let Some(index) = pending {
             self.fakes[index].spent = true;
-            return Found::Answer(self.fakes[index].answer.clone());
+            return Found::Answer {
+                key: self.fakes[index].key,
+                answer: self.fakes[index].answer.clone(),
+            };
         }
         let persistent = self
             .fakes
@@ -315,7 +347,10 @@ impl Faked {
             .filter(|(_, fake)| !fake.once && matches(fake))
             .max_by_key(|(index, fake)| (fake.query.len(), *index));
         if let Some((_, fake)) = persistent {
-            return Found::Answer(fake.answer.clone());
+            return Found::Answer {
+                key: fake.key,
+                answer: fake.answer.clone(),
+            };
         }
         let spent = self
             .fakes
@@ -378,6 +413,12 @@ pub(crate) async fn answer(
             Err(Failure::Invalid(target.unwrap_err().to_string())),
         ));
     };
+    let expected_pin = match pin::validate(call.pinned.as_deref(), target.tls) {
+        Ok(expected) => expected,
+        Err(reason) => {
+            return Ok((String::new(), Err(Failure::InvalidPin(reason.to_string()))));
+        }
+    };
     let shared = CURRENT.try_with(|shared| shared.clone()).ok();
     let query = target.query_pairs();
     let found = shared.as_ref().map(|shared| {
@@ -405,8 +446,8 @@ pub(crate) async fn answer(
         (found, count)
     });
     let host = target.authority.clone();
-    let answer = match found {
-        Some((Found::Answer(answer), _)) => answer,
+    let (fake_key, answer) = match found {
+        Some((Found::Answer { key, answer }, _)) => (key, answer),
         Some((Found::Spent(answered), count)) => {
             return Err(Error::coded(
                 500,
@@ -443,26 +484,51 @@ pub(crate) async fn answer(
         }
     };
     match answer {
-        Answer::Reply { body, .. } if body.len() > call.max_response => {
-            Ok((host, Err(Failure::TooLarge(call.max_response))))
-        }
-        Answer::Reply {
-            status,
-            headers,
-            body,
-        } => Ok((
-            host,
-            Ok(Reply {
-                status,
-                headers,
-                body,
-            }),
-        )),
         Answer::Timeout => Ok((host, Err(Failure::Slow(call.timeout)))),
         Answer::Unreachable => Ok((
             host,
             Err(Failure::Unreachable("a test made it unreachable".into())),
         )),
+        Answer::Reply {
+            status,
+            headers,
+            body,
+        } => {
+            if let Some(server_key) = fake_key {
+                match expected_pin {
+                    None => {
+                        return Ok((
+                            host,
+                            Err(Failure::Unreachable(
+                                "the service shows a key of its own and the call pins none".into(),
+                            )),
+                        ));
+                    }
+                    Some(pinned) if pinned != server_key => {
+                        return Ok((
+                            host,
+                            Err(Failure::WrongKey(Some(format!(
+                                "server key is {}",
+                                pin::format(&server_key)
+                            )))),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            if body.len() > call.max_response {
+                Ok((host, Err(Failure::TooLarge(call.max_response))))
+            } else {
+                Ok((
+                    host,
+                    Ok(Reply {
+                        status,
+                        headers,
+                        body,
+                    }),
+                ))
+            }
+        }
     }
 }
 
@@ -476,6 +542,7 @@ mod tests {
             method: method.map(str::to_string),
             url: target.match_key(),
             query: sorted(target.query_pairs()),
+            key: None,
             once: false,
             spent: false,
             answer,
@@ -501,11 +568,23 @@ mod tests {
     }
 
     fn is_timeout(found: Found) -> bool {
-        matches!(found, Found::Answer(Answer::Timeout))
+        matches!(
+            found,
+            Found::Answer {
+                answer: Answer::Timeout,
+                ..
+            }
+        )
     }
 
     fn is_unreachable(found: Found) -> bool {
-        matches!(found, Found::Answer(Answer::Unreachable))
+        matches!(
+            found,
+            Found::Answer {
+                answer: Answer::Unreachable,
+                ..
+            }
+        )
     }
 
     const U: &str = "https://api.example.com/v1/x";
@@ -616,7 +695,10 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(
                 ask(&mut faked, U, "GET"),
-                Found::Answer(Answer::Reply { status: 200, .. })
+                Found::Answer {
+                    answer: Answer::Reply { status: 200, .. },
+                    ..
+                }
             ));
         }
     }
@@ -680,5 +762,122 @@ mod tests {
     #[should_panic(expected = ".query(")]
     fn a_query_in_the_url_of_a_fake_panics() {
         let _ = FakeHttp::new(Shared::default(), "https://api.example.com/x?a=1");
+    }
+
+    #[test]
+    #[should_panic(expected = "valid fingerprint")]
+    fn a_malformed_fingerprint_in_fake_key_panics() {
+        let _ = FakeHttp::new(Shared::default(), U).key("not-a-valid-fingerprint");
+    }
+
+    #[test]
+    #[should_panic(expected = "https://")]
+    fn a_fake_key_on_plain_http_panics() {
+        let _ = FakeHttp::new(Shared::default(), "http://api.example.com/x")
+            .key(crate::pin::test_certs::FP_A);
+    }
+
+    #[tokio::test]
+    async fn fake_key_checks_pinned_calls_and_rejects_mismatch_or_missing_pin() {
+        use crate::http::outcome;
+        use crate::pin::test_certs::{FP_A, FP_B};
+        use std::time::Duration;
+
+        let shared = Shared::default();
+        let make_call = |url: &str, pinned: Option<&str>| Call {
+            method: "GET".into(),
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(5),
+            max_response: 1024,
+            pinned: pinned.map(str::to_string),
+        };
+        let settings = crate::settings::settings();
+
+        // Fake with key A: matching pin succeeds (including uppercase hex).
+        FakeHttp::new(shared.clone(), U).key(FP_A).text("matched");
+        let upper_a = format!(
+            "sha256:{}",
+            FP_A.strip_prefix("sha256:").unwrap().to_ascii_uppercase()
+        );
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(U, Some(&upper_a)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap().text().unwrap(), "matched");
+
+        // Wrong pin against fake with key A: 502 UPS0011 with server key cause.
+        let (host, res) = scoped(shared.clone(), answer(make_call(U, Some(FP_B)), settings))
+            .await
+            .unwrap();
+        let err = outcome(host, res).unwrap_err();
+        assert_eq!((err.status(), err.code()), (502, "UPS0011"));
+        assert!(err.event().render_text(false).contains(FP_A));
+
+        // No pin against fake with key A: 502 UPS0001 with clear cause.
+        let (host, res) = scoped(shared.clone(), answer(make_call(U, None), settings))
+            .await
+            .unwrap();
+        let err = outcome(host, res).unwrap_err();
+        assert_eq!((err.status(), err.code()), (502, "UPS0001"));
+        assert!(
+            err.message().contains("key of its own") && err.message().contains("pins none"),
+            "{}",
+            err.message()
+        );
+
+        // A fake with no `.key(…)` still answers pinned calls as today.
+        let other = "https://public.example.com/v1/x";
+        FakeHttp::new(shared.clone(), other).text("public");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(other, Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap().text().unwrap(), "public");
+
+        // `.once()` with a rotated key followed by the expected key models a re-pair flow.
+        let agent = "https://agent.local/status";
+        FakeHttp::new(shared.clone(), agent)
+            .once()
+            .key(FP_B)
+            .text("rotated");
+        FakeHttp::new(shared.clone(), agent)
+            .key(FP_A)
+            .text("paired");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(agent, Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap_err().code(), "UPS0011");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(agent, Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap().text().unwrap(), "paired");
+
+        // Invalid pin or `http://` with `.pinned(…)` fails with 500 UPS0012 before matching fakes.
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call("http://agent.local/status", Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap_err().code(), "UPS0012");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(agent, Some("bad-pin")), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap_err().code(), "UPS0012");
     }
 }

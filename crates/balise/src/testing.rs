@@ -402,6 +402,9 @@ impl TestApp {
     /// app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
     /// ```
     ///
+    /// `.key("sha256:…")` declares the public key fingerprint a self-signed service shows
+    /// (see `FakeHttp::key`).
+    ///
     /// Among the fakes that match a call, the `.once()` ones answer first, then the one that
     /// asks for the most parameters, the newest among equals. A fake replaces the older ones
     /// with the same URL, method rule and `.query(…)` set, so a test changes what a service

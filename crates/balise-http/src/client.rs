@@ -9,11 +9,13 @@ use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper_util::rt::TokioIo;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
+use crate::pin;
 use crate::settings::Settings;
 use crate::url::{self, Target};
 
@@ -27,6 +29,8 @@ pub(crate) struct Call {
     pub timeout: Duration,
     /// The largest answer, in bytes: the call's own, or `http.max_response`.
     pub max_response: usize,
+    /// Optional SPKI SHA-256 fingerprint (`"sha256:<64 hex>"`) to trust instead of public CAs.
+    pub pinned: Option<String>,
 }
 
 /// What the service answered.
@@ -42,6 +46,10 @@ pub(crate) struct Reply {
 pub(crate) enum Failure {
     /// The URL cannot be called: why, without the URL.
     Invalid(String),
+    /// The pinned key cannot be used: why, without repeating the input.
+    InvalidPin(String),
+    /// The service showed another key than the pinned one: optional cause (`server key is …`).
+    WrongKey(Option<String>),
     /// No connection, or one cut: the cause.
     Unreachable(String),
     /// Too slow: the limit that was reached.
@@ -57,10 +65,14 @@ pub(crate) async fn make(call: Call, settings: Settings) -> (String, Result<Repl
         Ok(target) => target,
         Err(reason) => return (String::new(), Err(Failure::Invalid(reason.to_string()))),
     };
+    let expected_pin = match pin::validate(call.pinned.as_deref(), target.tls) {
+        Ok(expected) => expected,
+        Err(reason) => return (String::new(), Err(Failure::InvalidPin(reason.to_string()))),
+    };
     let host = target.authority.clone();
     let total = call.timeout;
     let shown = Arc::new(std::sync::Mutex::new(host.clone()));
-    let followed = follow(call, target, settings, shown.clone());
+    let followed = follow(call, target, expected_pin, settings, shown.clone());
     let result = match tokio::time::timeout(total, followed).await {
         Ok(result) => result,
         Err(_) => Err(Failure::Slow(total)),
@@ -72,6 +84,7 @@ pub(crate) async fn make(call: Call, settings: Settings) -> (String, Result<Repl
 async fn follow(
     call: Call,
     mut target: Target,
+    expected_pin: Option<[u8; 32]>,
     settings: Settings,
     host: Arc<std::sync::Mutex<String>>,
 ) -> Result<Reply, Failure> {
@@ -80,11 +93,17 @@ async fn follow(
     let mut redirects = 0;
     loop {
         let headers = carried(&call.headers, &first, &target);
+        let hop_pin = if same_service(&first, &target) {
+            expected_pin
+        } else {
+            None
+        };
         let reply = exchange(
             &method,
             &target,
             &headers,
             body.clone(),
+            hop_pin,
             settings,
             call.max_response,
         )
@@ -133,11 +152,18 @@ pub(crate) fn carried(
         .collect()
 }
 
+/// Whether `now` is still the same HTTPS service as `first`: same scheme (`https`),
+/// same host (ignoring ASCII case), and same port. A pinned key never extends beyond it.
+pub(crate) fn same_service(first: &Target, now: &Target) -> bool {
+    first.tls && now.tls && first.host.eq_ignore_ascii_case(&now.host) && first.port == now.port
+}
+
 async fn exchange(
     method: &str,
     target: &Target,
     headers: &[(String, String)],
     body: Option<Vec<u8>>,
+    pin: Option<[u8; 32]>,
     settings: Settings,
     max_response: usize,
 ) -> Result<Reply, Failure> {
@@ -152,10 +178,19 @@ async fn exchange(
             true => {
                 let name = ServerName::try_from(target.host.clone())
                     .map_err(|_| Failure::Unreachable("its host is not a valid name".into()))?;
-                let tls = tokio_rustls::TlsConnector::from(tls_config())
+                let config = match pin {
+                    Some(expected) => pin::tls_config(crypto_provider(), expected),
+                    None => tls_config(),
+                };
+                let tls = tokio_rustls::TlsConnector::from(config)
                     .connect(name, tcp)
                     .await
-                    .map_err(|error| Failure::Unreachable(describe_tls(&error)))?;
+                    .map_err(|error| match pin::wrong_key(&error) {
+                        Some(got) => {
+                            Failure::WrongKey(Some(format!("server key is {}", pin::format(&got))))
+                        }
+                        None => Failure::Unreachable(describe_tls(&error)),
+                    })?;
                 Ok(Connected::Tls(Box::new(tls)))
             }
         }
@@ -264,14 +299,20 @@ where
     })
 }
 
+fn crypto_provider() -> Arc<CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()))
+        .clone()
+}
+
 fn tls_config() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
             let mut roots = RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let config = ClientConfig::builder_with_provider(provider)
+            let config = ClientConfig::builder_with_provider(crypto_provider())
                 .with_safe_default_protocol_versions()
                 .expect("ring supports the default protocol versions")
                 .with_root_certificates(roots)

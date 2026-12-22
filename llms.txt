@@ -1045,10 +1045,12 @@ The answer is read as an `Input`: its types, not its rules, and the fields it do
 declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
 the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
 A service that fails is an error with a code, `502` (`UPS0001`,
-`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
-it; in production the body is the generic one and the code is in the logs. A call has
-`http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
-A redirect is not followed unless `http.max_redirects` says so (0 by default).
+`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`, `UPS0011`), `504` (`UPS0003`) or
+`500` (`UPS0007`, `UPS0012`), so `?` answers it; in production the body is the generic one
+and the code is in the logs. A call has `http.timeout` (10 s), and a test never reaches
+the network: `app.fake_http(url)`. A service with its own certificate is trusted per call
+with `.pinned("sha256:…")`. A redirect is not followed unless `http.max_redirects` says so
+(0 by default).
 
 ### Http::get
 
@@ -1124,6 +1126,35 @@ Gives this call `limit` instead of `http.timeout`, redirects and answer included
 
 Gives this call `bytes` as the largest answer instead of `http.max_response`, larger
 or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`.
+
+### HttpRequest::pinned
+
+`pub fn pinned(mut self, fingerprint: &str) -> HttpRequest` · method of `HttpRequest`
+
+Trusts the service by the SHA-256 fingerprint of its public key (SPKI) instead of the
+public certificate authorities: `.pinned("sha256:<64 hex>")`.
+
+Only the leaf certificate's public key is checked (its name, dates and issuer are
+ignored), so a service reached by IP address or a certificate renewed with the same key
+keeps working. Compute the digest of a PEM certificate with:
+`openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256`.
+Requires an `https://` URL (`UPS0012` for an `http://` URL or a malformed fingerprint).
+If the service shows another key, TLS fails before any request byte is sent (`502`
+`UPS0011`), distinct from `UPS0001` (unreachable). Redirects to another host or port
+never inherit the pin.
+
+```
+let status: Status = http
+    .get(&url)
+    .pinned(&fingerprint)
+    .json()
+    .await
+    .map_err(|err| match err.code() {
+        "UPS0011" => AgentError::KeyChanged.into(),
+        "UPS0001" => AgentError::Unreachable.into(),
+        _ => err,
+    })?;
+```
 
 ### HttpRequest::send
 
@@ -3060,6 +3091,9 @@ app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
 app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
 ```
 
+`.key("sha256:…")` declares the public key fingerprint a self-signed service shows
+(see `FakeHttp::key`).
+
 Among the fakes that match a call, the `.once()` ones answer first, then the one that
 asks for the most parameters, the newest among equals. A fake replaces the older ones
 with the same URL, method rule and `.query(…)` set, so a test changes what a service
@@ -3383,6 +3417,15 @@ Answers with this status, `503`; `200` by default.
 `pub fn header(mut self, name: &str, value: &str) -> FakeHttp` · method of `test::FakeHttp`
 
 Answers with this header too: `.header("retry-after", "30")`.
+
+### test::FakeHttp::key
+
+`pub fn key(mut self, fingerprint: &str) -> FakeHttp` · method of `test::FakeHttp`
+
+Declares the public key fingerprint (`"sha256:<64 hex>"`) this fake service shows,
+compared against `.pinned(…)` on the call: same key answers, another key fails as `502`
+`UPS0011`, and an unpinned call fails as `502` `UPS0001`. A fake without `.key(…)`
+answers pinned and unpinned calls alike. Panics on a malformed fingerprint or `http://`.
 
 ### test::FakeHttp::json
 
@@ -3946,6 +3989,8 @@ session.lifetime = "30d"
 - `UPS0008` No fake for this call
 - `UPS0009` Service answered a redirect
 - `UPS0010` Fakes used up
+- `UPS0011` Service showed another key
+- `UPS0012` Invalid pinned key
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type

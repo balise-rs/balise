@@ -5,12 +5,16 @@ codes! {
     UPS0001 {
         title: "Service unreachable",
         message: "`{host}` cannot be reached: {cause}",
-        fix: "Check the host in the URL, that the service is up, and that it is reachable from where the app runs: DNS, firewall, and its TLS certificate for `https`.",
+        fix: "Check the host in the URL, that the service is up, and that it is reachable from where the app runs: DNS, firewall, and its TLS certificate for `https` (if it uses its own certificate rather than a public authority, pin its public key with `.pinned(\"sha256:…\")`).",
         explanation: r#"
 The app could not open a connection to a service it calls with `http`: the name does not
 resolve, nothing listens at that address, the connection was cut, or the TLS handshake
 failed (an expired or unknown certificate). The request never reached the service, and the
 route answers `502`: the failure is the service's or the network's, not the client's.
+
+An unpinned call only trusts certificates signed by public authorities (Mozilla's list), so
+calling a service with its own certificate fails here too. Trust such a service per call by
+pinning the SHA-256 fingerprint of its public key with `.pinned("sha256:…")`.
 
 In production the response body is the generic `HTTP0500`, with the `502` status; the code,
 the host and the cause are in the logs.
@@ -146,6 +150,43 @@ Either the route calls the service once too often, or the test declares too few 
 End the list with a fake without `.once()` for the answer of all later calls. A fake
 without `.once()` does not discard the `.once()` fakes still waiting, so it can be declared
 after them.
+"#,
+    }
+    UPS0011 {
+        title: "Service showed another key",
+        message: "`{host}` showed another key than the pinned one",
+        fix: "Compare the key the service showed (in the cause) with the one expected. If the change is legitimate, give the call the new fingerprint; otherwise investigate the server at that address. Nothing of the request was sent.",
+        explanation: r#"
+The call pinned the expected SHA-256 fingerprint of the service's public key with
+`.pinned("sha256:…")`, and during the TLS handshake the service presented a certificate
+with another public key. Balise closed the connection before sending any part of the HTTP
+request, so headers, bearer tokens and the body never reached the peer.
+
+This error is distinct from `UPS0001` (unreachable or untrusted certificate on an unpinned
+call) so the app can react differently to a key change versus an unreachable service:
+branch on `error.code() == "UPS0011"` to map it to an `AppError` of the app's own. The
+route answers `502`. In production the response body is the generic `HTTP0500` with the
+`502` status; the code, the host and the server's key fingerprint are in the logs.
+"#,
+    }
+    UPS0012 {
+        title: "Invalid pinned key",
+        message: "The pinned key cannot be used: {reason}",
+        fix: "Pass the SHA-256 fingerprint of the service's public key (SPKI) as `sha256:` followed by 64 hexadecimal characters, and call an `https://` URL.",
+        explanation: r#"
+`.pinned(…)` accepts a fingerprint of the form `sha256:` followed by 64 hexadecimal
+characters (case-insensitive, without colons), matching the SHA-256 digest of the leaf
+certificate's DER-encoded SubjectPublicKeyInfo (SPKI), and requires an `https://` URL.
+
+Print the fingerprint of a PEM certificate with OpenSSL (then prefix `sha256:`):
+
+```sh
+openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256
+```
+
+The mistake is in the code or in the stored fingerprint, so the route answers `500` before
+opening any connection. The message never repeats the given string, in case a secret was
+passed by mistake.
 "#,
     }
 }
