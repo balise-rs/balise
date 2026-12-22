@@ -350,11 +350,10 @@ pub async fn stopped_sources() {
     };
     let ending: Vec<JoinHandle<()>> = {
         let mut hub = lock(&HUB);
-        let (ours, others) = std::mem::take(&mut hub.ending)
+        let (ours, others): (Vec<_>, Vec<_>) = std::mem::take(&mut hub.ending)
             .into_iter()
             .partition(|(id, _)| *id == current.id());
         hub.ending = others;
-        let ours: Vec<(runtime::Id, JoinHandle<()>)> = ours;
         ours.into_iter().map(|(_, task)| task).collect()
     };
     for task in ending {
@@ -493,10 +492,9 @@ impl Session {
         self.join(key, channel, Some(feed));
     }
 
-    fn join(&self, key: String, channel: String, feed: Option<Feed>) {
+    /// A `feed` that does not start is dropped once the lock is released, as a parameter.
+    fn join(&self, key: String, channel: String, mut feed: Option<Feed>) {
         let key = isolated(&key);
-        // Dropped once the lock is released when it does not start.
-        let mut feed = feed;
         let mut hub = lock(&HUB);
         // Read under the lock: a session closed after this unsubscribes after it.
         if lock(&self.inner.closed).is_some() {
@@ -538,7 +536,6 @@ impl Session {
                 }
             }
         }
-        drop(hub);
     }
 
     /// Leaves every channel: a source left without any subscriber is stopped at once, and
