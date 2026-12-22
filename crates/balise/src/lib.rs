@@ -1,7 +1,7 @@
 //! Balise, a Rust web framework designed for AI coding agents.
 //!
 //! Each public name is under a `// Section: <name>.` line, its section of
-//! `balise explain api`: `http`, `files`, `app`, `calls`, `tasks`, `data`, `query` or `test`. The index of the API
+//! `balise explain api`: `http`, `realtime`, `files`, `app`, `calls`, `tasks`, `data`, `query` or `test`. The index of the API
 //! refuses a name without one.
 
 // Section: http.
