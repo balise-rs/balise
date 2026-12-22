@@ -229,7 +229,7 @@ pub(crate) fn bound<F: Future>(database: u32, work: F) -> impl Future<Output = F
 
 /// The database a new request or task uses: that of the scope it starts from, or of the test
 /// that calls it; the app's otherwise.
-fn inherited() -> u32 {
+pub(crate) fn inherited() -> u32 {
     match current() {
         0 => BOUND.try_with(|database| *database).unwrap_or(0),
         scope => database_of(scope),
@@ -416,7 +416,20 @@ fn task(task: TaskFuture) -> TaskFuture {
     })
 }
 
-balise_core::__register_scope!(TRANSACTIONS, Hooks { request, task });
+/// A channel's source lasts: no scope, so each statement commits on its own, on the database
+/// of the test that subscribed.
+fn source(work: TaskFuture) -> TaskFuture {
+    Box::pin(bound(inherited(), work))
+}
+
+balise_core::__register_scope!(
+    TRANSACTIONS,
+    Hooks {
+        request,
+        task,
+        source
+    }
+);
 
 /// The rows each PostgreSQL process locked last, to name the other side of a deadlock.
 #[cfg(feature = "postgres")]

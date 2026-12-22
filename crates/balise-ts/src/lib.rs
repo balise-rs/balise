@@ -1052,7 +1052,7 @@ impl<'a> Api<'a> {
             .filter_map(|e| text(e, "code"))
             .collect();
         codes.extend([
-            "HTTP0015", "HTTP0500", "RT0001", "RT0002", "RT0004", "RT0005",
+            "HTTP0015", "HTTP0500", "RT0001", "RT0002", "RT0004", "RT0005", "RT0007",
         ]);
         let codes: Vec<String> = codes.iter().map(|c| format!("\"{c}\"")).collect();
         let location = text(route, "location").unwrap_or_default();

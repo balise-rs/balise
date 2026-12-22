@@ -50,6 +50,7 @@ impl IntoResponse for NoContent {
             body: Vec::new(),
             error: None,
             file: None,
+            source: None,
         }
     }
 }
@@ -64,6 +65,7 @@ impl IntoResponse for Redirect {
             body: Vec::new(),
             error: None,
             file: None,
+            source: None,
         }
     }
 }
@@ -92,6 +94,7 @@ impl IntoResponse for StoredFile {
                 body: Vec::new(),
                 error: None,
                 file: None,
+                source: None,
             };
         }
         headers.push(("content-type", self.content_type().to_string()));
@@ -102,6 +105,7 @@ impl IntoResponse for StoredFile {
             body: Vec::new(),
             error: None,
             file: Some(self),
+            source: None,
         }
     }
 }

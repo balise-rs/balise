@@ -1,14 +1,20 @@
 //! The hub: for each instance of a channel, the sessions subscribed to it; and the session of
-//! one connection, whatever its transport, with its bounded buffer of frames.
+//! one connection, whatever its transport, with its bounded buffer of frames. An instance fed
+//! by a source runs it while it has subscribers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::Duration;
 
 use balise_core::error_codes::{ErrorCode, RT0001, RT0006};
 use balise_core::event::{Event, Level};
 use balise_core::json::{self, Value};
-use tokio::sync::{Notify, mpsc};
+use tokio::runtime;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinHandle;
 
 /// What a session sends its client, whatever the transport: each one JSON object.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +97,96 @@ struct Subscriber {
     channel: String,
 }
 
-/// By instance of a channel, its subscribers.
-static HUB: LazyLock<Mutex<HashMap<String, Vec<Subscriber>>>> = LazyLock::new(Default::default);
+/// An instance of a channel: its subscribers, and its source while it runs.
+#[derive(Default)]
+struct Instance {
+    subscribers: Vec<Subscriber>,
+    source: Option<Running>,
+}
+
+/// A source running.
+struct Running {
+    id: u64,
+    /// The path its first subscriber gave.
+    path: String,
+    /// The runtime it runs on, which also runs its linger.
+    runtime: runtime::Handle,
+    task: JoinHandle<()>,
+    linger_for: Duration,
+    /// Once nobody is left: the timer that stops it, and its number.
+    linger: Option<(u64, JoinHandle<()>)>,
+}
+
+#[derive(Default)]
+struct Hub {
+    instances: HashMap<String, Instance>,
+    /// The sources stopped that may not be gone yet, with their runtime.
+    ending: Vec<(runtime::Id, JoinHandle<()>)>,
+}
+
+impl Hub {
+    /// Cancels the source of `key`, and keeps it until it is gone.
+    fn stop(&mut self, key: &str) {
+        let Some(running) = (self.instances.get_mut(key)).and_then(|i| i.source.take()) else {
+            return;
+        };
+        if let Some((_, timer)) = running.linger {
+            timer.abort();
+        }
+        running.task.abort();
+        self.ending.retain(|(_, task)| !task.is_finished());
+        self.ending.push((running.runtime.id(), running.task));
+    }
+
+    fn forget_empty(&mut self) {
+        self.instances
+            .retain(|_, i| !i.subscribers.is_empty() || i.source.is_some());
+    }
+}
+
+/// By instance of a channel, its subscribers and its source.
+static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
+
+/// The runtimes of tests, whose instances are their own.
+static ISOLATED: LazyLock<Mutex<HashSet<runtime::Id>>> = LazyLock::new(Default::default);
+
+/// Keeps the instances of `runtime` apart from any other's: tests run side by side in one
+/// process, each with its database, and would otherwise share a source.
+#[doc(hidden)]
+pub fn isolate(runtime: &runtime::Handle) {
+    lock(&ISOLATED).insert(runtime.id());
+}
+
+/// The prefix of the keys of an isolated runtime.
+fn prefix() -> Option<String> {
+    let id = runtime::Handle::try_current().ok()?.id();
+    lock(&ISOLATED).contains(&id).then(|| format!("{id}\0\0"))
+}
+
+fn isolated(key: &str) -> String {
+    match prefix() {
+        Some(prefix) => prefix + key,
+        None => key.to_string(),
+    }
+}
+
+/// Why a source ended, as each of its subscribers is told.
+#[doc(hidden)]
+pub struct Ending {
+    pub status: u16,
+    /// Its error, as the API writes one.
+    pub error: String,
+}
+
+/// The source of an instance, ready to run if none runs yet.
+#[doc(hidden)]
+pub struct Feed {
+    pub work: Pin<Box<dyn Future<Output = Ending> + Send>>,
+    /// How long it runs on once its last subscriber has left.
+    pub linger: Duration,
+    /// Whether its server is stopping: no source starts then.
+    pub stopping: watch::Receiver<bool>,
+}
 
 /// By what an optional module knows a connection by (the `auth` module, its session), the
 /// sessions of those connections.
@@ -127,17 +221,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Hands `json` to each session subscribed to the instance `key`. A session whose buffer is
 /// full is closed: its client is too slow (`RT0001`).
 pub fn publish(key: &str, json: String) {
+    let key = isolated(key);
     let event: Arc<str> = Arc::from(json);
     let mut slow: Vec<Arc<Inner>> = Vec::new();
     {
         // The number is taken and the frames queued under the lock, so that two events
         // of a channel reach every session in the order of their numbers.
         let hub = lock(&HUB);
-        let Some(subscribers) = hub.get(key) else {
+        let Some(instance) = hub.instances.get(&key) else {
             return;
         };
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        for subscriber in subscribers {
+        for subscriber in &instance.subscribers {
             let frame = Frame::Event {
                 channel: subscriber.channel.clone(),
                 event: event.clone(),
@@ -152,10 +247,119 @@ pub fn publish(key: &str, json: String) {
         }
     }
     // Closing takes the lock again.
-    for session in slow {
-        let buffer = format!("{} events", session.buffer);
-        Event::coded(Level::Warn, RT0001, &[("buffer", &buffer)]).emit();
-        session.close(RT0001, RT0001.format_message(&[("buffer", &buffer)]));
+    slow.into_iter().for_each(close_slow);
+}
+
+fn close_slow(session: Arc<Inner>) {
+    let buffer = format!("{} events", session.buffer);
+    Event::coded(Level::Warn, RT0001, &[("buffer", &buffer)]).emit();
+    session.close(RT0001, RT0001.format_message(&[("buffer", &buffer)]));
+}
+
+/// The source `id` of the instance `key` ended by itself: its subscribers are told why.
+fn ended(key: &str, id: u64, ending: Ending) {
+    let mut slow: Vec<Arc<Inner>> = Vec::new();
+    {
+        let mut hub = lock(&HUB);
+        let current =
+            (hub.instances.get(key)).is_some_and(|i| i.source.as_ref().is_some_and(|s| s.id == id));
+        if !current {
+            return;
+        }
+        let Some(instance) = hub.instances.remove(key) else {
+            return;
+        };
+        if let Some((_, timer)) = instance.source.and_then(|s| s.linger) {
+            timer.abort();
+        }
+        for subscriber in instance.subscribers {
+            lock(&subscriber.session.channels).retain(|(c, _)| *c != subscriber.channel);
+            let frame = Frame::Refused {
+                channel: subscriber.channel,
+                status: ending.status,
+                error: ending.error.clone(),
+            };
+            if let Err(mpsc::error::TrySendError::Full(_)) =
+                subscriber.session.sender.try_send(frame)
+            {
+                slow.push(subscriber.session);
+            }
+        }
+    }
+    slow.into_iter().for_each(close_slow);
+}
+
+/// The linger `timer` of the source `id` of `key` is over: it stops, unless someone came back.
+fn expire(key: &str, id: u64, timer: u64) {
+    let mut hub = lock(&HUB);
+    let due = hub.instances.get(key).is_some_and(|i| {
+        i.subscribers.is_empty()
+            && i.source
+                .as_ref()
+                .is_some_and(|s| s.id == id && s.linger.as_ref().is_some_and(|l| l.0 == timer))
+    });
+    if due {
+        hub.stop(key);
+        hub.forget_empty();
+    }
+}
+
+/// The paths of the channels whose source runs, those of this test in a test.
+#[doc(hidden)]
+pub fn sources() -> Vec<String> {
+    let prefix = prefix();
+    let hub = lock(&HUB);
+    let mut paths: Vec<String> = hub
+        .instances
+        .iter()
+        .filter(|(key, _)| prefix.as_ref().is_none_or(|p| key.starts_with(p)))
+        .filter_map(|(_, instance)| instance.source.as_ref())
+        .map(|source| source.path.clone())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Stops every source of this runtime, and returns once they are gone: the app stops.
+#[doc(hidden)]
+pub async fn stop_sources() {
+    let Ok(current) = runtime::Handle::try_current() else {
+        return;
+    };
+    {
+        let mut hub = lock(&HUB);
+        let keys: Vec<String> = hub
+            .instances
+            .iter()
+            .filter(|(_, i)| (i.source.as_ref()).is_some_and(|s| s.runtime.id() == current.id()))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            hub.stop(&key);
+        }
+        hub.forget_empty();
+    }
+    stopped_sources().await;
+}
+
+/// Returns once the sources of this runtime that were stopped are gone.
+#[doc(hidden)]
+pub async fn stopped_sources() {
+    let Ok(current) = runtime::Handle::try_current() else {
+        return;
+    };
+    let ending: Vec<JoinHandle<()>> = {
+        let mut hub = lock(&HUB);
+        let (ours, others) = std::mem::take(&mut hub.ending)
+            .into_iter()
+            .partition(|(id, _)| *id == current.id());
+        hub.ending = others;
+        let ours: Vec<(runtime::Id, JoinHandle<()>)> = ours;
+        ours.into_iter().map(|(_, task)| task).collect()
+    };
+    for task in ending {
+        // Cancelled, or ended just before.
+        let _ = task.await;
     }
 }
 
@@ -174,6 +378,8 @@ struct Inner {
     /// Why it closed, once it did.
     closed: Mutex<Option<Frame>>,
     closing: Notify,
+    /// Its channels: the path its client gave, and the instance. Locked after the hub only.
+    channels: Mutex<Vec<(String, String)>>,
 }
 
 impl Inner {
@@ -188,18 +394,47 @@ impl Inner {
             message,
         });
         drop(closed);
-        unsubscribe(self.id, None);
+        unsubscribe(self.id, None, true);
         self.closing.notify_one();
     }
 }
 
-/// Removes the subscriptions of session `id`: all of them, or that to `channel`.
-fn unsubscribe(id: u64, channel: Option<&str>) {
+/// Removes the subscriptions of session `id`: all of them, or that to `channel`. A source
+/// left without any subscriber is stopped after its linger when `linger`, else at once.
+fn unsubscribe(id: u64, channel: Option<&str>, linger: bool) {
     let mut hub = lock(&HUB);
-    hub.retain(|_, subscribers| {
-        subscribers.retain(|s| s.session.id != id || channel.is_some_and(|c| s.channel != c));
-        !subscribers.is_empty()
-    });
+    let mut stopped = Vec::new();
+    for (key, instance) in &mut hub.instances {
+        let before = instance.subscribers.len();
+        instance
+            .subscribers
+            .retain(|s| s.session.id != id || channel.is_some_and(|c| s.channel != c));
+        if before == instance.subscribers.len() || !instance.subscribers.is_empty() {
+            continue;
+        }
+        let Some(source) = &mut instance.source else {
+            continue;
+        };
+        if !linger || source.linger_for.is_zero() {
+            stopped.push(key.clone());
+            continue;
+        }
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (key, id, wait) = (key.clone(), source.id, source.linger_for);
+        // Its end is counted from now, not from when the timer first runs.
+        let end = tokio::time::Instant::now() + wait;
+        let timer = source.runtime.spawn(async move {
+            tokio::time::sleep_until(end).await;
+            expire(&key, id, number);
+        });
+        if let Some((_, old)) = source.linger.replace((number, timer)) {
+            old.abort();
+        }
+    }
+    for key in stopped {
+        hub.stop(&key);
+    }
+    hub.forget_empty();
 }
 
 /// The frames of a session, in order, for its transport to send.
@@ -229,8 +464,6 @@ impl Frames {
 /// its channels in the [`Frames`] it is created with, at most `buffer` waiting.
 pub struct Session {
     inner: Arc<Inner>,
-    /// Its channels: the path its client gave, and the instance.
-    channels: Mutex<Vec<(String, String)>>,
 }
 
 impl Session {
@@ -243,25 +476,78 @@ impl Session {
             sender,
             closed: Mutex::new(None),
             closing: Notify::new(),
-        });
-        let session = Session {
-            inner,
             channels: Mutex::new(Vec::new()),
-        };
+        });
+        let session = Session { inner };
         (session, Frames(receiver))
     }
 
     /// Subscribes to the instance `key`, as `channel`: the path its client gave.
     pub fn subscribe(&self, key: String, channel: String) {
+        self.join(key, channel, None);
+    }
+
+    /// The same, for an instance fed by a source, which starts if none runs.
+    #[doc(hidden)]
+    pub fn subscribe_fed(&self, key: String, channel: String, feed: Feed) {
+        self.join(key, channel, Some(feed));
+    }
+
+    fn join(&self, key: String, channel: String, feed: Option<Feed>) {
+        let key = isolated(&key);
+        // Dropped once the lock is released when it does not start.
+        let mut feed = feed;
+        let mut hub = lock(&HUB);
+        // Read under the lock: a session closed after this unsubscribes after it.
         if lock(&self.inner.closed).is_some() {
             return;
         }
-        lock(&HUB).entry(key.clone()).or_default().push(Subscriber {
+        // Queued before the source starts: its events come after.
+        let _ = self.inner.sender.try_send(Frame::Subscribed {
+            channel: channel.clone(),
+        });
+        lock(&self.inner.channels).push((channel.clone(), key.clone()));
+        let instance = hub.instances.entry(key.clone()).or_default();
+        instance.subscribers.push(Subscriber {
             session: self.inner.clone(),
             channel: channel.clone(),
         });
-        lock(&self.channels).push((channel.clone(), key));
-        let _ = self.inner.sender.try_send(Frame::Subscribed { channel });
+        match &mut instance.source {
+            Some(running) => {
+                if let Some((_, timer)) = running.linger.take() {
+                    timer.abort();
+                }
+            }
+            None => {
+                if let Some(feed) = feed.take_if(|feed| !*feed.stopping.borrow()) {
+                    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let runtime = runtime::Handle::current();
+                    let work = feed.work;
+                    let task = runtime.spawn(async move {
+                        let ending = work.await;
+                        ended(&key, id, ending);
+                    });
+                    instance.source = Some(Running {
+                        id,
+                        path: channel,
+                        runtime,
+                        task,
+                        linger_for: feed.linger,
+                        linger: None,
+                    });
+                }
+            }
+        }
+        drop(hub);
+    }
+
+    /// Leaves every channel: a source left without any subscriber is stopped at once, and
+    /// gone when this returns.
+    #[doc(hidden)]
+    pub async fn leave(&self) {
+        unsubscribe(self.inner.id, None, false);
+        lock(&self.inner.channels).clear();
+        stopped_sources().await;
     }
 
     /// Knows its connection by `tag` too: [`close_tagged`] closes it.
@@ -275,8 +561,8 @@ impl Session {
     /// Refuses `channel`, or closes it when it was subscribed: with the status and the error
     /// its handler answered.
     pub fn refuse(&self, channel: &str, status: u16, error: String) {
-        unsubscribe(self.inner.id, Some(channel));
-        lock(&self.channels).retain(|(c, _)| c != channel);
+        unsubscribe(self.inner.id, Some(channel), true);
+        lock(&self.inner.channels).retain(|(c, _)| c != channel);
         let _ = self.inner.sender.try_send(Frame::Refused {
             channel: channel.to_string(),
             status,
@@ -286,7 +572,7 @@ impl Session {
 
     /// The paths of its channels, as its client gave them.
     pub fn channels(&self) -> Vec<String> {
-        lock(&self.channels)
+        lock(&self.inner.channels)
             .iter()
             .map(|(c, _)| c.clone())
             .collect()
@@ -306,7 +592,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        unsubscribe(self.inner.id, None);
+        unsubscribe(self.inner.id, None, true);
         let id = self.inner.id;
         lock(&TAGGED).retain(|_, sessions| {
             sessions.retain(|session| session.id != id);
@@ -381,7 +667,7 @@ mod tests {
         assert!(second.try_recv().is_err());
         drop(one);
         publish("/a\0x", "{}".into());
-        assert!(lock(&HUB).get("/a\0x").is_none());
+        assert!(!lock(&HUB).instances.contains_key("/a\0x"));
     }
 
     #[tokio::test]
@@ -398,7 +684,7 @@ mod tests {
                 .starts_with(r#"{"closed":{"code":"RT0001","message":"A client did not read"#),
             "{frame:?}"
         );
-        assert!(lock(&HUB).get("/slow").is_none());
+        assert!(!lock(&HUB).instances.contains_key("/slow"));
     }
 
     #[tokio::test]

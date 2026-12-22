@@ -203,6 +203,8 @@ pub fn config_checks() -> &'static [ConfigCheck] {
 pub struct Scope {
     pub request: fn(ResponseFuture, Answering) -> ResponseFuture,
     pub task: fn(TaskFuture) -> TaskFuture,
+    /// Around a channel's source, which lasts: no transaction, only what a test gives it.
+    pub source: fn(TaskFuture) -> TaskFuture,
 }
 
 /// What a scope needs to answer with an error of its own: a commit that failed.
@@ -228,6 +230,13 @@ pub fn task_scoped(task: TaskFuture) -> TaskFuture {
     SCOPES
         .iter()
         .fold(task, |future, scope| (scope.task)(future))
+}
+
+/// A channel's source inside what the optional modules give it.
+pub fn source_scoped(work: TaskFuture) -> TaskFuture {
+    SCOPES
+        .iter()
+        .fold(work, |future, scope| (scope.source)(future))
 }
 
 /// Keeps the file of a row deleted, or of `StoredFile::delete`, until the transaction of the

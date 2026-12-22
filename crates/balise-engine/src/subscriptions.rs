@@ -3,18 +3,22 @@
 //! run again every `realtime.recheck`. SSE ([`crate::sse`]) is the only transport; WebSocket
 //! will be a second one.
 
+use std::panic::Location;
 use std::sync::Arc;
 
 use balise_core::error::Error;
-use balise_core::error_codes::{RT0002, RT0003, RT0005};
+use balise_core::error_codes::{RT0002, RT0003, RT0005, RT0007};
 use balise_core::event::{Event, Level};
-use balise_core::handler::{self, Method};
+use balise_core::handler::{Method, Source};
+use balise_core::json::Value;
+use balise_core::panic::Catch;
+use balise_core::registry::{self, Route};
 use balise_core::router::Match;
-use balise_realtime::{Session, error_of, key};
+use balise_realtime::{Ending, Feed, Session, error_of, key};
 use hyper::Request;
 use hyper::body::Incoming;
 
-use crate::{Call, CallBody, Server, answer, handle, request_id};
+use crate::{Call, CallBody, REQUEST, Server, answer, handle, request_id, tasks};
 
 /// Where a page subscribes to its channels, under the API base: `?c=/shops/shop_1/orders`
 /// for each.
@@ -88,11 +92,20 @@ pub async fn subscribe(
     headers: &[(String, String)],
     spawned: bool,
 ) {
-    let Some(instance) = instance(server, channel) else {
+    let Some((instance, route)) = instance(server, channel) else {
         return refuse_unknown(server, session, channel);
     };
     let response = answer(server.clone(), call(server, channel, headers), spawned).await;
-    allow(session, channel, instance, response);
+    if response.status >= 300 {
+        return session.refuse(channel, response.status, error_of(&response.body));
+    }
+    match response.source {
+        Some(source) => {
+            let feed = feed(server, route, channel, source);
+            session.subscribe_fed(instance, channel.to_string(), feed);
+        }
+        None => session.subscribe(instance, channel.to_string()),
+    }
 }
 
 /// Runs the handler of each channel of `session` again, quietly: a channel it refuses now
@@ -116,14 +129,14 @@ pub async fn recheck(server: &Arc<Server>, session: &Session, headers: &[(String
     }
 }
 
-/// The instance of a channel `channel` is: its declared path and values. `None` when no
-/// channel has this path.
-fn instance(server: &Server, channel: &str) -> Option<String> {
+/// The instance of a channel `channel` is: its declared path and values, and its route.
+/// `None` when no channel has this path.
+fn instance(server: &Server, channel: &str) -> Option<(String, &'static Route)> {
     let full = format!("{}{channel}", server.router.base());
     match server.router.find(Some(Method::Get), &full) {
         Match::Found { route, params, .. } if route.channel => {
             let values: Vec<String> = params.into_iter().map(|(_, value)| value).collect();
-            Some(key(route.path, &values))
+            Some((key(route.path, &values), route))
         }
         _ => None,
     }
@@ -139,10 +152,75 @@ fn call(server: &Server, channel: &str, headers: &[(String, String)]) -> Call {
     }
 }
 
-fn allow(session: &Session, channel: &str, instance: String, response: handler::Response) {
-    match response.status < 300 {
-        true => session.subscribe(instance, channel.to_string()),
-        false => session.refuse(channel, response.status, error_of(&response.body)),
+/// A channel's source, run as the work of no request: no transaction, nothing deferred. Its
+/// logs carry an ID of its own, and how it ends is logged and told to its subscribers.
+fn feed(
+    server: &Server,
+    route: &'static Route,
+    channel: &str,
+    Source { work, at }: Source,
+) -> Feed {
+    let work = Catch(tasks::watch(
+        registry::source_scoped(work),
+        "a channel's source",
+    ));
+    let request_id = request_id();
+    let details = server.error_details;
+    let channel = channel.to_string();
+    let id = request_id.clone();
+    let run = async move {
+        let result = work.await;
+        ending(route, &channel, at, &id, details, result)
+    };
+    let run = REQUEST.scope((request_id, route), run);
+    // A test's source reads the test's states.
+    let work: std::pin::Pin<Box<dyn Future<Output = Ending> + Send>> =
+        match balise_core::state::scoped() {
+            Some(store) => Box::pin(balise_core::state::with_store(store, run)),
+            None => Box::pin(run),
+        };
+    Feed {
+        work,
+        linger: server.realtime.source_linger,
+        stopping: server.stopping.subscribe(),
+    }
+}
+
+/// Logs how a source ended, and what its subscribers are answered.
+fn ending(
+    route: &'static Route,
+    channel: &str,
+    at: &'static Location<'static>,
+    request_id: &str,
+    details: bool,
+    result: Result<Result<(), Error>, balise_core::panic::PanicReport>,
+) -> Ending {
+    let (error, level) = match result {
+        Ok(Ok(())) => {
+            let error = Error::coded(410, RT0007, &[("path", channel)]);
+            (error, Some(Level::Info))
+        }
+        Ok(Err(error)) => (error, None),
+        Err(report) => {
+            let what = format!("The source of `{}`", route.handler_name());
+            (Error::panicked(&what, report), None)
+        }
+    };
+    let mut event = error.event();
+    if let Some(level) = level {
+        event.level = level;
+    }
+    let at = format!("{}:{}", at.file(), at.line());
+    for (name, value) in [("channel", channel.to_string()), ("source_at", at)] {
+        event.fields.push((name.into(), Value::Text(value)));
+    }
+    event.request_id = Some(request_id.to_string());
+    event.handler = Some(route.handler_name());
+    event.emit();
+    let response = error.into_response(request_id, details);
+    Ending {
+        status: response.status,
+        error: error_of(&response.body),
     }
 }
 

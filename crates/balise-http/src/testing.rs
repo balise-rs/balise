@@ -83,6 +83,7 @@ balise_core::__register_scope!(
     Scope {
         request: |response, _| response,
         task,
+        source: task,
     }
 );
 
