@@ -250,10 +250,12 @@ fn hook(context: &mut Context) -> Result<Report, Failure> {
         (Some(decisions), Some(typescript)) => Some(format!("{decisions}\n{typescript}")),
         (decisions, typescript) => decisions.or(typescript),
     };
+    let mut balise = None;
     let said = match check::hook_problems(&checked, &said) {
         Some(problems) => Some(problems),
         None => {
             let mut audit = audited(&root, context, None, false)?;
+            balise = balise_note(&root, &mut audit);
             let timing = settle_timing(&root, context, &mut audit);
             let said = audit.hook(HOOK_SHOWN);
             match (said, timing) {
@@ -263,15 +265,50 @@ fn hook(context: &mut Context) -> Result<Report, Failure> {
             }
         }
     };
+    let Some((text, exit)) = hook_outcome(said, decisions, balise) else {
+        return Ok(check::silent(0));
+    };
+    let _ = write!(context.output, "{text}");
+    let _ = context.output.flush();
+    Ok(check::silent(exit))
+}
+
+/// What the hook writes and its exit code, `2` to block; `None` when it has nothing to say.
+/// The note about Balise's own slowness goes with the rest, and never blocks by itself.
+fn hook_outcome(
+    said: Option<String>,
+    decisions: Option<String>,
+    balise: Option<String>,
+) -> Option<(String, u8)> {
     let text = match (said, decisions) {
-        (None, None) => return Ok(check::silent(0)),
+        (None, None) => return balise.map(|note| (format!("balise audit: {note}\n"), 0)),
         (Some(said), None) => said,
         (Some(said), Some(note)) => format!("{said}\n{note}\n"),
         (None, Some(note)) => format!("balise check: {note}\n"),
     };
-    let _ = write!(context.output, "{text}");
-    let _ = context.output.flush();
-    Ok(check::silent(2))
+    Some(match balise {
+        Some(note) => (format!("{text}\n{note}\n"), 2),
+        None => (text, 2),
+    })
+}
+
+/// Takes `PERF0012` out of what blocks and says it once. No test runs again for it: confirmed
+/// or not, the app cannot be held for a slowness that is Balise's.
+fn balise_note(root: &Path, audit: &mut Audit) -> Option<String> {
+    let taken = audit.take_balise_slowness();
+    let keys: Vec<String> = taken.iter().map(|(key, _)| key.clone()).collect();
+    let unseen = check::unseen(root, &keys);
+    let notes: Vec<String> = taken
+        .into_iter()
+        .filter(|(key, _)| unseen.contains(key))
+        .map(|(_, note)| note)
+        .collect();
+    (!notes.is_empty()).then(|| {
+        format!(
+            "note, not blocking (said once): the event loop was held inside Balise, not by your code. {}",
+            notes.join("; ")
+        )
+    })
 }
 
 /// A timing finding (`PERF0002`) depends on the load of the machine, so it blocks only when
@@ -411,5 +448,64 @@ mod tests {
             not_blocking(&[&reproduced], &Again::Failed),
             [reproduced.key()]
         );
+    }
+
+    /// The audit of a run whose tests logged these findings, the last audit having had them.
+    fn audit_of(codes: &[&str]) -> Audit {
+        let journal: String = codes
+            .iter()
+            .map(|code| {
+                format!(
+                    r#"{{"kind":"event","ms":1,"text":"…","event":{{"level":"warn","code":"{code}","message":"slow","handler":"orders::list","location":"src/orders/mod.rs:9","fix":"Fix it.","request_id":"r1"}},"test":"orders::tests::lists"}}
+"#
+                )
+            })
+            .collect();
+        let inputs = |last| Inputs {
+            scaled: None,
+            handlers: None,
+            rules: None,
+            previous_rules: None,
+            seen: Vec::new(),
+            escapes: Vec::new(),
+            last,
+            baseline: Vec::new(),
+            sources: String::new(),
+        };
+        let run = audit::Run::read(&journal);
+        let first = report::build(&run, inputs(None));
+        let last = report::last(&first, 1);
+        report::build(&run, inputs(Some(&last)))
+    }
+
+    #[test]
+    fn a_slowness_of_balise_never_blocks_the_hook() {
+        let root = std::env::temp_dir().join(format!("balise-hook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut alone = audit_of(&["PERF0012"]);
+        assert!(alone.recurring.iter().any(|key| key.contains("PERF0012")));
+        let note = balise_note(&root, &mut alone).expect("said");
+        assert!(note.contains("PERF0012 at src/orders/mod.rs:9"), "{note}");
+        assert_eq!(alone.hook(10), None);
+        let (_, exit) = hook_outcome(None, None, Some(note)).unwrap();
+        assert_eq!(exit, 0);
+        // Said once.
+        assert_eq!(balise_note(&root, &mut audit_of(&["PERF0012"])), None);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        std::fs::create_dir_all(&root).unwrap();
+        let mut both = audit_of(&["PERF0012", "PERF0001"]);
+        let note = balise_note(&root, &mut both);
+        let said = both.hook(10).expect("blocks");
+        assert!(said.contains("1 problem left"), "{said}");
+        assert!(
+            said.contains("PERF0001") && !said.contains("PERF0012"),
+            "{said}"
+        );
+        let (text, exit) = hook_outcome(Some(said), None, note).unwrap();
+        assert_eq!(exit, 2);
+        assert!(text.contains("note, not blocking"), "{text}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -773,6 +773,16 @@ pub(crate) fn current_request() -> Option<RequestContext> {
         .ok()
 }
 
+#[cfg(feature = "dev")]
+pub(crate) fn current_route_location() -> Option<String> {
+    REQUEST
+        .try_with(|(_, route)| {
+            balise_core::watch::in_application(route.file).then(|| route.location())
+        })
+        .ok()
+        .flatten()
+}
+
 /// Routes and runs a request; the route is returned for the logs.
 async fn handle(
     server: Arc<Server>,

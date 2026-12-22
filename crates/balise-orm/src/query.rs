@@ -27,6 +27,7 @@ use balise_core::geo::{Point, Polygon};
 use balise_core::page::{NumberedPage, Page, PageParams, invalid_cursor, other_mode};
 use balise_core::shape::{Shaped, Stored};
 use balise_core::time::{Date, DateTime, Time};
+use balise_core::watch;
 
 use crate::db::{Access, Db, located};
 use crate::id::Id;
@@ -1364,11 +1365,11 @@ impl<M: Model, B> Query<M, B> {
     {
         let at = Location::caller();
         let limit = self.limit;
-        async move {
+        watched(M::RUST_NAME, "query().all", at, async move {
             self.rows(db, Access::Read, limit, None, at)
                 .await
                 .map(|(rows, _)| rows)
-        }
+        })
     }
 
     /// The only row the query matches: none is a `404` (`DB0042`).
@@ -1402,7 +1403,7 @@ impl<M: Model, B> Query<M, B> {
         let at = Location::caller();
         self.accepting(at);
         let sql = self.count_sql(db.engine());
-        count(db, sql, at)
+        watched(M::RUST_NAME, "query().count", at, count(db, sql, at))
     }
 
     /// The sum of a column over the rows the query matches: `0` when none does, and the
@@ -1438,7 +1439,7 @@ impl<M: Model, B> Query<M, B> {
             (Engine::Sqlite, false) => format!("COALESCE(SUM({column}), 0)"),
             (Engine::Sqlite, true) => format!("COALESCE(TOTAL({column}), 0.0)"),
         };
-        self.aggregate(db, select, "sum", at)
+        self.aggregate(db, select, "sum", "query().sum", at)
     }
 
     /// The average of a column over the rows the query matches, `None` when none does; the
@@ -1460,7 +1461,7 @@ impl<M: Model, B> Query<M, B> {
             Engine::Postgres => format!("CAST(AVG({column}) AS double precision)"),
             Engine::Sqlite => format!("AVG({column})"),
         };
-        self.aggregate(db, select, "average", at)
+        self.aggregate(db, select, "average", "query().avg", at)
     }
 
     /// The smallest value of a column over the rows the query matches, `None` when none
@@ -1477,7 +1478,7 @@ impl<M: Model, B> Query<M, B> {
     {
         let at = Location::caller();
         let select = format!("MIN({})", column(&M::columns()).node().sql(db.engine()));
-        self.aggregate(db, select, "smallest value", at)
+        self.aggregate(db, select, "smallest value", "query().min", at)
     }
 
     /// The largest value of a column over the rows the query matches, `None` when none
@@ -1494,7 +1495,7 @@ impl<M: Model, B> Query<M, B> {
     {
         let at = Location::caller();
         let select = format!("MAX({})", column(&M::columns()).node().sql(db.engine()));
-        self.aggregate(db, select, "largest value", at)
+        self.aggregate(db, select, "largest value", "query().max", at)
     }
 
     /// `SELECT count(*)` of the rows the query matches.
@@ -1516,11 +1517,12 @@ impl<M: Model, B> Query<M, B> {
         db: Db,
         select: String,
         what: &'static str,
+        method: &'static str,
         at: &'static Location<'static>,
     ) -> impl Future<Output = Result<T, Error>> + Send {
         self.accepting(at);
         let sql = self.select_sql(db.engine(), &select);
-        async move {
+        watched(M::RUST_NAME, method, at, async move {
             let rows = db.fetch(Access::Read, &sql.text, &sql.params, at).await?;
             let value = rows
                 .rows
@@ -1540,7 +1542,7 @@ impl<M: Model, B> Query<M, B> {
                     at,
                 )
             })
-        }
+        })
     }
 
     /// Whether the query matches a row.
@@ -1550,10 +1552,10 @@ impl<M: Model, B> Query<M, B> {
         // Whether a row is there: its relations are not needed.
         let mut query = self;
         query.loaders.clear();
-        async move {
+        watched(M::RUST_NAME, "query().exists", at, async move {
             let (rows, _) = query.rows(db, Access::Read, Some(1), None, at).await?;
             Ok(!rows.is_empty())
-        }
+        })
     }
 
     /// A page of the rows, in the query's order, from `page`'s cursor, forwards with
@@ -1585,7 +1587,7 @@ impl<M: Model, B> Query<M, B> {
         self.accepting(at);
         let total = self.count_sql(db.engine());
         let mut query = self;
-        async move {
+        watched(M::RUST_NAME, "query().page_numbered", at, async move {
             if page.cursor().is_some() {
                 return Err(other_mode(true));
             }
@@ -1603,7 +1605,7 @@ impl<M: Model, B> Query<M, B> {
                 total,
                 total_pages: total.div_ceil(per_page),
             })
-        }
+        })
     }
 
     /// Changes every row the query matches, in SQL: `|p| p.stock.decrement(1)`, or a tuple
@@ -1641,7 +1643,7 @@ impl<M: Model, B> Query<M, B> {
         let at = Location::caller();
         self.accepting(at);
         let changes = change(&M::columns()).changes();
-        async move {
+        watched(M::RUST_NAME, "query().update", at, async move {
             self.everything_said("update", at)?;
             if let Some(set) = changes.iter().find(|set| set.clears_required()) {
                 return Err(located(
@@ -1694,7 +1696,7 @@ impl<M: Model, B> Query<M, B> {
                 Ok((db.run(&sql.text, &sql.params, at).await?, paths))
             })
             .await
-        }
+        })
     }
 
     /// Deletes every row the query matches. How many rows were deleted. A row still
@@ -1705,12 +1707,12 @@ impl<M: Model, B> Query<M, B> {
     pub fn delete(self, db: Db) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
         self.accepting(at);
-        async move {
+        watched(M::RUST_NAME, "query().delete", at, async move {
             self.everything_said("delete", at)?;
             let mut sql = Sql::of::<M>(db.engine());
             let filter = self.where_clause(&mut sql, None);
             crate::files::delete_rows(db, M::TABLE, filter, sql.params, at).await
-        }
+        })
     }
 
     /// A bulk write has a filter, or says why it writes every row: `DB0026` otherwise.
@@ -1944,17 +1946,19 @@ impl<M: Model, B> Measuring<M, B> {
     {
         let at = Location::caller();
         let limit = self.query.limit;
-        async move { self.query.measures(db, limit, at).await }
+        watched(M::RUST_NAME, "query().all", at, async move {
+            self.query.measures(db, limit, at).await
+        })
     }
 
     /// The first row in the query's order with its measure, or `None`.
     #[track_caller]
     pub fn first(self, db: Db) -> impl Future<Output = Result<Option<Measured<M>>, Error>> + Send {
         let at = Location::caller();
-        async move {
+        watched(M::RUST_NAME, "query().first", at, async move {
             let mut rows = self.query.measures(db, Some(1), at).await?;
             Ok(rows.pop())
-        }
+        })
     }
 
     /// A page of the rows with their measure, by number: `?page=2`. A cursor cannot follow a
@@ -1968,7 +1972,7 @@ impl<M: Model, B> Measuring<M, B> {
         let at = Location::caller();
         let query = self.query;
         let total = query.count_sql(db.engine());
-        async move {
+        watched(M::RUST_NAME, "query().page_numbered", at, async move {
             if page.cursor().is_some() {
                 return Err(other_mode(true));
             }
@@ -1985,7 +1989,7 @@ impl<M: Model, B> Measuring<M, B> {
                 total,
                 total_pages: total.div_ceil(per_page),
             })
-        }
+        })
     }
 }
 
@@ -2219,7 +2223,7 @@ impl<M: Model> IntoFuture for GetPage<M> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<Page<M>, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.read())
+        Box::pin(watched(M::RUST_NAME, "query().page", self.at, self.read()))
     }
 }
 
@@ -2336,7 +2340,8 @@ impl<M: Model> IntoFuture for Get<M> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<M, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.read(Access::Read))
+        let read = watched(M::RUST_NAME, "get", self.at, self.read(Access::Read));
+        Box::pin(read)
     }
 }
 
@@ -2362,13 +2367,13 @@ impl<M: Model> IntoFuture for GetMany<M> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<Vec<M>, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
+        Box::pin(watched(M::RUST_NAME, "get_many", self.at, async move {
             let GetMany { db, query, at } = self;
             query
                 .rows(db, Access::Read, None, None, at)
                 .await
                 .map(|(rows, _)| rows)
-        })
+        }))
     }
 }
 
@@ -2400,7 +2405,13 @@ impl<M: Model> IntoFuture for One<M> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<M, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.read(Access::Read))
+        let read = watched(
+            M::RUST_NAME,
+            "query().one",
+            self.at,
+            self.read(Access::Read),
+        );
+        Box::pin(read)
     }
 }
 
@@ -2431,7 +2442,13 @@ impl<M: Model> IntoFuture for First<M> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<Option<M>, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.read(Access::Read))
+        let read = watched(
+            M::RUST_NAME,
+            "query().first",
+            self.at,
+            self.read(Access::Read),
+        );
+        Box::pin(read)
     }
 }
 
@@ -2447,7 +2464,9 @@ impl<M: Model> IntoFuture for ForUpdate<Get<M>> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<Locked<M>, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.read.read(Access::Lock).await.map(Locked::new) })
+        let at = self.read.at;
+        let read = watched(M::RUST_NAME, "get", at, self.read.read(Access::Lock));
+        Box::pin(async move { read.await.map(Locked::new) })
     }
 }
 
@@ -2456,7 +2475,14 @@ impl<M: Model> IntoFuture for ForUpdate<One<M>> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<Locked<M>, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.read.read(Access::Lock).await.map(Locked::new) })
+        let at = self.read.at;
+        let read = watched(
+            M::RUST_NAME,
+            "query().one",
+            at,
+            self.read.read(Access::Lock),
+        );
+        Box::pin(async move { read.await.map(Locked::new) })
     }
 }
 
@@ -2465,11 +2491,22 @@ impl<M: Model> IntoFuture for ForUpdate<First<M>> {
     type IntoFuture = Pin<Box<dyn Future<Output = Result<Option<Locked<M>>, Error>> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let row = self.read.read(Access::Lock).await?;
-            Ok(row.map(Locked::new))
-        })
+        let at = self.read.at;
+        let read = self.read.read(Access::Lock);
+        Box::pin(watched(M::RUST_NAME, "query().first", at, async move {
+            Ok(read.await?.map(Locked::new))
+        }))
     }
+}
+
+/// `future`, a read or a bulk write of `model`: what its steps take is Balise's (`PERF0012`).
+fn watched<F: Future>(
+    model: &'static str,
+    method: &'static str,
+    at: &'static Location<'static>,
+    future: F,
+) -> impl Future<Output = F::Output> {
+    watch::future(watch::Call::Method(model, method), Some(at), future)
 }
 
 fn not_found<M: Model>(which: &str, at: &'static Location<'static>) -> Error {

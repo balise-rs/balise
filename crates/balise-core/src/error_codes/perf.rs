@@ -41,7 +41,9 @@ fixed. `create_many` never holds the loop for long: it builds and reads back at 
 hundred rows between two yields, whatever the size of the batch.
 
 `balise::blocking(|| …).await` runs the work on a pool made for it. Blocking calls also have
-async versions: use them when Balise or its modules provide one.
+async versions: use them when Balise or its modules provide one. When most of the step was
+spent inside Balise's own work (building or decoding rows, reading a body, or serializing a
+response), Balise reports `PERF0012` instead and names the call.
 "#,
     }
     PERF0003 {
@@ -186,6 +188,29 @@ the request times out.
 
 Load the relations with the rows, `.with(|o| o.shop)`, or read the rows by id at once,
 `Shop::get_many(db, ids)`, before the loop.
+"#,
+    }
+    PERF0012 {
+        title: "Event loop held by Balise",
+        message: "{task} held the event loop for {duration} inside Balise ({call})",
+        fix: "This time was spent inside Balise, not your code: do not wrap the call in `balise::blocking`. If it handles many rows or a large payload, split it into smaller batches or pages; if the input is already small, it is a Balise issue to report rather than a bug in the app.",
+        explanation: r#"
+A step of a handler or a task held the event loop past 10 ms, and most of that step's own
+time was spent inside Balise's own work—building or decoding database rows, reading a
+request body or query, serializing a response, or reading JSON from another service—rather
+than in application code. The location names the Balise call, or the handler when the step
+ran in extraction or response serialization.
+
+Do not wrap an async Balise call in `balise::blocking`: that pool is for synchronous
+application code (`PERF0002`). When the call handles a large batch, an unbounded query or
+a large payload, reduce the work per step (smaller batches, `.page(db, page)`, or
+`.limit(n)`). When the input is already small, the stall is a Balise issue to report rather
+than a bug in the app.
+
+`PERF0012` is logged as a warning and listed by `balise audit`, but it never blocks the
+end-of-task hook (`balise audit --hook`), confirmed or not: it is shown once as a
+non-blocking note without re-running tests, so an agent is never stuck on slowness inside
+Balise.
 "#,
     }
 }

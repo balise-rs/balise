@@ -403,22 +403,30 @@ impl<T: PathValue + Send> FromRequest for Path<T> {
 
 impl<T: Input + Send> FromRequest for Query<T> {
     fn from_request(request: &mut Request) -> impl Future<Output = Result<Self, Error>> + Send {
-        let mut pairs = query_pairs(&request.query);
-        // On a paginated route, the page keys belong to `PageParams`.
-        if request.limits.page.is_some() {
-            pairs.retain(|(key, _)| !crate::page::KEYS.contains(&key.as_str()));
-        }
-        request.cache.insert(Links(T::links));
-        let value = T::from_fields(Fields::from_query(pairs))
-            .map(Query)
-            .map_err(validation_failed);
+        let value = {
+            let _guard =
+                crate::watch::enter(crate::watch::Call::Query(std::any::type_name::<T>()), None);
+            let mut pairs = query_pairs(&request.query);
+            // On a paginated route, the page keys belong to `PageParams`.
+            if request.limits.page.is_some() {
+                pairs.retain(|(key, _)| !crate::page::KEYS.contains(&key.as_str()));
+            }
+            request.cache.insert(Links(T::links));
+            T::from_fields(Fields::from_query(pairs))
+                .map(Query)
+                .map_err(validation_failed)
+        };
         async move { value }
     }
 }
 
 impl<T: Input + Send> FromRequest for Body<T> {
-    async fn from_request(request: &mut Request) -> Result<Self, Error> {
-        read_body(request).await.map(Body)
+    fn from_request(request: &mut Request) -> impl Future<Output = Result<Self, Error>> + Send {
+        crate::watch::future(
+            crate::watch::Call::Body(std::any::type_name::<T>()),
+            None,
+            async move { read_body(request).await.map(Body) },
+        )
     }
 }
 

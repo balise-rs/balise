@@ -1,5 +1,6 @@
 //! `Http`, the handler parameter, the request it builds and the answer it gives.
 
+use std::panic::Location;
 use std::time::Duration;
 
 use balise_core::error::Error;
@@ -11,6 +12,7 @@ use balise_core::handler::{FromRequest, Request};
 use balise_core::input::{Upstream, read_upstream};
 use balise_core::output::OutputValue;
 use balise_core::task::FromTask;
+use balise_core::watch;
 use http_body_util::BodyExt;
 
 use crate::client::{self, Call, Failure, Head, Reply, StreamFailure};
@@ -183,7 +185,12 @@ impl HttpRequest {
     }
 
     /// Sends `body` as JSON: an `Output` or a value of one, such as a `Vec` of them.
+    #[track_caller]
     pub fn body(mut self, body: &impl OutputValue) -> HttpRequest {
+        let _guard = watch::enter(
+            watch::Call::Named("HttpRequest::body"),
+            Some(Location::caller()),
+        );
         let mut text = String::new();
         body.write_json(&mut text);
         self.body = Some(text.into_bytes());
@@ -380,11 +387,18 @@ impl HttpRequest {
     /// `JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
     /// `T` does not declare is ignored. An answer that is not a success is an error, see
     /// [`HttpResponse::json`].
-    pub async fn json<T: Upstream>(mut self) -> Result<T, Error> {
-        if !self.has_header("accept") {
-            self = self.header("Accept", "application/json");
+    // Not an `async fn`, which would not take the caller's line.
+    #[track_caller]
+    pub fn json<T: Upstream>(mut self) -> impl Future<Output = Result<T, Error>> {
+        let at = Location::caller();
+        async move {
+            if !self.has_header("accept") {
+                self = self.header("Accept", "application/json");
+            }
+            let response = self.send().await?;
+            let _guard = watch::enter(watch::Call::Named("Http::json"), Some(at));
+            response.json()
         }
-        self.send().await?.json()
     }
 
     /// Makes the call and gives the answer as text. An answer that is not a success is an
@@ -433,7 +447,12 @@ impl HttpResponse {
     /// `JsonValue` (any root): its types are checked, not its rules, and a field `T` does not
     /// declare is ignored. A status that is not a success is `UPS0005` for `401` and `403`,
     /// `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+    #[track_caller]
     pub fn json<T: Upstream>(&self) -> Result<T, Error> {
+        let _guard = watch::enter(
+            watch::Call::Named("HttpResponse::json"),
+            Some(Location::caller()),
+        );
         self.succeeded()?;
         read_upstream(&self.body)
             .map_err(|cause| Error::coded(502, UPS0004, &[("host", &self.host), ("cause", &cause)]))
@@ -707,7 +726,12 @@ impl HttpEvent {
 
     /// The data read as JSON into `T`, an `Input`, a `Vec` of them or a `JsonValue`, as
     /// [`HttpResponse::json`] reads an answer: `502` `UPS0004` if `T` cannot read it.
+    #[track_caller]
     pub fn json<T: Upstream>(&self) -> Result<T, Error> {
+        let _guard = watch::enter(
+            watch::Call::Named("HttpEvent::json"),
+            Some(Location::caller()),
+        );
         read_upstream(self.event.data.as_bytes()).map_err(|cause| unreadable(&self.host, &cause))
     }
 }

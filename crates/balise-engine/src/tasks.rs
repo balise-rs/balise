@@ -7,17 +7,26 @@ use std::ops::{Deref, DerefMut};
 use std::panic::Location;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "dev")]
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(feature = "dev")]
+use std::time::Instant;
 
 use balise_core::error::Error;
-use balise_core::error_codes::PERF0002;
+#[cfg(feature = "dev")]
+use balise_core::error_codes::{PERF0002, PERF0012};
+#[cfg(feature = "dev")]
 use balise_core::event::{Event, Level};
 use balise_core::panic::{self, Catch};
 use balise_core::registry;
 use balise_core::task::Task;
+#[cfg(feature = "dev")]
+use balise_core::watch::{BaliseWork, Probe, held, in_application, poll_with};
 use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+#[cfg(feature = "dev")]
+use crate::current_route_location;
 use crate::{REQUEST, current_request};
 
 /// Shared state that changes: `#[balise::state] fn counter() -> Shared<Counter>`, read with
@@ -269,41 +278,40 @@ impl Drop for Entered {
 }
 
 /// Past this, a step of a task holds the event loop for too long.
+#[cfg(feature = "dev")]
 pub const BLOCKING_THRESHOLD: Duration = Duration::from_millis(10);
 
 /// In dev, times every step of `future` and warns when one holds the event loop. Elsewhere,
 /// the future as it is.
+#[cfg(feature = "dev")]
 pub(crate) fn watch<F: Future + Send + 'static>(
     future: F,
     what: &'static str,
 ) -> Pin<Box<dyn Future<Output = F::Output> + Send>> {
-    if cfg!(feature = "dev") {
-        Box::pin(Watched {
-            future: Box::pin(future),
-            what,
-            clock: probe,
-            report: |what, elapsed| blocked_event(what, elapsed).emit(),
-        })
-    } else {
-        Box::pin(future)
-    }
+    Box::pin(Watched {
+        future: Box::pin(future),
+        what,
+        clock: probe,
+        report: |what, elapsed, balise| blocked_event(what, elapsed, balise).emit(),
+    })
+}
+
+/// Outside dev, nothing of the watcher is compiled into the future.
+#[cfg(not(feature = "dev"))]
+pub(crate) fn watch<F: Future + Send + 'static>(
+    future: F,
+    _what: &'static str,
+) -> Pin<Box<dyn Future<Output = F::Output> + Send>> {
+    Box::pin(future)
 }
 
 /// A future timed at every poll.
+#[cfg(feature = "dev")]
 pub(crate) struct Watched<F> {
     pub(crate) future: Pin<Box<F>>,
     pub(crate) what: &'static str,
     pub(crate) clock: fn() -> Probe,
-    pub(crate) report: fn(&'static str, Duration),
-}
-
-/// What the clocks said at one moment: the wall clock, and, where the system tells it, the
-/// time the thread ran and how many times the system took it off its core.
-#[derive(Clone, Copy)]
-pub(crate) struct Probe {
-    pub(crate) wall: Instant,
-    pub(crate) cpu: Duration,
-    pub(crate) preempted: u64,
+    pub(crate) report: fn(&'static str, Duration, Option<BaliseWork>),
 }
 
 #[cfg(all(feature = "dev", target_os = "linux"))]
@@ -331,7 +339,7 @@ pub(crate) fn probe() -> Probe {
 }
 
 /// Elsewhere, the wall clock alone: nothing says whether the system ran something else.
-#[cfg(not(all(feature = "dev", target_os = "linux")))]
+#[cfg(all(feature = "dev", not(target_os = "linux")))]
 pub(crate) fn probe() -> Probe {
     Probe {
         wall: Instant::now(),
@@ -340,44 +348,26 @@ pub(crate) fn probe() -> Probe {
     }
 }
 
-/// How long a step held the event loop, between two probes of the same thread.
-///
-/// The time the step took on the clock, unless the system took the thread off its core
-/// during it: then the time it ran, so that a busy machine, which delays any step, is not
-/// reported as code that blocks. Without a preemption the wall time is the step's own, a
-/// blocking read or `std::thread::sleep` included, which use almost no CPU.
-///
-/// What it misses: a step that blocks and is also preempted is counted by its CPU time
-/// alone, and is not reported. This is accepted: a missed report, never a false one (a
-/// warning must not fire on correct code). A CPU quota (cgroup throttling) or a virtual
-/// machine whose host takes the core (steal) may delay a step without the thread counting a
-/// preemption; such a step is still reported by its wall time. Where the probe has no CPU
-/// time (not Linux, or not dev), it is the wall time.
-pub(crate) fn held(before: &Probe, after: &Probe) -> Duration {
-    let wall = after.wall.saturating_duration_since(before.wall);
-    if after.preempted > before.preempted {
-        after.cpu.saturating_sub(before.cpu).min(wall)
-    } else {
-        wall
-    }
-}
-
+#[cfg(feature = "dev")]
 impl<F: Future> Future for Watched<F> {
     type Output = F::Output;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let before = (self.clock)();
-        let poll = self.future.as_mut().poll(cx);
+        let (poll, balise) = poll_with(self.clock, || self.future.as_mut().poll(cx));
         let elapsed = held(&before, &(self.clock)());
         if elapsed > BLOCKING_THRESHOLD {
-            (self.report)(self.what, elapsed);
+            let balise = balise.filter(|work| work.total.saturating_mul(2) > elapsed);
+            (self.report)(self.what, elapsed, balise);
         }
         poll
     }
 }
 
-/// `PERF0002`, for the current request's handler or task.
-fn blocked_event(what: &'static str, elapsed: Duration) -> Event {
+/// `PERF0002` when application code held the event loop, or `PERF0012` when most of the
+/// held step ran inside Balise's own work.
+#[cfg(feature = "dev")]
+fn blocked_event(what: &'static str, elapsed: Duration, balise: Option<BaliseWork>) -> Event {
     let context = current_request();
     let task = match (&context, what) {
         (Some(context), "a handler") => format!("`{}`", context.handler),
@@ -385,11 +375,31 @@ fn blocked_event(what: &'static str, elapsed: Duration) -> Event {
         (None, _) => "A task".to_string(),
     };
     let duration = format!("{} ms", elapsed.as_millis());
-    let mut event = Event::coded(
-        Level::Warn,
-        PERF0002,
-        &[("task", &capitalized(&task)), ("duration", &duration)],
-    );
+    let mut event = match balise {
+        None => Event::coded(
+            Level::Warn,
+            PERF0002,
+            &[("task", &capitalized(&task)), ("duration", &duration)],
+        ),
+        Some(work) => {
+            let call = work.call.describe();
+            let mut event = Event::coded(
+                Level::Warn,
+                PERF0012,
+                &[
+                    ("task", &capitalized(&task)),
+                    ("duration", &duration),
+                    ("call", &call),
+                ],
+            );
+            event.location = work
+                .at
+                .filter(|at| in_application(at.file()))
+                .map(|at| format!("{}:{}", at.file(), at.line()))
+                .or_else(|| (what == "a handler").then(current_route_location).flatten());
+            event
+        }
+    };
     if let Some(context) = context {
         event.request_id = Some(context.request_id);
         event.handler = Some(context.handler);
@@ -397,6 +407,7 @@ fn blocked_event(what: &'static str, elapsed: Duration) -> Event {
     event
 }
 
+#[cfg(feature = "dev")]
 fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
@@ -405,11 +416,11 @@ fn capitalized(text: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
+/// The watcher, which only the dev build has.
+#[cfg(all(test, feature = "dev"))]
+mod watch_tests {
     use super::*;
-    use std::sync::Arc;
-
+    use balise_core::watch;
     use std::cell::Cell;
 
     thread_local! {
@@ -447,11 +458,175 @@ mod tests {
             future: Box::pin(async {}),
             what: "a handler",
             clock: fake,
-            report: |_, elapsed| REPORTED.with(|reported| reported.set(Some(elapsed))),
+            report: |_, elapsed, _| REPORTED.with(|reported| reported.set(Some(elapsed))),
         });
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(watched.as_mut().poll(&mut cx).is_ready());
         REPORTED.with(Cell::get)
+    }
+
+    thread_local! {
+        /// The clock the steps of `events_of` move: wall and CPU milliseconds, preemptions.
+        static CLOCK: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
+        static EVENTS: std::cell::RefCell<Vec<Event>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn stepped() -> Probe {
+        thread_local! {
+            static BASE: Instant = Instant::now();
+        }
+        let (wall, cpu, preempted) = CLOCK.with(Cell::get);
+        at(wall, cpu, preempted, BASE.with(|base| *base))
+    }
+
+    /// The thread computes for `ms`.
+    fn work(ms: u64) {
+        CLOCK.with(|c| {
+            let (wall, cpu, preempted) = c.get();
+            c.set((wall + ms, cpu + ms, preempted));
+        });
+    }
+
+    /// The system takes the thread off its core for `ms`.
+    fn preempt(ms: u64) {
+        CLOCK.with(|c| {
+            let (wall, cpu, preempted) = c.get();
+            c.set((wall + ms, cpu, preempted + 1));
+        });
+    }
+
+    /// Runs `future` to its end under the watcher, a poll after another; what it reported.
+    fn events_of(future: impl Future<Output = ()>) -> Vec<Event> {
+        EVENTS.with(|events| events.borrow_mut().clear());
+        let mut watched = Watched {
+            future: Box::pin(future),
+            what: "a task",
+            clock: stepped,
+            report: |what, elapsed, balise| {
+                let event = blocked_event(what, elapsed, balise);
+                EVENTS.with(|events| events.borrow_mut().push(event));
+            },
+        };
+        let mut watched = std::pin::Pin::new(&mut watched);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        while watched.as_mut().poll(&mut cx).is_pending() {
+            // What it waits for comes much later.
+            CLOCK.with(|c| {
+                let (wall, cpu, preempted) = c.get();
+                c.set((wall + 1_000, cpu, preempted));
+            });
+        }
+        EVENTS.with(|events| events.take())
+    }
+
+    fn balise(method: &'static str) -> watch::Guard {
+        watch::enter(
+            watch::Call::Method("Order", method),
+            Some(Location::caller()),
+        )
+    }
+
+    fn codes(events: &[Event]) -> Vec<&'static str> {
+        events
+            .iter()
+            .filter_map(|e| e.code.map(|c| c.code()))
+            .collect()
+    }
+
+    #[test]
+    fn a_step_of_the_app_is_perf0002_without_a_location() {
+        let events = events_of(async { work(20) });
+        assert_eq!(codes(&events), ["PERF0002"]);
+        assert_eq!(
+            events[0].message,
+            "A task held the event loop for 20 ms without yielding"
+        );
+        assert_eq!(events[0].fix, Some(PERF0002.format_fix(&[])));
+        assert_eq!(events[0].location, None);
+    }
+
+    #[test]
+    fn a_step_spent_in_balise_is_perf0012_and_names_the_call() {
+        let events = events_of(async {
+            work(2);
+            let _guard = balise("create_many");
+            work(18);
+        });
+        assert_eq!(codes(&events), ["PERF0012"]);
+        assert_eq!(
+            events[0].message,
+            "A task held the event loop for 20 ms inside Balise (`Order::create_many`)"
+        );
+        assert_eq!(events[0].fix, Some(PERF0012.format_fix(&[])));
+    }
+
+    #[test]
+    fn the_call_that_took_most_of_the_step_is_named() {
+        let events = events_of(async {
+            {
+                let _guard = balise("get");
+                work(4);
+            }
+            let _guard = balise("create_many");
+            work(16);
+        });
+        assert!(events[0].message.ends_with("(`Order::create_many`)"));
+    }
+
+    #[test]
+    fn a_short_call_of_balise_does_not_take_the_blame_of_the_apps_work() {
+        let events = events_of(async {
+            {
+                let _guard = balise("get");
+                work(1);
+            }
+            work(20);
+        });
+        assert_eq!(codes(&events), ["PERF0002"]);
+    }
+
+    #[test]
+    fn a_preemption_during_a_call_of_balise_is_not_balises() {
+        let events = events_of(async {
+            {
+                let _guard = balise("get");
+                work(1);
+                preempt(24);
+            }
+            work(15);
+        });
+        assert_eq!(codes(&events), ["PERF0002"]);
+    }
+
+    /// What a channel's source, or a job held by its limit, does: it waits.
+    #[test]
+    fn waiting_inside_a_call_of_balise_is_not_reported() {
+        let mut waited = false;
+        let wait = std::future::poll_fn(move |_| {
+            work(2);
+            match std::mem::replace(&mut waited, true) {
+                false => Poll::Pending,
+                true => Poll::Ready(()),
+            }
+        });
+        let call = watch::Call::Method("Order", "create_many");
+        let events = events_of(watch::future(call, None, wait));
+        assert!(events.is_empty(), "{:?}", codes(&events));
+    }
+
+    #[test]
+    fn a_slow_poll_after_a_wait_is_reported() {
+        let mut waited = false;
+        let slow = std::future::poll_fn(move |_| match std::mem::replace(&mut waited, true) {
+            false => Poll::Pending,
+            true => {
+                work(15);
+                Poll::Ready(())
+            }
+        });
+        let call = watch::Call::Method("Order", "query().all");
+        let events = events_of(watch::future(call, None, slow));
+        assert_eq!(codes(&events), ["PERF0012"]);
     }
 
     #[test]
@@ -481,6 +656,12 @@ mod tests {
         let base = Instant::now();
         assert_eq!(reported_for(at(0, 0, 3, base), at(5, 5, 3, base)), None);
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn shared_values_are_read_and_written() {

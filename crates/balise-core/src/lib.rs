@@ -45,5 +45,7 @@ pub mod state;
 pub mod task;
 pub mod text;
 pub mod time;
+#[doc(hidden)]
+pub mod watch;
 #[cfg(feature = "fake")]
 pub mod wire;

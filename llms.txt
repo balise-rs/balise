@@ -1392,7 +1392,7 @@ too much is an error.
 
 ### HttpRequest::json
 
-`pub async fn json<T: Upstream>(mut self) -> Result<T, Error>` · method of `HttpRequest`
+`pub fn json<T: Upstream>(mut self) -> impl Future<Output = Result<T, Error>>` · method of `HttpRequest`
 
 Makes the call and reads the answer as `T`, an `Input`, a `Vec` of them, or a
 `JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
@@ -4277,6 +4277,7 @@ session.lifetime = "30d"
 - `PERF0009` Numbered pages on a large table
 - `PERF0010` A request over its budget
 - `PERF0011` Queries that grow with the data
+- `PERF0012` Event loop held by Balise
 - `RT0001` A subscriber too slow
 - `RT0002` No channel at this path
 - `RT0003` A subscription withdrawn

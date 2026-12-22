@@ -11,6 +11,7 @@ use balise_core::error_codes::{DB0020, DB0021};
 use balise_core::handler::{FromRequest, Request};
 use balise_core::shape::{Shaped, Stored};
 use balise_core::task::FromTask;
+use balise_core::watch;
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 use balise_core::error_codes::{DB0003, DB0018, DB0019, DB0022, DB0023, DB0025};
@@ -728,8 +729,12 @@ impl Db {
         params: impl Params,
     ) -> impl Future<Output = Result<Vec<T>, Error>> + Send {
         let at = Location::caller();
-        let params = params.values();
-        async move {
+        let call = watch::Call::Named("Db::sql");
+        let params = {
+            let _guard = watch::enter(call, Some(at));
+            params.values()
+        };
+        watch::future(call, Some(at), async move {
             let sql = placeholders(sql, self.engine());
             let rows = self.fetch(Access::Read, &sql, &params, at).await?;
             rows.rows
@@ -747,7 +752,7 @@ impl Db {
                     })
                 })
                 .collect()
-        }
+        })
     }
 
     /// Raw SQL that returns no rows, such as an `UPDATE`: how many rows it changed.
@@ -759,11 +764,15 @@ impl Db {
         params: impl Params,
     ) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
-        let params = params.values();
-        async move {
+        let call = watch::Call::Named("Db::execute");
+        let params = {
+            let _guard = watch::enter(call, Some(at));
+            params.values()
+        };
+        watch::future(call, Some(at), async move {
             let sql = placeholders(sql, self.engine());
             self.run(&sql, &params, at).await
-        }
+        })
     }
 
     /// Raw SQL on a table whose rows have an owner, deliberately: the SQL says whose rows
