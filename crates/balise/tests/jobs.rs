@@ -1288,3 +1288,64 @@ async fn scheduled_unique_job_skips_tick_while_pending_or_running() {
         assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
     }
 }
+
+#[derive(Output)]
+struct Fed {
+    done: bool,
+}
+
+/// A source has no transaction: what it writes, queues and sends is committed on its own,
+/// while it runs.
+#[channel("/jobs-feed")]
+async fn jobs_feed() -> Result<Channel<Fed>> {
+    Ok(Channel::fed_by(
+        async move |channels: Channels, db: Db, jobs: Jobs, mailer: Mailer| {
+            note(db, "from the source").await?;
+            let next = |text: &str| Next { text: text.into() };
+            let later = jobs
+                .enqueue_in(next("never"), Duration::from_secs(3600))
+                .await?;
+            jobs.cancel(&later).await?;
+            jobs.enqueue(next("queued by the source")).await?;
+            assert!(jobs.failed().await?.is_empty());
+            mailer
+                .send(Mail {
+                    to: "someone@example.com".into(),
+                    subject: "From a source".into(),
+                    text: "Hello".into(),
+                    html: None,
+                })
+                .await?;
+            channels.publish(jobs_feed(), Fed { done: true });
+            std::future::pending::<()>().await;
+            Ok(())
+        },
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_writes_queues_and_sends_without_a_transaction() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("source") {
+        let db = test_database(engine, &url).await.unwrap();
+        let (session, mut frames) =
+            balise_engine::subscribe_test(server(), "/jobs-feed", &[]).await;
+        let wait = Duration::from_secs(5);
+        frames.within(wait).await.expect("subscribed");
+        let event = frames.within(wait).await.expect("what the source did");
+        assert!(event.to_json().contains(r#""done":true"#), "{event:?}");
+        assert_eq!(notes(db).await, ["from the source"], "{engine:?}");
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+        run_due(db).await.unwrap();
+        assert_eq!(
+            notes(db).await,
+            ["from the source", "queued by the source"],
+            "{engine:?}"
+        );
+        let mails = balise_mail::testing::Captured::default();
+        balise_mail::testing::capturing(mails.clone(), balise_mail::testing::send_waiting(db))
+            .await;
+        assert_eq!(mails.lock().unwrap().len(), 1, "{engine:?}");
+        session.leave().await;
+    }
+}

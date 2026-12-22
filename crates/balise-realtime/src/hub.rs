@@ -670,6 +670,181 @@ mod tests {
         assert!(!lock(&HUB).instances.contains_key("/a\0x"));
     }
 
+    /// What a test sees of the sources it feeds a hub with.
+    #[derive(Default)]
+    struct Sources {
+        started: AtomicU64,
+        running: AtomicU64,
+        /// Ends the source that waits for it.
+        end: Notify,
+    }
+
+    struct Alive(Arc<Sources>);
+
+    impl Drop for Alive {
+        fn drop(&mut self) {
+            self.0.running.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    const LINGER: Duration = Duration::from_secs(10);
+    const TICK: Duration = Duration::from_millis(1);
+
+    impl Sources {
+        fn feed(self: &Arc<Sources>, stopping: &watch::Sender<bool>) -> Feed {
+            let sources = self.clone();
+            Feed {
+                work: Box::pin(async move {
+                    sources.started.fetch_add(1, Ordering::SeqCst);
+                    sources.running.fetch_add(1, Ordering::SeqCst);
+                    let _alive = Alive(sources.clone());
+                    sources.end.notified().await;
+                    Ending {
+                        status: 410,
+                        error: "null".into(),
+                    }
+                }),
+                linger: LINGER,
+                stopping: stopping.subscribe(),
+            }
+        }
+
+        /// A session subscribed to the fed instance `key`, and what it received so far.
+        async fn join(
+            self: &Arc<Sources>,
+            key: &str,
+            stopping: &watch::Sender<bool>,
+        ) -> (Session, Frames) {
+            let (session, frames) = Session::new(8);
+            session.subscribe_fed(key.into(), key.into(), self.feed(stopping));
+            settle().await;
+            (session, frames)
+        }
+
+        fn counts(&self) -> (u64, u64) {
+            let started = self.started.load(Ordering::SeqCst);
+            (started, self.running.load(Ordering::SeqCst))
+        }
+    }
+
+    /// Lets the tasks ready to run do so, without moving the clock.
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn wait(duration: Duration) {
+        tokio::time::sleep(duration).await;
+        settle().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_runs_from_the_first_subscriber_to_the_end_of_the_linger() {
+        let sources = Arc::new(Sources::default());
+        let stopping = watch::Sender::new(false);
+        let one = sources.join("/fed/linger", &stopping).await;
+        let two = sources.join("/fed/linger", &stopping).await;
+        assert_eq!(sources.counts(), (1, 1));
+        drop(one);
+        wait(LINGER * 2).await;
+        assert_eq!(sources.counts(), (1, 1), "one subscriber is left");
+        drop(two);
+        wait(LINGER - TICK).await;
+        assert_eq!(sources.counts(), (1, 1));
+        wait(TICK * 2).await;
+        assert_eq!(sources.counts(), (1, 0));
+        assert!(!lock(&HUB).instances.contains_key("/fed/linger"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_that_comes_as_the_last_one_leaves_keeps_the_source() {
+        let sources = Arc::new(Sources::default());
+        let stopping = watch::Sender::new(false);
+        let one = sources.join("/fed/swap", &stopping).await;
+        drop(one);
+        // Before the timer even ran.
+        let two = sources.join("/fed/swap", &stopping).await;
+        wait(LINGER * 2).await;
+        assert_eq!(sources.counts(), (1, 1));
+        drop(two);
+        wait(LINGER - TICK).await;
+        let three = sources.join("/fed/swap", &stopping).await;
+        wait(LINGER * 2).await;
+        assert_eq!(sources.counts(), (1, 1));
+        drop(three);
+        // The linger counts from the last one that left.
+        wait(LINGER - TICK).await;
+        assert_eq!(sources.counts(), (1, 1));
+        wait(TICK * 2).await;
+        assert_eq!(sources.counts(), (1, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_as_the_linger_ends_has_one_source() {
+        let sources = Arc::new(Sources::default());
+        let stopping = watch::Sender::new(false);
+        drop(sources.join("/fed/edge", &stopping).await);
+        tokio::time::sleep(LINGER).await;
+        // The timer and this subscription are due at the same instant: whichever goes
+        // first, the subscriber has a source, and only one runs.
+        let _two = sources.join("/fed/edge", &stopping).await;
+        wait(LINGER * 2).await;
+        assert_eq!(sources.counts().1, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_that_ends_tells_each_subscriber_and_the_next_starts_another() {
+        let sources = Arc::new(Sources::default());
+        let stopping = watch::Sender::new(false);
+        let (one, mut first) = sources.join("/fed/end", &stopping).await;
+        sources.end.notify_one();
+        // It ends while another subscribes, before the hub has heard of it.
+        let (two, mut second) = Session::new(8);
+        two.subscribe_fed(
+            "/fed/end".into(),
+            "/fed/end".into(),
+            sources.feed(&stopping),
+        );
+        settle().await;
+        for (session, frames) in [(&one, &mut first), (&two, &mut second)] {
+            assert!(matches!(frames.try_recv(), Ok(Frame::Subscribed { .. })));
+            assert!(matches!(
+                frames.try_recv(),
+                Ok(Frame::Refused { status: 410, .. })
+            ));
+            assert!(session.channels().is_empty());
+        }
+        assert_eq!(sources.counts(), (1, 0));
+        let _three = sources.join("/fed/end", &stopping).await;
+        assert_eq!(sources.counts(), (2, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_the_linger_leaves_no_source_and_starts_none() {
+        let sources = Arc::new(Sources::default());
+        let stopping = watch::Sender::new(false);
+        drop(sources.join("/fed/stop", &stopping).await);
+        let before = tokio::time::Instant::now();
+        stopping.send_replace(true);
+        stop_sources().await;
+        assert_eq!(sources.counts(), (1, 0));
+        assert_eq!(before.elapsed(), Duration::ZERO);
+        let _two = sources.join("/fed/stop", &stopping).await;
+        assert_eq!(sources.counts(), (1, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_that_leaves_on_purpose_does_not_wait_for_the_linger() {
+        let sources = Arc::new(Sources::default());
+        let stopping = watch::Sender::new(false);
+        let (one, _frames) = sources.join("/fed/leave", &stopping).await;
+        let before = tokio::time::Instant::now();
+        one.leave().await;
+        assert_eq!(sources.counts(), (1, 0));
+        assert_eq!(before.elapsed(), Duration::ZERO);
+    }
+
     #[tokio::test]
     async fn a_session_too_slow_is_closed() {
         let (session, _frames) = Session::new(2);
