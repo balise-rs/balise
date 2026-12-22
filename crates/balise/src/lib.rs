@@ -492,7 +492,7 @@ pub mod __private {
     pub use balise_core::output::{RelationField, RelationId};
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
-    pub use balise_core::registry::{Job, Seed, Startup};
+    pub use balise_core::registry::{Job, JobRate, Seed, Startup};
     pub use balise_core::settings;
     pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, StateValue, erase};

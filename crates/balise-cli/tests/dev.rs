@@ -577,7 +577,7 @@ createServer((req, res) => {
     .unwrap();
     wait(Duration::from_secs(120), "draft migration", &logs, || {
         logs.text()
-            .contains("Draft migration rewritten: create table `balise_job_schedules`, create table `balise_jobs`, create table `shops`")
+            .contains("Draft migration rewritten: create table `balise_job_rates`, create table `balise_job_schedules`, create table `balise_jobs`, create table `shops`")
     });
     // The app's events go to the journal of `balise logs`.
     let quiet = Quiet {

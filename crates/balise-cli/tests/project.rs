@@ -454,7 +454,7 @@ fn a_model_with_a_file_brings_the_table_of_deleted_files() {
     let (out, code) = balise(&root, &["migrate"], false);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("  create table `balise_file_trash`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\n"),
+        out.contains("  create table `balise_file_trash`\n  create table `balise_job_rates`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\n"),
         "{out}"
     );
     let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
@@ -575,7 +575,7 @@ fn migrations_follow_the_models() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         out,
-        "Draft migration: migrations/draft/up.sql\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
+        "Draft migration: migrations/draft/up.sql\n  create table `balise_job_rates`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
     );
     let sql = std::fs::read_to_string(&draft).unwrap();
     assert!(
@@ -809,7 +809,7 @@ fn a_draft_that_fails_on_rows_is_not_frozen() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(
-            "\nRehearsed on 6 rows made from the last frozen schema: no constraint fails."
+            "\nRehearsed on 8 rows made from the last frozen schema: no constraint fails."
         ),
         "{out}"
     );
@@ -1312,7 +1312,7 @@ fn adding_a_module_back_after_frozen_migrations_gives_a_correct_draft() {
 #[test]
 fn adding_other_modules_and_refusals() {
     let root = new_project("add_modules_other", &["--db", "sqlite", "--no-example"]);
-    // Remove and re-add jobs: 2 AGENTS.md blocks, 2 tables, allowed commands.
+    // Remove and re-add jobs: 2 AGENTS.md blocks, 3 tables, allowed commands.
     let (out, code) = balise(&root, &["remove", "module", "jobs"], false);
     assert_eq!(code, 0, "{out}");
     let (out, code) = balise(&root, &["add", "module", "jobs"], false);
@@ -1321,7 +1321,8 @@ fn adding_other_modules_and_refusals() {
     let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
     assert!(
         draft.contains("CREATE TABLE balise_jobs (")
-            && draft.contains("CREATE TABLE balise_job_schedules ("),
+            && draft.contains("CREATE TABLE balise_job_schedules (")
+            && draft.contains("CREATE TABLE balise_job_rates ("),
         "{draft}"
     );
     let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();

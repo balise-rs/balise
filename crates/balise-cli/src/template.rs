@@ -671,7 +671,8 @@ mod tests {
             draft.contains("CREATE TABLE balise_job_schedules ("),
             "{draft}"
         );
-        assert_eq!(draft.matches("CREATE TABLE").count(), 2, "{draft}");
+        assert!(draft.contains("CREATE TABLE balise_job_rates ("), "{draft}");
+        assert_eq!(draft.matches("CREATE TABLE").count(), 3, "{draft}");
         assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
     }
 

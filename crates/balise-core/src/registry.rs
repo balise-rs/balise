@@ -522,6 +522,13 @@ macro_rules! __register_startup {
     };
 }
 
+/// The rate limit of a job: at most `count` runs in any rolling `period`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobRate {
+    pub count: u32,
+    pub period: std::time::Duration,
+}
+
 /// A durable background job: `#[balise::job] async fn read_listing(args: ReadListing, db: Db)
 /// -> Result<()>`. The queue stores it under its `name`, the module path of the function.
 pub struct Job {
@@ -537,6 +544,10 @@ pub struct Job {
     pub schedule: Option<&'static str>,
     /// Whether an equal payload (or a scheduled run) is skipped while one is already pending.
     pub unique: bool,
+    /// At most this many runs of this job at once across all instances.
+    pub concurrency: Option<u32>,
+    /// At most this many runs of this job per rolling period across all instances.
+    pub rate: Option<JobRate>,
     pub file: &'static str,
     pub line: u32,
 }

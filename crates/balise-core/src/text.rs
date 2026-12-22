@@ -124,6 +124,29 @@ pub fn parse_duration(text: &str) -> Option<std::time::Duration> {
         .map(std::time::Duration::from_millis)
 }
 
+/// A rate limit as written on `#[balise::job(rate = "10/m")]`: `<count>/<period>`, with
+/// `count` from 1 to 10,000 and `<period>` a bare unit (`s`, `m`, `min`, `h`, `d`) or any
+/// non-zero duration accepted by [`parse_duration`] (`"10/30s"`, `"1/500ms"`).
+pub fn parse_rate(text: &str) -> Option<(u32, std::time::Duration)> {
+    let (count, period) = text.split_once('/')?;
+    let count = count.trim();
+    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let count: u32 = count.parse().ok()?;
+    if !(1..=10_000).contains(&count) {
+        return None;
+    }
+    let period = match period.trim() {
+        "s" => std::time::Duration::from_secs(1),
+        "m" | "min" => std::time::Duration::from_secs(60),
+        "h" => std::time::Duration::from_secs(3600),
+        "d" => std::time::Duration::from_secs(86_400),
+        other => parse_duration(other).filter(|d| !d.is_zero())?,
+    };
+    Some((count, period))
+}
+
 /// A duration as messages show it: `500 ms`, `30 s`, `2 min`, `1 h 30 min`.
 pub fn format_duration(duration: std::time::Duration) -> String {
     let millis = duration.as_millis();
@@ -201,6 +224,34 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(30)), "30 s");
         assert_eq!(format_duration(Duration::from_secs(150)), "2 min 30 s");
         assert_eq!(format_duration(Duration::from_secs(5400)), "1 h 30 min");
+    }
+
+    #[test]
+    fn rates_are_read_with_shorthand_units_and_durations() {
+        use std::time::Duration;
+        assert_eq!(parse_rate("10/m"), Some((10, Duration::from_secs(60))));
+        assert_eq!(parse_rate("10/min"), Some((10, Duration::from_secs(60))));
+        assert_eq!(parse_rate("5/s"), Some((5, Duration::from_secs(1))));
+        assert_eq!(parse_rate("100/h"), Some((100, Duration::from_secs(3600))));
+        assert_eq!(
+            parse_rate("10000/d"),
+            Some((10_000, Duration::from_secs(86_400)))
+        );
+        assert_eq!(parse_rate("10/30s"), Some((10, Duration::from_secs(30))));
+        assert_eq!(parse_rate("1/500ms"), Some((1, Duration::from_millis(500))));
+        assert_eq!(parse_rate(" 2 / 2m "), Some((2, Duration::from_secs(120))));
+        assert_eq!(parse_rate("0/m"), None);
+        assert_eq!(parse_rate("10001/m"), None);
+        assert_eq!(parse_rate("+5/m"), None);
+        assert_eq!(parse_rate("-5/m"), None);
+        assert_eq!(parse_rate("10/0s"), None);
+        assert_eq!(parse_rate("10/0ms"), None);
+        assert_eq!(parse_rate("10/ms"), None);
+        assert_eq!(parse_rate("10"), None);
+        assert_eq!(parse_rate("/m"), None);
+        assert_eq!(parse_rate("10/"), None);
+        assert_eq!(parse_rate("10/m/s"), None);
+        assert_eq!(parse_rate("10/y"), None);
     }
 
     #[test]
