@@ -124,6 +124,11 @@ pub const SECRETS: &[&str] = &["SMTP_URL"];
 pub const REQUIRED: &[&str] = &[FROM];
 
 /// A sender as a mail writes it: an address, or a name and an address, `Shop <a@b.fr>`.
+pub fn is_valid_sender(text: &str) -> bool {
+    sender(text)
+}
+
+/// A sender as a mail writes it: an address, or a name and an address, `Shop <a@b.fr>`.
 fn sender(text: &str) -> bool {
     #[cfg(feature = "mailbox")]
     {

@@ -55,7 +55,7 @@ pub fn unknown(root: &Path, app: Option<&Built>) -> Vec<Diagnostic> {
 /// What to do with the settings of a module the project does not enable.
 fn hint(module: &str) -> String {
     format!(
-        "`{module}` is the setting of the `{module}` module, which this project does not enable: add the `\"{module}\"` feature to `balise` in `Cargo.toml`, or remove its settings with `balise remove module {module}`."
+        "`{module}` is the setting of the `{module}` module, which this project does not enable: turn it on with `balise add module {module}`, or remove its settings with `balise remove module {module}`."
     )
 }
 

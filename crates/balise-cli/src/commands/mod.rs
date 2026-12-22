@@ -1,6 +1,7 @@
 //! The commands, one module each.
 
 pub mod add;
+pub mod add_module;
 pub mod approvals;
 pub mod approve;
 pub mod audit;

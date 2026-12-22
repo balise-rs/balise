@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use balise_core::error_codes::{
-    CLI0003, CLI0004, DEP0001, DEP0005, DEP0006, DEP0007, DEP0008, DEP0009, DEP0011, DEP0012,
-    DEP0013,
+    CLI0002, CLI0003, CLI0004, DEP0001, DEP0005, DEP0006, DEP0007, DEP0008, DEP0009, DEP0011,
+    DEP0012, DEP0013,
 };
 use balise_core::json::{Number, Value};
 
@@ -20,8 +20,8 @@ use crate::{Command, Context, Failure, Report, pnpm, project};
 
 pub const COMMAND: Command = Command {
     name: "add",
-    summary: "Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.",
-    arguments: "npm|crate <package>[@version] | postgis",
+    summary: "Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add module mail` turns on an optional module (`mail`, `http`, `jobs` or `auth`): its feature, its settings, its allowed commands, its tables and its blocks of `AGENTS.md`. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.",
+    arguments: "npm|crate <package>[@version] | module <name> | postgis",
     options: &[
         Opt::flag(
             "--dev",
@@ -35,18 +35,24 @@ pub const COMMAND: Command = Command {
             "--native",
             "install with this machine's pnpm or cargo, not in the dev container",
         ),
+        Opt::value(
+            "--from",
+            "sender",
+            &[],
+            "the sender of mails (`Shop <no-reply@example.com>`), with `balise add module mail`",
+        ),
     ],
     for_agents: true,
     tool: Some(&[
         Arg::one_of(
             "kind",
-            &["npm", "crate", "postgis"],
+            &["npm", "crate", "module", "postgis"],
             true,
-            "an npm package, a Rust crate, or `postgis`: the dev database of a PostgreSQL project switched to PostGIS",
+            "an npm package, a Rust crate, an optional module (`mail`, `http`, `jobs`, `auth`), or `postgis`: the dev database of a PostgreSQL project switched to PostGIS",
         ),
         Arg::optional(
             "package",
-            "its name, and a version if needed: `chart.js@4`; not for `postgis`",
+            "its name (and a version if needed: `chart.js@4`), or the module's name (`mail`); not for `postgis`",
         ),
     ]),
     exclusive: &[],
@@ -57,6 +63,20 @@ pub const COMMAND: Command = Command {
 const EXAMPLE: &str = "balise add npm zod";
 
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
+    if parsed.positionals.first().map(String::as_str) == Some("module") {
+        return super::add_module::run(parsed, context);
+    }
+    if parsed.given("--from") {
+        return Err(Failure::usage(
+            CLI0002,
+            &[
+                ("option", "--from"),
+                ("command", "add"),
+                ("suggestion", "; it goes with `balise add module mail`"),
+            ],
+            &[("command", "add")],
+        ));
+    }
     if parsed.positionals.first().map(String::as_str) == Some("postgis") {
         if let Some(extra) = parsed.positionals.get(1) {
             return Err(Failure::usage(
@@ -78,7 +98,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             ecosystem_of(ecosystem)?;
             return Err(missing("the package"));
         }
-        [] => return Err(missing("`npm`, `crate` or `postgis`, then the package")),
+        [] => return Err(missing("`npm`, `crate`, `module` or `postgis`")),
         [_, _, extra, ..] => {
             return Err(Failure::usage(
                 CLI0004,
@@ -246,7 +266,7 @@ fn ecosystem_of(text: &str) -> Result<Ecosystem, Failure> {
                 ("option", "balise add"),
                 (
                     "expected",
-                    "`npm` for the front end, or `crate` for the Rust code, then the package; or `postgis`",
+                    "`npm` for the front end, `crate` for the Rust code, `module` for an optional module, or `postgis`",
                 ),
             ],
             &[],
