@@ -1,6 +1,6 @@
 //! The template of `balise audit --scale`: each table filled through its model's factory, to
 //! its declared size or to the number given, its references drawn unevenly from the rows of
-//! their tables. On SQLite, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a
+//! their tables. On SQLite, and on PostgreSQL when `TEST_BALISE_POSTGRES` holds the URL of a
 //! database the tests may empty.
 
 mod common;
@@ -43,10 +43,10 @@ fn databases() -> Vec<(Engine, String)> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => targets.push((Engine::Postgres, url)),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     targets
@@ -175,7 +175,7 @@ async fn the_tests_of_an_audit_at_scale_copy_a_filled_template() {
     // SAFETY: no other test of this binary reads the environment.
     unsafe { std::env::set_var(balise_core::journal::AUDIT_SCALE, "20") };
     let mut engines = vec![(Engine::Sqlite, None)];
-    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
         engines.push((Engine::Postgres, Some(url)));
     }
     for (engine, url) in engines {

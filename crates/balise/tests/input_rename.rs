@@ -194,10 +194,10 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => targets.push((Engine::Postgres, url)),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     targets

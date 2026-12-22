@@ -383,7 +383,7 @@ mod tests {
         );
     }
 
-    /// On the PostgreSQL of `BALISE_TEST_POSTGRES`, started with TLS by `just test-postgres`
+    /// On the PostgreSQL of `TEST_BALISE_POSTGRES`, started with TLS by `just test-postgres`
     /// (the image's own certificate, self-signed): each mode, and the certificate trusted
     /// through `sslrootcert`. A server without TLS checks that a required one is refused.
     #[cfg(feature = "postgres")]
@@ -393,8 +393,8 @@ mod tests {
         use crate::schema::Engine;
         use balise_core::error_codes::{DB0044, DB0045, DB0046};
 
-        let Ok(server) = std::env::var("BALISE_TEST_POSTGRES") else {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+        let Ok(server) = std::env::var("TEST_BALISE_POSTGRES") else {
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`");
             return;
         };
         let with = |query: &str| {

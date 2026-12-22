@@ -1,5 +1,5 @@
 //! Writes and transactions on real databases: SQLite in a temporary file, and PostgreSQL when
-//! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty (`just
+//! `TEST_BALISE_POSTGRES` holds the URL of a database the tests may empty (`just
 //! test-postgres`). In a test binary of its own: the models of a binary are its tables.
 
 mod common;
@@ -155,10 +155,10 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => targets.push((Engine::Postgres, url)),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     targets
@@ -517,8 +517,8 @@ async fn a_locked_row_waits_for_the_other_writer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deadlock_names_the_other_lock() {
     let _one = ONE.lock().await;
-    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
-        eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+    let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") else {
+        eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`");
         return;
     };
     let db = test_database(Engine::Postgres, &url).await.unwrap();

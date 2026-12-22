@@ -1,5 +1,5 @@
 //! Migrations applied on real databases: SQLite in a temporary file, and PostgreSQL when
-//! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
+//! `TEST_BALISE_POSTGRES` holds the URL of a database the tests may empty.
 
 use super::*;
 use crate::database::Address;
@@ -102,7 +102,7 @@ async fn databases(test: &str) -> Vec<Connection> {
     let _ = std::fs::remove_file(&path);
     let sqlite = Address::Sqlite(path.display().to_string());
     let mut databases = vec![Connection::open(&sqlite, Engine::Sqlite).await.unwrap()];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => {
             let db = Connection::open(&Address::Postgres(url), Engine::Postgres)
                 .await
@@ -113,7 +113,7 @@ async fn databases(test: &str) -> Vec<Connection> {
             databases.push(db);
         }
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     databases
