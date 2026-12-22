@@ -278,6 +278,7 @@ impl Drop for Entered {
 }
 
 /// Past this, a step of a task holds the event loop for too long.
+#[cfg(feature = "dev")]
 pub const BLOCKING_THRESHOLD: Duration = Duration::from_millis(10);
 
 /// In dev, times every step of `future` and warns when one holds the event loop. Elsewhere,
@@ -415,12 +416,11 @@ fn capitalized(text: &str) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
+/// The watcher, which only the dev build has.
+#[cfg(all(test, feature = "dev"))]
+mod watch_tests {
     use super::*;
     use balise_core::watch;
-    use std::sync::Arc;
-
     use std::cell::Cell;
 
     thread_local! {
@@ -537,7 +537,10 @@ mod tests {
     fn a_step_of_the_app_is_perf0002_without_a_location() {
         let events = events_of(async { work(20) });
         assert_eq!(codes(&events), ["PERF0002"]);
-        assert_eq!(events[0].message, "A task held the event loop for 20 ms");
+        assert_eq!(
+            events[0].message,
+            "A task held the event loop for 20 ms without yielding"
+        );
         assert_eq!(events[0].fix, Some(PERF0002.format_fix(&[])));
         assert_eq!(events[0].location, None);
     }
@@ -653,6 +656,12 @@ mod tests {
         let base = Instant::now();
         assert_eq!(reported_for(at(0, 0, 3, base), at(5, 5, 3, base)), None);
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn shared_values_are_read_and_written() {
