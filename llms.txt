@@ -664,13 +664,51 @@ What a channel's handler returns once it allows the subscription: `Ok(Channel::o
 
 Allows the subscription.
 
+### Channel::fed_by
+
+`pub fn fed_by<Params>(source: impl Task<Params>) -> Channel<E>` · method of `Channel`
+
+Allows the subscription to a channel fed by `source`, work that lasts as long as
+someone is subscribed: an `async move` closure with services as parameters, like a
+task's.
+
+```
+#[channel("/servers/{server_id}/metrics")]
+async fn server_metrics(server_id: Path<ServerId>, db: Db) -> Result<Channel<Metrics>> {
+    Server::get(db, server_id).await?; // who may subscribe
+    Ok(Channel::fed_by(async move |channels: Channels, http: Http| {
+        loop {
+            let metrics = read_metrics(&http, server_id).await?;
+            channels.publish(server_metrics(server_id), metrics); // sent at once
+            balise::sleep(Duration::from_secs(1)).await;
+        }
+    }))
+}
+```
+
+Each instance of the channel (each path) has one source, shared by its subscribers:
+the first one starts it, and it is stopped `realtime.source_linger` (10 s) after the
+last one has left, or when the app stops, at its current `await`. **It is built by the
+request of the first subscriber and serves all of them: it depends on the path only,
+and must capture nothing about who subscribes** (no user, no rights, no preference).
+Who may subscribe stays decided by the handler, for each subscriber.
+
+What it publishes is sent at once. It has no transaction: each statement of its `db`
+commits on its own. A source that fails closes its subscriptions with its error, and
+one that returns `Ok(())` closes them with `RT0007`; Balise does not restart it, the
+next subscription does. A subscriber that joins gets the events sent from then on.
+
+Each event makes the reads of the channel's resource stale, as any channel's: for a
+source that sends often, the page subscribes with `invalidate: false`.
+
 ### Channels
 
 `pub struct Channels` · in the prelude
 
 Publishes events on channels, in a handler or a task: `channels: Channels`. An event
 published in a request is sent once it succeeds, after its transaction is committed, and
-never when it fails; in a task, the same once the task returns `Ok`.
+never when it fails; in a task, the same once the task returns `Ok`; in the source of a
+channel (`Channel::fed_by`), at once.
 
 ### Channels::publish
 
@@ -3148,6 +3186,20 @@ Subscribes to a channel as a page does, its path filled in, without the API's
 prefix: `app.subscribe("/shops/shop_1/orders").await`. Its handler runs first, and
 may refuse it: `assert_status`.
 
+### test::TestApp::sources
+
+`pub fn sources(&self) -> Vec<String>` · method of `test::TestApp`
+
+The paths of the channels whose source (`Channel::fed_by`) is running, sorted: one
+whose last subscriber left is still listed until `realtime.source_linger` is over.
+
+```
+let live = app.subscribe("/servers/srv_1/metrics").await;
+assert_eq!(app.sources(), ["/servers/srv_1/metrics"]);
+live.close().await;
+assert!(app.sources().is_empty());
+```
+
 ### test::TestApp::mails
 
 `pub async fn mails(&self) -> Vec<TestMail>` · method of `test::TestApp`
@@ -3475,6 +3527,25 @@ Fails the test unless the subscription has this status: `200`, or a refusal.
 The next event published on it, or `None` when none comes within a second: what a
 request publishes is sent before its response.
 
+### test::TestSubscription::close
+
+`pub async fn close(self)` · method of `test::TestSubscription`
+
+Unsubscribes. When it was the last subscriber of a channel with a source, the source
+is stopped without its linger, and is gone when this returns.
+
+### test::TestSubscription::error
+
+`pub async fn error(&mut self) -> TestError` · method of `test::TestSubscription`
+
+Why the channel was closed, or refused: waits for it, skipping the events that come
+before, and fails the test when it is still open after 5 seconds.
+
+```
+let mut live = app.subscribe("/servers/srv_1/metrics").await;
+assert_eq!(live.error().await.code(), "SRV0001"); // its source failed
+```
+
 ### test::TestJobs::run
 
 `pub async fn run(&self)` · method of `test::TestJobs`
@@ -3799,6 +3870,8 @@ realtime.heartbeat = "25s"
   a duration such as `25s`, shorter than the idle timeout of the proxies in front; variable BALISE_REALTIME_HEARTBEAT
 realtime.max_channels = 50
   a whole number from 1, such as `50`; variable BALISE_REALTIME_MAX_CHANNELS
+realtime.source_linger = "10s"
+  a duration such as `10s`, `0s` to stop a source at once; variable BALISE_REALTIME_SOURCE_LINGER
 security.trusted_origins = (not set)
   origins separated by commas, each `https://host` or `https://host:port`, such as `https://app.example.com`; variable BALISE_SECURITY_TRUSTED_ORIGINS
 log.format = "text" in dev; "json" in test, prod
@@ -4177,6 +4250,7 @@ session.lifetime = "30d"
 - `RT0004` The server stops
 - `RT0005` Too many channels on one connection
 - `RT0006` The session of a connection ended
+- `RT0007` A channel's source ended
 - `RUN0001` Cannot start the server
 - `RUN0002` Application error code declared twice
 - `RUN0003` State not declared

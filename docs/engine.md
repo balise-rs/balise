@@ -201,7 +201,7 @@ This cannot stop an agent from opening `Cargo.lock` or a dependency's source, bu
 On `SIGTERM`, or Ctrl-C:
  
 1. `/ready` starts failing, so load balancers stop sending traffic.
-2. The server stops accepting connections; open connections close once their request in progress is answered. A connection upgraded to another protocol is not waited for. Subscriptions to channels are closed at once, with `RT0004`: they never end by themselves ([web.md](web.md#realtime)).
+2. The server stops accepting connections; open connections close once their request in progress is answered. A connection upgraded to another protocol is not waited for. Subscriptions to channels are closed at once, with `RT0004`: they never end by themselves ([web.md](web.md#realtime)). The sources of channels (`Channel::fed_by`) are cancelled then, not waited for.
 3. Requests in progress and background tasks (`balise::spawn`, and the jobs a worker is running, which stops taking new ones) finish, for `shutdown.timeout` at most (10 s by default). What is left then is cut and reported (`RUN0008`).
 4. The pool closes and the process exits with `0`.
 

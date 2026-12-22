@@ -1,4 +1,4 @@
-error[E0277]: CMP0016: this cannot be spawned as a task
+error[E0277]: CMP0016: this cannot be run as a task or as the source of a channel
   --> tests/ui/task_invalid.rs:9:19
    |
  9 |       balise::spawn(async move |note: Body<Note>| {
@@ -8,10 +8,10 @@ error[E0277]: CMP0016: this cannot be spawned as a task
 10 | |         let _ = note;
 11 | |         Ok(())
 12 | |     });
-   | |_____^ not a task
+   | |_____^ not a task or a source
    |
    = help: the trait `balise_core::task::Task<_>` is not implemented for `{async closure@$DIR/tests/ui/task_invalid.rs:9:19: 9:48}`
-   = note: fix: Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules) and whose body ends with `Ok(())`; capture other values with `move`.
+   = note: fix: Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules, never `CurrentUser`) and whose body returns `Result<()>`; capture other values with `move`.
    = note: more: balise explain CMP0016
 note: required by a bound in `balise::spawn`
   --> $WORKSPACE/crates/balise-engine/src/tasks.rs
@@ -19,16 +19,16 @@ note: required by a bound in `balise::spawn`
    | pub fn spawn<Params>(task: impl Task<Params>) {
    |                                 ^^^^^^^^^^^^ required by this bound in `spawn`
 
-error[E0277]: CMP0016: this cannot be spawned as a task
+error[E0277]: CMP0016: this cannot be run as a task or as the source of a channel
   --> tests/ui/task_invalid.rs:13:19
    |
 13 |     balise::spawn(async move || {});
-   |     ------------- ^^^^^^^^^^^^^^^^ not a task
+   |     ------------- ^^^^^^^^^^^^^^^^ not a task or a source
    |     |
    |     required by a bound introduced by this call
    |
    = help: the trait `balise_core::task::Task<_>` is not implemented for `{async closure@$DIR/tests/ui/task_invalid.rs:13:19: 13:32}`
-   = note: fix: Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules) and whose body ends with `Ok(())`; capture other values with `move`.
+   = note: fix: Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules, never `CurrentUser`) and whose body returns `Result<()>`; capture other values with `move`.
    = note: more: balise explain CMP0016
 note: required by a bound in `balise::spawn`
   --> $WORKSPACE/crates/balise-engine/src/tasks.rs
