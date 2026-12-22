@@ -19,6 +19,8 @@ use balise_orm::{
 use sha2::{Digest, Sha256};
 
 use crate::settings::settings;
+#[cfg(feature = "dev")]
+use crate::steps::Hold;
 
 /// The prefix of the ids of jobs: `job_01jb8xk3m2f7q9t0v5n6c4d2ha`.
 const PREFIX: &str = "job";
@@ -624,6 +626,8 @@ async fn claim_limited(
         if let Some(max) = spec.concurrency {
             let active = active_count(tx, spec.name, now).await?;
             if active >= max {
+                #[cfg(feature = "dev")]
+                crate::steps::held(tx, spec.name, now, until, Hold::Concurrency(max)).await?;
                 return Ok(ClaimBatch {
                     claimed: Vec::new(),
                     next_at: None,
@@ -635,6 +639,9 @@ async fn claim_limited(
             match rate_allowance(tx, spec.name, rate, now).await? {
                 RateAllowance::Allowed(allowed) => budget = budget.min(allowed),
                 RateAllowance::Blocked(next_at) => {
+                    #[cfg(feature = "dev")]
+                    crate::steps::held(tx, spec.name, now, until, Hold::Rate(rate, next_at))
+                        .await?;
                     return Ok(ClaimBatch {
                         claimed: Vec::new(),
                         next_at,
@@ -660,6 +667,11 @@ async fn claim_limited(
             record_rates(tx, spec.name, held, now).await?;
         }
         let claimed = fetch_claimed(tx, &claim).await?;
+        // Taken: out of those said held, so that they are not counted as waiting.
+        #[cfg(feature = "dev")]
+        for job in &claimed {
+            crate::steps::left(spec.name, job.id.0);
+        }
         Ok(ClaimBatch {
             claimed,
             next_at: None,
@@ -940,7 +952,7 @@ pub(crate) async fn list(db: Db, failed_only: bool) -> Result<Vec<Listed>, Error
 /// What a retry found.
 pub(crate) enum Retried {
     /// The job is back in the queue.
-    Queued,
+    Queued { job: String },
     /// An equal pending unique job is already in the queue.
     AlreadyPending { job: String },
     /// Not a job given up: unknown, still queued, or already done.
@@ -965,7 +977,7 @@ pub(crate) async fn retry(db: Db, id: RowId) -> Result<Retried, Error> {
         )
         .await;
     match update {
-        Ok(1) => return Ok(Retried::Queued),
+        Ok(1) => return Ok(Retried::Queued { job: row.job }),
         Ok(_) => {}
         Err(err) if err.code() == DB0027.code() => {
             return Ok(Retried::AlreadyPending { job: row.job });
@@ -982,6 +994,49 @@ pub(crate) async fn retry(db: Db, id: RowId) -> Result<Retried, Error> {
         Some(row) => Retried::AlreadyPending { job: row.job },
         None => Retried::NotFailed,
     })
+}
+
+/// The function a row is for.
+#[cfg(feature = "dev")]
+pub(crate) async fn name_of(db: Db, id: RowId) -> Result<Option<String>, Error> {
+    let rows: Vec<FailedJobName> = db
+        .sql("SELECT job FROM balise_jobs WHERE id = $1", (id,))
+        .await?;
+    Ok(rows.into_iter().next().map(|row| row.job))
+}
+
+/// How many due jobs of this function no worker holds.
+#[cfg(feature = "dev")]
+pub(crate) async fn waiting_count(
+    db: Db,
+    job: &str,
+    now: DateTime,
+    until: DateTime,
+) -> Result<i64, Error> {
+    let rows: Vec<CountRow> = db
+        .sql(
+            "SELECT COUNT(*) AS count FROM balise_jobs WHERE job = $1 AND failed_at IS NULL AND run_at <= $2 AND (claimed_until IS NULL OR claimed_until < $3)",
+            (job.to_string(), until, now),
+        )
+        .await?;
+    Ok(rows.first().map_or(0, |r| r.count))
+}
+
+/// Their ids, in the order they are claimed.
+#[cfg(feature = "dev")]
+pub(crate) async fn waiting(
+    db: Db,
+    job: &str,
+    now: DateTime,
+    until: DateTime,
+) -> Result<Vec<RowId>, Error> {
+    let rows: Vec<ExistingId> = db
+        .sql(
+            "SELECT id FROM balise_jobs WHERE job = $1 AND failed_at IS NULL AND run_at <= $2 AND (claimed_until IS NULL OR claimed_until < $3) ORDER BY run_at, id",
+            (job.to_string(), until, now),
+        )
+        .await?;
+    Ok(rows.into_iter().map(|row| row.id).collect())
 }
 
 /// What a cancel found.

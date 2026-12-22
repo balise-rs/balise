@@ -65,7 +65,7 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
                     None => Retried::NotFailed,
                 };
                 match retried {
-                    Retried::Queued => Ok(Value::Object(vec![
+                    Retried::Queued { .. } => Ok(Value::Object(vec![
                         ("retried".into(), Value::Number(Number::Unsigned(1))),
                         ("id".into(), text(id)),
                     ])),
@@ -138,12 +138,14 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
     })
 }
 
-/// A job as the command answers: with its state, `failed`, `running` or `queued`.
+/// A job as the command answers: with its state, `failed`, `running`, `retrying` (it failed
+/// and waits for its next attempt) or `queued`.
 fn describe(job: &Listed) -> Value {
     let now = balise_core::time::DateTime::now();
     let state = match (&job.failed_at, &job.claimed_until) {
         (Some(_), _) => "failed",
         (None, Some(until)) if *until > now => "running",
+        _ if job.error.is_some() => "retrying",
         _ => "queued",
     };
     let mut fields = vec![
