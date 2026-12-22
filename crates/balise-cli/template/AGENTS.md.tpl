@@ -10,8 +10,8 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section;
-  `balise explain api http` (`files`, `app`, `calls`, `tasks`, `data`, `rules`, `query`, `write`,
-  `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
+  `balise explain api http` (`realtime`, `files`, `app`, `calls`, `tasks`, `data`, `rules`, `query`,
+  `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
   entries that mention the word. `balise explain api frameworks` lists the names of other
   frameworks (Axum, serde, sqlx…) that Balise does not have, with what to write instead.
   Read the list once before writing code that uses Balise, and a section before using its

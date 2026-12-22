@@ -35,6 +35,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
         "routes, what they read and answer, their errors, pages",
     ),
     (
+        "realtime",
+        "channels pages subscribe to, publishing on them, their sources",
+    ),
+    (
         "files",
         "files received by a route, stored and sent back: `File`, `StoredFile`",
     ),

@@ -612,14 +612,6 @@ Order::owned_by(&user).get(db, id)
     .with(|o| o.lines.order_by(|l| l.quantity.desc()).limit(50)).await?.into()
 ```
 
-### #[channel]
-
-attribute, in the prelude
-
-`#[channel("/shops/{shop_id}/orders")]`: a channel clients subscribe to, its handler
-deciding who may. Its name becomes the function that names one of its instances:
-`channels.publish(shop_orders(shop_id), event)`.
-
 ### #[delete]
 
 attribute, in the prelude
@@ -650,6 +642,14 @@ attribute, in the prelude
 attribute, in the prelude
 
 `#[put("/orders/{id}")]`: a handler for `PUT` requests on this path.
+
+### #[channel]
+
+attribute, in the prelude
+
+`#[channel("/shops/{shop_id}/orders")]`: a channel clients subscribe to, its handler
+deciding who may. Its name becomes the function that names one of its instances:
+`channels.publish(shop_orders(shop_id), event)`.
 
 ### Channel
 
