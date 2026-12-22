@@ -145,4 +145,18 @@ a cancel is refused until the attempt ends. If the worker died, the lease ends b
 the job can be cancelled after it.
 "#,
     }
+    JOB0012 {
+        title: "An equal unique job is already pending",
+        message: "The unique job `{job}` (`{id}`) cannot be retried: a pending run with the same payload is already in the queue",
+        fix: "Let the pending run finish, or cancel it with `balise jobs cancel <id>` / `jobs.cancel(&id)` before retrying. If the pending run replaces this failed one, cancel `{id}` to remove the failed row.",
+        explanation: r#"
+A job declared with `#[balise::job(unique)]` allows at most one pending run per payload at a
+time (queued, waiting for its time, waiting for a retry, or running). Once a run is given up
+(`JOB0003`), another run with the same payload can be queued.
+
+Retrying the given-up row while that new run is still pending would put two equal payloads in
+the queue at once, so `jobs.retry(&id)` and `balise jobs retry <id>` refuse it. Wait for the
+pending run to finish, or cancel the failed row if it is no longer needed.
+"#,
+    }
 }

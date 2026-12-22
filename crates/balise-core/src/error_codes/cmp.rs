@@ -984,7 +984,7 @@ request; an error stops the app (`RUN0013`).
     CMP0060 {
         title: "A job Balise cannot run",
         message: "This job cannot be declared: {reason}",
-        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"` and `timeout = \"2m\"`. A job with `schedule = \"0 3 * * *\"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.",
+        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"`, `timeout = \"2m\"` and `unique`. A job with `schedule = \"0 3 * * *\"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.",
         explanation: r#"
 `#[balise::job]` goes on an `async fn` with no generics that returns `Result<()>`. Its first
 parameter is the payload, a struct that derives `JobArgs` (a unit struct when the job needs
@@ -994,11 +994,13 @@ function from it.
 
 Its options are all optional and replace the defaults of the `[jobs]` settings for this job:
 `attempts` (a number from 1 to 100), `backoff` (the wait after the first failure, doubled each
-time, `"30s"`) and `timeout` (the time one attempt may take, `"2m"`).
+time, `"30s"`), `timeout` (the time one attempt may take, `"2m"`), and `unique` (skip queueing
+when an equal payload of the same job is already pending, waiting or running).
 
 A job with `schedule = "0 3 * * *"` runs by itself, so nobody passes it a payload: it takes no
 payload and no `JobArgs` struct, only services (`Db`, `Jobs`…), and `jobs.enqueue` cannot
-queue it. Its work is a function: a test calls it, `refresh_all(db, jobs).await?`.
+queue it. Combining `schedule` with `unique` skips a tick while a previous run is still
+pending or running. Its work is a function: a test calls it, `refresh_all(db, jobs).await?`.
 "#,
     }
     CMP0061 {

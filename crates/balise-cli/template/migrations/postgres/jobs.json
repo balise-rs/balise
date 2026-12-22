@@ -20,6 +20,7 @@
         {"name":"id","type":"uuid","nullable":false},
         {"name":"job","type":"text","nullable":false},
         {"name":"payload","type":"text","nullable":false},
+        {"name":"unique_key","type":"text","nullable":true},
         {"name":"attempts","type":"bigint","nullable":false,"check":"attempts >= 0"},
         {"name":"run_at","type":"timestamptz","nullable":false},
         {"name":"claim","type":"text","nullable":true},
@@ -31,6 +32,7 @@
       "indexes": [
         {"name":"balise_jobs_claim_idx","columns":["claim"],"unique":false},
         {"name":"balise_jobs_job_idx","columns":["job"],"unique":false},
+        {"name":"balise_jobs_job_unique_key_when_unique_key_not_null_an_584b62fe","columns":["job","unique_key"],"unique":true,"when":"unique_key IS NOT NULL AND failed_at IS NULL"},
         {"name":"balise_jobs_run_at_idx","columns":["run_at"],"unique":false}
       ]
     }

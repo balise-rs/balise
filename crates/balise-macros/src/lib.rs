@@ -747,10 +747,19 @@ pub fn startup(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// type has one job. What it writes to the app's database is done once; what it does to an
 /// outside service may be done twice, so make it safe to repeat.
 ///
+/// Add `unique` (`#[balise::job(unique)]`) to skip queueing when an equal payload of the same
+/// job is already pending (queued, waiting for its time, waiting for a retry, or running):
+/// `enqueue*` returns the pending job's id without adding a row. Because uniqueness holds
+/// while the job runs, a request queued during a run is dropped, so the running attempt may
+/// have read older data. Once the run finishes, is cancelled, or is given up, the same payload
+/// can be queued again.
+///
 /// A job that runs by itself has `schedule`, a cron expression of five fields, read when the
 /// app compiles, in the time zone of the `jobs.timezone` setting (`UTC` by default). It takes
 /// no payload, only services; it runs once per period whatever the number of instances, and
-/// the runs missed while the app was down are made up for by one. A test calls its function.
+/// the runs missed while the app was down are made up for by one. Combining `schedule` with
+/// `unique` skips a tick while a previous run is still pending or running. A test calls its
+/// function.
 ///
 /// ```ignore
 /// #[balise::job(schedule = "0 3 * * *")] // every day at 03:00; `*/15 * * * *`, `30 8 * * mon-fri`
@@ -776,7 +785,11 @@ pub fn startup(attr: TokenStream, item: TokenStream) -> TokenStream {
     "celery",
     "durable",
     "enqueue",
-    "dead letter"
+    "dead letter",
+    "unique",
+    "deduplicate",
+    "dedup",
+    "idempotent"
 ))]
 #[proc_macro_attribute]
 pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {

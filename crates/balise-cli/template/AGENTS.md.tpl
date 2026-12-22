@@ -186,8 +186,11 @@ also builds every extra service that has a `build:` section (named from its `ima
   duration)` and `enqueue_at(payload, when)`), awaited, written in the request's transaction, so a
   failed request queues nothing, and run once it commits, after a restart too. An `Err`, a panic or a
   time out rolls back the attempt's writes and runs it again, 5 times with waits that double from
-  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")]`, or the `[jobs]` settings);
-  then it is given up (`JOB0003`) and kept with its error. What it writes to the database is done
+  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m", unique)]`, or the `[jobs]` settings);
+  then it is given up (`JOB0003`) and kept with its error. With `unique`, queueing an equal payload
+  while a run is pending or running skips adding a row and returns the pending job's id (a request
+  made while the job runs is dropped, so the run may have read older data; `schedule` + `unique`
+  skips a tick while a previous run is pending or running). What it writes to the database is done
   once; what it does to an outside service may be done twice, so make that safe to repeat. Split
   long work into jobs, each enqueueing the next: a step that failed restarts alone. Do not rename a
   job's function while jobs are queued. A job that runs by itself has `schedule`, a cron of five

@@ -5,12 +5,17 @@
 //! claimed again after the lease. With several instances, a job is claimed by one only
 //! (`FOR UPDATE SKIP LOCKED` on PostgreSQL; SQLite has one writer).
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use balise_core::error::Error;
+use balise_core::error_codes::DB0027;
 use balise_core::shape::{Shape, Shaped, Stored};
 use balise_core::time::DateTime;
-use balise_orm::{Db, Engine, FieldInfo, IndexInfo, ModelInfo, Ownership, Row, row_column};
+use balise_orm::{
+    Db, Engine, FieldInfo, IndexInfo, KeyCondition, KeyValue, ModelInfo, Ownership, Row, row_column,
+};
+use sha2::{Digest, Sha256};
 
 use crate::settings::settings;
 
@@ -47,6 +52,22 @@ balise_orm::__register_model!(
                 unique: false,
                 when: &[],
             },
+            IndexInfo {
+                columns: &["job", "unique_key"],
+                unique: true,
+                when: &[
+                    KeyCondition {
+                        column: "unique_key",
+                        not: true,
+                        value: KeyValue::Null,
+                    },
+                    KeyCondition {
+                        column: "failed_at",
+                        not: false,
+                        value: KeyValue::Null,
+                    },
+                ],
+            },
         ],
         file: "balise-jobs",
         line: 0,
@@ -72,6 +93,8 @@ fn fields() -> Vec<FieldInfo> {
         // The module path of the function.
         field("job", Shape::Text),
         field("payload", Shape::Text),
+        // Present for `#[balise::job(unique)]`: SHA-256 hex digest of `payload`.
+        field("unique_key", optional(Shape::Text)),
         // Counted when a worker takes the job, so that a job that stops the process cannot
         // run forever.
         field(
@@ -121,21 +144,117 @@ impl Shaped for RowId {
     }
 }
 
-/// Writes a job to the queue, in the transaction of the request or task.
+/// Fixed-length key for `#[balise::job(unique)]`: 64 lowercase hex characters of SHA-256,
+/// avoiding PostgreSQL's B-tree index entry size limit on large payloads.
+fn unique_key(payload: &str) -> String {
+    let digest = Sha256::digest(payload.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// What `write` did: the job's id, and whether a new row was inserted.
+pub(crate) struct Written {
+    pub(crate) id: String,
+    pub(crate) queued: bool,
+}
+
+struct ExistingId {
+    id: RowId,
+}
+
+impl Row for ExistingId {
+    fn from_row(names: &[String], mut values: Vec<Stored>) -> Result<ExistingId, String> {
+        Ok(ExistingId {
+            id: row_column(names, &mut values, "id")?,
+        })
+    }
+}
+
+struct FailedJobName {
+    job: String,
+}
+
+impl Row for FailedJobName {
+    fn from_row(names: &[String], mut values: Vec<Stored>) -> Result<FailedJobName, String> {
+        Ok(FailedJobName {
+            job: row_column(names, &mut values, "job")?,
+        })
+    }
+}
+
+/// Writes a job to the queue, in the transaction of the request or task. For a `unique` job,
+/// skips inserting when an equal payload of the same job is already pending (`failed_at IS
+/// NULL`) and returns the pending job's id instead.
 pub(crate) async fn write(
     db: Db,
     job: &str,
     payload: String,
+    unique: bool,
     run_at: DateTime,
-) -> Result<String, Error> {
+) -> Result<Written, Error> {
+    if !unique {
+        let id = RowId::new();
+        let text = id.text();
+        db.execute(
+            "INSERT INTO balise_jobs (id, job, payload, attempts, run_at, created_at) VALUES ($1, $2, $3, 0, $4, $5)",
+            (id, job.to_string(), payload, run_at, DateTime::now()),
+        )
+        .await?;
+        return Ok(Written {
+            id: text,
+            queued: true,
+        });
+    }
+    let key = unique_key(&payload);
+    for _ in 0..3 {
+        let id = RowId::new();
+        let text = id.text();
+        let inserted = db
+            .execute(
+                "INSERT INTO balise_jobs (id, job, payload, unique_key, attempts, run_at, created_at) VALUES ($1, $2, $3, $4, 0, $5, $6) ON CONFLICT (job, unique_key) WHERE unique_key IS NOT NULL AND failed_at IS NULL DO NOTHING",
+                (
+                    id,
+                    job.to_string(),
+                    payload.clone(),
+                    key.clone(),
+                    run_at,
+                    DateTime::now(),
+                ),
+            )
+            .await?;
+        if inserted == 1 {
+            return Ok(Written {
+                id: text,
+                queued: true,
+            });
+        }
+        let existing: Vec<ExistingId> = db
+            .sql(
+                "SELECT id FROM balise_jobs WHERE job = $1 AND unique_key = $2 AND failed_at IS NULL LIMIT 1",
+                (job.to_string(), key.clone()),
+            )
+            .await?;
+        if let Some(row) = existing.into_iter().next() {
+            return Ok(Written {
+                id: row.id.text(),
+                queued: false,
+            });
+        }
+    }
     let id = RowId::new();
     let text = id.text();
     db.execute(
-        "INSERT INTO balise_jobs (id, job, payload, attempts, run_at, created_at) VALUES ($1, $2, $3, 0, $4, $5)",
-        (id, job.to_string(), payload, run_at, DateTime::now()),
+        "INSERT INTO balise_jobs (id, job, payload, unique_key, attempts, run_at, created_at) VALUES ($1, $2, $3, $4, 0, $5, $6)",
+        (id, job.to_string(), payload, key, run_at, DateTime::now()),
     )
     .await?;
-    Ok(text)
+    Ok(Written {
+        id: text,
+        queued: true,
+    })
 }
 
 /// A job claimed by this worker.
@@ -316,15 +435,51 @@ pub(crate) async fn list(db: Db, failed_only: bool) -> Result<Vec<Listed>, Error
     }
 }
 
-/// Puts a job given up back in the queue with all its attempts: `false` when it is not one.
-pub(crate) async fn retry(db: Db, id: RowId) -> Result<bool, Error> {
-    let changed = db
-        .execute(
-            "UPDATE balise_jobs SET failed_at = NULL, error = NULL, attempts = 0, claim = NULL, claimed_until = NULL, run_at = $1 WHERE id = $2 AND failed_at IS NOT NULL",
-            (DateTime::now(), id),
+/// What a retry found.
+pub(crate) enum Retried {
+    /// The job is back in the queue.
+    Queued,
+    /// An equal pending unique job is already in the queue.
+    AlreadyPending { job: String },
+    /// Not a job given up: unknown, still queued, or already done.
+    NotFailed,
+}
+
+/// Puts a job given up back in the queue with all its attempts.
+pub(crate) async fn retry(db: Db, id: RowId) -> Result<Retried, Error> {
+    let existing: Vec<FailedJobName> = db
+        .sql(
+            "SELECT job FROM balise_jobs WHERE id = $1 AND failed_at IS NOT NULL",
+            (RowId(id.0),),
         )
         .await?;
-    Ok(changed == 1)
+    let Some(row) = existing.into_iter().next() else {
+        return Ok(Retried::NotFailed);
+    };
+    let update = db
+        .execute(
+            "UPDATE balise_jobs SET failed_at = NULL, error = NULL, attempts = 0, claim = NULL, claimed_until = NULL, run_at = $1 WHERE id = $2 AND failed_at IS NOT NULL AND (unique_key IS NULL OR NOT EXISTS (SELECT 1 FROM balise_jobs AS pending WHERE pending.job = balise_jobs.job AND pending.unique_key = balise_jobs.unique_key AND pending.failed_at IS NULL))",
+            (DateTime::now(), RowId(id.0)),
+        )
+        .await;
+    match update {
+        Ok(1) => return Ok(Retried::Queued),
+        Ok(_) => {}
+        Err(err) if err.code() == DB0027.code() => {
+            return Ok(Retried::AlreadyPending { job: row.job });
+        }
+        Err(err) => return Err(err),
+    }
+    let still_failed: Vec<FailedJobName> = db
+        .sql(
+            "SELECT job FROM balise_jobs WHERE id = $1 AND failed_at IS NOT NULL",
+            (id,),
+        )
+        .await?;
+    Ok(match still_failed.into_iter().next() {
+        Some(row) => Retried::AlreadyPending { job: row.job },
+        None => Retried::NotFailed,
+    })
 }
 
 /// What a cancel found.
@@ -361,11 +516,12 @@ pub(crate) async fn cancel(db: Db, id: RowId) -> Result<Cancelled, Error> {
     })
 }
 
-/// Puts every job given up back in the queue: how many.
-#[cfg(feature = "dev")]
+/// Puts every job given up back in the queue: how many. For unique jobs, skips keys that
+/// already have a pending row, and retries at most the latest failed row per `(job,
+/// unique_key)` so older duplicates stay failed.
 pub(crate) async fn retry_all(db: Db) -> Result<u64, Error> {
     db.execute(
-        "UPDATE balise_jobs SET failed_at = NULL, error = NULL, attempts = 0, claim = NULL, claimed_until = NULL, run_at = $1 WHERE failed_at IS NOT NULL",
+        "UPDATE balise_jobs SET failed_at = NULL, error = NULL, attempts = 0, claim = NULL, claimed_until = NULL, run_at = $1 WHERE failed_at IS NOT NULL AND (unique_key IS NULL OR (NOT EXISTS (SELECT 1 FROM balise_jobs AS pending WHERE pending.job = balise_jobs.job AND pending.unique_key = balise_jobs.unique_key AND pending.failed_at IS NULL) AND id = (SELECT latest.id FROM balise_jobs AS latest WHERE latest.job = balise_jobs.job AND latest.unique_key = balise_jobs.unique_key AND latest.failed_at IS NOT NULL ORDER BY latest.failed_at DESC, latest.id DESC LIMIT 1)))",
         (DateTime::now(),),
     )
     .await

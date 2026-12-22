@@ -220,7 +220,7 @@ pub(crate) async fn tick(db: Db, now: DateTime) -> Result<Ticked, Error> {
                 .await?;
             }
             Some(row) if row.next_run_at <= now => {
-                if fire(job.name, row.next_run_at, next, now).await? {
+                if fire(job.name, job.unique, row.next_run_at, next, now).await? {
                     ticked.queued += 1;
                 }
             }
@@ -231,9 +231,10 @@ pub(crate) async fn tick(db: Db, now: DateTime) -> Result<Ticked, Error> {
 }
 
 /// Moves the row from the time it was read to the next one, and queues the run, in one
-/// transaction: `true` when this instance won the swap, so that it queued the run.
+/// transaction: `true` when this instance won the swap and inserted a run.
 async fn fire(
     job: &'static str,
+    unique: bool,
     due: DateTime,
     next: DateTime,
     now: DateTime,
@@ -249,8 +250,8 @@ async fn fire(
             )
             .await?;
         if changed == 1 {
-            queue::write(db, job, "{}".to_string(), now).await?;
-            report.store(true, Ordering::SeqCst);
+            let written = queue::write(db, job, "{}".to_string(), unique, now).await?;
+            report.store(written.queued, Ordering::SeqCst);
         }
         Ok(())
     };

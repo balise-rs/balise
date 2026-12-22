@@ -1442,6 +1442,8 @@ work that is fine to lose.
 
 Queues the job that takes `payload`, to run as soon as the request or job commits.
 Returns the job's id, to store if the job may have to be [cancelled](Self::cancel).
+For a `#[balise::job(unique)]`, skips inserting when an equal payload of the same job
+is already pending (queued, waiting or running) and returns the pending job's id.
 
 ### Jobs::enqueue_in
 
@@ -1478,7 +1480,8 @@ that attempt: what a page of the app lists, with a "Retry" button calling
 `pub async fn retry(&self, id: &str) -> Result<(), Error>` · method of `Jobs`
 
 Puts a job given up back in the queue, with all its attempts. Refused, `JOB0007`
-(404), for an id that is not a job given up.
+(404), for an id that is not a job given up, and `JOB0012` (409) for a unique job
+whose payload is already pending.
 
 ### #[startup]
 
@@ -1539,10 +1542,19 @@ queues nothing. A job is stored under the module path of its function, and one p
 type has one job. What it writes to the app's database is done once; what it does to an
 outside service may be done twice, so make it safe to repeat.
 
+Add `unique` (`#[balise::job(unique)]`) to skip queueing when an equal payload of the same
+job is already pending (queued, waiting for its time, waiting for a retry, or running):
+`enqueue*` returns the pending job's id without adding a row. Because uniqueness holds
+while the job runs, a request queued during a run is dropped, so the running attempt may
+have read older data. Once the run finishes, is cancelled, or is given up, the same payload
+can be queued again.
+
 A job that runs by itself has `schedule`, a cron expression of five fields, read when the
 app compiles, in the time zone of the `jobs.timezone` setting (`UTC` by default). It takes
 no payload, only services; it runs once per period whatever the number of instances, and
-the runs missed while the app was down are made up for by one. A test calls its function.
+the runs missed while the app was down are made up for by one. Combining `schedule` with
+`unique` skips a tick while a previous run is still pending or running. A test calls its
+function.
 
 ```
 #[balise::job(schedule = "0 3 * * *")] // every day at 03:00; `*/15 * * * *`, `30 8 * * mon-fri`
@@ -3888,6 +3900,7 @@ session.lifetime = "30d"
 - `JOB0009` An unknown time zone for the schedules
 - `JOB0010` Not a job to cancel
 - `JOB0011` A job a worker is running
+- `JOB0012` An equal unique job is already pending
 - `MAIL0001` Not an email address
 - `MAIL0002` A mail not sent yet
 - `MAIL0003` A mail given up
