@@ -1,9 +1,13 @@
 //! The services of a test: nothing reaches the network, and what a service answers is
 //! declared with `app.fake_http(url)`. Used by the test tooling, never written by hand.
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 use balise_core::error::Error;
 use balise_core::error_codes::{UPS0008, UPS0010};
@@ -67,11 +71,117 @@ pub(crate) enum Ending {
 
 tokio::task_local! {
     static CURRENT: Shared;
+    static HOLD: Arc<Hold>;
+}
+
+/// How long what runs during a held call may take: a wait for what the held request holds,
+/// a lock of its transaction, would otherwise never end.
+const MEANWHILE_WAIT: Duration = Duration::from_secs(30);
+
+/// The call one request of a test pauses: the first to `url`.
+struct Hold {
+    /// The URL as fakes compare it: without its query.
+    url: String,
+    /// Taken by the call held: the next ones go through.
+    gate: Mutex<Option<Gate>>,
+}
+
+struct Gate {
+    arrived: oneshot::Sender<()>,
+    /// Sent, or dropped when the test fails: either way the call goes on.
+    release: oneshot::Receiver<()>,
+}
+
+/// Pauses the call being made, when it is the one the test holds.
+async fn pause(url: &str) {
+    let Ok(hold) = HOLD.try_with(Arc::clone) else {
+        return;
+    };
+    if !url::parse(url).is_ok_and(|target| target.match_key() == hold.url) {
+        return;
+    }
+    let gate = hold.gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(gate) = gate {
+        // Neither end can be waited for once the test gave up: both errors mean go on.
+        let _ = gate.arrived.send(());
+        let _ = gate.release.await;
+    }
+}
+
+/// Runs `work`, its first call to `url` waiting while `meanwhile` runs. Gives what `work`
+/// gave, and whether the call was made.
+pub async fn held<T>(
+    url: &str,
+    meanwhile: impl Future<Output = ()>,
+    work: impl Future<Output = T>,
+) -> (T, bool) {
+    let (arrived, arrival) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel();
+    let hold = Arc::new(Hold {
+        url: key_of(url, "during_call"),
+        gate: Mutex::new(Some(Gate {
+            arrived,
+            release: released,
+        })),
+    });
+    let mut work = pin!(HOLD.scope(hold, work));
+    let mut meanwhile = pin!(async {
+        if tokio::time::timeout(MEANWHILE_WAIT, meanwhile)
+            .await
+            .is_err()
+        {
+            panic!(
+                "What runs `during_call` is still running after {}s: it may wait for what the held request holds, such as a row it locked before this call.",
+                MEANWHILE_WAIT.as_secs()
+            );
+        }
+    });
+    let (mut arrival, mut release) = (Some(arrival), Some(release));
+    let (mut output, mut called) = (None, false);
+    // Both are polled here, not one after the other: the held call may be a future of
+    // `work` whose siblings have to go on for `meanwhile` to end.
+    poll_fn(|cx| {
+        if output.is_none()
+            && let Poll::Ready(done) = work.as_mut().poll(cx)
+        {
+            output = Some(done);
+        }
+        // `work` may have just made the call: asked after polling it. Polled, not only
+        // read: the call of a task wakes nothing else here.
+        if let Some(waiting) = &mut arrival
+            && let Poll::Ready(arrived) = Pin::new(waiting).poll(cx)
+        {
+            called = arrived.is_ok();
+            arrival = None;
+        }
+        if called && let Some(sender) = release.take() {
+            match meanwhile.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    let _ = sender.send(());
+                    // The held call goes on at the next poll of `work`.
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                Poll::Pending => release = Some(sender),
+            }
+        }
+        match (output.is_some(), called && release.is_some()) {
+            (true, false) => Poll::Ready(()),
+            _ => Poll::Pending,
+        }
+    })
+    .await;
+    (output.expect("`work` ended"), called)
 }
 
 /// A task spawned in a test calls the services the test faked: the fakes of the request
 /// or task that spawns it go with it.
 fn task(future: TaskFuture) -> TaskFuture {
+    // The call a test holds may be made by a task.
+    let future: TaskFuture = match HOLD.try_with(Arc::clone) {
+        Ok(hold) => Box::pin(HOLD.scope(hold, future)),
+        Err(_) => future,
+    };
     match CURRENT.try_with(Clone::clone) {
         Ok(shared) => Box::pin(CURRENT.scope(shared, future)),
         Err(_) => future,
@@ -145,6 +255,29 @@ pub fn calls(shared: &Shared) -> Vec<HttpCall> {
         .clone()
 }
 
+/// The URL a test names, for `fake_http` or `during_call`: callable, and without query.
+fn parsed(url: &str, what: &str) -> url::Target {
+    let target = url::parse(url)
+        .unwrap_or_else(|reason| panic!("`{what}` needs a URL that can be called: {reason}"));
+    if url.contains('?') {
+        let instead = match what {
+            "fake_http" => ": ask for a parameter with `.query(\"name\", \"value\")`",
+            _ => ": any query of a call to it is held",
+        };
+        panic!("`{what}` needs a URL without its query{instead}");
+    }
+    target
+}
+
+fn key_of(url: &str, what: &str) -> String {
+    parsed(url, what).match_key()
+}
+
+/// Panics unless `url` can name the calls to hold, as soon as the test declares it.
+pub fn check_held_url(url: &str) {
+    parsed(url, "during_call");
+}
+
 /// What a service answers, being declared: `app.fake_http(url).json(json!({ … }))`.
 #[must_use = "a fake answers once it ends with `.json(…)`, `.text(…)`, `.bytes(…)`, `.empty()`, `.timeout()`, `.unreachable()`, or `.events()` then `.end()`, `.cut()` or `.silent()`"]
 pub struct FakeHttp {
@@ -162,14 +295,7 @@ pub struct FakeHttp {
 impl FakeHttp {
     #[doc(hidden)]
     pub fn new(shared: Shared, url: &str) -> FakeHttp {
-        let target = url::parse(url).unwrap_or_else(|reason| {
-            panic!("`fake_http` needs a URL that can be called: {reason}")
-        });
-        if url.contains('?') {
-            panic!(
-                "`fake_http` needs a URL without its query: ask for a parameter with `.query(\"name\", \"value\")`"
-            );
-        }
+        let target = parsed(url, "fake_http");
         FakeHttp {
             shared,
             url: target.match_key(),
@@ -664,7 +790,10 @@ pub(crate) async fn answer(
     call: Call,
     _settings: Settings,
 ) -> Result<(String, Result<Reply, Failure>), Error> {
-    let Matched { host, result } = matched(&call)?;
+    // The fake is chosen as the call arrives, then the test may hold it.
+    let matched = matched(&call);
+    pause(&call.url).await;
+    let Matched { host, result } = matched?;
     let result = result.and_then(|answer| {
         let (status, headers, body) = match answer {
             Answer::Reply {
@@ -708,7 +837,10 @@ pub(crate) struct Opened {
 /// The stream of the fake that matches `call`. A fake of a whole answer is read as a stream
 /// that ends.
 pub(crate) async fn open_stream(call: Call) -> Result<(String, Result<Opened, Failure>), Error> {
-    let Matched { host, result } = matched(&call)?;
+    // A stream is held as it opens.
+    let matched = matched(&call);
+    pause(&call.url).await;
+    let Matched { host, result } = matched?;
     let result = result.map(|answer| match answer {
         Answer::Reply {
             status,
@@ -1083,5 +1215,52 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(outcome(host, res).unwrap_err().code(), "UPS0012");
+    }
+
+    #[tokio::test]
+    async fn the_siblings_of_a_held_call_go_on() {
+        let (sent, received) = oneshot::channel();
+        // `meanwhile` waits for a sibling of the held call, in the same future.
+        let work = async {
+            let mut call = pin!(pause(U));
+            let mut sibling = Some(sent);
+            poll_fn(|cx| {
+                let done = call.as_mut().poll(cx);
+                if let Some(sent) = sibling.take() {
+                    sent.send(()).unwrap();
+                }
+                done
+            })
+            .await;
+        };
+        let ((), called) = held(U, async { received.await.unwrap() }, work).await;
+        assert!(called);
+    }
+
+    #[tokio::test]
+    async fn only_the_first_call_to_the_url_is_held() {
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let meanwhile = async { ran.store(true, std::sync::atomic::Ordering::Relaxed) };
+        let ((), called) = held(U, meanwhile, async {
+            pause("https://api.example.com/v1/other").await;
+            assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+            pause(&format!("{U}?q=1")).await;
+            assert!(ran.load(std::sync::atomic::Ordering::Relaxed));
+            pause(U).await;
+        })
+        .await;
+        assert!(called);
+    }
+
+    #[tokio::test]
+    async fn meanwhile_does_not_run_without_the_call() {
+        let (answer, called) = held(U, async { panic!("not run") }, async { 1 }).await;
+        assert_eq!((answer, called), (1, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "still running after 30s")]
+    async fn what_runs_meanwhile_does_not_wait_for_ever() {
+        held(U, std::future::pending(), pause(U)).await;
     }
 }

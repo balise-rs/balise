@@ -231,4 +231,20 @@ it is complete, so its data is bounded by `http.max_event` (1 MB by default), or
 refused the same way. The connection is closed.
 "#,
     }
+    UPS0016 {
+        title: "Held call never made",
+        message: "`during_call` waited for a call to `{url}`, which the request never made: it answered {status}",
+        fix: "Check that the URL is the one the route calls, without its query, and that the request gets that far: a status that is not a success often means it stopped before the call. A call made later, by a delayed job or a retry, is not one of this `send()`.",
+        explanation: r#"
+`.during_call(url, …)` on a test request pauses the first call this `send()` makes to `url`
+(its handler, the tasks it spawned, the jobs due at once) and runs the closure while it
+waits. The request ended, its tasks too, without calling `url`, so the closure never ran and
+the test would check nothing: it fails instead.
+
+The scheme and the path must match, the host and its default port as for `fake_http`; the
+method and the query do not matter. A job queued with `enqueue_in`, or retried later, runs
+with `app.jobs().run()`, not in `send()`, and cannot be held. A request sent by the closure
+of another `during_call` is held only by its own.
+"#,
+    }
 }
