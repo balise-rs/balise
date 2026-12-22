@@ -1,5 +1,5 @@
 //! The database of each test: a copy of a template built once from the migrations, on SQLite
-//! in the temporary folder, and on PostgreSQL when `BALISE_TEST_POSTGRES` holds a URL (`just
+//! in the temporary folder, and on PostgreSQL when `TEST_BALISE_POSTGRES` holds a URL (`just
 //! test-postgres`). In a test binary of its own: the models of a binary are its tables.
 
 use balise::__private::orm::Engine;
@@ -72,10 +72,10 @@ fn config(engine: Engine, url: Option<&str>) -> Config {
 
 fn engines() -> Vec<(Engine, Option<String>)> {
     let mut engines = vec![(Engine::Sqlite, None)];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => engines.push((Engine::Postgres, Some(url))),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     engines
@@ -141,7 +141,7 @@ struct Count {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_database_whose_tables_a_test_changed_is_not_kept() {
-    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
+    let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") else {
         return;
     };
     let (config, files) = (

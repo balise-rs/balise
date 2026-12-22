@@ -1,6 +1,6 @@
 //! Production findings kept in the database, which every instance adds to, and what
 //! `./app report` says of them and of the database: on SQLite, and on PostgreSQL when
-//! `BALISE_TEST_POSTGRES` holds a URL (`just test-postgres`). In a test binary of its own: the
+//! `TEST_BALISE_POSTGRES` holds a URL (`just test-postgres`). In a test binary of its own: the
 //! models of a binary are its tables.
 
 mod common;
@@ -53,7 +53,7 @@ fn files(engine: Engine) -> Files {
 }
 
 /// A fresh database of each engine: a SQLite file, and a database of its own on the server of
-/// `BALISE_TEST_POSTGRES`.
+/// `TEST_BALISE_POSTGRES`.
 async fn configs() -> Vec<(Engine, Config)> {
     let config = |engine: Engine, url: String| {
         let mut config = Config::defaults(Environment::Test);
@@ -71,7 +71,7 @@ async fn configs() -> Vec<(Engine, Config)> {
         Engine::Sqlite,
         config(Engine::Sqlite, format!("sqlite://{}", file.display())),
     )];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(server) => {
             let admin = config(Engine::Postgres, server.clone());
             balise_orm::testing::batch(
@@ -92,7 +92,7 @@ async fn configs() -> Vec<(Engine, Config)> {
             configs.push((Engine::Postgres, config(Engine::Postgres, url)));
         }
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     configs

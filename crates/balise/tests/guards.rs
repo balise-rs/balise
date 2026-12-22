@@ -2,7 +2,7 @@
 //! with `owned_by(&user)`, another user's row a `404` whose log says why; a channel for
 //! signed-in users; and guards, run before every route of their module and of the modules
 //! under it, in the description of each. On SQLite, and on PostgreSQL when
-//! `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
+//! `TEST_BALISE_POSTGRES` holds the URL of a database the tests may empty.
 
 mod common;
 
@@ -131,10 +131,10 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => targets.push((Engine::Postgres, url)),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     targets

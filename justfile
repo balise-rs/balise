@@ -46,7 +46,7 @@ test-postgres *args:
         sleep 0.5
     done
     test -n "$ready" || { echo "PostgreSQL is not ready in $name" >&2; docker logs "$name" >&2; exit 1; }
-    BALISE_TEST_POSTGRES=postgres://postgres:balise@127.0.0.1:$port/postgres cargo test -p balise-orm -p balise -- {{args}}
+    TEST_BALISE_POSTGRES=postgres://postgres:balise@127.0.0.1:$port/postgres cargo test -p balise-orm -p balise -- {{args}}
 
 # The tests of the front end too: the hooks of React, and a project's front end built. Needs
 # Node and pnpm

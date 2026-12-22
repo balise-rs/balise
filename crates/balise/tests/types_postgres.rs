@@ -1,4 +1,4 @@
-//! The types of PostgreSQL only: arrays and `sql_type`, on the database `BALISE_TEST_POSTGRES`
+//! The types of PostgreSQL only: arrays and `sql_type`, on the database `TEST_BALISE_POSTGRES`
 //! names (`just test-postgres`), skipped without it. SQLite refuses them when the app starts.
 //! In a test binary of its own: the models of a binary are its tables.
 
@@ -44,8 +44,8 @@ fn device(address: &str, tags: &[&str]) -> NewDevice {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn arrays_and_named_types_round_trip() {
-    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
-        eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+    let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") else {
+        eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`");
         return;
     };
     let db = test_database(Engine::Postgres, &url).await.unwrap();

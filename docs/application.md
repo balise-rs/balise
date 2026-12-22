@@ -443,6 +443,19 @@ async fn rates(http: Http) -> Result<RatesView> {
   ```
 
 - A task spawned by a request answers from the same fakes, and its calls are in `app.http_calls()`.
+- To test a write that lands while a request waits for a service, `.during_call(url, async || { … })` on a test request holds its first call to `url` (any method and query), runs the closure, then lets the fake answer:
+
+  ```rust
+  app.fake_http(GEOCODER).json(json!({ "lat": 48.8 }));
+  app.post("/properties/{id}/sources")
+      .during_call(GEOCODER, async || {
+          app.patch("/properties/{id}").body(moved).send().await.assert_status(200);
+      })
+      .send()
+      .await;
+  ```
+
+  The call may come from the handler, a task it spawned or a job due at once; an event stream is held as it opens. The calls of the requests the closure sends are not held, and `.once()` fakes go to calls in the order they arrive. A request that never calls `url` fails the test (`UPS0016`), and so does a failed assertion in the closure. The closure must not wait for what the held request holds, such as a row its transaction locked: it fails after 30 s. One `during_call` per request.
 
 ```rust
 #[balise::test]
@@ -808,7 +821,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
 - With the `auth` module, `app.sign_in_as(&user)` signs in as a user of the test, `User::fake().create(db)`, without a password: the next requests carry the session. It skips sign-in: the password, the lockout and the email confirmation, so an unconfirmed user (`confirmed_at: None`) is signed in, where the sign-in route answers `403` `AUTH0002`; `CurrentUser` only checks that a session exists. `User::fake()` fills `confirmed_at`; to test the unconfirmed flow, set it to `None` and call the sign-in route.
 - `app.file_exists(&photo)` says whether a stored file (`StoredFile`, read from a row) is still on the disk: a regular file at its path in the storage, so a directory in its place is `false`. After `send()`, the files of the rows the request deleted or replaced are already gone: assert `!app.file_exists(&photo)`, with no `BALISE_STORAGE_DIR` or path to rebuild.
 - Mails are captured, never sent: `app.mails().await` gives those the test's requests sent, in order, each with `to`, `subject`, `text`, `html` and `links()`, as `balise mails` does in dev.
-- A service the app calls is faked: `app.fake_http(url).json(json!({ … }))` before the request, `app.http_calls()` after ([Calling another service](#calling-another-service)).
+- A service the app calls is faked: `app.fake_http(url).json(json!({ … }))` before the request, `app.http_calls()` after ([Calling another service](#calling-another-service)). `.during_call(url, …)` on the request writes with other requests while it waits for the service.
 - What a request starts with `balise::spawn` is done when `send()` returns, the tasks those tasks spawn included, as a mail is sent at once: the test reads what the task did right after, a `Photo` row, a stored file, with no wait to write. A task that fails is logged as ever, and what it did not do is missing. The wait is bounded, 30 s as a request is: a task still running then fails the test, with the file and line of its `spawn`. `res.raw_body()` gives a response's body as it is, for a stored file the route sent.
 - A test has nothing to wait for: `send()` returns when the tasks are done. `balise::sleep` is a real wait in tests too, so a task that sleeps makes `send()` last as long (bounded at 30 s): give the pause as a setting of the app, and a short one in the test's config.
 - Every request checks its route's query budget ([budgets](agent-experience.md#budgets)): no assertion to write.
