@@ -36,4 +36,14 @@ async fn unknown_option(args: Payload) -> balise::Result<()> {
     Ok(())
 }
 
+#[balise::job(unique = true)]
+async fn unique_with_value(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(unique, unique)]
+async fn duplicate_unique(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
 fn main() {}

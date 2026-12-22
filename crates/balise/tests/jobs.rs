@@ -19,8 +19,8 @@ use balise_core::router::Router;
 use balise_core::time::DateTime;
 use balise_engine::{Call, CallBody, Server};
 use balise_jobs::testing::{
-    expire_leases, failed, pending, run_all, run_due, schedules, set_next_run, set_schedule,
-    take_without_running, tick,
+    expire_leases, failed, pending, retry_all, run_all, run_due, schedules, set_next_run,
+    set_schedule, take_without_running, tick,
 };
 
 #[derive(Model, Debug)]
@@ -163,7 +163,55 @@ async fn weekdays(db: Db) -> Result<()> {
     note(db, "weekdays").await
 }
 
+#[balise::job(schedule = "0 0 1 1 *", unique)]
+async fn yearly_unique(db: Db) -> Result<()> {
+    note(db, "yearly_unique").await
+}
+
+#[derive(JobArgs)]
+struct UniqueNote {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct UniqueOther {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct UniqueDoomed {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct UniqueFlaky {
+    text: String,
+}
+
+#[balise::job(unique)]
+async fn unique_note(args: UniqueNote, db: Db) -> Result<()> {
+    note(db, &format!("unique:{}", args.text)).await
+}
+
+#[balise::job(unique)]
+async fn unique_other(args: UniqueOther, db: Db) -> Result<()> {
+    note(db, &format!("other:{}", args.text)).await
+}
+
+#[balise::job(unique, attempts = 1)]
+async fn unique_doomed(args: UniqueDoomed, db: Db) -> Result<()> {
+    note(db, &format!("doomed:{}", args.text)).await?;
+    Err(std::io::Error::other("always down").into())
+}
+
+#[balise::job(unique, attempts = 3, backoff = "1h")]
+async fn unique_flaky(args: UniqueFlaky, db: Db) -> Result<()> {
+    note(db, &format!("flaky:{}", args.text)).await?;
+    Err(std::io::Error::other("retry later").into())
+}
+
 const NIGHTLY: &str = "jobs::nightly";
+const YEARLY_UNIQUE: &str = "jobs::yearly_unique";
 
 fn at(text: &str) -> DateTime {
     text.parse().unwrap()
@@ -233,6 +281,73 @@ async fn failed_route(jobs: Jobs) -> Result<Vec<FailedJob>> {
 async fn retry_route(id: Path<String>, jobs: Jobs) -> Result<NoContent> {
     jobs.retry(&id).await?;
     Ok(NoContent)
+}
+
+#[derive(Output)]
+struct QueuedPair {
+    first: String,
+    second: String,
+}
+
+#[post("/unique/{text}")]
+async fn queue_unique(text: Path<String>, jobs: Jobs) -> Result<Queued> {
+    let id = jobs
+        .enqueue(UniqueNote {
+            text: text.to_string(),
+        })
+        .await?;
+    Ok(Queued { id })
+}
+
+#[post("/unique-twice/{text}")]
+async fn queue_unique_twice(text: Path<String>, jobs: Jobs) -> Result<QueuedPair> {
+    let first = jobs
+        .enqueue(UniqueNote {
+            text: text.to_string(),
+        })
+        .await?;
+    let second = jobs
+        .enqueue(UniqueNote {
+            text: text.to_string(),
+        })
+        .await?;
+    Ok(QueuedPair { first, second })
+}
+
+#[post("/unique-other/{text}")]
+async fn queue_unique_other(text: Path<String>, jobs: Jobs) -> Result<Queued> {
+    let id = jobs
+        .enqueue(UniqueOther {
+            text: text.to_string(),
+        })
+        .await?;
+    Ok(Queued { id })
+}
+
+#[post("/unique-doomed/{text}")]
+async fn queue_unique_doomed(text: Path<String>, jobs: Jobs) -> Result<Queued> {
+    let id = jobs
+        .enqueue(UniqueDoomed {
+            text: text.to_string(),
+        })
+        .await?;
+    Ok(Queued { id })
+}
+
+#[post("/unique-flaky/{text}")]
+async fn queue_unique_flaky(text: Path<String>, jobs: Jobs) -> Result<Queued> {
+    let id = jobs
+        .enqueue(UniqueFlaky {
+            text: text.to_string(),
+        })
+        .await?;
+    Ok(Queued { id })
+}
+
+#[post("/doomed")]
+async fn queue_doomed(jobs: Jobs) -> Result<Queued> {
+    let id = jobs.enqueue(Doomed).await?;
+    Ok(Queued { id })
 }
 
 fn write(text: &str, kind: Kind) -> Write {
@@ -818,7 +933,7 @@ async fn a_schedule_is_made_once_then_queues_its_run_when_its_time_comes() {
         // The first tick makes the rows and runs nothing: no run is made up for the past.
         assert_eq!(tick(db, at("2026-06-01T10:00:00Z")).await.unwrap(), 0);
         let rows = schedules(db).await.unwrap();
-        assert_eq!(rows.len(), 2, "{engine:?}");
+        assert_eq!(rows.len(), 3, "{engine:?}");
         let nightly = rows.iter().find(|r| r.job == NIGHTLY).unwrap();
         assert_eq!(nightly.schedule, "0 3 * * * UTC");
         assert_eq!(nightly.next_run_at, at("2026-06-02T03:00:00Z"));
@@ -945,5 +1060,231 @@ async fn a_scheduled_job_is_tested_by_calling_its_function() {
         weekdays(db).await.unwrap();
         assert_eq!(notes(db).await, ["weekdays"], "{engine:?}");
         assert!(pending(db).await.unwrap().is_empty());
+    }
+}
+
+fn json_field(body: &[u8], key: &str) -> String {
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    let needle = format!("\"{key}\":\"");
+    text.split(&needle)
+        .nth(1)
+        .unwrap_or_else(|| panic!("missing `{key}` in {text}"))
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unique_job_skips_equal_payload_and_returns_pending_id() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("unique-dedup") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server();
+
+        // Twice in the same request transaction: one row, same id.
+        let pair = call(&app, "POST", "/unique-twice/alpha").await;
+        assert_eq!(pair.status, 200, "{engine:?}");
+        let first = json_field(&pair.body, "first");
+        let second = json_field(&pair.body, "second");
+        assert_eq!(first, second, "{engine:?}");
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+
+        // Again in a separate request while still pending: skipped, returns same id.
+        let again = call(&app, "POST", "/unique/alpha").await;
+        assert_eq!(again.status, 200, "{engine:?}");
+        let again_id = json_field(&again.body, "id");
+        assert_eq!(again_id, first, "{engine:?}");
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+
+        // Different payload for the same unique job: queued separately.
+        let beta = call(&app, "POST", "/unique/beta").await;
+        assert_eq!(beta.status, 200, "{engine:?}");
+        let beta_id = json_field(&beta.body, "id");
+        assert_ne!(beta_id, first, "{engine:?}");
+
+        // Different unique job with identical JSON payload: does not collide.
+        let other = call(&app, "POST", "/unique-other/alpha").await;
+        assert_eq!(other.status, 200, "{engine:?}");
+        assert_eq!(pending(db).await.unwrap().len(), 3, "{engine:?}");
+
+        // Non-unique job still queues duplicates for equal payloads.
+        assert_eq!(call(&app, "POST", "/write/dup").await.status, 204);
+        assert_eq!(call(&app, "POST", "/write/dup").await.status, 204);
+        assert_eq!(pending(db).await.unwrap().len(), 5, "{engine:?}");
+
+        // Run all due: each unique job ran once, non-unique ran twice.
+        run_due(db).await.unwrap();
+        let mut written = notes(db).await;
+        written.sort();
+        assert_eq!(
+            written,
+            ["dup", "dup", "other:alpha", "unique:alpha", "unique:beta",],
+            "{engine:?}"
+        );
+        assert!(pending(db).await.unwrap().is_empty());
+
+        // After completion, the same payload can be queued again with a new id.
+        let after = call(&app, "POST", "/unique/alpha").await;
+        assert_eq!(after.status, 200, "{engine:?}");
+        let after_id = json_field(&after.body, "id");
+        assert_ne!(after_id, first, "{engine:?}");
+
+        // After cancel, the same payload can be queued again with a new id.
+        let cancelled = call(&app, "POST", &format!("/cancel/{after_id}")).await;
+        assert_eq!(cancelled.status, 204, "{engine:?}");
+        let after_cancel = call(&app, "POST", "/unique/alpha").await;
+        assert_eq!(after_cancel.status, 200, "{engine:?}");
+        let after_cancel_id = json_field(&after_cancel.body, "id");
+        assert_ne!(after_cancel_id, after_id, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unique_job_skips_while_running_and_while_waiting_for_retry() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("unique-running-retry") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server();
+
+        // While running (claimed by a worker): duplicate enqueue is skipped and returns held id.
+        let first = call(&app, "POST", "/unique/inflight").await;
+        let first_id = json_field(&first.body, "id");
+        let taken = take_without_running(db).await.unwrap();
+        assert_eq!(taken, [first_id.as_str()], "{engine:?}");
+
+        let during = call(&app, "POST", "/unique/inflight").await;
+        assert_eq!(during.status, 200, "{engine:?}");
+        let during_id = json_field(&during.body, "id");
+        assert_eq!(during_id, first_id, "{engine:?}");
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+
+        expire_leases(db).await.unwrap();
+        run_due(db).await.unwrap();
+
+        // While waiting for retry (attempts > 0, failed_at IS NULL): duplicate enqueue is
+        // skipped and does not reset run_at / backoff.
+        let flaky = call(&app, "POST", "/unique-flaky/backoff").await;
+        let flaky_id = json_field(&flaky.body, "id");
+        run_due(db).await.unwrap();
+        let waiting = pending(db).await.unwrap();
+        assert_eq!(waiting.len(), 1, "{engine:?}");
+        assert_eq!(waiting[0].attempts, 1, "{engine:?}");
+        let backoff_run_at = waiting[0].run_at;
+
+        let dup = call(&app, "POST", "/unique-flaky/backoff").await;
+        assert_eq!(dup.status, 200, "{engine:?}");
+        let dup_id = json_field(&dup.body, "id");
+        assert_eq!(dup_id, flaky_id, "{engine:?}");
+        let still_waiting = pending(db).await.unwrap();
+        assert_eq!(still_waiting.len(), 1, "{engine:?}");
+        assert_eq!(still_waiting[0].run_at, backoff_run_at, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unique_job_retry_conflict_and_retry_all() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("unique-retry") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server();
+
+        // Fail a unique job once: it is given up and stays in failed().
+        let first = call(&app, "POST", "/unique-doomed/conflict").await;
+        let first_id = json_field(&first.body, "id");
+        run_due(db).await.unwrap();
+        assert_eq!(failed(db).await.unwrap().len(), 1, "{engine:?}");
+        assert!(pending(db).await.unwrap().is_empty(), "{engine:?}");
+
+        // After being given up, a fresh run with the same payload can be queued.
+        let fresh = call(&app, "POST", "/unique-doomed/conflict").await;
+        let fresh_id = json_field(&fresh.body, "id");
+        assert_ne!(fresh_id, first_id, "{engine:?}");
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+        assert_eq!(failed(db).await.unwrap().len(), 1, "{engine:?}");
+
+        // Retrying the failed row while the fresh run is pending fails with 409 / JOB0012.
+        let retry = call(&app, "POST", &format!("/retry/{first_id}")).await;
+        assert_eq!(retry.status, 409, "{engine:?}");
+        let body = String::from_utf8(retry.body).unwrap();
+        assert!(body.contains("JOB0012"), "{engine:?}: {body}");
+
+        // Also create two failed rows for another unique payload ("twice") and two failed
+        // non-unique Doomed rows.
+        call(&app, "POST", "/unique-doomed/twice").await;
+        call(&app, "POST", "/doomed").await;
+        call(&app, "POST", "/doomed").await;
+        run_all(db).await.unwrap();
+        // Now failed: 2 x "conflict", 1 x "twice", 2 x non-unique Doomed.
+        // Fail "twice" one more time so it has 2 failed rows, and queue a pending "conflict".
+        call(&app, "POST", "/unique-doomed/twice").await;
+        run_all(db).await.unwrap();
+        call(&app, "POST", "/unique-doomed/conflict").await;
+
+        // State before retry_all:
+        // - pending: 1 ("conflict")
+        // - failed: 2 x "conflict" (skipped: already pending),
+        //           2 x "twice" (only 1 retried, 1 stays failed),
+        //           2 x non-unique Doomed (both retried).
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+        assert_eq!(failed(db).await.unwrap().len(), 6, "{engine:?}");
+
+        let retried = retry_all(db).await.unwrap();
+        assert_eq!(retried, 3, "{engine:?}: 2 non-unique + 1 unique 'twice'");
+        assert_eq!(pending(db).await.unwrap().len(), 4, "{engine:?}");
+        assert_eq!(failed(db).await.unwrap().len(), 3, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_unique_job_skips_tick_while_pending_or_running() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("schedule-unique") {
+        let db = test_database(engine, &url).await.unwrap();
+
+        let job = balise_core::registry::jobs()
+            .iter()
+            .find(|j| j.name == YEARLY_UNIQUE)
+            .unwrap();
+        assert_eq!(job.schedule, Some("0 0 1 1 *"));
+        assert!(job.unique);
+
+        // Initialize schedules.
+        assert_eq!(tick(db, at("2026-06-01T10:00:00Z")).await.unwrap(), 0);
+
+        // First due tick queues 1 run.
+        set_next_run(db, YEARLY_UNIQUE, at("2026-06-01T11:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(tick(db, at("2026-06-01T11:00:10Z")).await.unwrap(), 1);
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+
+        // Next tick while previous run is still pending: skipped (0 queued, still 1 pending).
+        set_next_run(db, YEARLY_UNIQUE, at("2026-06-01T12:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(tick(db, at("2026-06-01T12:00:10Z")).await.unwrap(), 0);
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+
+        // Next tick while previous run is claimed/running: still skipped.
+        let taken = take_without_running(db).await.unwrap();
+        assert_eq!(taken.len(), 1, "{engine:?}");
+        set_next_run(db, YEARLY_UNIQUE, at("2026-06-01T13:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(tick(db, at("2026-06-01T13:00:10Z")).await.unwrap(), 0);
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
+
+        // Once the run finishes, the next tick queues a new run.
+        expire_leases(db).await.unwrap();
+        run_due(db).await.unwrap();
+        assert_eq!(notes(db).await, ["yearly_unique"], "{engine:?}");
+        assert!(pending(db).await.unwrap().is_empty(), "{engine:?}");
+
+        set_next_run(db, YEARLY_UNIQUE, at("2026-06-01T14:00:00Z"))
+            .await
+            .unwrap();
+        assert_eq!(tick(db, at("2026-06-01T14:00:10Z")).await.unwrap(), 1);
+        assert_eq!(pending(db).await.unwrap().len(), 1, "{engine:?}");
     }
 }

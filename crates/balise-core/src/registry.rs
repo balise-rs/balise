@@ -526,6 +526,8 @@ pub struct Job {
     pub timeout: Option<std::time::Duration>,
     /// The cron schedule of a job that runs by itself, `0 3 * * *`: it has no payload.
     pub schedule: Option<&'static str>,
+    /// Whether an equal payload (or a scheduled run) is skipped while one is already pending.
+    pub unique: bool,
     pub file: &'static str,
     pub line: u32,
 }

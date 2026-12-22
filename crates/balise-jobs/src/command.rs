@@ -5,11 +5,11 @@
 #![allow(clippy::result_large_err)]
 
 use balise_core::config::{Config, Files};
-use balise_core::error_codes::{JOB0007, JOB0010, JOB0011};
+use balise_core::error_codes::{JOB0007, JOB0010, JOB0011, JOB0012};
 use balise_core::event::{Event, Level};
 use balise_core::json::{Number, Value};
 
-use crate::queue::{self, Cancelled, Listed, RowId};
+use crate::queue::{self, Cancelled, Listed, Retried, RowId};
 
 balise_core::__register_app_command!(
     JOBS_COMMAND,
@@ -60,17 +60,21 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
                 )]))
             }
             ["retry", id] => {
-                let row = RowId::parse(id);
-                let retried = match row {
+                let retried = match RowId::parse(id) {
                     Some(row) => queue::retry(db, row).await.map_err(|e| e.event())?,
-                    None => false,
+                    None => Retried::NotFailed,
                 };
                 match retried {
-                    true => Ok(Value::Object(vec![
+                    Retried::Queued => Ok(Value::Object(vec![
                         ("retried".into(), Value::Number(Number::Unsigned(1))),
                         ("id".into(), text(id)),
                     ])),
-                    false => Err(Event::coded(Level::Error, JOB0007, &[("id", id)])),
+                    Retried::AlreadyPending { job } => Err(Event::coded(
+                        Level::Error,
+                        JOB0012,
+                        &[("id", id), ("job", &job)],
+                    )),
+                    Retried::NotFailed => Err(Event::coded(Level::Error, JOB0007, &[("id", id)])),
                 }
             }
             ["cancel", id] => {

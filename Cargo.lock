@@ -136,6 +136,7 @@ dependencies = [
  "balise-orm",
  "balise-settings",
  "jiff",
+ "sha2",
  "tokio",
  "uuid",
 ]

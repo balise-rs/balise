@@ -31,6 +31,8 @@ pub trait JobArgs: Sized + Send + 'static {
 pub trait JobOf {
     /// The name the queue stores: the module path of the function.
     const NAME: &'static str;
+    /// Whether an equal payload is skipped while one is already pending.
+    const UNIQUE: bool;
 }
 
 /// A field of a payload: what a value can be written and read as.

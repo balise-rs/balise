@@ -664,13 +664,14 @@ let id = jobs.enqueue_in(Remind { booking: booking.id }, Duration::from_secs(86_
 jobs.cancel(&booking.reminder_job).await?;
 ```
 
-- **The jobs given up** are read by `jobs.failed()` (`Vec<FailedJob>`, `Output`, with `id`, `job`, `error`, `attempts`) and put back with `jobs.retry(&id)`, which refuses an id that is not a job given up (`JOB0007`, `404`). Both are the same in every build: a "Retry" button in production is a route the app writes. In dev, `balise jobs` lists the queue, `--failed` the jobs given up, and `balise jobs retry <id>` (or `--all-failed`) puts them back.
+- **Unique per payload**: add `unique` (`#[balise::job(unique)]`) when at most one pending run per payload should exist at a time (double clicks, a scheduled sweep overlapping a manual retry). While an equal payload of the same job is pending — queued, waiting for its time, waiting for a retry, or running — `enqueue`, `enqueue_in` and `enqueue_at` skip adding a row, leave the existing row's `run_at` untouched, and return its id. Because uniqueness holds while the job runs, a request made while it runs is dropped, so the running attempt may have read older data. Once the run finishes, is cancelled, or is given up, the same payload can be queued again. Retrying a given-up unique job while an equal payload is already pending is refused (`JOB0012`, `409`); `balise jobs retry --all-failed` skips keys that already have a pending row and retries at most the latest failed row per key.
+- **The jobs given up** are read by `jobs.failed()` (`Vec<FailedJob>`, `Output`, with `id`, `job`, `error`, `attempts`) and put back with `jobs.retry(&id)`, which refuses an id that is not a job given up (`JOB0007`, `404`) or a unique job whose payload is already pending (`JOB0012`, `409`). Both are the same in every build: a "Retry" button in production is a route the app writes. In dev, `balise jobs` lists the queue, `--failed` the jobs given up, and `balise jobs retry <id>` (or `--all-failed`) puts them back.
 - **Tests**: `send()` has run the jobs its request queued, and the jobs they queue, when it returns, as it settles the tasks it spawned: read their effects right after. `app.jobs().run().await` runs what waits (`enqueue_in`, a job that failed and waits for its retry) without waiting, a failing job until it is given up; `app.jobs().pending().await` and `.failed().await` read what is left (`job`, `payload`, `attempts`, `error`). The worker itself does not run in tests. Test the body of a job by calling its function: `read_listing(args, db, http, jobs).await?`.
-- Not here: a limit of jobs at once per function, a rate limit, a unique job.
+- Not here: a limit of jobs at once per function, a rate limit.
 
 #### Jobs on a schedule
 
-A job that runs by itself, every night or every few minutes, has a `schedule`: a cron expression of five fields. It takes no payload, only services; nobody queues it.
+A job that runs by itself, every night or every few minutes, has a `schedule`: a cron expression of five fields. It takes no payload, only services; nobody queues it. Combining `schedule` with `unique` (`#[balise::job(schedule = "*/5 * * * *", unique)]`) skips a tick while a previous run is still pending or running.
 
 ```rust
 #[balise::job(schedule = "0 3 * * *")]                      // every day at 03:00
