@@ -1,6 +1,6 @@
 //! A key whose name goes beyond the 63 bytes PostgreSQL keeps: a violation still finds it, and
 //! a database that holds it under its old, long name is renamed by a non-breaking migration.
-//! SQLite in a temporary file, and PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a
+//! SQLite in a temporary file, and PostgreSQL when `TEST_BALISE_POSTGRES` holds the URL of a
 //! database the tests may empty (`just test-postgres`). In a test binary of its own: the
 //! models of a binary are its tables.
 
@@ -25,10 +25,10 @@ fn databases() -> Vec<(Engine, String)> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => targets.push((Engine::Postgres, url)),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     targets
@@ -74,8 +74,8 @@ async fn a_key_under_its_old_long_name_is_renamed() {
         sql::{Step, steps},
         tables,
     };
-    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
-        eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+    let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") else {
+        eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`");
         return;
     };
     let db = test_database(Engine::Postgres, &url).await.unwrap();

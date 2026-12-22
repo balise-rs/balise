@@ -203,6 +203,8 @@ pub fn config_checks() -> &'static [ConfigCheck] {
 pub struct Scope {
     pub request: fn(ResponseFuture, Answering) -> ResponseFuture,
     pub task: fn(TaskFuture) -> TaskFuture,
+    /// Around a channel's source, which lasts: no transaction, only what a test gives it.
+    pub source: fn(TaskFuture) -> TaskFuture,
 }
 
 /// What a scope needs to answer with an error of its own: a commit that failed.
@@ -228,6 +230,13 @@ pub fn task_scoped(task: TaskFuture) -> TaskFuture {
     SCOPES
         .iter()
         .fold(task, |future, scope| (scope.task)(future))
+}
+
+/// A channel's source inside what the optional modules give it.
+pub fn source_scoped(work: TaskFuture) -> TaskFuture {
+    SCOPES
+        .iter()
+        .fold(work, |future, scope| (scope.source)(future))
 }
 
 /// Keeps the file of a row deleted, or of `StoredFile::delete`, until the transaction of the
@@ -513,6 +522,13 @@ macro_rules! __register_startup {
     };
 }
 
+/// The rate limit of a job: at most `count` runs in any rolling `period`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobRate {
+    pub count: u32,
+    pub period: std::time::Duration,
+}
+
 /// A durable background job: `#[balise::job] async fn read_listing(args: ReadListing, db: Db)
 /// -> Result<()>`. The queue stores it under its `name`, the module path of the function.
 pub struct Job {
@@ -526,6 +542,12 @@ pub struct Job {
     pub timeout: Option<std::time::Duration>,
     /// The cron schedule of a job that runs by itself, `0 3 * * *`: it has no payload.
     pub schedule: Option<&'static str>,
+    /// Whether an equal payload (or a scheduled run) is skipped while one is already pending.
+    pub unique: bool,
+    /// At most this many runs of this job at once across all instances.
+    pub concurrency: Option<u32>,
+    /// At most this many runs of this job per rolling period across all instances.
+    pub rate: Option<JobRate>,
     pub file: &'static str,
     pub line: u32,
 }

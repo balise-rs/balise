@@ -67,4 +67,15 @@ its connections are closed at once with this code, rather than at the next check
 `realtime.recheck`: no event goes to a session that no longer is.
 "#,
     }
+    RT0007 {
+        title: "A channel's source ended",
+        message: "The source of the channel `{path}` ended: its subscriptions are closed",
+        fix: "Nothing to fix when what it follows is over. Otherwise, loop in the source for as long as it has events to send: it is stopped for you after the last subscriber leaves.",
+        explanation: r#"
+A channel fed by `Channel::fed_by` runs its source while someone is subscribed. A source that
+returns `Ok(())` has nothing more to send, so its subscribers are told, with this code, rather
+than left waiting. Subscribing again starts a new source. A source that returns an error closes
+its subscriptions with that error instead; Balise does not restart it.
+"#,
+    }
 }

@@ -1,8 +1,13 @@
 //! The services of a test: nothing reaches the network, and what a service answers is
 //! declared with `app.fake_http(url)`. Used by the test tooling, never written by hand.
 
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
+
+use tokio::sync::oneshot;
 
 use balise_core::error::Error;
 use balise_core::error_codes::{UPS0008, UPS0010};
@@ -12,6 +17,7 @@ use balise_core::task::TaskFuture;
 use balise_core::wire::SendJson;
 
 use crate::client::{Call, Failure, Reply};
+use crate::pin;
 use crate::settings::Settings;
 use crate::url;
 
@@ -29,6 +35,8 @@ struct Fake {
     url: String,
     /// The pairs a call's query must hold, sorted: more of them is more specific.
     query: Vec<(String, String)>,
+    /// Optional SPKI SHA-256 digest this fake service presents during TLS.
+    key: Option<[u8; 32]>,
     /// Answers one call, then is spent: the answers of a URL come in the order declared.
     once: bool,
     spent: bool,
@@ -44,15 +52,136 @@ enum Answer {
     },
     Timeout,
     Unreachable,
+    /// An event stream: what it sends, then how it stops.
+    Stream {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+        ending: Ending,
+    },
+}
+
+/// How a faked stream stops.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Ending {
+    End,
+    Cut,
+    Silent,
 }
 
 tokio::task_local! {
     static CURRENT: Shared;
+    static HOLD: Arc<Hold>;
+}
+
+/// How long what runs during a held call may take: a wait for what the held request holds,
+/// a lock of its transaction, would otherwise never end.
+const MEANWHILE_WAIT: Duration = Duration::from_secs(30);
+
+/// The call one request of a test pauses: the first to `url`.
+struct Hold {
+    /// The URL as fakes compare it: without its query.
+    url: String,
+    /// Taken by the call held: the next ones go through.
+    gate: Mutex<Option<Gate>>,
+}
+
+struct Gate {
+    arrived: oneshot::Sender<()>,
+    /// Sent, or dropped when the test fails: either way the call goes on.
+    release: oneshot::Receiver<()>,
+}
+
+/// Pauses the call being made, when it is the one the test holds.
+async fn pause(url: &str) {
+    let Ok(hold) = HOLD.try_with(Arc::clone) else {
+        return;
+    };
+    if !url::parse(url).is_ok_and(|target| target.match_key() == hold.url) {
+        return;
+    }
+    let gate = hold.gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(gate) = gate {
+        // Neither end can be waited for once the test gave up: both errors mean go on.
+        let _ = gate.arrived.send(());
+        let _ = gate.release.await;
+    }
+}
+
+/// Runs `work`, its first call to `url` waiting while `meanwhile` runs. Gives what `work`
+/// gave, and whether the call was made.
+pub async fn held<T>(
+    url: &str,
+    meanwhile: impl Future<Output = ()>,
+    work: impl Future<Output = T>,
+) -> (T, bool) {
+    let (arrived, arrival) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel();
+    let hold = Arc::new(Hold {
+        url: key_of(url, "during_call"),
+        gate: Mutex::new(Some(Gate {
+            arrived,
+            release: released,
+        })),
+    });
+    let mut work = pin!(HOLD.scope(hold, work));
+    let mut meanwhile = pin!(async {
+        if tokio::time::timeout(MEANWHILE_WAIT, meanwhile)
+            .await
+            .is_err()
+        {
+            panic!(
+                "What runs `during_call` is still running after {}s: it may wait for what the held request holds, such as a row it locked before this call.",
+                MEANWHILE_WAIT.as_secs()
+            );
+        }
+    });
+    let (mut arrival, mut release) = (Some(arrival), Some(release));
+    let (mut output, mut called) = (None, false);
+    // Both are polled here, not one after the other: the held call may be a future of
+    // `work` whose siblings have to go on for `meanwhile` to end.
+    poll_fn(|cx| {
+        if output.is_none()
+            && let Poll::Ready(done) = work.as_mut().poll(cx)
+        {
+            output = Some(done);
+        }
+        // `work` may have just made the call: asked after polling it. Polled, not only
+        // read: the call of a task wakes nothing else here.
+        if let Some(waiting) = &mut arrival
+            && let Poll::Ready(arrived) = Pin::new(waiting).poll(cx)
+        {
+            called = arrived.is_ok();
+            arrival = None;
+        }
+        if called && let Some(sender) = release.take() {
+            match meanwhile.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    let _ = sender.send(());
+                    // The held call goes on at the next poll of `work`.
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                Poll::Pending => release = Some(sender),
+            }
+        }
+        match (output.is_some(), called && release.is_some()) {
+            (true, false) => Poll::Ready(()),
+            _ => Poll::Pending,
+        }
+    })
+    .await;
+    (output.expect("`work` ended"), called)
 }
 
 /// A task spawned in a test calls the services the test faked: the fakes of the request
 /// or task that spawns it go with it.
 fn task(future: TaskFuture) -> TaskFuture {
+    // The call a test holds may be made by a task.
+    let future: TaskFuture = match HOLD.try_with(Arc::clone) {
+        Ok(hold) => Box::pin(HOLD.scope(hold, future)),
+        Err(_) => future,
+    };
     match CURRENT.try_with(Clone::clone) {
         Ok(shared) => Box::pin(CURRENT.scope(shared, future)),
         Err(_) => future,
@@ -64,6 +193,7 @@ balise_core::__register_scope!(
     Scope {
         request: |response, _| response,
         task,
+        source: task,
     }
 );
 
@@ -125,13 +255,38 @@ pub fn calls(shared: &Shared) -> Vec<HttpCall> {
         .clone()
 }
 
+/// The URL a test names, for `fake_http` or `during_call`: callable, and without query.
+fn parsed(url: &str, what: &str) -> url::Target {
+    let target = url::parse(url)
+        .unwrap_or_else(|reason| panic!("`{what}` needs a URL that can be called: {reason}"));
+    if url.contains('?') {
+        let instead = match what {
+            "fake_http" => ": ask for a parameter with `.query(\"name\", \"value\")`",
+            _ => ": any query of a call to it is held",
+        };
+        panic!("`{what}` needs a URL without its query{instead}");
+    }
+    target
+}
+
+fn key_of(url: &str, what: &str) -> String {
+    parsed(url, what).match_key()
+}
+
+/// Panics unless `url` can name the calls to hold, as soon as the test declares it.
+pub fn check_held_url(url: &str) {
+    parsed(url, "during_call");
+}
+
 /// What a service answers, being declared: `app.fake_http(url).json(json!({ … }))`.
-#[must_use = "a fake answers once it ends with `.json(…)`, `.text(…)`, `.bytes(…)`, `.empty()`, `.timeout()` or `.unreachable()`"]
+#[must_use = "a fake answers once it ends with `.json(…)`, `.text(…)`, `.bytes(…)`, `.empty()`, `.timeout()`, `.unreachable()`, or `.events()` then `.end()`, `.cut()` or `.silent()`"]
 pub struct FakeHttp {
     shared: Shared,
     url: String,
+    tls: bool,
     method: Option<String>,
     query: Vec<(String, String)>,
+    key: Option<[u8; 32]>,
     once: bool,
     status: u16,
     headers: Vec<(String, String)>,
@@ -140,19 +295,14 @@ pub struct FakeHttp {
 impl FakeHttp {
     #[doc(hidden)]
     pub fn new(shared: Shared, url: &str) -> FakeHttp {
-        let target = url::parse(url).unwrap_or_else(|reason| {
-            panic!("`fake_http` needs a URL that can be called: {reason}")
-        });
-        if url.contains('?') {
-            panic!(
-                "`fake_http` needs a URL without its query: ask for a parameter with `.query(\"name\", \"value\")`"
-            );
-        }
+        let target = parsed(url, "fake_http");
         FakeHttp {
             shared,
             url: target.match_key(),
+            tls: target.tls,
             method: None,
             query: Vec::new(),
+            key: None,
             once: false,
             status: 200,
             headers: Vec::new(),
@@ -206,6 +356,24 @@ impl FakeHttp {
         self
     }
 
+    /// Declares the public key fingerprint (`"sha256:<64 hex>"`) this fake service shows,
+    /// compared against `.pinned(…)` on the call: same key answers, another key fails as `502`
+    /// `UPS0011`, and an unpinned call fails as `502` `UPS0001`. A fake without `.key(…)`
+    /// answers pinned and unpinned calls alike. Panics on a malformed fingerprint or `http://`.
+    #[doc(alias("pinned", "fingerprint", "tls", "self_signed", "wrong_key"))]
+    pub fn key(mut self, fingerprint: &str) -> FakeHttp {
+        let digest = pin::parse(fingerprint).unwrap_or_else(|reason| {
+            panic!(
+                "`fake_http().key(…)` needs a valid fingerprint (`sha256:` followed by 64 hexadecimal characters): {reason}"
+            )
+        });
+        if !self.tls {
+            panic!("`fake_http().key(…)` needs an `https://` URL");
+        }
+        self.key = Some(digest);
+        self
+    }
+
     /// Answers with `body` as JSON: `.json(json!({ "rates": { "USD": 1.08 } }))`.
     pub fn json(mut self, body: impl SendJson) {
         let mut text = String::new();
@@ -252,12 +420,43 @@ impl FakeHttp {
         self.register(Answer::Unreachable)
     }
 
+    /// Answers with a stream of server-sent events, for `.events()`: its events in order, then
+    /// how it stops, `.end()`, `.cut()` or `.silent()`. Refusals are `.status(401).empty()`.
+    ///
+    /// ```ignore
+    /// app.fake_http(url)
+    ///     .once()
+    ///     .events()
+    ///     .event(FakeEvent::json(json!({ "cpu": 12 })).name("metric").id("1"))
+    ///     .cut();
+    /// app.fake_http(url)
+    ///     .events()
+    ///     .event(FakeEvent::json(json!({ "cpu": 15 })).name("metric").id("2"))
+    ///     .end();
+    /// ```
+    #[doc(alias("sse", "stream", "event_source"))]
+    pub fn events(mut self) -> FakeEvents {
+        if !self
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            self.headers
+                .push(("content-type".into(), "text/event-stream".into()));
+        }
+        FakeEvents {
+            fake: self,
+            body: String::new(),
+        }
+    }
+
     fn register(self, answer: Answer) {
         let mut faked = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         faked.declare(Fake {
             method: self.method.clone(),
             url: self.url.clone(),
             query: self.query.clone(),
+            key: self.key,
             once: self.once,
             spent: false,
             answer,
@@ -265,9 +464,115 @@ impl FakeHttp {
     }
 }
 
+/// The stream a fake service sends, being declared: `app.fake_http(url).events()`.
+#[must_use = "a fake stream answers once it ends with `.end()`, `.cut()` or `.silent()`"]
+pub struct FakeEvents {
+    fake: FakeHttp,
+    /// The events as the service would write them.
+    body: String,
+}
+
+impl FakeEvents {
+    /// Sends this event next.
+    pub fn event(mut self, event: FakeEvent) -> FakeEvents {
+        if let Some(name) = &event.name {
+            self.body.push_str(&format!("event: {name}\n"));
+        }
+        if let Some(id) = &event.id {
+            self.body.push_str(&format!("id: {id}\n"));
+        }
+        for line in event.data.replace("\r\n", "\n").split(['\r', '\n']) {
+            self.body.push_str(&format!("data: {line}\n"));
+        }
+        self.body.push('\n');
+        self
+    }
+
+    /// Asks the app to wait `delay` before opening the stream again: `events.retry()`.
+    pub fn retry(mut self, delay: Duration) -> FakeEvents {
+        self.body
+            .push_str(&format!("retry: {}\n", delay.as_millis()));
+        self
+    }
+
+    /// The service ends the stream: `next()` returns `None` after the events.
+    pub fn end(self) {
+        self.register(Ending::End)
+    }
+
+    /// The connection is cut after the events: `next()` fails as `UPS0013`.
+    pub fn cut(self) {
+        self.register(Ending::Cut)
+    }
+
+    /// The service says nothing more: `next()` fails as `UPS0014` after the events, at once.
+    pub fn silent(self) {
+        self.register(Ending::Silent)
+    }
+
+    fn register(self, ending: Ending) {
+        let answer = Answer::Stream {
+            status: self.fake.status,
+            headers: self.fake.headers.clone(),
+            body: self.body.into_bytes(),
+            ending,
+        };
+        self.fake.register(answer)
+    }
+}
+
+/// An event of a faked stream: `FakeEvent::json(json!({ "cpu": 12 })).name("metric").id("1")`.
+#[derive(Debug, Clone)]
+pub struct FakeEvent {
+    name: Option<String>,
+    id: Option<String>,
+    data: String,
+}
+
+impl FakeEvent {
+    /// An event whose data is `body` as JSON.
+    pub fn json(body: impl SendJson) -> FakeEvent {
+        let mut text = String::new();
+        json::write_value(&mut text, &balise_core::wire::to_value(body));
+        FakeEvent::text(&text)
+    }
+
+    /// An event whose data is `body` as text.
+    pub fn text(body: &str) -> FakeEvent {
+        FakeEvent {
+            name: None,
+            id: None,
+            data: body.to_string(),
+        }
+    }
+
+    /// Names the event, `event.name()`; `"message"` by default. Panics on a line break.
+    pub fn name(mut self, name: &str) -> FakeEvent {
+        self.name = Some(one_line("name", name));
+        self
+    }
+
+    /// Gives the event an id, `event.id()`. Panics on a line break.
+    pub fn id(mut self, id: &str) -> FakeEvent {
+        self.id = Some(one_line("id", id));
+        self
+    }
+}
+
+fn one_line(what: &str, value: &str) -> String {
+    assert!(
+        !value.contains(['\r', '\n']),
+        "`FakeEvent::{what}` needs a value without line breaks"
+    );
+    value.to_string()
+}
+
 /// What a call finds among the fakes.
 enum Found {
-    Answer(Answer),
+    Answer {
+        key: Option<[u8; 32]>,
+        answer: Answer,
+    },
     /// Its `.once()` fakes all answered, and no other is left: how many did.
     Spent(usize),
     /// No fake asks for it: the names the fakes of the URL ask for, one list per fake.
@@ -306,7 +611,10 @@ impl Faked {
             .position(|fake| fake.once && !fake.spent && matches(fake));
         if let Some(index) = pending {
             self.fakes[index].spent = true;
-            return Found::Answer(self.fakes[index].answer.clone());
+            return Found::Answer {
+                key: self.fakes[index].key,
+                answer: self.fakes[index].answer.clone(),
+            };
         }
         let persistent = self
             .fakes
@@ -315,7 +623,10 @@ impl Faked {
             .filter(|(_, fake)| !fake.once && matches(fake))
             .max_by_key(|(index, fake)| (fake.query.len(), *index));
         if let Some((_, fake)) = persistent {
-            return Found::Answer(fake.answer.clone());
+            return Found::Answer {
+                key: fake.key,
+                answer: fake.answer.clone(),
+            };
         }
         let spent = self
             .fakes
@@ -366,17 +677,30 @@ fn describe(query: &[(String, String)], asked: &[Vec<String>]) -> String {
     }
 }
 
-/// The answer of the fake that matches `call`, after recording the call.
-pub(crate) async fn answer(
-    call: Call,
-    _settings: Settings,
-) -> Result<(String, Result<Reply, Failure>), Error> {
+/// The fake that matches a call, checked as far as a connection goes: what it answers, or
+/// why the call fails before an answer.
+struct Matched {
+    host: String,
+    result: Result<Answer, Failure>,
+}
+
+/// Finds the fake that matches `call`, after recording the call.
+fn matched(call: &Call) -> Result<Matched, Error> {
     let target = url::parse(&call.url);
     let Ok(target) = target else {
-        return Ok((
-            String::new(),
-            Err(Failure::Invalid(target.unwrap_err().to_string())),
-        ));
+        return Ok(Matched {
+            host: String::new(),
+            result: Err(Failure::Invalid(target.unwrap_err().to_string())),
+        });
+    };
+    let expected_pin = match pin::validate(call.pinned.as_deref(), target.tls) {
+        Ok(expected) => expected,
+        Err(reason) => {
+            return Ok(Matched {
+                host: String::new(),
+                result: Err(Failure::InvalidPin(reason.to_string())),
+            });
+        }
     };
     let shared = CURRENT.try_with(|shared| shared.clone()).ok();
     let query = target.query_pairs();
@@ -405,8 +729,8 @@ pub(crate) async fn answer(
         (found, count)
     });
     let host = target.authority.clone();
-    let answer = match found {
-        Some((Found::Answer(answer), _)) => answer,
+    let (fake_key, answer) = match found {
+        Some((Found::Answer { key, answer }, _)) => (key, answer),
         Some((Found::Spent(answered), count)) => {
             return Err(Error::coded(
                 500,
@@ -442,28 +766,106 @@ pub(crate) async fn answer(
             ));
         }
     };
-    match answer {
-        Answer::Reply { body, .. } if body.len() > call.max_response => {
-            Ok((host, Err(Failure::TooLarge(call.max_response))))
-        }
-        Answer::Reply {
-            status,
-            headers,
-            body,
-        } => Ok((
-            host,
-            Ok(Reply {
+    // The connection comes before the key, and the key before the answer.
+    let result = match (answer, fake_key) {
+        (Answer::Timeout, _) => Err(Failure::Slow(call.timeout)),
+        (Answer::Unreachable, _) => Err(Failure::Unreachable("a test made it unreachable".into())),
+        (answer, None) => Ok(answer),
+        (answer, Some(server_key)) => match expected_pin {
+            None => Err(Failure::Unreachable(
+                "the service shows a key of its own and the call pins none".into(),
+            )),
+            Some(pinned) if pinned != server_key => Err(Failure::WrongKey(Some(format!(
+                "server key is {}",
+                pin::format(&server_key)
+            )))),
+            Some(_) => Ok(answer),
+        },
+    };
+    Ok(Matched { host, result })
+}
+
+/// The whole answer of the fake that matches `call`.
+pub(crate) async fn answer(
+    call: Call,
+    _settings: Settings,
+) -> Result<(String, Result<Reply, Failure>), Error> {
+    // The fake is chosen as the call arrives, then the test may hold it.
+    let matched = matched(&call);
+    pause(&call.url).await;
+    let Matched { host, result } = matched?;
+    let result = result.and_then(|answer| {
+        let (status, headers, body) = match answer {
+            Answer::Reply {
+                status,
+                headers,
+                body,
+            } => (status, headers, body),
+            // A stream read as a whole answer: it must end to be one.
+            Answer::Stream {
+                status,
+                headers,
+                body,
+                ending,
+            } => match ending {
+                Ending::End => (status, headers, body),
+                Ending::Cut => return Err(Failure::Unreachable("a test cut it".into())),
+                Ending::Silent => return Err(Failure::Slow(call.timeout)),
+            },
+            Answer::Timeout | Answer::Unreachable => unreachable!("`matched` gives a failure"),
+        };
+        match body.len() > call.max_response {
+            true => Err(Failure::TooLarge(call.max_response)),
+            false => Ok(Reply {
                 status,
                 headers,
                 body,
             }),
-        )),
-        Answer::Timeout => Ok((host, Err(Failure::Slow(call.timeout)))),
-        Answer::Unreachable => Ok((
-            host,
-            Err(Failure::Unreachable("a test made it unreachable".into())),
-        )),
-    }
+        }
+    });
+    Ok((host, result))
+}
+
+/// What the fake of an event stream answers.
+pub(crate) struct Opened {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub ending: Ending,
+}
+
+/// The stream of the fake that matches `call`. A fake of a whole answer is read as a stream
+/// that ends.
+pub(crate) async fn open_stream(call: Call) -> Result<(String, Result<Opened, Failure>), Error> {
+    // A stream is held as it opens.
+    let matched = matched(&call);
+    pause(&call.url).await;
+    let Matched { host, result } = matched?;
+    let result = result.map(|answer| match answer {
+        Answer::Reply {
+            status,
+            headers,
+            body,
+        } => Opened {
+            status,
+            headers,
+            body,
+            ending: Ending::End,
+        },
+        Answer::Stream {
+            status,
+            headers,
+            body,
+            ending,
+        } => Opened {
+            status,
+            headers,
+            body,
+            ending,
+        },
+        Answer::Timeout | Answer::Unreachable => unreachable!("`matched` gives a failure"),
+    });
+    Ok((host, result))
 }
 
 #[cfg(test)]
@@ -476,6 +878,7 @@ mod tests {
             method: method.map(str::to_string),
             url: target.match_key(),
             query: sorted(target.query_pairs()),
+            key: None,
             once: false,
             spent: false,
             answer,
@@ -501,11 +904,23 @@ mod tests {
     }
 
     fn is_timeout(found: Found) -> bool {
-        matches!(found, Found::Answer(Answer::Timeout))
+        matches!(
+            found,
+            Found::Answer {
+                answer: Answer::Timeout,
+                ..
+            }
+        )
     }
 
     fn is_unreachable(found: Found) -> bool {
-        matches!(found, Found::Answer(Answer::Unreachable))
+        matches!(
+            found,
+            Found::Answer {
+                answer: Answer::Unreachable,
+                ..
+            }
+        )
     }
 
     const U: &str = "https://api.example.com/v1/x";
@@ -616,7 +1031,10 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(
                 ask(&mut faked, U, "GET"),
-                Found::Answer(Answer::Reply { status: 200, .. })
+                Found::Answer {
+                    answer: Answer::Reply { status: 200, .. },
+                    ..
+                }
             ));
         }
     }
@@ -680,5 +1098,169 @@ mod tests {
     #[should_panic(expected = ".query(")]
     fn a_query_in_the_url_of_a_fake_panics() {
         let _ = FakeHttp::new(Shared::default(), "https://api.example.com/x?a=1");
+    }
+
+    #[test]
+    #[should_panic(expected = "valid fingerprint")]
+    fn a_malformed_fingerprint_in_fake_key_panics() {
+        let _ = FakeHttp::new(Shared::default(), U).key("not-a-valid-fingerprint");
+    }
+
+    #[test]
+    #[should_panic(expected = "https://")]
+    fn a_fake_key_on_plain_http_panics() {
+        let _ = FakeHttp::new(Shared::default(), "http://api.example.com/x")
+            .key(crate::pin::test_certs::FP_A);
+    }
+
+    #[tokio::test]
+    async fn fake_key_checks_pinned_calls_and_rejects_mismatch_or_missing_pin() {
+        use crate::http::outcome;
+        use crate::pin::test_certs::{FP_A, FP_B};
+        use std::time::Duration;
+
+        let shared = Shared::default();
+        let make_call = |url: &str, pinned: Option<&str>| Call {
+            method: "GET".into(),
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(5),
+            max_response: 1024,
+            pinned: pinned.map(str::to_string),
+        };
+        let settings = crate::settings::settings();
+
+        // Fake with key A: matching pin succeeds (including uppercase hex).
+        FakeHttp::new(shared.clone(), U).key(FP_A).text("matched");
+        let upper_a = format!(
+            "sha256:{}",
+            FP_A.strip_prefix("sha256:").unwrap().to_ascii_uppercase()
+        );
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(U, Some(&upper_a)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap().text().unwrap(), "matched");
+
+        // Wrong pin against fake with key A: 502 UPS0011 with server key cause.
+        let (host, res) = scoped(shared.clone(), answer(make_call(U, Some(FP_B)), settings))
+            .await
+            .unwrap();
+        let err = outcome(host, res).unwrap_err();
+        assert_eq!((err.status(), err.code()), (502, "UPS0011"));
+        assert!(err.event().render_text(false).contains(FP_A));
+
+        // No pin against fake with key A: 502 UPS0001 with clear cause.
+        let (host, res) = scoped(shared.clone(), answer(make_call(U, None), settings))
+            .await
+            .unwrap();
+        let err = outcome(host, res).unwrap_err();
+        assert_eq!((err.status(), err.code()), (502, "UPS0001"));
+        assert!(
+            err.message().contains("key of its own") && err.message().contains("pins none"),
+            "{}",
+            err.message()
+        );
+
+        // A fake with no `.key(…)` still answers pinned calls as today.
+        let other = "https://public.example.com/v1/x";
+        FakeHttp::new(shared.clone(), other).text("public");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(other, Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap().text().unwrap(), "public");
+
+        // `.once()` with a rotated key followed by the expected key models a re-pair flow.
+        let agent = "https://agent.local/status";
+        FakeHttp::new(shared.clone(), agent)
+            .once()
+            .key(FP_B)
+            .text("rotated");
+        FakeHttp::new(shared.clone(), agent)
+            .key(FP_A)
+            .text("paired");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(agent, Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap_err().code(), "UPS0011");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(agent, Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap().text().unwrap(), "paired");
+
+        // Invalid pin or `http://` with `.pinned(…)` fails with 500 UPS0012 before matching fakes.
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call("http://agent.local/status", Some(FP_A)), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap_err().code(), "UPS0012");
+        let (host, res) = scoped(
+            shared.clone(),
+            answer(make_call(agent, Some("bad-pin")), settings),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome(host, res).unwrap_err().code(), "UPS0012");
+    }
+
+    #[tokio::test]
+    async fn the_siblings_of_a_held_call_go_on() {
+        let (sent, received) = oneshot::channel();
+        // `meanwhile` waits for a sibling of the held call, in the same future.
+        let work = async {
+            let mut call = pin!(pause(U));
+            let mut sibling = Some(sent);
+            poll_fn(|cx| {
+                let done = call.as_mut().poll(cx);
+                if let Some(sent) = sibling.take() {
+                    sent.send(()).unwrap();
+                }
+                done
+            })
+            .await;
+        };
+        let ((), called) = held(U, async { received.await.unwrap() }, work).await;
+        assert!(called);
+    }
+
+    #[tokio::test]
+    async fn only_the_first_call_to_the_url_is_held() {
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let meanwhile = async { ran.store(true, std::sync::atomic::Ordering::Relaxed) };
+        let ((), called) = held(U, meanwhile, async {
+            pause("https://api.example.com/v1/other").await;
+            assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+            pause(&format!("{U}?q=1")).await;
+            assert!(ran.load(std::sync::atomic::Ordering::Relaxed));
+            pause(U).await;
+        })
+        .await;
+        assert!(called);
+    }
+
+    #[tokio::test]
+    async fn meanwhile_does_not_run_without_the_call() {
+        let (answer, called) = held(U, async { panic!("not run") }, async { 1 }).await;
+        assert_eq!((answer, called), (1, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "still running after 30s")]
+    async fn what_runs_meanwhile_does_not_wait_for_ever() {
+        held(U, std::future::pending(), pause(U)).await;
     }
 }

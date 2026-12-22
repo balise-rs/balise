@@ -3,7 +3,7 @@
 codes! {
     JOB0001 {
         title: "A job failed and will run again",
-        message: "The job `{job}` failed (attempt {attempts} of {max}): {cause}; it runs again in {wait}",
+        message: "The job `{job}` (`{id}`) failed (attempt {attempts} of {max}): {cause}; it runs again in {wait}",
         fix: "Nothing to fix when an outside service was down for a moment. When it fails every time, read the cause and fix the job: its writes of the failed attempt are rolled back, so it can run again as it is.",
         explanation: r#"
 A job is a function with `#[balise::job]`, queued in the database with `jobs.enqueue(…)`. A
@@ -21,7 +21,7 @@ the transaction that also removes the job.
     }
     JOB0002 {
         title: "A job ran too long",
-        message: "The job `{job}` was still running after {timeout} (attempt {attempts} of {max}): it was stopped and its writes rolled back; it runs again in {wait}",
+        message: "The job `{job}` (`{id}`) was still running after {timeout} (attempt {attempts} of {max}): it was stopped and its writes rolled back; it runs again in {wait}",
         fix: "Split the work into jobs that each end sooner, one job per step, each enqueueing the next with `jobs.enqueue(…)`; or give this job the time it needs, `#[balise::job(timeout = \"30m\")]`. Look for a call to an outside service with no timeout.",
         explanation: r#"
 Each attempt of a job has a time limit: `jobs.timeout` (10 minutes by default), or the
@@ -35,7 +35,7 @@ in its own transaction, restarts from the step that failed and not from the star
     }
     JOB0003 {
         title: "A job given up",
-        message: "The job `{job}` was given up after {attempts} attempt(s): {cause}",
+        message: "The job `{job}` (`{id}`) was given up after {attempts} attempt(s): {cause}",
         fix: "Read the cause and fix what it names, then run it again with `balise jobs retry {id}` (in dev), or `jobs.retry(&id)` from a route of the app. The job stays in `balise_jobs` with its error.",
         explanation: r#"
 A job that still fails at its last attempt is not tried again. Its row stays in the table
@@ -50,7 +50,7 @@ after recording why.
     }
     JOB0004 {
         title: "A job nobody declares",
-        message: "The job `{job}` is queued but no function declares it: it is given up",
+        message: "The job `{job}` (`{id}`) is queued but no function declares it: it is given up",
         fix: "Declare the function again with `#[balise::job]` at the same module path, or, if it was renamed or moved, retry the job once the function is back: `balise jobs retry {id}`. To rename a job, let its queue drain first.",
         explanation: r#"
 A queued job is stored under the module path of its function, `crate::mail::send_digest`.
@@ -63,7 +63,7 @@ queue drain, then rename.
     }
     JOB0005 {
         title: "A job payload that cannot be read",
-        message: "The job `{job}` was queued with a payload its function cannot read: {cause}",
+        message: "The job `{job}` (`{id}`) was queued with a payload its function cannot read: {cause}",
         fix: "Change the payload struct in a way old payloads still read: add an `Option<…>` field rather than a required one, and leave a field in place until the queue has drained. Then `balise jobs retry {id}`.",
         explanation: r#"
 The payload of a job, a struct that derives `JobArgs`, is written as JSON when the job is
@@ -76,7 +76,7 @@ Such a job is given up without attempts and stays in `balise_jobs`. Adding a fie
     }
     JOB0006 {
         title: "A job lost its lease",
-        message: "The job `{job}` finished after another worker had taken it: its attempt is rolled back",
+        message: "The job `{job}` (`{id}`) finished after another worker had taken it: its attempt is rolled back",
         fix: "Give the job more time, `#[balise::job(timeout = \"30m\")]`, or make it faster: an attempt that outlives its lease is run again by another worker, and only one of the two may commit.",
         explanation: r#"
 A worker holds a job for a while, its lease: the job's time limit plus a margin. If the
@@ -143,6 +143,20 @@ A worker holds a job while it runs it, for a lease (see `JOB0006`). Deleting the
 stop the attempt, which would go on with its external effects and then find its job gone, so
 a cancel is refused until the attempt ends. If the worker died, the lease ends by itself and
 the job can be cancelled after it.
+"#,
+    }
+    JOB0012 {
+        title: "An equal unique job is already pending",
+        message: "The unique job `{job}` (`{id}`) cannot be retried: a pending run with the same payload is already in the queue",
+        fix: "Let the pending run finish, or cancel it with `balise jobs cancel <id>` / `jobs.cancel(&id)` before retrying. If the pending run replaces this failed one, cancel `{id}` to remove the failed row.",
+        explanation: r#"
+A job declared with `#[balise::job(unique)]` allows at most one pending run per payload at a
+time (queued, waiting for its time, waiting for a retry, or running). Once a run is given up
+(`JOB0003`), another run with the same payload can be queued.
+
+Retrying the given-up row while that new run is still pending would put two equal payloads in
+the queue at once, so `jobs.retry(&id)` and `balise jobs retry <id>` refuse it. Wait for the
+pending run to finish, or cancel the failed row if it is no longer needed.
 "#,
     }
 }

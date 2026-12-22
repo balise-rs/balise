@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use balise_core::cron::Cron;
 use balise_core::error_codes::{CMP0060, CMP0062};
-use balise_core::text::parse_duration;
+use balise_core::text::{parse_duration, parse_rate};
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Expr, FnArg, ItemFn, Lit, MetaNameValue, ReturnType, Token};
+use syn::{Expr, FnArg, ItemFn, Lit, Meta, ReturnType, Token};
 
 use crate::error;
 
@@ -84,11 +84,18 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let backoff = option(options.backoff.map(seconds));
     let timeout = option(options.timeout.map(seconds));
     let schedule = option(options.schedule.as_ref().map(|text| quote!(#text)));
+    let unique = options.unique;
+    let concurrency = option(options.concurrency.map(|n| quote!(#n)));
+    let rate = option(options.rate.map(|(count, period)| {
+        let period = seconds(period);
+        quote!(#private::JobRate { count: #count, period: #period })
+    }));
     let (named, call, no_payload) = match payload {
         Some(payload) => (
             quote! {
                 impl #private::JobOf for #payload {
                     const NAME: &'static str = ::core::concat!(::core::module_path!(), "::", #name_text);
+                    const UNIQUE: bool = #unique;
                 }
             },
             quote! {
@@ -142,6 +149,9 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             backoff: #backoff,
             timeout: #timeout,
             schedule: #schedule,
+            unique: #unique,
+            concurrency: #concurrency,
+            rate: #rate,
             file: ::core::file!(),
             line: ::core::line!(),
         });
@@ -156,6 +166,12 @@ struct Options {
     timeout: Option<Duration>,
     /// The cron text.
     schedule: Option<String>,
+    /// Skip queueing while an equal payload (or scheduled run) is already pending.
+    unique: bool,
+    /// At most this many runs of this job at once across all instances.
+    concurrency: Option<u32>,
+    /// At most this many runs of this job per rolling period across all instances.
+    rate: Option<(u32, Duration)>,
 }
 
 fn options(attr: TokenStream) -> syn::Result<Options> {
@@ -164,77 +180,165 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
         return Ok(options);
     }
     let given = syn::parse::Parser::parse2(
-        Punctuated::<MetaNameValue, Token![,]>::parse_terminated,
+        Punctuated::<Meta, Token![,]>::parse_terminated,
         attr.clone(),
     )
     .map_err(|_| {
         invalid(
             attr.span(),
-            "the options are written `attempts = 6, backoff = \"30s\", timeout = \"2m\", schedule = \"0 3 * * *\"`",
+            "the options are written `attempts = 6, backoff = \"30s\", timeout = \"2m\", schedule = \"0 3 * * *\", concurrency = 1, rate = \"10/m\", unique`",
         )
     })?;
-    for option in given {
-        let key = option.path.get_ident().map(ToString::to_string);
-        let span = option.value.span();
-        match key.as_deref() {
-            Some("attempts") => match &option.value {
-                Expr::Lit(literal) => match &literal.lit {
-                    Lit::Int(number) => match number.base10_parse::<u32>() {
-                        Ok(n @ 1..=100) => options.attempts = Some(n),
+    for meta in given {
+        match meta {
+            Meta::Path(path) => {
+                if path.is_ident("unique") {
+                    if options.unique {
+                        return Err(invalid(path.span(), "`unique` is written once"));
+                    }
+                    options.unique = true;
+                } else {
+                    return Err(invalid(
+                        path.span(),
+                        "the options are `attempts`, `backoff`, `timeout`, `schedule`, `concurrency`, `rate` and `unique`",
+                    ));
+                }
+            }
+            Meta::NameValue(option) => {
+                let key = option.path.get_ident().map(ToString::to_string);
+                let span = option.value.span();
+                match key.as_deref() {
+                    Some("attempts") => match &option.value {
+                        Expr::Lit(literal) => match &literal.lit {
+                            Lit::Int(number) => match number.base10_parse::<u32>() {
+                                Ok(n @ 1..=100) => options.attempts = Some(n),
+                                _ => {
+                                    return Err(invalid(
+                                        span,
+                                        "`attempts` is a number from 1 to 100",
+                                    ));
+                                }
+                            },
+                            _ => return Err(invalid(span, "`attempts` is a number from 1 to 100")),
+                        },
                         _ => return Err(invalid(span, "`attempts` is a number from 1 to 100")),
                     },
-                    _ => return Err(invalid(span, "`attempts` is a number from 1 to 100")),
-                },
-                _ => return Err(invalid(span, "`attempts` is a number from 1 to 100")),
-            },
-            Some(name @ ("backoff" | "timeout")) => {
-                let duration = match &option.value {
-                    Expr::Lit(literal) => match &literal.lit {
-                        Lit::Str(text) => parse_duration(&text.value()).filter(|d| !d.is_zero()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let Some(duration) = duration else {
-                    return Err(invalid(
-                        span,
-                        &format!(
-                            "`{name}` is a duration in text, such as `\"30s\"`, `\"2m\"` or `\"1h\"`"
-                        ),
-                    ));
-                };
-                match name {
-                    "backoff" => options.backoff = Some(duration),
-                    _ => options.timeout = Some(duration),
-                }
-            }
-            Some("schedule") => {
-                let text = match &option.value {
-                    Expr::Lit(literal) => match &literal.lit {
-                        Lit::Str(text) => text.clone(),
-                        _ => {
-                            return Err(schedule_error(
-                                span,
-                                "it is written in text: `schedule = \"0 3 * * *\"`",
+                    Some("concurrency") => {
+                        if options.concurrency.is_some() {
+                            return Err(invalid(
+                                option.path.span(),
+                                "`concurrency` is written once",
                             ));
                         }
-                    },
-                    _ => {
-                        return Err(schedule_error(
-                            span,
-                            "it is written in text: `schedule = \"0 3 * * *\"`",
+                        match &option.value {
+                            Expr::Lit(literal) => match &literal.lit {
+                                Lit::Int(number) => match number.base10_parse::<u32>() {
+                                    Ok(n @ 1..=100) => options.concurrency = Some(n),
+                                    _ => {
+                                        return Err(invalid(
+                                            span,
+                                            "`concurrency` is a number from 1 to 100",
+                                        ));
+                                    }
+                                },
+                                _ => {
+                                    return Err(invalid(
+                                        span,
+                                        "`concurrency` is a number from 1 to 100",
+                                    ));
+                                }
+                            },
+                            _ => {
+                                return Err(invalid(
+                                    span,
+                                    "`concurrency` is a number from 1 to 100",
+                                ));
+                            }
+                        }
+                    }
+                    Some("rate") => {
+                        if options.rate.is_some() {
+                            return Err(invalid(option.path.span(), "`rate` is written once"));
+                        }
+                        let parsed = match &option.value {
+                            Expr::Lit(literal) => match &literal.lit {
+                                Lit::Str(text) => parse_rate(&text.value()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let Some(rate) = parsed else {
+                            return Err(invalid(
+                                span,
+                                "`rate` is `<count>/<period>` in text, such as `\"10/m\"`, `\"5/s\"`, `\"100/h\"` or `\"10/30s\"` (count from 1 to 10000)",
+                            ));
+                        };
+                        options.rate = Some(rate);
+                    }
+                    Some(name @ ("backoff" | "timeout")) => {
+                        let duration = match &option.value {
+                            Expr::Lit(literal) => match &literal.lit {
+                                Lit::Str(text) => {
+                                    parse_duration(&text.value()).filter(|d| !d.is_zero())
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let Some(duration) = duration else {
+                            return Err(invalid(
+                                span,
+                                &format!(
+                                    "`{name}` is a duration in text, such as `\"30s\"`, `\"2m\"` or `\"1h\"`"
+                                ),
+                            ));
+                        };
+                        match name {
+                            "backoff" => options.backoff = Some(duration),
+                            _ => options.timeout = Some(duration),
+                        }
+                    }
+                    Some("schedule") => {
+                        let text = match &option.value {
+                            Expr::Lit(literal) => match &literal.lit {
+                                Lit::Str(text) => text.clone(),
+                                _ => {
+                                    return Err(schedule_error(
+                                        span,
+                                        "it is written in text: `schedule = \"0 3 * * *\"`",
+                                    ));
+                                }
+                            },
+                            _ => {
+                                return Err(schedule_error(
+                                    span,
+                                    "it is written in text: `schedule = \"0 3 * * *\"`",
+                                ));
+                            }
+                        };
+                        if let Err(reason) = Cron::parse(&text.value()) {
+                            return Err(schedule_error(span, &reason));
+                        }
+                        options.schedule = Some(text.value());
+                    }
+                    Some("unique") => {
+                        return Err(invalid(
+                            option.path.span(),
+                            "`unique` takes no value: write `#[balise::job(unique)]`",
                         ));
                     }
-                };
-                if let Err(reason) = Cron::parse(&text.value()) {
-                    return Err(schedule_error(span, &reason));
+                    _ => {
+                        return Err(invalid(
+                            option.path.span(),
+                            "the options are `attempts`, `backoff`, `timeout`, `schedule`, `concurrency`, `rate` and `unique`",
+                        ));
+                    }
                 }
-                options.schedule = Some(text.value());
             }
-            _ => {
+            Meta::List(list) => {
                 return Err(invalid(
-                    option.path.span(),
-                    "the options are `attempts`, `backoff`, `timeout` and `schedule`",
+                    list.path.span(),
+                    "the options are `attempts`, `backoff`, `timeout`, `schedule`, `concurrency`, `rate` and `unique`",
                 ));
             }
         }

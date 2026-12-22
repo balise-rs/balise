@@ -15,6 +15,8 @@ mod worker;
 
 #[cfg(feature = "dev")]
 mod command;
+#[cfg(feature = "dev")]
+mod steps;
 
 pub use jobs::{FailedJob, Jobs};
 

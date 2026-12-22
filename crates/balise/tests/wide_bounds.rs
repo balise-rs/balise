@@ -98,7 +98,7 @@ async fn wide_bounds_are_constraints_and_factories_meet_them() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
         targets.push((Engine::Postgres, url));
     }
     for (engine, url) in targets {

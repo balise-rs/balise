@@ -612,14 +612,6 @@ Order::owned_by(&user).get(db, id)
     .with(|o| o.lines.order_by(|l| l.quantity.desc()).limit(50)).await?.into()
 ```
 
-### #[channel]
-
-attribute, in the prelude
-
-`#[channel("/shops/{shop_id}/orders")]`: a channel clients subscribe to, its handler
-deciding who may. Its name becomes the function that names one of its instances:
-`channels.publish(shop_orders(shop_id), event)`.
-
 ### #[delete]
 
 attribute, in the prelude
@@ -651,6 +643,14 @@ attribute, in the prelude
 
 `#[put("/orders/{id}")]`: a handler for `PUT` requests on this path.
 
+### #[channel]
+
+attribute, in the prelude
+
+`#[channel("/shops/{shop_id}/orders")]`: a channel clients subscribe to, its handler
+deciding who may. Its name becomes the function that names one of its instances:
+`channels.publish(shop_orders(shop_id), event)`.
+
 ### Channel
 
 `pub struct Channel<E>` · in the prelude
@@ -664,13 +664,51 @@ What a channel's handler returns once it allows the subscription: `Ok(Channel::o
 
 Allows the subscription.
 
+### Channel::fed_by
+
+`pub fn fed_by<Params>(source: impl Task<Params>) -> Channel<E>` · method of `Channel`
+
+Allows the subscription to a channel fed by `source`, work that lasts as long as
+someone is subscribed: an `async move` closure with services as parameters, like a
+task's.
+
+```
+#[channel("/servers/{server_id}/metrics")]
+async fn server_metrics(server_id: Path<ServerId>, db: Db) -> Result<Channel<Metrics>> {
+    Server::get(db, server_id).await?; // who may subscribe
+    Ok(Channel::fed_by(async move |channels: Channels, http: Http| {
+        loop {
+            let metrics = read_metrics(&http, server_id).await?;
+            channels.publish(server_metrics(server_id), metrics); // sent at once
+            balise::sleep(Duration::from_secs(1)).await;
+        }
+    }))
+}
+```
+
+Each instance of the channel (each path) has one source, shared by its subscribers:
+the first one starts it, and it is stopped `realtime.source_linger` (10 s) after the
+last one has left, or when the app stops, at its current `await`. **It is built by the
+request of the first subscriber and serves all of them: it depends on the path only,
+and must capture nothing about who subscribes** (no user, no rights, no preference).
+Who may subscribe stays decided by the handler, for each subscriber.
+
+What it publishes is sent at once. It has no transaction: each statement of its `db`
+commits on its own. A source that fails closes its subscriptions with its error, and
+one that returns `Ok(())` closes them with `RT0007`; Balise does not restart it, the
+next subscription does. A subscriber that joins gets the events sent from then on.
+
+Each event makes the reads of the channel's resource stale, as any channel's: for a
+source that sends often, the page subscribes with `invalidate: false`.
+
 ### Channels
 
 `pub struct Channels` · in the prelude
 
 Publishes events on channels, in a handler or a task: `channels: Channels`. An event
 published in a request is sent once it succeeds, after its transaction is committed, and
-never when it fails; in a task, the same once the task returns `Ok`.
+never when it fails; in a task, the same once the task returns `Ok`; in the source of a
+channel (`Channel::fed_by`), at once.
 
 ### Channels::publish
 
@@ -1017,6 +1055,64 @@ such as `"14:30:00.5"` are accepted), and write as `HH:MM:SS` with `time.to_stri
 
 The time `hour:minute:second`, or `None` out of range.
 
+### #[seed]
+
+attribute, `use balise::seed;`
+
+`#[balise::seed]`: a dataset of the dev database, in `src/seeds/`, written with the
+factories; `balise seed <name>` empties the database and loads it, and `balise dev` loads
+`dev` in a new database.
+
+```
+#[balise::seed]
+async fn dev(db: Db) -> Result<()> {
+    Order::fake().create_many(db, 20).await?;
+    Ok(())
+}
+```
+
+### #[state]
+
+attribute, `use balise::state;`
+
+`#[balise::state]`: a function that creates one value of shared state at startup, read
+with `State<T>` by handlers and tasks.
+
+### Mail
+
+`pub struct Mail` · in the prelude
+
+A mail to send: `mailer.send(Mail { to, subject, text, html: None })`. `text` is what
+every mail client shows; `html`, when given, is what those that can show instead.
+
+### Mailer
+
+`pub struct Mailer` · in the prelude
+
+Sends mails: a handler or task parameter, `mailer: Mailer`.
+
+```
+mailer
+    .send(Mail {
+        to: order.contact.clone(),
+        subject: "Your order".into(),
+        text: format!("Order {} is received.", order.id),
+        html: None,
+    })
+    .await?;
+```
+
+The mail is sent once the request succeeds: with the `orm` module, it is written in the
+request's transaction and sent by a worker, at least once, even after a restart; a request
+that fails sends nothing.
+
+### Mailer::send
+
+`pub async fn send(&self, mail: Mail) -> Result<(), Error>` · method of `Mailer`
+
+Sends `mail` once the request or task succeeds. Refused only for an address that is
+not one, `MAIL0001`; what the mail server answers comes later, in the logs.
+
 ### Http
 
 `pub struct Http` · in the prelude
@@ -1045,10 +1141,13 @@ The answer is read as an `Input`: its types, not its rules, and the fields it do
 declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
 the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
 A service that fails is an error with a code, `502` (`UPS0001`,
-`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
-it; in production the body is the generic one and the code is in the logs. A call has
-`http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
-A redirect is not followed unless `http.max_redirects` says so (0 by default).
+`UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`, `UPS0011`, `UPS0013`, `UPS0015`),
+`504` (`UPS0003`, `UPS0014`) or `500` (`UPS0007`, `UPS0012`), so `?` answers it; in production the body is the generic one
+and the code is in the logs. A call has `http.timeout` (10 s), and a test never reaches
+the network: `app.fake_http(url)`. A service with its own certificate is trusted per call
+with `.pinned("sha256:…")`. A redirect is not followed unless `http.max_redirects` says so
+(0 by default). A service that streams server-sent events is read one event at a time with
+`.events()`(HttpRequest::events).
 
 ### Http::get
 
@@ -1080,6 +1179,76 @@ A `PATCH` of `url`.
 `pub fn delete(&self, url: &str) -> HttpRequest` · method of `Http`
 
 A `DELETE` of `url`.
+
+### HttpEvent
+
+`pub struct HttpEvent` · in the prelude
+
+One server-sent event: `HttpEvents::next`.
+
+### HttpEvent::name
+
+`pub fn name(&self) -> &str` · method of `HttpEvent`
+
+What kind of event it is, its `event:` line; `"message"` when it has none.
+
+### HttpEvent::id
+
+`pub fn id(&self) -> Option<&str>` · method of `HttpEvent`
+
+The `id:` of this event, if it has one. To resume, prefer
+`HttpEvents::last_event_id`, which keeps the last id over events without one.
+
+### HttpEvent::data
+
+`pub fn data(&self) -> &str` · method of `HttpEvent`
+
+What it carries, its `data:` lines joined by `\n`.
+
+### HttpEvent::json
+
+`pub fn json<T: Upstream>(&self) -> Result<T, Error>` · method of `HttpEvent`
+
+The data read as JSON into `T`, an `Input`, a `Vec` of them or a `JsonValue`, as
+`HttpResponse::json` reads an answer: `502` `UPS0004` if `T` cannot read it.
+
+### HttpEvents
+
+`pub struct HttpEvents` · in the prelude
+
+A stream of server-sent events being read: `HttpRequest::events`. Dropping it closes the
+connection.
+
+### HttpEvents::next
+
+`pub async fn next(&mut self) -> Result<Option<HttpEvent>, Error>` · method of `HttpEvents`
+
+The next event, as soon as it has arrived whole; `None` once the service has ended the
+stream. A cut is `UPS0013`, a silence longer than
+`idle_timeout`(HttpRequest::idle_timeout) `UPS0014`, an event over
+`max_event`(HttpRequest::max_event) `UPS0015`, text that is not UTF-8 `UPS0004`.
+After the end or an error, the connection is closed and it returns `None`.
+
+### HttpEvents::last_event_id
+
+`pub fn last_event_id(&self) -> Option<&str>` · method of `HttpEvents`
+
+The id to resume after, for `HttpRequest::last_event_id`: that of the last event
+received, or of the last one that had an id; the one the stream was opened with until
+then. An empty `id:` of the service forgets it.
+
+### HttpEvents::retry
+
+`pub fn retry(&self) -> Option<Duration>` · method of `HttpEvents`
+
+How long the service asks to wait before opening the stream again, its last `retry:`,
+if it sent one.
+
+### HttpEvents::header
+
+`pub fn header(&self, name: &str) -> Option<&str>` · method of `HttpEvents`
+
+A header of the answer that opened the stream, by name, whatever its case.
 
 ### HttpRequest
 
@@ -1116,14 +1285,102 @@ Sends `body` as JSON: an `Output` or a value of one, such as a `Vec` of them.
 
 `pub fn timeout(mut self, limit: Duration) -> HttpRequest` · method of `HttpRequest`
 
-Gives this call `limit` instead of `http.timeout`, redirects and answer included.
+Gives this call `limit` instead of `http.timeout`, redirects and answer included. For
+`events`(Self::events), it bounds opening the stream only: see
+`idle_timeout`(Self::idle_timeout).
 
 ### HttpRequest::max_size
 
 `pub fn max_size(mut self, bytes: usize) -> HttpRequest` · method of `HttpRequest`
 
 Gives this call `bytes` as the largest answer instead of `http.max_response`, larger
-or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`.
+or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`. It applies to
+the calls that read a whole answer, not to `events`(Self::events), which has no total
+size: see `max_event`(Self::max_event).
+
+### HttpRequest::pinned
+
+`pub fn pinned(mut self, fingerprint: &str) -> HttpRequest` · method of `HttpRequest`
+
+Trusts the service by the SHA-256 fingerprint of its public key (SPKI) instead of the
+public certificate authorities: `.pinned("sha256:<64 hex>")`.
+
+Only the leaf certificate's public key is checked (its name, dates and issuer are
+ignored), so a service reached by IP address or a certificate renewed with the same key
+keeps working. Compute the digest of a PEM certificate with:
+`openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256`.
+Requires an `https://` URL (`UPS0012` for an `http://` URL or a malformed fingerprint).
+If the service shows another key, TLS fails before any request byte is sent (`502`
+`UPS0011`), distinct from `UPS0001` (unreachable). Redirects to another host or port
+never inherit the pin.
+
+```
+let status: Status = http
+    .get(&url)
+    .pinned(&fingerprint)
+    .json()
+    .await
+    .map_err(|err| match err.code() {
+        "UPS0011" => AgentError::KeyChanged.into(),
+        "UPS0001" => AgentError::Unreachable.into(),
+        _ => err,
+    })?;
+```
+
+### HttpRequest::last_event_id
+
+`pub fn last_event_id(mut self, id: &str) -> HttpRequest` · method of `HttpRequest`
+
+Asks `events`(Self::events) for what follows the event `id`, sent as
+`Last-Event-ID`: after a cut, pass the `events.last_event_id()` of the stream. An empty
+`id` sends nothing, and the other calls ignore it. As any header but `Accept` and
+`Content-Type`, it does not follow a redirect to another host.
+
+### HttpRequest::idle_timeout
+
+`pub fn idle_timeout(mut self, limit: Duration) -> HttpRequest` · method of `HttpRequest`
+
+Lets the stream of `events`(Self::events) stay silent for `limit` instead of
+`http.idle_timeout` (60 s); a longer silence is `UPS0014`. The other calls ignore it:
+they have `timeout`(Self::timeout).
+
+### HttpRequest::max_event
+
+`pub fn max_event(mut self, bytes: usize) -> HttpRequest` · method of `HttpRequest`
+
+Lets one event of `events`(Self::events) hold `bytes` of data instead of
+`http.max_event` (1 MB); a larger one is `UPS0015`. The other calls ignore it: they have
+`max_size`(Self::max_size).
+
+### HttpRequest::events
+
+`pub async fn events(mut self) -> Result<HttpEvents, Error>` · method of `HttpRequest`
+
+Opens a stream of server-sent events and gives them one by one, as the service sends
+them. It returns once the service has answered `200` with `text/event-stream`, within
+`http.timeout`; the stream then has no total time nor size, only a longest silence
+(`idle_timeout`(Self::idle_timeout)) and a largest event
+(`max_event`(Self::max_event)). Dropping the `HttpEvents` closes the connection.
+
+```
+#[derive(Input)]
+pub struct Metric {
+    pub cpu: f64,
+}
+
+let mut events = http.get(&url).bearer(&key).events().await?;
+while let Some(event) = events.next().await? {
+    if event.name() == "metric" {
+        let metric: Metric = event.json()?;
+    }
+}
+```
+
+Refused to open: `UPS0005` (`401`, `403`), `UPS0009` (`3xx`), `UPS0002` (any other
+status, `429` too), and the errors of an unreachable service. Once open, `next()` tells
+a normal end, `Ok(None)`, from a cut, `UPS0013`. Balise never reconnects: call again
+with `last_event_id`(Self::last_event_id). A route is bound by `limits.timeout`, so a
+stream that lasts is read in a `balise::spawn` task.
 
 ### HttpRequest::send
 
@@ -1135,7 +1392,7 @@ too much is an error.
 
 ### HttpRequest::json
 
-`pub async fn json<T: Upstream>(mut self) -> Result<T, Error>` · method of `HttpRequest`
+`pub fn json<T: Upstream>(mut self) -> impl Future<Output = Result<T, Error>>` · method of `HttpRequest`
 
 Makes the call and reads the answer as `T`, an `Input`, a `Vec` of them, or a
 `JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
@@ -1209,64 +1466,6 @@ The answer as it is, bytes. A status that is not a success is an error as for
 
 The type the service says the answer has, without its parameters and in lower case:
 `image/jpeg`. It is a claim: `StoredFile::from_bytes` checks the content itself.
-
-### #[seed]
-
-attribute, `use balise::seed;`
-
-`#[balise::seed]`: a dataset of the dev database, in `src/seeds/`, written with the
-factories; `balise seed <name>` empties the database and loads it, and `balise dev` loads
-`dev` in a new database.
-
-```
-#[balise::seed]
-async fn dev(db: Db) -> Result<()> {
-    Order::fake().create_many(db, 20).await?;
-    Ok(())
-}
-```
-
-### #[state]
-
-attribute, `use balise::state;`
-
-`#[balise::state]`: a function that creates one value of shared state at startup, read
-with `State<T>` by handlers and tasks.
-
-### Mail
-
-`pub struct Mail` · in the prelude
-
-A mail to send: `mailer.send(Mail { to, subject, text, html: None })`. `text` is what
-every mail client shows; `html`, when given, is what those that can show instead.
-
-### Mailer
-
-`pub struct Mailer` · in the prelude
-
-Sends mails: a handler or task parameter, `mailer: Mailer`.
-
-```
-mailer
-    .send(Mail {
-        to: order.contact.clone(),
-        subject: "Your order".into(),
-        text: format!("Order {} is received.", order.id),
-        html: None,
-    })
-    .await?;
-```
-
-The mail is sent once the request succeeds: with the `orm` module, it is written in the
-request's transaction and sent by a worker, at least once, even after a restart; a request
-that fails sends nothing.
-
-### Mailer::send
-
-`pub async fn send(&self, mail: Mail) -> Result<(), Error>` · method of `Mailer`
-
-Sends `mail` once the request or task succeeds. Refused only for an address that is
-not one, `MAIL0001`; what the mail server answers comes later, in the logs.
 
 ### Secret
 
@@ -1442,6 +1641,8 @@ work that is fine to lose.
 
 Queues the job that takes `payload`, to run as soon as the request or job commits.
 Returns the job's id, to store if the job may have to be [cancelled](Self::cancel).
+For a `#[balise::job(unique)]`, skips inserting when an equal payload of the same job
+is already pending (queued, waiting or running) and returns the pending job's id.
 
 ### Jobs::enqueue_in
 
@@ -1478,7 +1679,8 @@ that attempt: what a page of the app lists, with a "Retry" button calling
 `pub async fn retry(&self, id: &str) -> Result<(), Error>` · method of `Jobs`
 
 Puts a job given up back in the queue, with all its attempts. Refused, `JOB0007`
-(404), for an id that is not a job given up.
+(404), for an id that is not a job given up, and `JOB0012` (409) for a unique job
+whose payload is already pending.
 
 ### #[startup]
 
@@ -1539,10 +1741,26 @@ queues nothing. A job is stored under the module path of its function, and one p
 type has one job. What it writes to the app's database is done once; what it does to an
 outside service may be done twice, so make it safe to repeat.
 
+Add `concurrency` and `rate` (`#[balise::job(concurrency = 1, rate = "10/m")]`) to limit
+runs of this job across all instances: `concurrency` (1 to 100) caps how many runs execute
+at once, and `rate` (`"<count>/<period>"`, count 1 to 10,000, period a bare unit `s`/`m`/
+`min`/`h`/`d` or any duration such as `"10/30s"` or `"1/500ms"`) caps how many runs start
+in any rolling period. Blocked runs wait in the queue without using attempts and without
+blocking other jobs.
+
+Add `unique` (`#[balise::job(unique)]`) to skip queueing when an equal payload of the same
+job is already pending (queued, waiting for its time, waiting for a retry, or running):
+`enqueue*` returns the pending job's id without adding a row. Because uniqueness holds
+while the job runs, a request queued during a run is dropped, so the running attempt may
+have read older data. Once the run finishes, is cancelled, or is given up, the same payload
+can be queued again.
+
 A job that runs by itself has `schedule`, a cron expression of five fields, read when the
 app compiles, in the time zone of the `jobs.timezone` setting (`UTC` by default). It takes
 no payload, only services; it runs once per period whatever the number of instances, and
-the runs missed while the app was down are made up for by one. A test calls its function.
+the runs missed while the app was down are made up for by one. Combining `schedule` with
+`unique` skips a tick while a previous run is still pending or running. A test calls its
+function.
 
 ```
 #[balise::job(schedule = "0 3 * * *")] // every day at 03:00; `*/15 * * * *`, `30 8 * * mon-fri`
@@ -2877,7 +3095,7 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestField`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::TestJob`, `balise::test::TestJobs`, `balise::test::FakeHttp`, `balise::test::HttpCall`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestField`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::TestJob`, `balise::test::TestJobs`, `balise::test::FakeEvent`, `balise::test::FakeEvents`, `balise::test::FakeHttp`, `balise::test::HttpCall`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -2975,6 +3193,20 @@ Subscribes to a channel as a page does, its path filled in, without the API's
 prefix: `app.subscribe("/shops/shop_1/orders").await`. Its handler runs first, and
 may refuse it: `assert_status`.
 
+### test::TestApp::sources
+
+`pub fn sources(&self) -> Vec<String>` · method of `test::TestApp`
+
+The paths of the channels whose source (`Channel::fed_by`) is running, sorted: one
+whose last subscriber left is still listed until `realtime.source_linger` is over.
+
+```
+let live = app.subscribe("/servers/srv_1/metrics").await;
+assert_eq!(app.sources(), ["/servers/srv_1/metrics"]);
+live.close().await;
+assert!(app.sources().is_empty());
+```
+
 ### test::TestApp::mails
 
 `pub async fn mails(&self) -> Vec<TestMail>` · method of `test::TestApp`
@@ -3047,6 +3279,10 @@ app.fake_http(url).once().status(503).empty();      // the 1st call
 app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
 app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
 ```
+
+`.key("sha256:…")` declares the public key fingerprint a self-signed service shows
+(see `FakeHttp::key`). A stream of server-sent events, for `.events()`, is faked with
+`.events()`, its events, then `.end()`, `.cut()` or `.silent()` (see `FakeHttp::events`).
 
 Among the fakes that match a call, the `.once()` ones answer first, then the one that
 asks for the most parameters, the newest among equals. A fake replaces the older ones
@@ -3226,9 +3462,35 @@ with files is read. `.field("caption", "New")`.
 A file of a form: `.file("logo", TestFile::sample("logo.png"))`. Given again for a
 field that takes several, a `Vec<File>`.
 
+### test::TestRequest::during_call
+
+`pub fn during_call(mut self, url: &str, meanwhile: impl AsyncFnOnce() + 'a) -> Self` · method of `test::TestRequest`
+
+Pauses the request at its first call to `url`, runs `meanwhile`, then lets the call
+be answered: what another request writes between what this one read and what it does
+with the answer of a service.
+
+```
+app.fake_http(GEOCODER).json(json!({ "lat": 48.8 }));
+app.post("/properties/{id}/sources")
+    .during_call(GEOCODER, async || {
+        app.patch("/properties/{id}").body(moved).send().await.assert_status(200);
+    })
+    .send()
+    .await;
+```
+
+The call held is the first this `send()` makes to `url` (any method and query), from
+its handler, a task it spawned or a job it queued; an event stream is held as it
+opens. The calls of the requests `meanwhile` sends are not held. Its fake is chosen
+when the call arrives, so `.once()` fakes go to calls in that order. A request that
+never calls `url` fails the test, `UPS0016`; a failed assertion in `meanwhile` fails
+it as any other. `meanwhile` must not wait for what the held request holds, such as a
+row its transaction locked: it fails after 30 s. Once per request.
+
 ### test::TestRequest::send
 
-`pub async fn send(mut self) -> TestResponse` · method of `test::TestRequest`
+`pub async fn send(self) -> TestResponse` · method of `test::TestRequest`
 
 Sends it, through the app's routes, limits and handlers.
 
@@ -3298,6 +3560,25 @@ Fails the test unless the subscription has this status: `200`, or a refusal.
 The next event published on it, or `None` when none comes within a second: what a
 request publishes is sent before its response.
 
+### test::TestSubscription::close
+
+`pub async fn close(self)` · method of `test::TestSubscription`
+
+Unsubscribes. When it was the last subscriber of a channel with a source, the source
+is stopped without its linger, and is gone when this returns.
+
+### test::TestSubscription::error
+
+`pub async fn error(&mut self) -> TestError` · method of `test::TestSubscription`
+
+Why the channel was closed, or refused: waits for it, skipping the events that come
+before, and fails the test when it is still open after 5 seconds.
+
+```
+let mut live = app.subscribe("/servers/srv_1/metrics").await;
+assert_eq!(live.error().await.code(), "SRV0001"); // its source failed
+```
+
 ### test::TestJobs::run
 
 `pub async fn run(&self)` · method of `test::TestJobs`
@@ -3326,6 +3607,60 @@ The jobs given up after their last attempt, the latest first.
 
 Ends the leases of the jobs being run, as if the workers that held them had died: the
 jobs are taken again by the next `run()`.
+
+### test::FakeEvent::json
+
+`pub fn json(body: impl SendJson) -> FakeEvent` · method of `test::FakeEvent`
+
+An event whose data is `body` as JSON.
+
+### test::FakeEvent::text
+
+`pub fn text(body: &str) -> FakeEvent` · method of `test::FakeEvent`
+
+An event whose data is `body` as text.
+
+### test::FakeEvent::name
+
+`pub fn name(mut self, name: &str) -> FakeEvent` · method of `test::FakeEvent`
+
+Names the event, `event.name()`; `"message"` by default. Panics on a line break.
+
+### test::FakeEvent::id
+
+`pub fn id(mut self, id: &str) -> FakeEvent` · method of `test::FakeEvent`
+
+Gives the event an id, `event.id()`. Panics on a line break.
+
+### test::FakeEvents::event
+
+`pub fn event(mut self, event: FakeEvent) -> FakeEvents` · method of `test::FakeEvents`
+
+Sends this event next.
+
+### test::FakeEvents::retry
+
+`pub fn retry(mut self, delay: Duration) -> FakeEvents` · method of `test::FakeEvents`
+
+Asks the app to wait `delay` before opening the stream again: `events.retry()`.
+
+### test::FakeEvents::end
+
+`pub fn end(self)` · method of `test::FakeEvents`
+
+The service ends the stream: `next()` returns `None` after the events.
+
+### test::FakeEvents::cut
+
+`pub fn cut(self)` · method of `test::FakeEvents`
+
+The connection is cut after the events: `next()` fails as `UPS0013`.
+
+### test::FakeEvents::silent
+
+`pub fn silent(self)` · method of `test::FakeEvents`
+
+The service says nothing more: `next()` fails as `UPS0014` after the events, at once.
 
 ### test::FakeHttp::method
 
@@ -3372,6 +3707,15 @@ Answers with this status, `503`; `200` by default.
 
 Answers with this header too: `.header("retry-after", "30")`.
 
+### test::FakeHttp::key
+
+`pub fn key(mut self, fingerprint: &str) -> FakeHttp` · method of `test::FakeHttp`
+
+Declares the public key fingerprint (`"sha256:<64 hex>"`) this fake service shows,
+compared against `.pinned(…)` on the call: same key answers, another key fails as `502`
+`UPS0011`, and an unpinned call fails as `502` `UPS0001`. A fake without `.key(…)`
+answers pinned and unpinned calls alike. Panics on a malformed fingerprint or `http://`.
+
 ### test::FakeHttp::json
 
 `pub fn json(mut self, body: impl SendJson)` · method of `test::FakeHttp`
@@ -3407,6 +3751,25 @@ The service takes too long: the call fails as `UPS0003`.
 `pub fn unreachable(self)` · method of `test::FakeHttp`
 
 The service cannot be reached: the call fails as `UPS0001`.
+
+### test::FakeHttp::events
+
+`pub fn events(mut self) -> FakeEvents` · method of `test::FakeHttp`
+
+Answers with a stream of server-sent events, for `.events()`: its events in order, then
+how it stops, `.end()`, `.cut()` or `.silent()`. Refusals are `.status(401).empty()`.
+
+```
+app.fake_http(url)
+    .once()
+    .events()
+    .event(FakeEvent::json(json!({ "cpu": 12 })).name("metric").id("1"))
+    .cut();
+app.fake_http(url)
+    .events()
+    .event(FakeEvent::json(json!({ "cpu": 15 })).name("metric").id("2"))
+    .end();
+```
 
 ### test::HttpCall::method
 
@@ -3540,6 +3903,8 @@ realtime.heartbeat = "25s"
   a duration such as `25s`, shorter than the idle timeout of the proxies in front; variable BALISE_REALTIME_HEARTBEAT
 realtime.max_channels = 50
   a whole number from 1, such as `50`; variable BALISE_REALTIME_MAX_CHANNELS
+realtime.source_linger = "10s"
+  a duration such as `10s`, `0s` to stop a source at once; variable BALISE_REALTIME_SOURCE_LINGER
 security.trusted_origins = (not set)
   origins separated by commas, each `https://host` or `https://host:port`, such as `https://app.example.com`; variable BALISE_SECURITY_TRUSTED_ORIGINS
 log.format = "text" in dev; "json" in test, prod
@@ -3578,6 +3943,10 @@ database.url = (not set)
   a URL: `postgres://user:password@host:5432/name`, with `?sslmode=` `disable`, `prefer`, `require`, `verify-ca` or `verify-full`, or `sqlite://path/to/file.db`; variable BALISE_DATABASE_URL or DATABASE_URL
 http.connect_timeout = "5s"
   a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_CONNECT_TIMEOUT
+http.idle_timeout = "60s"
+  a duration such as `500ms`, `10s` or `1m`; variable BALISE_HTTP_IDLE_TIMEOUT
+http.max_event = "1MB"
+  a size such as `64KB` or `1MB`; variable BALISE_HTTP_MAX_EVENT
 http.max_redirects = 0
   a number of redirects from 0 to 10; 0, the default, follows none; variable BALISE_HTTP_MAX_REDIRECTS
 http.max_response = "5MB"
@@ -3672,6 +4041,10 @@ session.lifetime = "30d"
 - `CLI0030` A module that cannot be removed
 - `CLI0031` A manifest that cannot be edited
 - `CLI0032` An extra service image could not be built
+- `CLI0033` A module the project already uses
+- `CLI0034` A module that cannot be added
+- `CLI0035` A manifest that cannot be edited to add a module
+- `CLI0036` Settings already in balise.toml
 - `CMP0001` Handler is not async
 - `CMP0002` Two request bodies
 - `CMP0003` Path parameters do not match the route
@@ -3888,6 +4261,7 @@ session.lifetime = "30d"
 - `JOB0009` An unknown time zone for the schedules
 - `JOB0010` Not a job to cancel
 - `JOB0011` A job a worker is running
+- `JOB0012` An equal unique job is already pending
 - `MAIL0001` Not an email address
 - `MAIL0002` A mail not sent yet
 - `MAIL0003` A mail given up
@@ -3903,12 +4277,14 @@ session.lifetime = "30d"
 - `PERF0009` Numbered pages on a large table
 - `PERF0010` A request over its budget
 - `PERF0011` Queries that grow with the data
+- `PERF0012` Event loop held by Balise
 - `RT0001` A subscriber too slow
 - `RT0002` No channel at this path
 - `RT0003` A subscription withdrawn
 - `RT0004` The server stops
 - `RT0005` Too many channels on one connection
 - `RT0006` The session of a connection ended
+- `RT0007` A channel's source ended
 - `RUN0001` Cannot start the server
 - `RUN0002` Application error code declared twice
 - `RUN0003` State not declared
@@ -3933,6 +4309,12 @@ session.lifetime = "30d"
 - `UPS0008` No fake for this call
 - `UPS0009` Service answered a redirect
 - `UPS0010` Fakes used up
+- `UPS0011` Service showed another key
+- `UPS0012` Invalid pinned key
+- `UPS0013` Event stream cut
+- `UPS0014` Event stream silent
+- `UPS0015` Event too large
+- `UPS0016` Held call never made
 - `VAL0001` Invalid input
 - `VAL0002` Invalid JSON body
 - `VAL0003` Unsupported content type
@@ -3959,7 +4341,7 @@ session.lifetime = "30d"
 - `balise migrate [freeze]`: Write the draft migration from the models (`balise dev` does it after each build), and `balise migrate freeze` to make it the next migration.
 - `balise rename <table.field> <new_name>`: Rename a field of a model, `balise rename orders.size height`, and record the rename of its column in the draft migration; `balise check` then shows each use of the old name.
 - `balise generate resource <name>`: Generate a resource to fill in, `balise generate resource shops`: its routes, inputs and outputs, model and tests, its rows in the dev dataset, and its pages in the front end.
-- `balise add npm|crate <package>[@version] | postgis`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.
+- `balise add npm|crate <package>[@version] | module <name> | postgis`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add module mail` turns on an optional module (`mail`, `http`, `jobs` or `auth`): its feature, its settings, its allowed commands, its tables and its blocks of `AGENTS.md`. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.
 - `balise remove resource <name> | module <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration. Or a module, `balise remove module mail`: its feature, its settings, its tables and its blocks of `AGENTS.md`.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
@@ -3967,7 +4349,7 @@ session.lifetime = "30d"
 - `balise fix [<code>]`: Apply the safe fixes of the findings of `balise check` and of the last `balise audit`: the index a query needs added to its model, the draft migration written again (`PERF0005`, `PERF0007`); an estimated total on a large table (`PERF0008`). `balise fix PERF0007` applies those of one code, its information too.
 - `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights, plus an image for each extra service of `compose.yaml` with a `build:` section; or that binary only, written to `target/balise/` (extra services skipped). Refuses a project with errors or a draft migration.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.
-- `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request or period.
+- `balise logs`: Show recent events of the app in dev and of `balise dev`, filtered by level, code, request, job or period.
 - `balise mails`: Show the last mails the app sent in dev, captured and never sent, with their links.
 - `balise jobs [retry <id> | cancel <id>]`: Show the job queue of the dev database, put a job given up back in it, or remove one: `balise jobs`, `balise jobs --failed`, `balise jobs retry <id>`, `balise jobs cancel <id>`.
 - `balise page <path>`: Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.

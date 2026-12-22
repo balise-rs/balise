@@ -1,7 +1,7 @@
 //! Balise, a Rust web framework designed for AI coding agents.
 //!
 //! Each public name is under a `// Section: <name>.` line, its section of
-//! `balise explain api`: `http`, `files`, `app`, `tasks`, `data`, `query` or `test`. The index of the API
+//! `balise explain api`: `http`, `realtime`, `files`, `app`, `calls`, `tasks`, `data`, `query` or `test`. The index of the API
 //! refuses a name without one.
 
 // Section: http.
@@ -29,7 +29,7 @@ pub mod prelude {
     pub use balise_engine::Shared;
     // What moves a `DateTime`: `DateTime::now() + Duration::from_hours(1)`, `from_mins`, `from_secs`.
     #[cfg(feature = "http")]
-    pub use balise_http::{Http, HttpRequest, HttpResponse};
+    pub use balise_http::{Http, HttpEvent, HttpEvents, HttpRequest, HttpResponse};
     #[cfg(feature = "jobs")]
     pub use balise_jobs::{FailedJob, Jobs};
     #[cfg(feature = "jobs")]
@@ -63,7 +63,10 @@ pub use balise_core::map::Map;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
 pub use balise_macros::guard;
-pub use balise_macros::{AppError, Enum, Input, Output, channel, delete, get, patch, post, put};
+pub use balise_macros::{AppError, Enum, Input, Output, delete, get, patch, post, put};
+
+// Section: realtime. Channels pages subscribe to, publishing on them, and their sources.
+pub use balise_macros::channel;
 pub use balise_realtime::{Channel, Channels, Topic};
 
 // Section: files. Files received by a route, kept in storage and sent back.
@@ -76,11 +79,13 @@ pub use balise_auth::Sessions;
 pub use balise_core::json::Value as JsonValue;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
-#[cfg(feature = "http")]
-pub use balise_http::{Http, HttpRequest, HttpResponse};
 pub use balise_macros::{seed, state};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
+
+// Section: calls. Calls to other services, their answers and their event streams.
+#[cfg(feature = "http")]
+pub use balise_http::{Http, HttpEvent, HttpEvents, HttpRequest, HttpResponse};
 
 // Section: settings. The app's own settings and secrets, read from `balise.toml` and variables.
 pub use balise_core::settings::Secret;
@@ -169,8 +174,9 @@ pub mod test {
         any(feature = "postgres", feature = "sqlite")
     ))]
     pub use crate::testing::{TestJob, TestJobs};
+    // Section: fakes. Fake services and calls recorded in a test, in the same module: `balise::test::FakeHttp`.
     #[cfg(all(feature = "test", feature = "http"))]
-    pub use balise_http::testing::{FakeHttp, HttpCall};
+    pub use balise_http::testing::{FakeEvent, FakeEvents, FakeHttp, HttpCall};
 }
 
 /// A JSON value written as JSON: `json!({ "quantity": 0, "tags": ["a", "b"], "note": null })`.
@@ -486,7 +492,7 @@ pub mod __private {
     pub use balise_core::output::{RelationField, RelationId};
     pub use balise_core::page::PageDeclared;
     pub use balise_core::registry::{Guard, LinkedInput, Route, routes};
-    pub use balise_core::registry::{Job, Seed, Startup};
+    pub use balise_core::registry::{Job, JobRate, Seed, Startup};
     pub use balise_core::settings;
     pub use balise_core::shape::{Shape, Shaped, Stored};
     pub use balise_core::state::{StateFuture, StateInit, StateKey, StateValue, erase};

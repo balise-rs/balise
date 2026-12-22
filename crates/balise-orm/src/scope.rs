@@ -19,6 +19,7 @@ use balise_core::json::Value;
 use balise_core::registry::{Answering, Scope as Hooks};
 use balise_core::shape::Stored;
 use balise_core::task::TaskFuture;
+use balise_core::watch;
 
 use crate::database::{Failure, Link};
 use crate::pool::Lease;
@@ -28,6 +29,15 @@ pub(crate) type AfterCommit = (
     Pin<Box<dyn Future<Output = Result<(), Error>> + Send>>,
     &'static Location<'static>,
 );
+
+/// In dev, what runs right after the `COMMIT`: `Db::__on_commit`.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub(crate) struct OnCommit {
+    work: Vec<Box<dyn FnOnce() + Send>>,
+    /// How much `work` held when each open savepoint began.
+    marks: Vec<usize>,
+}
 
 /// An insert of `db.independent()` that waits for the end of the transaction, on SQLite.
 pub(crate) struct Queued {
@@ -49,6 +59,8 @@ pub(crate) struct Scope {
     /// In dev, the queries it ran, for what they tell once it ends.
     #[cfg(feature = "dev")]
     records: Mutex<Vec<crate::instrument::Record>>,
+    #[cfg(feature = "dev")]
+    on_commit: Mutex<OnCommit>,
 }
 
 pub(crate) struct State {
@@ -176,6 +188,42 @@ impl Scope {
             .push(work);
     }
 
+    /// Runs `work` right after the commit, before the `after_commit` work, in dev.
+    #[cfg(feature = "dev")]
+    pub fn on_commit(&self, work: Box<dyn FnOnce() + Send>) {
+        self.hooks().work.push(work);
+    }
+
+    #[cfg(feature = "dev")]
+    fn hooks(&self) -> std::sync::MutexGuard<'_, OnCommit> {
+        self.on_commit.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A savepoint begins: what is registered from here goes if it is rolled back.
+    #[cfg(feature = "dev")]
+    pub fn mark_on_commit(&self) {
+        let mut hooks = self.hooks();
+        let mark = hooks.work.len();
+        hooks.marks.push(mark);
+    }
+
+    /// The savepoint ends, kept or rolled back.
+    #[cfg(feature = "dev")]
+    pub fn end_on_commit_mark(&self, kept: bool) {
+        let mut hooks = self.hooks();
+        if let Some(mark) = hooks.marks.pop()
+            && !kept
+        {
+            hooks.work.truncate(mark);
+        }
+    }
+
+    /// Takes what waits for the commit, to run or to drop.
+    #[cfg(feature = "dev")]
+    fn take_on_commit(&self) -> Vec<Box<dyn FnOnce() + Send>> {
+        std::mem::take(&mut self.hooks().work)
+    }
+
     /// Runs an insert once the transaction ends, committed or not.
     pub fn queue(&self, insert: Queued) {
         self.queued
@@ -229,7 +277,7 @@ pub(crate) fn bound<F: Future>(database: u32, work: F) -> impl Future<Output = F
 
 /// The database a new request or task uses: that of the scope it starts from, or of the test
 /// that calls it; the app's otherwise.
-fn inherited() -> u32 {
+pub(crate) fn inherited() -> u32 {
     match current() {
         0 => BOUND.try_with(|database| *database).unwrap_or(0),
         scope => database_of(scope),
@@ -257,6 +305,8 @@ pub(crate) fn open(what: &'static str, database: u32) -> u64 {
         queued: Mutex::new(Vec::new()),
         #[cfg(feature = "dev")]
         records: Mutex::new(Vec::new()),
+        #[cfg(feature = "dev")]
+        on_commit: Mutex::new(OnCommit::default()),
     });
     let mut scopes = SCOPES.lock().unwrap_or_else(|e| e.into_inner());
     scopes.get_or_insert_with(HashMap::new).insert(id, scope);
@@ -320,6 +370,10 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
         },
         None => ok,
     };
+    #[cfg(feature = "dev")]
+    if committed {
+        scope.take_on_commit().into_iter().for_each(|work| work());
+    }
     let after_commit =
         std::mem::take(&mut *scope.after_commit.lock().unwrap_or_else(|e| e.into_inner()));
     if committed {
@@ -337,15 +391,14 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
 /// Commits what the scope `id` wrote so far and goes on: what waited for the commit runs now,
 /// and the next write begins a new transaction. A commit that fails is `DB0024`.
 pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Result<(), Error> {
-    #[cfg(not(feature = "dev"))]
-    let _ = at;
     let Some(scope) = get(id) else {
         return Ok(());
     };
+    let call = watch::Call::Named("Db::commit");
     // The state stays locked until the COMMIT is done: a concurrent write of the same scope
     // (two futures joined on one `db`) waits for it, then begins its own transaction. Taken and
     // released before, it could begin one while this one still holds SQLite's only writer.
-    let committed = {
+    let committed = watch::future(call, Some(at), async {
         let mut state = scope.state.lock().await;
         #[cfg(feature = "dev")]
         crate::instrument::resumed(&mut state.quiet, scope.what, None);
@@ -355,6 +408,9 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
             Some(transaction) => match transaction.end(true).await {
                 Ok(()) => true,
                 Err(failure) => {
+                    // What it wrote is gone: a later commit must not announce it.
+                    #[cfg(feature = "dev")]
+                    drop(scope.take_on_commit());
                     return Err(Error::coded(500, DB0024, &[("what", scope.what)])
                         .with_cause(failure.cause));
                 }
@@ -363,8 +419,14 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
         };
         #[cfg(feature = "dev")]
         crate::instrument::paused(&mut state.quiet, at);
-        committed
-    };
+        // Under the state's lock: what a later write registers waits for its own commit.
+        #[cfg(feature = "dev")]
+        scope.take_on_commit().into_iter().for_each(|work| work());
+        Ok(committed)
+    })
+    .await?;
+    // User `after_commit` futures run outside the Balise guard so their own stalls are
+    // attributed to the app (or whatever Balise calls they make).
     let after_commit =
         std::mem::take(&mut *scope.after_commit.lock().unwrap_or_else(|e| e.into_inner()));
     if committed {
@@ -375,7 +437,7 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
         }
     }
     let queued = std::mem::take(&mut *scope.queued.lock().unwrap_or_else(|e| e.into_inner()));
-    crate::db::run_queued(queued).await;
+    watch::future(call, Some(at), crate::db::run_queued(queued)).await;
     Ok(())
 }
 
@@ -416,7 +478,20 @@ fn task(task: TaskFuture) -> TaskFuture {
     })
 }
 
-balise_core::__register_scope!(TRANSACTIONS, Hooks { request, task });
+/// A channel's source lasts: no scope, so each statement commits on its own, on the database
+/// of the test that subscribed.
+fn source(work: TaskFuture) -> TaskFuture {
+    Box::pin(bound(inherited(), work))
+}
+
+balise_core::__register_scope!(
+    TRANSACTIONS,
+    Hooks {
+        request,
+        task,
+        source
+    }
+);
 
 /// The rows each PostgreSQL process locked last, to name the other side of a deadlock.
 #[cfg(feature = "postgres")]

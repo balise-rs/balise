@@ -11,6 +11,7 @@ use balise_core::error_codes::{DB0020, DB0021};
 use balise_core::handler::{FromRequest, Request};
 use balise_core::shape::{Shaped, Stored};
 use balise_core::task::FromTask;
+use balise_core::watch;
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 use balise_core::error_codes::{DB0003, DB0018, DB0019, DB0022, DB0023, DB0025};
@@ -137,7 +138,8 @@ fn scoped() -> Result<Db, Error> {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     {
         let scope = scope::current();
-        let database = scope::database_of(scope);
+        // Outside any scope, a test's source still has its database.
+        let database = scope::inherited();
         if current(database).is_some() {
             return Ok(Db { scope, database });
         }
@@ -438,6 +440,39 @@ impl Db {
         outcome
     }
 
+    /// Opens the scope's write transaction now (`BEGIN IMMEDIATE` on SQLite, `BEGIN` on
+    /// PostgreSQL), so reads that follow run inside the serialized transaction: for internal
+    /// modules that check state before writing.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn begin_write(self) -> impl Future<Output = Result<(), Error>> + Send {
+        let at = Location::caller();
+        async move {
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            {
+                if self.scope == 0 {
+                    return Ok(());
+                }
+                let database = current(self.database).ok_or_else(|| no_database(at))?;
+                let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
+                let mut state = scope.state.lock().await;
+                if state.transaction.is_none() {
+                    state.transaction = Some(begin(&database, false, at).await?);
+                    #[cfg(feature = "dev")]
+                    {
+                        crate::instrument::resumed(&mut state.quiet, scope.what, Some(at));
+                        crate::instrument::paused(&mut state.quiet, at);
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+            {
+                Err(no_database(at))
+            }
+        }
+    }
+
     /// Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
     /// otherwise. For a test; handlers, tasks and `#[balise::startup]` functions have one already, and
     /// inside them it is a savepoint: an error rolls back what `work` wrote, and only that.
@@ -500,6 +535,8 @@ impl Db {
             .await
             .map_err(|failure| failed(failure, link, at))?;
         #[cfg(feature = "dev")]
+        scope.mark_on_commit();
+        #[cfg(feature = "dev")]
         crate::instrument::paused(&mut state.quiet, at);
         Ok(name)
     }
@@ -515,6 +552,8 @@ impl Db {
         let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
         let mut state = scope.state.lock().await;
         state.savepoints = state.savepoints.saturating_sub(1);
+        #[cfg(feature = "dev")]
+        scope.end_on_commit_mark(ok);
         let Some(transaction) = &state.transaction else {
             return Ok(());
         };
@@ -583,6 +622,22 @@ impl Db {
                 Ok(())
             }
         }
+    }
+
+    /// Runs `work` right after the transaction commits, before the `after_commit` work, and
+    /// drops it on a rollback, of the transaction or of a savepoint around this call; outside
+    /// a request or task, at once. For what the dev build of a module says of its writes.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn __on_commit(self, work: impl FnOnce() + Send + 'static) {
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if self.scope != 0 {
+            if let Some(scope) = scope::get(self.scope) {
+                scope.on_commit(Box::new(work));
+            }
+            return;
+        }
+        work();
     }
 
     /// Runs `work` once the transaction of the request or task commits: a message to send, a
@@ -674,8 +729,12 @@ impl Db {
         params: impl Params,
     ) -> impl Future<Output = Result<Vec<T>, Error>> + Send {
         let at = Location::caller();
-        let params = params.values();
-        async move {
+        let call = watch::Call::Named("Db::sql");
+        let params = {
+            let _guard = watch::enter(call, Some(at));
+            params.values()
+        };
+        watch::future(call, Some(at), async move {
             let sql = placeholders(sql, self.engine());
             let rows = self.fetch(Access::Read, &sql, &params, at).await?;
             rows.rows
@@ -693,7 +752,7 @@ impl Db {
                     })
                 })
                 .collect()
-        }
+        })
     }
 
     /// Raw SQL that returns no rows, such as an `UPDATE`: how many rows it changed.
@@ -705,11 +764,15 @@ impl Db {
         params: impl Params,
     ) -> impl Future<Output = Result<u64, Error>> + Send {
         let at = Location::caller();
-        let params = params.values();
-        async move {
+        let call = watch::Call::Named("Db::execute");
+        let params = {
+            let _guard = watch::enter(call, Some(at));
+            params.values()
+        };
+        watch::future(call, Some(at), async move {
             let sql = placeholders(sql, self.engine());
             self.run(&sql, &params, at).await
-        }
+        })
     }
 
     /// Raw SQL on a table whose rows have an owner, deliberately: the SQL says whose rows

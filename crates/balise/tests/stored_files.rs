@@ -1,7 +1,7 @@
 //! Stored files end to end: an upload stored in a model's column, sent back by a route with
 //! its type and validator, behind the route's guards, through a connection as a browser
 //! reads it; replaced and deleted; missing from the disk; and made by a factory. On SQLite,
-//! and on PostgreSQL when `BALISE_TEST_POSTGRES` holds the URL of a database the tests may
+//! and on PostgreSQL when `TEST_BALISE_POSTGRES` holds the URL of a database the tests may
 //! empty.
 
 use std::net::SocketAddr;
@@ -221,10 +221,10 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => targets.push((Engine::Postgres, url)),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     targets

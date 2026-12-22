@@ -205,41 +205,56 @@ pub(crate) async fn tick(db: Db, now: DateTime) -> Result<Ticked, Error> {
         };
         match rows.iter().find(|row| row.job == job.name) {
             None => {
+                #[cfg(feature = "dev")]
+                let shown = label.clone();
                 db.execute(
                     "INSERT INTO balise_job_schedules (id, job, schedule, next_run_at) VALUES ($1, $2, $3, $4) ON CONFLICT (job) DO NOTHING",
                     (ScheduleId(uuid::Uuid::now_v7().as_u128()), job.name.to_string(), label, next),
                 )
                 .await?;
+                #[cfg(feature = "dev")]
+                crate::steps::scheduled(job.name, &shown, next);
             }
             Some(row) if row.schedule != label => {
                 // Another time: the next one of the new schedule, nothing made up for.
+                #[cfg(feature = "dev")]
+                let shown = label.clone();
                 db.execute(
                     "UPDATE balise_job_schedules SET schedule = $1, next_run_at = $2 WHERE job = $3 AND schedule = $4",
                     (label, next, job.name.to_string(), row.schedule.clone()),
                 )
                 .await?;
+                #[cfg(feature = "dev")]
+                crate::steps::scheduled(job.name, &shown, next);
             }
             Some(row) if row.next_run_at <= now => {
-                if fire(job.name, row.next_run_at, next, now).await? {
+                if fire(job.name, job.unique, label, row.next_run_at, next, now).await? {
                     ticked.queued += 1;
                 }
             }
-            Some(_) => {}
+            Some(_row) => {
+                #[cfg(feature = "dev")]
+                crate::steps::scheduled(job.name, &_row.schedule, _row.next_run_at);
+            }
         }
     }
     Ok(ticked)
 }
 
 /// Moves the row from the time it was read to the next one, and queues the run, in one
-/// transaction: `true` when this instance won the swap, so that it queued the run.
+/// transaction: `true` when this instance won the swap and inserted a run.
 async fn fire(
     job: &'static str,
+    unique: bool,
+    label: String,
     due: DateTime,
     next: DateTime,
     now: DateTime,
 ) -> Result<bool, Error> {
     let won = Arc::new(AtomicBool::new(false));
     let report = won.clone();
+    #[cfg(not(feature = "dev"))]
+    drop(label);
     let work = async move {
         let db = <Db as FromTask>::from_task().await?;
         let changed = db
@@ -249,8 +264,15 @@ async fn fire(
             )
             .await?;
         if changed == 1 {
-            queue::write(db, job, "{}".to_string(), now).await?;
-            report.store(true, Ordering::SeqCst);
+            let written = queue::write(db, job, "{}".to_string(), unique, now).await?;
+            #[cfg(feature = "dev")]
+            {
+                if written.queued {
+                    crate::steps::queued(db, job, &written.id, None);
+                }
+                crate::steps::fired(db, job, label, next);
+            }
+            report.store(written.queued, Ordering::SeqCst);
         }
         Ok(())
     };

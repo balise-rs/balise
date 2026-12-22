@@ -21,9 +21,9 @@ pub type TaskFuture = Pin<Box<dyn Future<Output = Result<(), Error>> + Send>>;
 /// What `balise::spawn` accepts: an `async` closure with service parameters, returning
 /// `Result<()>`.
 #[diagnostic::on_unimplemented(
-    message = "CMP0016: this cannot be spawned as a task",
-    label = "not a task",
-    note = "fix: Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules) and whose body ends with `Ok(())`; capture other values with `move`.",
+    message = "CMP0016: this cannot be run as a task or as the source of a channel",
+    label = "not a task or a source",
+    note = "fix: Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules, never `CurrentUser`) and whose body returns `Result<()>`; capture other values with `move`.",
     note = "more: balise explain CMP0016"
 )]
 pub trait Task<Params> {

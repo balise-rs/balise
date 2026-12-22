@@ -34,6 +34,6 @@ webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests cover the drivers, and the dev database brought forward: PostgreSQL when
-# `BALISE_TEST_POSTGRES` holds a URL (`just test-postgres`), SQLite always.
+# `TEST_BALISE_POSTGRES` holds a URL (`just test-postgres`), SQLite always.
 balise-orm = { path = ".", features = ["postgres", "sqlite", "dev"] }
 tokio = { workspace = true, features = ["macros"] }

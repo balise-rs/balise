@@ -577,7 +577,7 @@ createServer((req, res) => {
     .unwrap();
     wait(Duration::from_secs(120), "draft migration", &logs, || {
         logs.text()
-            .contains("Draft migration rewritten: create table `balise_job_schedules`, create table `balise_jobs`, create table `shops`")
+            .contains("Draft migration rewritten: create table `balise_job_rates`, create table `balise_job_schedules`, create table `balise_jobs`, create table `shops`")
     });
     // The app's events go to the journal of `balise logs`.
     let quiet = Quiet {
@@ -601,6 +601,46 @@ createServer((req, res) => {
         ),
         "{draft}"
     );
+    // Jobs and schedules are said as they go, and found by name in `balise logs`.
+    std::fs::write(
+        root.join("src/work.rs"),
+        r#"use balise::prelude::*;
+
+#[derive(JobArgs)]
+pub struct Greet;
+
+#[balise::job]
+async fn greet(_: Greet) -> Result<()> {
+    Ok(())
+}
+
+#[balise::job(schedule = "0 3 * * *")]
+async fn nightly() -> Result<()> {
+    Ok(())
+}
+
+#[balise::startup]
+async fn greet_at_start(jobs: Jobs) -> Result<()> {
+    jobs.enqueue(Greet).await?;
+    Ok(())
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "mod hello;\nmod shops;\nmod work;\n\nfn main() {\n    balise::run!();\n}\n",
+    )
+    .unwrap();
+    // The app prints them on the terminal; `balise logs` reads them from the journal.
+    wait(Duration::from_secs(120), "the job lines", &logs, || {
+        let (out, _) = balise(&root, &["logs", "--job", "greet"], &quiet);
+        out.contains("Job `app::work::greet`") && out.contains("`) done in ")
+    });
+    wait(Duration::from_secs(30), "the schedule", &logs, || {
+        let (out, _) = balise(&root, &["logs", "--job", "nightly"], &quiet);
+        out.contains("Schedule `app::work::nightly` (0 3 * * * UTC): next run ")
+    });
     // Frozen as `balise migrate freeze` would, then `name` becomes `title`: renamed, or
     // dropped? Said in the logs, with the options to give.
     std::fs::rename(

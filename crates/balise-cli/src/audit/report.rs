@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
-use balise_core::error_codes::PERF0011;
+use balise_core::error_codes::{PERF0011, PERF0012};
 use balise_core::json::{Number, Value};
 use balise_core::text::{format_duration, format_size};
 
@@ -1158,6 +1158,37 @@ impl Audit {
             true => p.error(&format!("✗ {counts}")),
             false => p.success(&format!("✓ {counts}")),
         }
+    }
+
+    /// Takes out what Balise's own work held the event loop with (`PERF0012`), from the
+    /// findings and from what was seen in dev: it never blocks the end-of-task hook. Gives
+    /// each as its key and the line that says it.
+    pub fn take_balise_slowness(&mut self) -> Vec<(String, String)> {
+        let mut taken = Vec::new();
+        self.items.retain(|item| {
+            if item.code != PERF0012.code() {
+                return true;
+            }
+            taken.push((
+                item.key(),
+                format!(
+                    "{} at {} in {}: {}",
+                    item.code, item.location, item.handler, item.message
+                ),
+            ));
+            false
+        });
+        self.seen.retain(|seen| {
+            if seen.code != PERF0012.code() {
+                return true;
+            }
+            taken.push((
+                format!("{} {}", seen.code, seen.location),
+                format!("{} at {}: {}", seen.code, seen.location, seen.message),
+            ));
+            false
+        });
+        taken
     }
 
     /// What the end-of-task hook says, in short: the tests that fail, the errors and

@@ -248,13 +248,41 @@ channels.publish(shop_orders(shop_id), OrderEvent { id, status });
 
 - **A channel is a `GET` route** that is subscribed to: its handler reads `Path<T>` values and services, never a body, a query or a page (`CMP0048`), and runs when a client subscribes. Its error refuses the subscription, with its status and code, as a route answers it. `balise routes` and `balise introspect` mark it `CHANNEL`, with the type of its events.
 - **Publishing is typed.** `#[channel]` makes the handler's name the function that names one of its instances: `shop_orders(shop_id)` takes the path's values, typed as the handler reads them, and the event must be the channel's `E`. A wrong parameter or event does not compile; no path is written by hand.
-- **Publishing is deferred**: what a request publishes is sent once its response is not an error, after its transaction is committed, and dropped when it fails; in a task, once it returns `Ok`; elsewhere, at once. It is kept in memory: an event lost on a crash is not sent again ([data.md](data.md#side-effects-after-commit)).
+- **Publishing is deferred**: what a request publishes is sent once its response is not an error, after its transaction is committed, and dropped when it fails; in a task, once it returns `Ok`; elsewhere, a [source](#channels-fed-by-a-source) included, at once. It is kept in memory: an event lost on a crash is not sent again ([data.md](data.md#side-effects-after-commit)).
 - **Authorization is checked again**: each subscription's handler runs again every `realtime.recheck` (60 s by default); one it refuses now is closed, `RT0003`. The connections of a session that ends (signed out, revoked, expired) close at once, `RT0006`.
 - **Each connection has a bounded buffer**, `realtime.buffer` events (256 by default). A client too slow to keep up is disconnected with `RT0001` rather than growing memory; it reconnects and reads again what it shows.
 - **Each connection subscribes to `realtime.max_channels` channels at most** (50 by default): each runs its handler when subscribed and at each check, so those past it are refused, `RT0005`, and the others work. A channel asked twice is subscribed once.
 - **Shutdown** closes every subscription first, `RT0004`: it never ends by itself, and would hold the shutdown ([engine.md](engine.md#shutdown)).
 - Pub/sub runs in-process. With several instances, the Redis module will relay events between them; each event is numbered by the instance that sends it (`epoch` is the instance's run, `seq` one counter of the process, so the numbers of a channel grow but are not consecutive), and the relay will have to carry a number shared by every instance for a page to drop an event it got from two.
 - `TestApp` subscribes as a page does: `app.subscribe("/shops/shop_1/orders").await`, then `.next().await` gives the next event, or `None`; `.assert_status(403)` for a refusal.
+
+### Channels fed by a source
+
+Some events come from work that lasts as long as someone looks: the stream of another service, a device, a value read every second. `Channel::fed_by` declares that work, the channel's **source**, instead of `Channel::open()`:
+
+```rust
+#[channel("/servers/{server_id}/metrics")]
+async fn server_metrics(server_id: Path<ServerId>, db: Db) -> Result<Channel<Metrics>> {
+    Server::get(db, server_id).await?;      // who may subscribe, as for any channel
+    Ok(Channel::fed_by(async move |channels: Channels, http: Http| {
+        loop {
+            let metrics = read_metrics(&http, server_id).await?;
+            channels.publish(server_metrics(server_id), metrics);   // sent at once
+            balise::sleep(Duration::from_secs(1)).await;
+        }
+    }))
+}
+```
+
+- **The source depends on the path only.** It is built by the request of the first subscriber and serves every other: capture the path's values, and **nothing about who subscribes** (no user, no rights, no preference), which every other subscriber would receive. What depends on who looks is another channel, with that in its path, or a route the page calls.
+- **One source for each instance**, shared by its subscribers: the first starts it, and it stops `realtime.source_linger` (10 s by default, `0s` for at once) after the last has left, so that a page reloaded does not restart it. The handler still allows each subscriber, at the start and at each check; a first subscriber refused later does not stop a source others watch.
+- **It is a closure like a task's** (`balise::spawn`): its parameters are services (`CMP0016`). Unlike a task, what it publishes is sent at once, and it has **no transaction**: each statement of its `db` commits on its own, and `db.transaction` groups several. `Jobs` and `Mailer` work there the same way, each call committed on its own. It is cancelled at its current `await`: what it holds is dropped, and an open `db.transaction` rolls back.
+- **A source that fails is not restarted by Balise.** Its error, or its panic, is logged with the channel and the line of `fed_by`, and closes its subscriptions with that error, as a route would answer it. One that returns `Ok(())`, because what it follows is over, closes them with `RT0007`. The page shows `refused`; subscribing again starts a new source. A source that should survive an outage retries in its own loop.
+- **No replay**: a subscriber that joins a running source gets the events sent from then on. The page reads the current value through a route.
+- **Turn invalidation off for a frequent source.** Each event makes the reads of the channel's resource stale, as any channel's: a source sending every second would fetch them again every second. Subscribe with `invalidate: false` and read the events: `useChannel(servers.serverMetrics, { params: { serverId } }, { invalidate: false })`.
+- **Shutdown** cancels the sources at once: they are not waited for, as tasks are.
+- With several instances of the app, each runs its own source for its own subscribers.
+- In a test, `app.sources()` lists the channels whose source runs, `live.close().await` unsubscribes and stops the source without the linger when nobody is left, and `live.error().await` gives why a channel was closed.
 
 ### On the page
 
@@ -345,7 +373,7 @@ pub struct User {
 - A password reset sets the password, ends every session of the user, confirms the email (the link proves the mailbox), and signs in.
 - By username, a name taken is said at sign-up, `409` `DB0027`, as on every site: a username is public. Without mail, a forgotten password cannot be reset by the user.
 - **`CurrentUser` in a channel** refuses the subscription without a session, `401` `AUTH0004`; the subscription is checked again every `realtime.recheck`, and closes with its session.
-- **On the front end, in the template's code** (`frontend/src/pages/auth/`), not in the adapter, since it calls the app's own route: `useCurrentUser()` gives the signed-in user from `auth.me`, `null` when nobody is, `undefined` while it is read; `<RequireUser>` around a page in `App.tsx` sends anyone else to `/sign-in?next=…`, which comes back after the sign-in (a path of the site only). With users, the example's order pages are behind it. So are the pages `balise generate resource` writes when their routes need a user: every page of an owned resource, the form of one signed-in users write. A route under a parent route that already has a `RequireUser` in its `element` (found by reading `App.tsx` as text, above the `balise:generate routes` line) is not wrapped again; a guard inside a layout component is not seen. The link on the home page is optional: without `Home.tsx` or its `balise:generate links` line, none is added and nothing is said. The generated pages are in English; the app rewrites their text.
+- **On the front end, in the template's code** (`frontend/src/pages/auth/`), not in the adapter, since it calls the app's own route: `useCurrentUser()` gives the signed-in user from `auth.me`, `null` when nobody is, `undefined` while it is read; `<RequireUser>` sends anyone else to `/sign-in?next=…`, which comes back after the sign-in (a path of the site only). In the template's `App.tsx`, signed-in routes sit under one guarded layout route (`<Route element={<RequireUser><Outlet /></RequireUser>}>`) with its own `{/* balise:generate guarded routes */}` anchor, separate from `{/* balise:generate routes */}` for open routes. With users, the example's order pages sit inside it. `balise generate resource` puts pages whose routes need a user (every page of an owned resource, the form of one signed-in users write) above `{/* balise:generate guarded routes */}`, and open pages above `{/* balise:generate routes */}`, without wrapping any route in `<RequireUser>` or scanning `App.tsx`: whatever layout component holds the anchor guards them, and without the anchor it needs it refuses with `CLI0019` and writes nothing. An existing project whose `{/* balise:generate routes */}` already sits inside a guarded layout keeps compiling; to move to the two anchors, keep `{/* balise:generate routes */}` outside the layout for open routes and add `{/* balise:generate guarded routes */}` inside the guarded layout route. The link on the home page is optional: without `Home.tsx` or its `balise:generate links` line, none is added and nothing is said. The generated pages are in English; the app rewrites their text.
 - **A sign-in and a sign-out load the app again** (`window.location.assign`): nothing read for the user before stays in the cache, whatever the resource. Simpler than a way to empty the cache, for a step taken once a session.
 ## Mail
 

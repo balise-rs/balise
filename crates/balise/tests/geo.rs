@@ -1,4 +1,4 @@
-//! Places and areas: `Point` and `Polygon` fields on the database `BALISE_TEST_POSTGRES` names
+//! Places and areas: `Point` and `Polygon` fields on the database `TEST_BALISE_POSTGRES` names
 //! (`just test-postgres`, whose image has PostGIS), skipped without it. SQLite refuses them when
 //! the app starts. In a test binary of its own: the models of a binary are its tables.
 
@@ -62,8 +62,8 @@ static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 macro_rules! postgres {
     ($db:ident) => {
         let _one = ONE.lock().await;
-        let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+        let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") else {
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`");
             return;
         };
         let $db = test_database(Engine::Postgres, &url).await.unwrap();
@@ -526,8 +526,8 @@ async fn a_draft_is_rehearsed_on_tables_with_places_and_areas() {
     use balise_orm::{diff, migration, sql, tables};
 
     let _one = ONE.lock().await;
-    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
-        eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+    let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") else {
+        eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`");
         return;
     };
 

@@ -454,7 +454,7 @@ fn a_model_with_a_file_brings_the_table_of_deleted_files() {
     let (out, code) = balise(&root, &["migrate"], false);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("  create table `balise_file_trash`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\n"),
+        out.contains("  create table `balise_file_trash`\n  create table `balise_job_rates`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\n"),
         "{out}"
     );
     let sql = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
@@ -575,7 +575,7 @@ fn migrations_follow_the_models() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(
         out,
-        "Draft migration: migrations/draft/up.sql\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
+        "Draft migration: migrations/draft/up.sql\n  create table `balise_job_rates`\n  create table `balise_job_schedules`\n  create table `balise_jobs`\n  create table `shops`\nNothing is frozen yet: the draft creates every table, and no database outside dev has rows to keep. To keep those of a deployed database, freeze what it has before a change: balise migrate freeze\nFreeze it once the change is done: balise migrate freeze"
     );
     let sql = std::fs::read_to_string(&draft).unwrap();
     assert!(
@@ -809,7 +809,7 @@ fn a_draft_that_fails_on_rows_is_not_frozen() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(
-            "\nRehearsed on 6 rows made from the last frozen schema: no constraint fails."
+            "\nRehearsed on 8 rows made from the last frozen schema: no constraint fails."
         ),
         "{out}"
     );
@@ -1159,6 +1159,376 @@ fn check_reports_the_settings_of_a_module_that_is_off() {
         "{out}"
     );
     assert!(out.contains("balise remove module mail"), "{out}");
+    assert!(out.contains("balise add module mail"), "{out}");
+}
+
+#[test]
+fn adding_then_removing_mail_leaves_the_project_as_it_was() {
+    let root = new_project(
+        "add_remove_mail",
+        &["--db", "sqlite", "--no-example", "--no-mail"],
+    );
+    let before = snapshot(&root);
+
+    // Without --from, non-interactively: writes commented placeholder and a note.
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Added the module `mail`:"), "{out}");
+    assert!(out.contains("balise_outbox"), "{out}");
+    assert!(out.contains("mail.from"), "{out}");
+
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("\"mail\""), "{manifest}");
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(
+        toml.contains("[mail]")
+            && toml.contains("# from = \"app_add_remove_mail <no-reply@example.com>\""),
+        "{toml}"
+    );
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert!(
+        settings.contains("\"Bash(balise mails)\"")
+            && settings.contains("\"Bash(balise mails:*)\""),
+        "{settings}"
+    );
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(guide.contains("<!-- balise:module mail -->"), "{guide}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("CREATE TABLE balise_outbox ("), "{draft}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Removing mail restores every file byte-for-byte once cargo refreshes Cargo.lock.
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    assert_eq!(snapshot(&root), before);
+
+    // With --from: writes the sender uncommented, no note, and still round-trips cleanly.
+    let (out, code) = balise(
+        &root,
+        &[
+            "add",
+            "module",
+            "mail",
+            "--from",
+            "Shop <no-reply@shop.example>",
+        ],
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("is not set in `balise.toml`"), "{out}");
+    let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
+    assert!(
+        toml.contains("from = \"Shop <no-reply@shop.example>\""),
+        "{toml}"
+    );
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn adding_then_removing_auth_leaves_the_project_as_it_was() {
+    let root = new_project("add_remove_auth", &["--db", "sqlite", "--no-example"]);
+    let before = snapshot(&root);
+
+    let (out, code) = balise(&root, &["add", "module", "auth"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Added the module `auth`:"), "{out}");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("\"auth\""), "{manifest}");
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(
+        guide.contains("<!-- balise:module auth -->") && guide.contains("## Users"),
+        "{guide}"
+    );
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    for table in [
+        "balise_sessions",
+        "balise_auth_tokens",
+        "balise_sign_in_failures",
+        "balise_devices",
+    ] {
+        assert!(
+            draft.contains(&format!("CREATE TABLE {table} (")),
+            "{table}: {draft}"
+        );
+    }
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    let (out, code) = balise(&root, &["remove", "module", "auth"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn adding_a_module_back_after_frozen_migrations_gives_a_correct_draft() {
+    let root = new_project("add_mail_frozen", &["--db", "sqlite", "--no-example"]);
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    // Freeze 0001 which includes balise_outbox.
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Case 1: frozen migration still has balise_outbox; remove wrote a draft dropping it.
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("DROP TABLE balise_outbox"), "{draft}");
+
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !root.join("migrations/draft").exists(),
+        "draft dropping balise_outbox should be removed when frozen migration still has it"
+    );
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Case 2: frozen migration dropped balise_outbox; adding mail back must recreate it in draft.
+    let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!root.join("migrations/draft").exists());
+
+    let (out, code) = balise(&root, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(draft.contains("CREATE TABLE balise_outbox ("), "{draft}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn adding_other_modules_and_refusals() {
+    let root = new_project("add_modules_other", &["--db", "sqlite", "--no-example"]);
+    // Remove and re-add jobs: 2 AGENTS.md blocks, 3 tables, allowed commands.
+    let (out, code) = balise(&root, &["remove", "module", "jobs"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["add", "module", "jobs"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("its 2 blocks in AGENTS.md"), "{out}");
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    assert!(
+        draft.contains("CREATE TABLE balise_jobs (")
+            && draft.contains("CREATE TABLE balise_job_schedules (")
+            && draft.contains("CREATE TABLE balise_job_rates ("),
+        "{draft}"
+    );
+    let settings = std::fs::read_to_string(root.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("\"Bash(balise jobs)\""), "{settings}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Remove and re-add http.
+    let (out, code) = balise(&root, &["remove", "module", "http"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["add", "module", "http"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("its block in AGENTS.md"), "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    // Refusals: nothing is written on any failure.
+    let before = snapshot(&root);
+    let (out, code) = balise(&root, &["add", "module", "http"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0033:"), "{out}");
+
+    // Base features already enabled on a SQLite project answer CLI0033, not CLI0034.
+    for already in ["orm", "sqlite"] {
+        let (out, code) = balise(&root, &["add", "module", already], false);
+        assert_eq!(code, 1, "{already}: {out}");
+        assert!(out.starts_with("CLI0033:"), "{already}: {out}");
+        assert!(out.contains("Nothing to add."), "{already}: {out}");
+    }
+    // Another database engine on a SQLite project answers CLI0034 with matching fix.
+    let (out, code) = balise(&root, &["add", "module", "postgres"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0034:"), "{out}");
+    assert!(
+        out.contains("another engine") && out.contains("`--db postgres`"),
+        "{out}"
+    );
+
+    let (out, code) = balise(&root, &["add", "module", "realtime"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0034:"), "{out}");
+    assert!(
+        out.contains("Nothing to add: realtime channels are already part of Balise."),
+        "{out}"
+    );
+
+    let (out, code) = balise(&root, &["add", "module", "nothing"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0004:"), "{out}");
+
+    let (out, code) = balise(
+        &root,
+        &["add", "module", "http", "--from", "a@b.example"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0002:"), "{out}");
+
+    let (out, code) = balise(&root, &["add", "module", "mail", "--dev"], false);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0002:"), "{out}");
+    assert_eq!(snapshot(&root), before, "nothing was written on refusals");
+
+    // Refusal on invalid --from, and on existing [mail] or dotted mail.* with --from.
+    let root_no_mail = new_project(
+        "add_mail_refusals",
+        &["--db", "sqlite", "--no-example", "--no-mail"],
+    );
+    let before = snapshot(&root_no_mail);
+    let (out, code) = balise(
+        &root_no_mail,
+        &["add", "module", "mail", "--from", "not-an-email"],
+        false,
+    );
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0004:"), "{out}");
+    assert_eq!(snapshot(&root_no_mail), before);
+
+    // Existing [mail] table + --from: refuses with CLI0036 naming the line, writes nothing.
+    let toml_path = root_no_mail.join("balise.toml");
+    let orig_toml = std::fs::read_to_string(&toml_path).unwrap();
+    std::fs::write(&toml_path, format!("{orig_toml}\n[mail]\n# from = \"x\"\n")).unwrap();
+    let before_table = snapshot(&root_no_mail);
+    let (out, code) = balise(
+        &root_no_mail,
+        &["add", "module", "mail", "--from", "Shop <a@b.example>"],
+        false,
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0036: `balise.toml:"), "{out}");
+    assert_eq!(snapshot(&root_no_mail), before_table);
+
+    // Existing dotted mail.* key at top level + --from: refuses with CLI0036 naming the line, writes nothing.
+    std::fs::write(&toml_path, format!("mail.poll = \"2s\"\n{orig_toml}")).unwrap();
+    let before_dotted = snapshot(&root_no_mail);
+    let (out, code) = balise(
+        &root_no_mail,
+        &["add", "module", "mail", "--from", "Shop <a@b.example>"],
+        false,
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0036: `balise.toml:"), "{out}");
+    assert_eq!(snapshot(&root_no_mail), before_dotted);
+
+    // Existing [mail] without `from` (and without --from): succeeds, does not duplicate `[mail]`,
+    // and still prints the note that `mail.from` is required in production.
+    std::fs::write(&toml_path, format!("{orig_toml}\n[mail]\n# from = \"x\"\n")).unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("`mail.from` is not set in `balise.toml`"),
+        "{out}"
+    );
+    let toml = std::fs::read_to_string(&toml_path).unwrap();
+    assert_eq!(toml.matches("[mail]").count(), 1, "{toml}");
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Existing dotted `mail.poll` without `from` (and without --from): also prints the note.
+    std::fs::write(&toml_path, format!("mail.poll = \"2s\"\n{orig_toml}")).unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("`mail.from` is not set in `balise.toml`"),
+        "{out}"
+    );
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Existing `[mail]` with `from` set (and without --from): does NOT print the note.
+    std::fs::write(
+        &toml_path,
+        format!("{orig_toml}\n[mail]\nfrom = \"Shop <a@b.example>\"\n"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("`mail.from` is not set"), "{out}");
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Missing `.claude/settings.json` or no `"allow"` array reports the entries to add by hand.
+    let settings_path = root_no_mail.join(".claude/settings.json");
+    std::fs::write(&settings_path, "{\n  \"deny\": []\n}\n").unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(".claude/settings.json")
+            && out.contains("Bash(balise mails)")
+            && out.contains("Bash(balise mails:*)"),
+        "{out}"
+    );
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    std::fs::remove_file(&settings_path).unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(".claude/settings.json")
+            && out.contains("Bash(balise mails)")
+            && out.contains("Bash(balise mails:*)"),
+        "{out}"
+    );
+
+    // orm, jobs and auth cannot be added to a --no-orm project, with matching fixes.
+    let no_orm = new_project("add_no_orm", &["--no-orm", "--no-example"]);
+    let before_no_orm = snapshot(&no_orm);
+    let (out, code) = balise(&no_orm, &["add", "module", "orm"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0034:"), "{out}");
+    assert!(
+        out.contains("no database")
+            && out.contains("Create a new project with a database using `balise new`."),
+        "{out}"
+    );
+    for module in ["jobs", "auth"] {
+        let (out, code) = balise(&no_orm, &["add", "module", module], false);
+        assert_eq!(code, 1, "{module}: {out}");
+        assert!(out.starts_with("CLI0034:"), "{module}: {out}");
+        assert!(
+            out.contains("Create a new project with a database using `balise new`."),
+            "{module}: {out}"
+        );
+    }
+    assert_eq!(snapshot(&no_orm), before_no_orm);
+}
+
+#[test]
+fn agents_md_replaces_the_manual_mail_recipe_with_add_module() {
+    for flags in [
+        &["--db", "sqlite", "--no-example"][..],
+        &["--db", "sqlite", "--no-example", "--no-mail"][..],
+    ] {
+        let name = if flags.contains(&"--no-mail") {
+            "agents_recipe_no_mail"
+        } else {
+            "agents_recipe_mail"
+        };
+        let root = new_project(name, flags);
+        let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        assert!(guide.contains("`balise add module mail`"), "{guide}");
+        assert!(
+            !guide.contains("allow the command `balise mails`"),
+            "{guide}"
+        );
+    }
 }
 
 /// The files of a project, but what builds and tools write: to compare before and after.
@@ -1406,6 +1776,10 @@ fn a_test_subscribes_to_a_channel() {
     .unwrap();
     let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
     std::fs::write(root.join("src/main.rs"), format!("mod live;\n{main}")).unwrap();
+    // Its source sends a mail, without a database.
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let manifest = manifest.replacen("features = [\"", "features = [\"mail\", \"", 1);
+    std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
@@ -1869,7 +2243,9 @@ fn the_rules_are_the_same_in_the_client_and_the_api() {
     }
 }
 
-/// The home page's link is optional, and a route under a guarded parent is not guarded twice.
+/// The home page's link is optional, signed-in routes go under the guarded layout's anchor
+/// whatever component guards it, removal restores `App.tsx`, and missing anchors refuse
+/// with `CLI0019` and write nothing.
 #[test]
 fn a_resource_adapts_to_a_front_end_that_changed() {
     let root = new_project(
@@ -1882,28 +2258,136 @@ fn a_resource_adapts_to_a_front_end_that_changed() {
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("Home.tsx"), "{out}");
     assert!(!home.exists());
-    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
+    let app_path = root.join("frontend/src/App.tsx");
+    let app = std::fs::read_to_string(&app_path).unwrap();
     assert!(
-        app.contains("<RequireUser><NoteList /></RequireUser>"),
+        app.contains("<Route path=\"/notes\" element={<NoteList />} />")
+            && !app.contains("<RequireUser><NoteList />"),
         "{app}"
     );
 
-    // The routes go under a parent that needs a user.
-    let anchor = "{/* balise:generate routes */}";
-    let guarded = app.replace(
-        anchor,
-        &format!("<Route element={{<RequireUser><Outlet /></RequireUser>}}>\n{anchor}\n</Route>"),
+    // Whatever layout component guards the anchor, generated routes land under it and
+    // removal brings `App.tsx` back byte-for-byte (both `--owned` and `--public`).
+    let custom = app.replace(
+        "<Route element={<RequireUser><Outlet /></RequireUser>}>",
+        "<Route element={<PrivateLayout />}>",
     );
-    std::fs::write(root.join("frontend/src/App.tsx"), guarded).unwrap();
+    std::fs::write(&app_path, &custom).unwrap();
+
     let (out, code) = balise(&root, &["generate", "resource", "tasks", "--owned"], false);
     assert_eq!(code, 0, "{out}");
-    let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
-    assert!(app.contains("element={<TaskList />}"), "{app}");
-    assert!(!app.contains("<RequireUser><TaskList />"), "{app}");
-
-    // It still leaves with its removal.
+    let app = std::fs::read_to_string(&app_path).unwrap();
+    assert!(
+        app.contains("<Route path=\"/tasks\" element={<TaskList />} />")
+            && !app.contains("<RequireUser><TaskList />"),
+        "{app}"
+    );
     let (out, code) = balise(&root, &["remove", "resource", "tasks"], false);
     assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), custom);
+
+    let (out, code) = balise(&root, &["generate", "resource", "items", "--public"], false);
+    assert_eq!(code, 0, "{out}");
+    let app = std::fs::read_to_string(&app_path).unwrap();
+    let open_anchor = app.find("{/* balise:generate routes */}").unwrap();
+    let guarded_anchor = app.find("{/* balise:generate guarded routes */}").unwrap();
+    let list_pos = app
+        .find("<Route path=\"/items\" element={<ItemList />} />")
+        .unwrap();
+    let detail_pos = app
+        .find("<Route path=\"/items/:id\" element={<ItemDetail />} />")
+        .unwrap();
+    let form_pos = app
+        .find("<Route path=\"/items/new\" element={<ItemForm />} />")
+        .unwrap();
+    assert!(
+        list_pos < open_anchor
+            && detail_pos < open_anchor
+            && open_anchor < form_pos
+            && form_pos < guarded_anchor
+            && !app.contains("<RequireUser><ItemForm />"),
+        "{app}"
+    );
+    let (out, code) = balise(&root, &["remove", "resource", "items"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), custom);
+
+    // Without the guarded anchor, `--owned` and `--public` refuse with `CLI0019` and write nothing.
+    let main_before = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+    let no_guarded = custom.replace("          {/* balise:generate guarded routes */}\n", "");
+    std::fs::write(&app_path, &no_guarded).unwrap();
+    for (name, flag) in [("tasks", "--owned"), ("items", "--public")] {
+        let (out, code) = balise(&root, &["generate", "resource", name, flag], false);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("CLI0019")
+                && out.contains("{/* balise:generate guarded routes */}")
+                && out.contains("inside a layout route that guards its children"),
+            "{out}"
+        );
+        assert!(!root.join("src").join(name).exists());
+        assert_eq!(std::fs::read_to_string(&app_path).unwrap(), no_guarded);
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            main_before
+        );
+    }
+
+    // Without the open anchor (alone or alongside the guarded one), `--public` writes nothing.
+    let no_open = custom.replace("        {/* balise:generate routes */}\n", "");
+    std::fs::write(&app_path, &no_open).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "items", "--public"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("CLI0019") && out.contains("{/* balise:generate routes */}"),
+        "{out}"
+    );
+    assert!(!root.join("src/items").exists());
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), no_open);
+
+    let no_routes = no_guarded.replace("        {/* balise:generate routes */}\n", "");
+    std::fs::write(&app_path, &no_routes).unwrap();
+    let (out, code) = balise(&root, &["generate", "resource", "items", "--public"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("CLI0019"), "{out}");
+    assert!(!root.join("src/items").exists());
+    assert_eq!(std::fs::read_to_string(&app_path).unwrap(), no_routes);
+
+    // A project that added `auth` later (`balise add module auth`) has no `RequireUser` or
+    // guarded anchor yet: `generate resource` refuses with `CLI0019` and writes nothing.
+    let added = new_project(
+        "generate_added_auth",
+        &[
+            "--no-auth",
+            "--no-example",
+            "--db",
+            "sqlite",
+            "--front",
+            "react",
+        ],
+    );
+    let (out, code) = balise(&added, &["add", "module", "auth"], false);
+    assert_eq!(code, 0, "{out}");
+    let added_app = std::fs::read_to_string(added.join("frontend/src/App.tsx")).unwrap();
+    assert!(!added_app.contains("RequireUser"), "{added_app}");
+    let added_main = std::fs::read_to_string(added.join("src/main.rs")).unwrap();
+    let (out, code) = balise(&added, &["generate", "resource", "notes", "--owned"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("CLI0019")
+            && out.contains("{/* balise:generate guarded routes */}")
+            && out.contains("inside a layout route that guards its children"),
+        "{out}"
+    );
+    assert!(!added.join("src/notes").exists());
+    assert_eq!(
+        std::fs::read_to_string(added.join("frontend/src/App.tsx")).unwrap(),
+        added_app
+    );
+    assert_eq!(
+        std::fs::read_to_string(added.join("src/main.rs")).unwrap(),
+        added_main
+    );
 }
 
 /// In an app with users, a resource says whose rows it holds: each user's, or everyone's,
@@ -1970,17 +2454,39 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
     let (out, code) = balise(&root, &["generate", "resource", "tags", "--owner"], false);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("`--public` with `--owner`"), "{out}");
-    // The pages whose routes need a user send a signed-out visitor to sign in: every page
-    // of the notes, the form of the products. The import is kept outside both resources.
+    // The pages whose routes need a user sit under the guarded layout route, without
+    // wrapping each route in `<RequireUser>`: every page of the notes, the form of the
+    // products and posts; open pages sit above `{/* balise:generate routes */}`.
     let app = std::fs::read_to_string(root.join("frontend/src/App.tsx")).unwrap();
-    assert!(
-        app.contains("<Route path=\"/notes\" element={<RequireUser><NoteList /></RequireUser>} />"),
-        "{app}"
-    );
-    assert!(
-        app.contains("<Route path=\"/products\" element={<ProductList />} />\n        <Route path=\"/products/new\" element={<RequireUser><ProductForm /></RequireUser>} />"),
-        "{app}"
-    );
+    let open_anchor = app.find("{/* balise:generate routes */}").unwrap();
+    let guard = app
+        .find("<Route element={<RequireUser><Outlet /></RequireUser>}>")
+        .unwrap();
+    let guarded_anchor = app.find("{/* balise:generate guarded routes */}").unwrap();
+    assert!(open_anchor < guard && guard < guarded_anchor, "{app}");
+    for route in [
+        "<Route path=\"/products\" element={<ProductList />} />",
+        "<Route path=\"/products/:id\" element={<ProductDetail />} />",
+        "<Route path=\"/posts\" element={<PostList />} />",
+        "<Route path=\"/posts/:id\" element={<PostDetail />} />",
+    ] {
+        let pos = app.find(route).unwrap_or_else(|| panic!("{route}: {app}"));
+        assert!(pos < open_anchor, "{route} not above open anchor: {app}");
+    }
+    for route in [
+        "<Route path=\"/notes\" element={<NoteList />} />",
+        "<Route path=\"/notes/new\" element={<NoteForm />} />",
+        "<Route path=\"/notes/:id\" element={<NoteDetail />} />",
+        "<Route path=\"/products/new\" element={<ProductForm />} />",
+        "<Route path=\"/posts/new\" element={<PostForm />} />",
+    ] {
+        let pos = app.find(route).unwrap_or_else(|| panic!("{route}: {app}"));
+        assert!(
+            guard < pos && pos < guarded_anchor,
+            "{route} not inside guarded layout: {app}"
+        );
+    }
+    assert_eq!(app.matches("<RequireUser>").count(), 1, "{app}");
     assert_eq!(app.matches("import { RequireUser }").count(), 1, "{app}");
     assert!(
         !app.contains("// balise:notes\nimport { RequireUser }"),

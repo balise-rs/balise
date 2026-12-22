@@ -81,6 +81,23 @@ pub struct Response {
     pub error: Option<Error>,
     /// A file sent from the disk after the headers, in place of `body`.
     pub file: Option<crate::file::StoredFile>,
+    /// What feeds the channel this response allows a subscription to.
+    #[doc(hidden)]
+    pub source: Option<Source>,
+}
+
+/// The work that feeds a channel, not started yet: `Channel::fed_by`.
+#[doc(hidden)]
+pub struct Source {
+    pub work: crate::task::TaskFuture,
+    /// Where `fed_by` was called, for the logs.
+    pub at: &'static std::panic::Location<'static>,
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Source({}:{})", self.at.file(), self.at.line())
+    }
 }
 
 impl Response {
@@ -92,6 +109,7 @@ impl Response {
             body: body.into_bytes(),
             error: None,
             file: None,
+            source: None,
         }
     }
 }
@@ -170,6 +188,7 @@ pub async fn extract<T: FromRequest>(request: &mut Request) -> Result<T, Respons
 
 /// Turns a handler's result into a response, reported on the return type when it cannot.
 pub fn respond<T: IntoResponse>(value: T, request: &Request) -> Response {
+    let _guard = crate::watch::enter(crate::watch::Call::Response, None);
     value.into_response(request)
 }
 

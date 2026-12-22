@@ -414,6 +414,8 @@ pub async fn serve(listener: TcpListener, server: Arc<Server>, shutdown: impl Fu
     }
     server.ready.store(false, Ordering::SeqCst);
     server.stopping.send_replace(true);
+    // They never end by themselves: cancelled, not waited for as tasks are.
+    let _ = tokio::time::timeout(server.shutdown_timeout, balise_realtime::stop_sources()).await;
     drop(listener);
     drop(stopping);
     shutdown::drain(server.shutdown_timeout, connections).await;
@@ -769,6 +771,16 @@ pub(crate) fn current_request() -> Option<RequestContext> {
             route: format!("{} {}", route.method.as_str(), route.path),
         })
         .ok()
+}
+
+#[cfg(feature = "dev")]
+pub(crate) fn current_route_location() -> Option<String> {
+    REQUEST
+        .try_with(|(_, route)| {
+            balise_core::watch::in_application(route.file).then(|| route.location())
+        })
+        .ok()
+        .flatten()
 }
 
 /// Routes and runs a request; the route is returned for the logs.

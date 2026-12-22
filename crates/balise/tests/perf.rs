@@ -3,7 +3,7 @@
 //! then each finding and what is not one: duplicates, writes in a loop, full scans in the
 //! plans of new queries, ranked by the size their table declares, a transaction held open
 //! without a query; and a task that captured the request's `db`. On SQLite, and on PostgreSQL
-//! when `BALISE_TEST_POSTGRES` holds the URL of a database the tests may empty.
+//! when `TEST_BALISE_POSTGRES` holds the URL of a database the tests may empty.
 
 mod common;
 
@@ -59,6 +59,8 @@ pub struct Visit {
 
 mod orders {
     use balise::prelude::*;
+
+    use balise::__private::orm::NewRow;
 
     use crate::{NewOrder, Order, OrderId, User};
 
@@ -363,6 +365,79 @@ mod orders {
         Order::create(db, new_order(&user)).await?;
         Ok(NoContent)
     }
+
+    /// Computes for 25 ms of the thread's own time: a gap, the system running something
+    /// else, is not counted, so that a loaded machine does not make the step shorter.
+    pub fn compute() {
+        let (mut ran, mut last) = (std::time::Duration::ZERO, std::time::Instant::now());
+        while ran < std::time::Duration::from_millis(25) {
+            let now = std::time::Instant::now();
+            let delta = now - last;
+            if delta < std::time::Duration::from_millis(1) {
+                ran += delta;
+            }
+            last = now;
+        }
+    }
+
+    /// An order whose row Balise is slow to build.
+    struct SlowNewOrder(NewOrder);
+
+    impl NewRow for SlowNewOrder {
+        type Model = Order;
+        fn into_model(self) -> Order {
+            compute();
+            self.0.into_model()
+        }
+    }
+
+    pub const HELD_LINE: u32 = line!() + 5;
+
+    #[post("/held-by-balise")]
+    async fn held_by_balise(db: Db) -> Result<NoContent> {
+        let user = User::query().limit(1).all(db).await?.remove(0);
+        Order::create_many(db, [SlowNewOrder(new_order(&user))]).await?;
+        Ok(NoContent)
+    }
+
+    /// An answer Balise is slow to write.
+    struct SlowOutput;
+
+    impl balise::__private::Output for SlowOutput {
+        fn write_json(&self, out: &mut String) {
+            compute();
+            out.push_str("{}");
+        }
+    }
+
+    pub const ANSWERED_LINE: u32 = line!() + 2;
+
+    #[get("/held-answering")]
+    async fn held_answering() -> Result<SlowOutput> {
+        Ok(SlowOutput)
+    }
+
+    /// A short call of Balise, then the app's own work.
+    #[post("/held-by-app")]
+    async fn held_by_app(db: Db) -> Result<NoContent> {
+        Order::query().limit(1).all(db).await?;
+        compute();
+        Ok(NoContent)
+    }
+
+    /// The app's work in what it gives Balise: a lazy iterator, then the closure of an update.
+    #[post("/held-in-arguments")]
+    async fn held_in_arguments(db: Db) -> Result<NoContent> {
+        let user = User::query().limit(1).all(db).await?.remove(0);
+        let orders = std::iter::once_with(|| {
+            compute();
+            new_order(&user)
+        });
+        let order = Order::create_many(db, orders).await?.remove(0);
+        let locked = Order::get(db, order.id).for_update().await?;
+        locked.update(db, |_| compute()).await?;
+        Ok(NoContent)
+    }
 }
 
 fn databases(test: &str) -> Vec<(Engine, String)> {
@@ -371,10 +446,10 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
     let mut targets = vec![(Engine::Sqlite, format!("sqlite://{}", path.display()))];
-    match std::env::var("BALISE_TEST_POSTGRES") {
+    match std::env::var("TEST_BALISE_POSTGRES") {
         Ok(url) => targets.push((Engine::Postgres, url)),
         Err(_) => {
-            eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`")
+            eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`")
         }
     }
     targets
@@ -913,4 +988,60 @@ async fn an_accepted_finding_is_not_reported() {
         assert!(!logged.contains("PERF0001"), "{engine:?}\n{logged}");
         assert!(!logged.contains("PERF0005"), "{engine:?}\n{logged}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_held_inside_balise_names_the_call_and_its_line() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("held-by-balise") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        call(&server(), "POST", "/held-by-balise").await;
+
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(
+            logged.contains("inside Balise (`Order::create_many`)"),
+            "{engine:?}\n{logged}"
+        );
+        let at = format!("crates/balise/tests/perf.rs:{}", orders::HELD_LINE);
+        assert!(logged.contains(&at), "{engine:?} {at}\n{logged}");
+        assert!(logged.contains("warning PERF0012"), "{engine:?}\n{logged}");
+        assert!(!logged.contains("PERF0002"), "{engine:?}\n{logged}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_held_by_the_app_is_not_blamed_on_balise() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("held-by-app") {
+        let lines = logs();
+        let db = test_database(engine, &url).await.unwrap();
+        twenty_orders(db).await;
+        let app = server();
+        for path in ["/held-by-app", "/held-in-arguments"] {
+            lines.lock().unwrap().clear();
+            call(&app, "POST", path).await;
+
+            let logged = lines.lock().unwrap().join("\n");
+            assert!(logged.contains("PERF0002"), "{engine:?} {path}\n{logged}");
+            assert!(!logged.contains("PERF0012"), "{engine:?} {path}\n{logged}");
+        }
+    }
+}
+
+/// Writing the answer has no line of its own: the handler's is given.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_held_writing_the_answer_names_the_handler() {
+    let _one = ONE.lock().await;
+    let lines = logs();
+    call(&server(), "GET", "/held-answering").await;
+
+    let logged = lines.lock().unwrap().join("\n");
+    assert!(
+        logged.contains("inside Balise (serializing the response)"),
+        "{logged}"
+    );
+    let at = format!("crates/balise/tests/perf.rs:{}", orders::ANSWERED_LINE);
+    assert!(logged.contains(&at), "{at}\n{logged}");
 }

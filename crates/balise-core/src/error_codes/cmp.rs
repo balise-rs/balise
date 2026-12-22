@@ -208,14 +208,17 @@ For state that changes, return a `Shared<Type>` and read it with `State<Shared<T
     }
     CMP0016 {
         title: "Not a task",
-        message: "This cannot be spawned as a task",
-        fix: "Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules) and whose body ends with `Ok(())`; capture other values with `move`.",
+        message: "This cannot be run as a task or as the source of a channel",
+        fix: "Pass an `async move` closure whose parameters are services (`State<T>`, and `Db` or `Mailer` with their modules, never `CurrentUser`) and whose body returns `Result<()>`; capture other values with `move`.",
         explanation: r#"
 `balise::spawn` takes an `async move` closure, with at most four parameters, that returns
 `Result<()>`, so that `?` works inside and errors are logged. Its parameters are services
 Balise provides, like a handler's: `async move |cache: State<PriceCache>| …`. What comes from
 the request (its body, its path, the current user) is not a service: copy it into the
 task with `move`.
+
+The source of a channel, `Channel::fed_by`, is written the same way. It serves every
+subscriber of its instance: capture the path's values, nothing about who subscribes.
 "#,
     }
     CMP0017 {
@@ -984,7 +987,7 @@ request; an error stops the app (`RUN0013`).
     CMP0060 {
         title: "A job Balise cannot run",
         message: "This job cannot be declared: {reason}",
-        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"` and `timeout = \"2m\"`. A job with `schedule = \"0 3 * * *\"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.",
+        fix: "Write it as `#[balise::job] async fn read_listing(args: ReadListing, db: Db) -> Result<()>`: the payload first, a struct that derives `JobArgs`, then the services it needs; options are `attempts = 6`, `backoff = \"30s\"`, `timeout = \"2m\"`, `concurrency = 1`, `rate = \"10/m\"` and `unique`. A job with `schedule = \"0 3 * * *\"` takes no payload: only services, `async fn refresh_all(db: Db, jobs: Jobs) -> Result<()>`.",
         explanation: r#"
 `#[balise::job]` goes on an `async fn` with no generics that returns `Result<()>`. Its first
 parameter is the payload, a struct that derives `JobArgs` (a unit struct when the job needs
@@ -994,11 +997,16 @@ function from it.
 
 Its options are all optional and replace the defaults of the `[jobs]` settings for this job:
 `attempts` (a number from 1 to 100), `backoff` (the wait after the first failure, doubled each
-time, `"30s"`) and `timeout` (the time one attempt may take, `"2m"`).
+time, `"30s"`), `timeout` (the time one attempt may take, `"2m"`), `concurrency` (at most this
+many runs of this job at once across all instances, from 1 to 100), `rate` (at most this many
+runs of this job per rolling period across all instances, `"<count>/<period>"` such as `"10/m"`,
+`"5/s"`, `"100/h"`, `"10/30s"`, `"1/500ms"`, count from 1 to 10,000), and `unique` (skip
+queueing when an equal payload of the same job is already pending, waiting or running).
 
 A job with `schedule = "0 3 * * *"` runs by itself, so nobody passes it a payload: it takes no
 payload and no `JobArgs` struct, only services (`Db`, `Jobs`…), and `jobs.enqueue` cannot
-queue it. Its work is a function: a test calls it, `refresh_all(db, jobs).await?`.
+queue it. Combining `schedule` with `unique` skips a tick while a previous run is still
+pending or running. Its work is a function: a test calls it, `refresh_all(db, jobs).await?`.
 "#,
     }
     CMP0061 {

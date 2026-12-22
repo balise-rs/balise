@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use balise_core::error::Error;
-use balise_core::error_codes::{JOB0007, JOB0010, JOB0011};
+use balise_core::error_codes::{JOB0007, JOB0010, JOB0011, JOB0012};
 use balise_core::handler::{FromRequest, Request};
 use balise_core::job::{JobArgs, JobOf};
 use balise_core::output::Output;
@@ -11,7 +11,7 @@ use balise_core::task::FromTask;
 use balise_core::time::DateTime;
 use balise_orm::Db;
 
-use crate::queue::{self, Cancelled, RowId};
+use crate::queue::{self, Cancelled, Retried, RowId};
 use crate::worker;
 
 /// Queues jobs, and reads those given up: a handler or job parameter, `jobs: Jobs`.
@@ -47,6 +47,8 @@ pub struct Jobs {
 impl Jobs {
     /// Queues the job that takes `payload`, to run as soon as the request or job commits.
     /// Returns the job's id, to store if the job may have to be [cancelled](Self::cancel).
+    /// For a `#[balise::job(unique)]`, skips inserting when an equal payload of the same job
+    /// is already pending (queued, waiting or running) and returns the pending job's id.
     pub async fn enqueue<P: JobArgs + JobOf>(&self, payload: P) -> Result<String, Error> {
         self.enqueue_at(payload, DateTime::now()).await
     }
@@ -67,9 +69,13 @@ impl Jobs {
         payload: P,
         when: DateTime,
     ) -> Result<String, Error> {
-        let id = queue::write(self.db, P::NAME, payload.to_json(), when).await?;
-        balise_core::after::on_success(worker::wake);
-        Ok(id)
+        let written = queue::write(self.db, P::NAME, payload.to_json(), P::UNIQUE, when).await?;
+        if written.queued {
+            #[cfg(feature = "dev")]
+            crate::steps::queued(self.db, P::NAME, &written.id, Some(when));
+            balise_core::after::on_success(worker::wake);
+        }
+        Ok(written.id)
     }
 
     /// Removes a job from the queue, in the transaction of the request or job: one that
@@ -78,7 +84,16 @@ impl Jobs {
     /// a job a worker is running now: a cancel does not stop an attempt.
     pub async fn cancel(&self, id: &str) -> Result<(), Error> {
         let cancelled = match RowId::parse(id) {
-            Some(row) => queue::cancel(self.db, row).await?,
+            Some(row) => {
+                #[cfg(feature = "dev")]
+                let (bits, name) = (row.0, queue::name_of(self.db, RowId(row.0)).await?);
+                let cancelled = queue::cancel(self.db, row).await?;
+                #[cfg(feature = "dev")]
+                if let (Cancelled::Removed, Some(name)) = (&cancelled, name) {
+                    crate::steps::cancelled(self.db, name, bits, id);
+                }
+                cancelled
+            }
             None => Cancelled::Gone,
         };
         match cancelled {
@@ -109,17 +124,25 @@ impl Jobs {
     }
 
     /// Puts a job given up back in the queue, with all its attempts. Refused, `JOB0007`
-    /// (404), for an id that is not a job given up.
+    /// (404), for an id that is not a job given up, and `JOB0012` (409) for a unique job
+    /// whose payload is already pending.
     pub async fn retry(&self, id: &str) -> Result<(), Error> {
         let retried = match RowId::parse(id) {
             Some(row) => queue::retry(self.db, row).await?,
-            None => false,
+            None => Retried::NotFailed,
         };
-        if !retried {
-            return Err(Error::coded(404, JOB0007, &[("id", id)]));
+        match retried {
+            Retried::Queued { job: _job } => {
+                #[cfg(feature = "dev")]
+                crate::steps::queued(self.db, &_job, id, None);
+                balise_core::after::on_success(worker::wake);
+                Ok(())
+            }
+            Retried::AlreadyPending { job } => {
+                Err(Error::coded(409, JOB0012, &[("id", id), ("job", &job)]))
+            }
+            Retried::NotFailed => Err(Error::coded(404, JOB0007, &[("id", id)])),
         }
-        balise_core::after::on_success(worker::wake);
-        Ok(())
     }
 
     async fn here() -> Result<Jobs, Error> {

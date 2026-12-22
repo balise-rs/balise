@@ -58,8 +58,8 @@ struct Count {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_copy_of_the_template_has_postgis_and_is_emptied_without_breaking_it() {
-    let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") else {
-        eprintln!("PostgreSQL skipped: set BALISE_TEST_POSTGRES, or run `just test-postgres`");
+    let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") else {
+        eprintln!("PostgreSQL skipped: set TEST_BALISE_POSTGRES, or run `just test-postgres`");
         return;
     };
     let mut config = Config::defaults(Environment::Test);

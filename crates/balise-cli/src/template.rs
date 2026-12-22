@@ -292,6 +292,82 @@ pub(crate) fn skeleton(path: &str) -> &'static str {
     std::str::from_utf8(content).expect("skeletons are UTF-8")
 }
 
+/// The tables of an optional module (`mail`, `jobs`, `auth`) for `engine`, read from the
+/// embedded template snapshots that tests keep equal to the real module schemas.
+pub(crate) fn module_tables(engine: Engine, module: &str) -> Snapshot {
+    let name = match engine {
+        Engine::Sqlite => "sqlite",
+        Engine::Postgres => "postgres",
+    };
+    let path = format!("migrations/{name}/{module}.json");
+    let Some((_, content)) = files::FILES.iter().find(|(p, _)| *p == path) else {
+        return Snapshot::empty(engine);
+    };
+    json::parse(content)
+        .and_then(|value| Snapshot::from_value(&value))
+        .unwrap_or_else(|error| panic!("`{path}` is a schema: {error}"))
+}
+
+/// The `<!-- balise:module <module> -->` blocks of `AGENTS.md.tpl`, rendered for a project
+/// with these `orm` and `front` flags (without scaffolding auth routes or pages).
+pub(crate) fn module_guide_blocks(
+    module: &str,
+    orm: bool,
+    front: bool,
+) -> Vec<crate::modules::GuideBlock> {
+    use crate::modules::{BlockAnchor, GuideBlock};
+
+    let (_, content) = files::FILES
+        .iter()
+        .find(|(p, _)| *p == "AGENTS.md.tpl")
+        .expect("the template has `AGENTS.md.tpl`");
+    let tpl = std::str::from_utf8(content).expect("AGENTS.md.tpl is UTF-8");
+    let flags = [
+        ("orm", orm),
+        ("front", front),
+        ("mail", module == "mail"),
+        ("mail_front", module == "mail" && front),
+        ("auth", module == "auth"),
+    ];
+    let rendered = fill(tpl, &[], &flags);
+    let open = format!("<!-- balise:module {module} -->");
+    let close = format!("<!-- /balise:module {module} -->");
+    let mut blocks = Vec::new();
+    let mut section = String::new();
+    let mut inside = false;
+    let mut buf = String::new();
+    for line in rendered.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if !inside && trimmed.starts_with("## ") {
+            section = trimmed.to_string();
+        }
+        if !inside && trimmed == open {
+            inside = true;
+            buf.clear();
+            buf.push_str(line);
+        } else if inside {
+            buf.push_str(line);
+            if trimmed == close {
+                inside = false;
+                let starts_section = buf
+                    .lines()
+                    .nth(1)
+                    .is_some_and(|second| second.starts_with("## "));
+                let anchor = if starts_section {
+                    BlockAnchor::Before(&["## Front end", "## Tests"])
+                } else {
+                    BlockAnchor::EndOfSection(section.clone())
+                };
+                blocks.push(GuideBlock {
+                    anchor,
+                    content: buf.clone(),
+                });
+            }
+        }
+    }
+    blocks
+}
+
 /// The packages of the front end's template, which a new project starts with: none is a
 /// decision of the project.
 pub(crate) fn front_packages() -> Vec<String> {
@@ -595,7 +671,8 @@ mod tests {
             draft.contains("CREATE TABLE balise_job_schedules ("),
             "{draft}"
         );
-        assert_eq!(draft.matches("CREATE TABLE").count(), 2, "{draft}");
+        assert!(draft.contains("CREATE TABLE balise_job_rates ("), "{draft}");
+        assert_eq!(draft.matches("CREATE TABLE").count(), 3, "{draft}");
         assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
     }
 
@@ -673,6 +750,69 @@ mod tests {
         assert!(
             app.contains("<Route path=\"/orders\" element={<OrderList />} />"),
             "{app}"
+        );
+        assert!(
+            !app.contains("Outlet")
+                && !app.contains("RequireUser")
+                && !app.contains("{/* balise:generate guarded routes */}"),
+            "{app}"
+        );
+
+        let with_auth = |example| {
+            let choices = Choices {
+                name: "shop",
+                dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+                checkout: None,
+                example,
+                database: Some("sqlite"),
+                postgis: false,
+                front: Some("react"),
+                auth: Some("username"),
+                mail: false,
+            };
+            render(&choices)
+        };
+        let auth_app = file(&with_auth(true), "frontend/src/App.tsx").unwrap();
+        assert!(
+            auth_app.contains(
+                r#"import { BrowserRouter, Outlet, Route, Routes } from "react-router";"#
+            ),
+            "{auth_app}"
+        );
+        assert!(
+            auth_app.contains(r#"import { RequireUser } from "./pages/auth/RequireUser";"#),
+            "{auth_app}"
+        );
+        assert!(
+            !auth_app.contains("// balise:orders\nimport { RequireUser }"),
+            "{auth_app}"
+        );
+        let guard = "<Route element={<RequireUser><Outlet /></RequireUser>}>";
+        let guard_pos = auth_app.find(guard).expect("guarded layout route");
+        let orders_pos = auth_app
+            .find("<Route path=\"/orders\" element={<OrderList />} />")
+            .expect("plain OrderList route");
+        let guarded_anchor_pos = auth_app
+            .find("{/* balise:generate guarded routes */}")
+            .expect("guarded routes anchor");
+        assert!(
+            guard_pos < orders_pos && orders_pos < guarded_anchor_pos,
+            "{auth_app}"
+        );
+        assert!(
+            !auth_app.contains("<RequireUser><OrderList />"),
+            "{auth_app}"
+        );
+
+        let auth_bare = file(&with_auth(false), "frontend/src/App.tsx").unwrap();
+        assert!(
+            auth_bare.contains("Outlet")
+                && auth_bare.contains("RequireUser")
+                && auth_bare.contains(guard)
+                && auth_bare.contains("{/* balise:generate guarded routes */}")
+                && !auth_bare.contains("OrderList"),
+            "{auth_bare}"
         );
         let image = file(&react, "Dockerfile").unwrap();
         assert!(

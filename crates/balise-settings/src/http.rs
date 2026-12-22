@@ -13,11 +13,17 @@ const CONNECT_TIMEOUT: &str = "http.connect_timeout";
 const MAX_RESPONSE: &str = "http.max_response";
 /// How many redirects a call follows; 0 follows none.
 const MAX_REDIRECTS: &str = "http.max_redirects";
+/// How long an open event stream may stay silent.
+const IDLE_TIMEOUT: &str = "http.idle_timeout";
+/// The largest event of a stream: `1MB`.
+const MAX_EVENT: &str = "http.max_event";
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_RESPONSE: usize = 5 * 1024 * 1024;
 const DEFAULT_MAX_REDIRECTS: u32 = 0;
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_MAX_EVENT: usize = 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct Settings {
@@ -26,6 +32,8 @@ pub struct Settings {
     pub connect_timeout: Duration,
     pub max_response: usize,
     pub max_redirects: u32,
+    pub idle_timeout: Duration,
+    pub max_event: usize,
 }
 
 static SETTINGS: RwLock<Settings> = RwLock::new(Settings {
@@ -34,6 +42,8 @@ static SETTINGS: RwLock<Settings> = RwLock::new(Settings {
     connect_timeout: DEFAULT_CONNECT_TIMEOUT,
     max_response: DEFAULT_MAX_RESPONSE,
     max_redirects: DEFAULT_MAX_REDIRECTS,
+    idle_timeout: DEFAULT_IDLE_TIMEOUT,
+    max_event: DEFAULT_MAX_EVENT,
 });
 
 pub fn settings() -> Settings {
@@ -53,6 +63,11 @@ fn read(config: &Config) -> Settings {
             .module(MAX_REDIRECTS)
             .and_then(|n| n.parse().ok())
             .unwrap_or(DEFAULT_MAX_REDIRECTS),
+        idle_timeout: duration(config, IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT),
+        max_event: config
+            .module(MAX_EVENT)
+            .and_then(balise_core::text::parse_size)
+            .unwrap_or(DEFAULT_MAX_EVENT),
     }
 }
 
@@ -142,6 +157,26 @@ balise_core::__register_setting!(
     }
 );
 
+duration_setting!(IDLE_TIMEOUT_SETTING, IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT);
+
+balise_core::__register_setting!(
+    MAX_EVENT_SETTING,
+    Setting {
+        key: MAX_EVENT,
+        kind: Kind::Safe,
+        expected: "a size such as `64KB` or `1MB`",
+        also: &[],
+        apply: |config, raw| match raw.text() {
+            Some(text) if balise_core::text::parse_size(text).is_some_and(|n| n > 0) => {
+                config.set_module(MAX_EVENT, text.to_string());
+                true
+            }
+            _ => false,
+        },
+        value: |config| Some(show_size(read(config).max_event)),
+    }
+);
+
 /// A size as `parse_size` reads it back: `5MB`, `512KB`, `700B`.
 pub fn show_size(bytes: usize) -> String {
     match bytes {
@@ -166,6 +201,8 @@ mod tests {
         assert_eq!(settings.connect_timeout, Duration::from_secs(5));
         assert_eq!(settings.max_response, 5 * 1024 * 1024);
         assert_eq!(settings.max_redirects, 0);
+        assert_eq!(settings.idle_timeout, Duration::from_secs(60));
+        assert_eq!(settings.max_event, 1024 * 1024);
     }
 
     #[test]
@@ -174,10 +211,14 @@ mod tests {
         config.set_module(TIMEOUT, "30s".into());
         config.set_module(MAX_RESPONSE, "1MB".into());
         config.set_module(MAX_REDIRECTS, "3".into());
+        config.set_module(IDLE_TIMEOUT, "2m".into());
+        config.set_module(MAX_EVENT, "64KB".into());
         let settings = read(&config);
         assert_eq!(settings.timeout, Duration::from_secs(30));
         assert_eq!(settings.max_response, 1024 * 1024);
         assert_eq!(settings.max_redirects, 3);
+        assert_eq!(settings.idle_timeout, Duration::from_secs(120));
+        assert_eq!(settings.max_event, 64 * 1024);
         assert_eq!(show_size(settings.max_response), "1MB");
     }
 }

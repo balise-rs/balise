@@ -10,8 +10,8 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section;
-  `balise explain api http` (`files`, `app`, `tasks`, `data`, `rules`, `query`, `write`,
-  `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
+  `balise explain api http` (`realtime`, `files`, `app`, `calls`, `tasks`, `data`, `rules`, `query`,
+  `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
   entries that mention the word. `balise explain api frameworks` lists the names of other
   frameworks (Axum, serde, sqlx…) that Balise does not have, with what to write instead.
   Read the list once before writing code that uses Balise, and a section before using its
@@ -112,7 +112,8 @@ their text to your app's language.{{/if}}
 `balise remove resource <name>` removes a resource: its folder, its `mod` line{{#if orm}}, its
 lines in the datasets, between `// balise:<name>` and `// /balise:<name>`, and its tables
 from the draft migration{{/if}}{{#if front}}, its pages and their routes{{/if}}. It refuses while other code uses it, and
-says where. `balise remove module <name>` turns off `mail`, `http`, `jobs` or `auth`: its feature in
+says where. `balise add module <name>` turns on `mail`, `http`, `jobs` or `auth` (`--from` for `mail`);
+`balise remove module <name>` turns one off: its feature in
 the manifest, its settings in `balise.toml`, its tables{{#if orm}} (in the draft migration, so its rows go){{/if}} and its blocks of this
 file, between `<!-- balise:module <name> -->` marks; it refuses while code uses its API, and says where.
 It lists the lines of this file that still name the module: edit them by hand.
@@ -186,8 +187,14 @@ also builds every extra service that has a `build:` section (named from its `ima
   duration)` and `enqueue_at(payload, when)`), awaited, written in the request's transaction, so a
   failed request queues nothing, and run once it commits, after a restart too. An `Err`, a panic or a
   time out rolls back the attempt's writes and runs it again, 5 times with waits that double from
-  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m")]`, or the `[jobs]` settings);
-  then it is given up (`JOB0003`) and kept with its error. What it writes to the database is done
+  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m", concurrency = 1, rate = "10/m", unique)]`,
+  or the `[jobs]` settings); then it is given up (`JOB0003`) and kept with its error. `concurrency`
+  (1 to 100) caps simultaneous runs of that job across all instances, and `rate` (`"<count>/<period>"`,
+  rolling window, e.g. `"10/m"`, `"5/s"`, `"10/30s"`) caps how often it starts without burning
+  attempts. With `unique`, queueing an equal payload
+  while a run is pending or running skips adding a row and returns the pending job's id (a request
+  made while the job runs is dropped, so the run may have read older data; `schedule` + `unique`
+  skips a tick while a previous run is pending or running). What it writes to the database is done
   once; what it does to an outside service may be done twice, so make that safe to repeat. Split
   long work into jobs, each enqueueing the next: a step that failed restarts alone. Do not rename a
   job's function while jobs are queued. A job that runs by itself has `schedule`, a cron of five
@@ -210,10 +217,9 @@ also builds every extra service that has a `build:` section (named from its `ima
   `channels.publish(shop_orders(shop_id), event)`, sent once the request succeeds. Clients
   send through routes. In tests, `app.subscribe(path).await`, then `.next().await`.
 - Mails, with the `"mail"` feature of the `balise` dependency, added when the user asks for
-  it. Without the module (`Mailer` does not compile), add it first: `"mail"` to the features
-  of `balise` in the manifest, `[mail]` with `from = "App <no-reply@example.com>"` in
-  `balise.toml` (required in production), then `balise migrate` for its outbox table, and
-  allow the command `balise mails` in `.claude/settings.json`. Then `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
+  it. Without the module (`Mailer` does not compile), turn it on with
+  `balise add module mail` (with `--from "App <no-reply@example.com>"` when the sender is
+  known). Then `mailer: Mailer`, then `mailer.send(Mail { to, subject, text, html })`, awaited, sent
   once the request succeeds. In dev they are captured, never sent: `balise mails`; in tests,
   `app.mails().await`. To turn it off again: `balise remove module mail`.
 <!-- balise:module http -->
@@ -223,12 +229,21 @@ also builds every extra service that has a `build:` section (named from its `ima
   object of any keys, `{"USD": 1.08}`; `JsonValue` is any JSON, read with `value["a"][0].as_str()`
   (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
-  UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
-  `.send().await?` and `response.status()`. In tests nothing reaches the network:
-  `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")` limits it),
-  `.status(503).empty()`, `.timeout()`, `.query("codePostal", "75001")` to answer by parameter,
-  `.once()` to answer one call, in order, and `app.http_calls()` (`call.query("name")`); a call
-  with no fake fails with `UPS0008`, one after its `.once()` fakes `UPS0010`. An `AppError` may
+  UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
+  call with `.pinned("sha256:<64 hex>")` (SPKI SHA-256, `https://` only; wrong key is `502`
+  `UPS0011` before sending the request, malformed pin or `http://` is `500` `UPS0012`). A route that
+  answers on a status itself reads `.send().await?` and `response.status()`. A stream of
+  server-sent events is read one by one, in a `balise::spawn` task:
+  `let mut events = http.get(url).events().await?;` then `while let Some(event) =
+  events.next().await? { … }` (`event.name()`, `event.json::<T>()`); a cut is `UPS0013`, and the app
+  reopens with `.last_event_id(…)`. In tests nothing
+  reaches the network: `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")`
+  limits it), `.status(503).empty()`, `.timeout()`, `.key("sha256:…")` to check `.pinned(…)`,
+  `.query("codePostal", "75001")` to answer by parameter, `.once()` to answer one call, in order,
+  and `app.http_calls()` (`call.query("name")`); a stream is faked with
+  `.events().event(FakeEvent::json(json!({ … }))).end()` (or `.cut()`, `.silent()`); a call with no fake fails with `UPS0008`, one
+  after its `.once()` fakes `UPS0010`. To write while a request waits for a service,
+  `.during_call(url, async || { … })` on it, before `.send()` (`UPS0016` if it never calls it). An `AppError` may
   be a `502`, `503` or `504` for a service the route depends on.
   JSON kept as text is read by `from_json_text(&text)?` on any `Input`.
 <!-- /balise:module http -->
@@ -406,8 +421,10 @@ also builds every extra service that has a `build:` section (named from its `ima
 {{/if}}{{#if username}}- In dev, sign in as `ann`, password `password`: the `dev` dataset creates this account.
 - Without mail, a forgotten password cannot be reset by the user: nothing proves who they are.
 {{/if}}{{#if auth_front}}- On the front end, `useCurrentUser()` from `src/pages/auth/useCurrentUser.ts` gives the
-  signed-in user, `null` when nobody is; a page for signed-in users goes in
-  `<RequireUser>` in `App.tsx`, which sends anyone else to `/sign-in` and back.
+  signed-in user, `null` when nobody is; pages for signed-in users go under the guarded
+  layout route (`<Route element={<RequireUser><Outlet /></RequireUser>}>`) in `App.tsx`,
+  above `{/* balise:generate guarded routes */}`, which sends anyone else to `/sign-in`
+  and back.
 {{/if}}{{#if auth}}<!-- /balise:module auth -->
 
 {{/if}}{{#if front}}## Front end
@@ -575,7 +592,8 @@ Investigate through Balise, never inside its dependencies:
 - `balise jobs`: the job queue of the dev database, `--failed` for the jobs given up with their
   error, `--job <name>` for one function; `balise jobs retry <id>` (or `--all-failed`) puts a job
   given up back in the queue, after you fixed what it failed on; `balise jobs cancel <id>` removes
-  a job that waits or was given up;
+  a job that waits or was given up. To follow a chain of jobs, do not poll it: `balise dev` says
+  each step, and `balise logs --job <name|id>` gives those of one job;
 <!-- /balise:module jobs -->
 {{/if}}{{#if mail}}<!-- balise:module mail -->
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their
