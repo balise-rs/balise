@@ -750,6 +750,69 @@ mod tests {
             app.contains("<Route path=\"/orders\" element={<OrderList />} />"),
             "{app}"
         );
+        assert!(
+            !app.contains("Outlet")
+                && !app.contains("RequireUser")
+                && !app.contains("{/* balise:generate guarded routes */}"),
+            "{app}"
+        );
+
+        let with_auth = |example| {
+            let choices = Choices {
+                name: "shop",
+                dependency: "\"=0.1.0\"",
+                test_dependency: "{ version = \"=0.1.0\", features = [\"test\"] }",
+                checkout: None,
+                example,
+                database: Some("sqlite"),
+                postgis: false,
+                front: Some("react"),
+                auth: Some("username"),
+                mail: false,
+            };
+            render(&choices)
+        };
+        let auth_app = file(&with_auth(true), "frontend/src/App.tsx").unwrap();
+        assert!(
+            auth_app.contains(
+                r#"import { BrowserRouter, Outlet, Route, Routes } from "react-router";"#
+            ),
+            "{auth_app}"
+        );
+        assert!(
+            auth_app.contains(r#"import { RequireUser } from "./pages/auth/RequireUser";"#),
+            "{auth_app}"
+        );
+        assert!(
+            !auth_app.contains("// balise:orders\nimport { RequireUser }"),
+            "{auth_app}"
+        );
+        let guard = "<Route element={<RequireUser><Outlet /></RequireUser>}>";
+        let guard_pos = auth_app.find(guard).expect("guarded layout route");
+        let orders_pos = auth_app
+            .find("<Route path=\"/orders\" element={<OrderList />} />")
+            .expect("plain OrderList route");
+        let guarded_anchor_pos = auth_app
+            .find("{/* balise:generate guarded routes */}")
+            .expect("guarded routes anchor");
+        assert!(
+            guard_pos < orders_pos && orders_pos < guarded_anchor_pos,
+            "{auth_app}"
+        );
+        assert!(
+            !auth_app.contains("<RequireUser><OrderList />"),
+            "{auth_app}"
+        );
+
+        let auth_bare = file(&with_auth(false), "frontend/src/App.tsx").unwrap();
+        assert!(
+            auth_bare.contains("Outlet")
+                && auth_bare.contains("RequireUser")
+                && auth_bare.contains(guard)
+                && auth_bare.contains("{/* balise:generate guarded routes */}")
+                && !auth_bare.contains("OrderList"),
+            "{auth_bare}"
+        );
         let image = file(&react, "Dockerfile").unwrap();
         assert!(
             image.contains(&format!("COPY --from=node:{NODE}-slim")),
