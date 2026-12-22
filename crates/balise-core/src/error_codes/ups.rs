@@ -26,7 +26,7 @@ the host and the cause are in the logs.
         fix: "A `5xx` is the service failing: see its status page, and show the user a message that says to try again. A `4xx` means the request is wrong: its path, its parameters or its body. A `429` means the app calls it too often: keep its answers instead of asking each time.",
         explanation: r#"
 The service answered with a status that is not a success, and the route asked for its body
-(`.json()` or `.text()`). The route answers `502`. A route that has its own answer for such
+(`.json()` or `.text()`), or opened an event stream with `.events()`, which needs a `200`. The route answers `502`. A route that has its own answer for such
 a status, a `404` meaning "no such rate", reads the response of `.send()` and looks at its
 `status()` first.
 
@@ -42,7 +42,8 @@ the logs.
         explanation: r#"
 The service did not connect, answer or finish its answer in time. `http.connect_timeout`
 (5 seconds by default) bounds the connection, and `http.timeout` (10 seconds) the whole
-call, or the `.timeout()` of the request. The route answers `504`.
+call, or the `.timeout()` of the request. The route answers `504`. For `.events()`, this time
+bounds opening the stream only; a silence on an open stream is `UPS0014`.
 
 A route is itself limited by `limits.timeout`: a call cannot outlast it.
 "#,
@@ -50,7 +51,7 @@ A route is itself limited by `limits.timeout`: a call cannot outlast it.
     UPS0004 {
         title: "Service answer not understood",
         message: "`{host}` answered something the route cannot read: {cause}",
-        fix: "Compare the `Input` of the route with what the service documents: a field of another type, a missing one, an answer whose root is a list where `T` is an object (read it as `Vec<T>`), or an answer that is not JSON (an error page of a proxy). Unknown fields and rules are ignored.",
+        fix: "Compare the `Input` of the route with what the service documents: a field of another type, a missing one, an answer whose root is a list where `T` is an object (read it as `Vec<T>`), or an answer that is not JSON (an error page of a proxy). Unknown fields and rules are ignored. With `.events()`, the service must answer `text/event-stream`, in UTF-8: check the URL; for `event.json()`, check the data of that event.",
         explanation: r#"
 `.json::<T>()` reads the answer as `T`: an `Input`, a `Vec` of them when the root of the
 answer is a list, or a `JsonValue`. For an `Input`, it reads the types, not the rules, and a
@@ -62,6 +63,10 @@ The cause lists each field that did not fit; for a `Vec`, it starts with the pos
 item, `item 3: `price` must be a number`. A field that is sometimes absent is an `Option<T>`.
 A `JsonValue` accepts any root, and fails only for text that is not JSON: use it when the
 shape of the answer is not known, and read it with `value["a"]["b"].as_str()`.
+
+For an event stream, the same code says that `.events()` got a `200` that is not
+`text/event-stream`, that the stream holds bytes that are not UTF-8, or that
+`event.json::<T>()` cannot read the data of an event.
 "#,
     }
     UPS0005 {
@@ -124,7 +129,7 @@ missing, is the usual cause. `app.http_calls()` gives the calls the app made, an
         fix: "Redirects are followed only up to `http.max_redirects` (0 by default, at most 10): raise it in `balise.toml` or with `BALISE_HTTP_MAX_REDIRECTS`. A `3xx` without a `Location` header, or a chain longer than 10, is not a redirect Balise can follow: read it with `.send()`.",
         explanation: r#"
 The service answered with a `3xx` status, and the route asked for its body (`.json()`,
-`.text()` or `.bytes()`). Balise follows a `301`, `302`, `303`, `307` or `308` that has a
+`.text()` or `.bytes()`) or for its events (`.events()`). Balise follows a `301`, `302`, `303`, `307` or `308` that has a
 `Location` header, and only up to `http.max_redirects`: `0` by default, so no redirect is
 followed, and a file served behind a redirect fails with this code. Each hop is a call of its
 own; the headers that carry a key are not sent to another host or over a less secure scheme.
@@ -187,6 +192,43 @@ openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | op
 The mistake is in the code or in the stored fingerprint, so the route answers `500` before
 opening any connection. The message never repeats the given string, in case a secret was
 passed by mistake.
+"#,
+    }
+    UPS0013 {
+        title: "Event stream cut",
+        message: "The event stream from {host} was cut: {cause}",
+        fix: "Open the stream again from the last event received, `.last_event_id(id)` with the `events.last_event_id()` of the cut stream, after a pause (`events.retry()` when the service gives one). If cuts come at regular intervals, a proxy between the app and the service closes long connections: raise its timeout.",
+        explanation: r#"
+The connection of a stream opened with `.events()` was closed or reset before the service
+finished its answer: the service stopped, restarted or crashed, or something on the way cut
+it. It is not the normal end of a stream, for which `events.next()` returns `Ok(None)`.
+
+Balise never reconnects by itself: the app decides whether and when to open the stream
+again, and can show meanwhile that the service is lost. A service that neither sends chunks
+nor a length, and ends its answer by closing a plain `http` connection, cannot be told apart
+from one that was cut: it ends normally.
+"#,
+    }
+    UPS0014 {
+        title: "Event stream silent",
+        message: "`{host}` sent nothing on the event stream for {limit}",
+        fix: "Check that the service is up, then open the stream again. If it is quiet by nature, give it more time: `http.idle_timeout` in `balise.toml` for every stream, or `.idle_timeout(Duration::from_secs(300))` on this one; or have it send a comment line (`: ping`) more often.",
+        explanation: r#"
+A stream opened with `.events()` has no total time, but it may not stay silent: when no byte
+arrives for `http.idle_timeout` (60 seconds by default), or the `.idle_timeout()` of the
+request, while `events.next()` waits, the connection is taken for dead and closed. Any byte
+counts, a comment line kept as a heartbeat too.
+"#,
+    }
+    UPS0015 {
+        title: "Event too large",
+        message: "`{host}` sent an event larger than {limit}",
+        fix: "If events are meant to be that large, give the call `.max_event(bytes)`, or raise `http.max_event` in `balise.toml` for every stream; otherwise ask the service for less, and check that the URL is one of an event stream.",
+        explanation: r#"
+A stream opened with `.events()` has no total size, but each event is held in memory until
+it is complete, so its data is bounded by `http.max_event` (1 MB by default), or the
+`.max_event(bytes)` of the request. A single line much longer than that, a comment too, is
+refused the same way. The connection is closed.
 "#,
     }
 }

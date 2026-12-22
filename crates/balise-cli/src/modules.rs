@@ -44,6 +44,8 @@ pub const MODULES: &[Module] = &[
         tables: &[],
         api: &[
             "Http",
+            "FakeEvent",
+            "FakeEvents",
             ".fake_http(",
             ".http_calls(",
             "balise::http",
