@@ -353,33 +353,73 @@ pub fn without_allowed(text: &str, allowed: &[&str]) -> (String, usize) {
 }
 
 /// `text` of `.claude/settings.json` with each missing entry of `allowed` added to `"allow"`,
-/// and how many were added.
-pub fn with_allowed(text: &str, allowed: &[&str]) -> (String, usize) {
+/// and how many were added. Returns `Err(missing)` when `"allow"` cannot be found or edited.
+pub fn with_allowed<'a>(text: &str, allowed: &[&'a str]) -> Result<(String, usize), Vec<&'a str>> {
     if allowed.is_empty() {
-        return (text.to_string(), 0);
+        return Ok((text.to_string(), 0));
     }
     let present = |entry: &str| {
         text.lines()
             .any(|line| line.trim().trim_end_matches(',').trim_matches('"') == entry)
     };
-    let missing: Vec<&str> = allowed.iter().copied().filter(|e| !present(e)).collect();
+    let missing: Vec<&'a str> = allowed.iter().copied().filter(|e| !present(e)).collect();
     if missing.is_empty() {
-        return (text.to_string(), 0);
+        return Ok((text.to_string(), 0));
     }
     let mut out: Vec<String> = text.lines().map(str::to_string).collect();
     let Some(allow_line) = out
         .iter()
         .position(|line| line.trim_start().starts_with("\"allow\"") && line.contains('['))
     else {
-        return (text.to_string(), 0);
+        return Err(missing);
     };
+    let line = &out[allow_line];
+    let open_bracket = line.find('[').unwrap();
+    if let Some(close_rel) = line[open_bracket + 1..].find(']') {
+        // Single-line `"allow": []` or `"allow": ["a", "b"]`: expand in place without
+        // touching any later array such as `"deny"`.
+        let close_bracket = open_bracket + 1 + close_rel;
+        let existing: Vec<String> = line[open_bracket + 1..close_bracket]
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect();
+        let base_indent_len = line.len() - line.trim_start().len();
+        let base_indent = &line[..base_indent_len];
+        let item_indent = format!("{base_indent}  ");
+        let prefix = line[..=open_bracket].to_string();
+        let suffix = line[close_bracket..].trim_end().to_string();
+        let mut all_items = existing;
+        for entry in &missing {
+            all_items.push(format!("\"{entry}\""));
+        }
+        let mut replacement = vec![prefix];
+        let total = all_items.len();
+        for (i, item) in all_items.into_iter().enumerate() {
+            let comma = if i + 1 < total { "," } else { "" };
+            replacement.push(format!("{item_indent}{item}{comma}"));
+        }
+        replacement.push(format!("{base_indent}{suffix}"));
+        out.splice(allow_line..=allow_line, replacement);
+        let mut result = out.join("\n");
+        result.push('\n');
+        return Ok((result, missing.len()));
+    }
     let Some(close_rel) = out[allow_line + 1..]
         .iter()
         .position(|line| line.trim_start().starts_with(']'))
     else {
-        return (text.to_string(), 0);
+        return Err(missing);
     };
     let close = allow_line + 1 + close_rel;
+    // Refuse to edit if another JSON structure appears before the closing `]`.
+    if out[allow_line + 1..close].iter().any(|l| {
+        let t = l.trim();
+        !t.is_empty() && !t.starts_with('"')
+    }) {
+        return Err(missing);
+    }
     let indent = if close > allow_line + 1 {
         let prev = &out[close - 1];
         let indent_len = prev.len() - prev.trim_start().len();
@@ -404,7 +444,45 @@ pub fn with_allowed(text: &str, allowed: &[&str]) -> (String, usize) {
     out.splice(close..close, inserted);
     let mut result = out.join("\n");
     result.push('\n');
-    (result, count)
+    Ok((result, count))
+}
+
+/// Whether `text` of `balise.toml` sets `mail.from` (uncommented, in `[mail]`, `[env.prod.mail]`,
+/// or as a dotted key at the top level or in `[env.prod]`).
+pub fn has_mail_from(text: &str) -> bool {
+    let mut section: Option<String> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            let name = trimmed
+                .trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            section = Some(name);
+            continue;
+        }
+        let in_mail = matches!(section.as_deref(), Some("mail" | "env.prod.mail"));
+        if in_mail
+            && let Some(rest) = trimmed.strip_prefix("from")
+            && rest.trim_start().starts_with('=')
+        {
+            return true;
+        }
+        let in_top_or_prod = matches!(section.as_deref(), None | Some("env.prod"));
+        if in_top_or_prod
+            && let Some(rest) = trimmed.strip_prefix("mail.from")
+            && rest.trim_start().starts_with('=')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where a module's marked block goes in `AGENTS.md`.
@@ -729,15 +807,59 @@ mod tests {
     fn with_and_without_allowed_round_trip() {
         let base = "{\n  \"allow\": [\n    \"Bash(balise logs)\"\n  ]\n}\n";
         let entries = &["Bash(balise mails)", "Bash(balise mails:*)"];
-        let (added, n) = with_allowed(base, entries);
+        let (added, n) = with_allowed(base, entries).unwrap();
         assert_eq!(n, 2);
         assert_eq!(
             added,
             "{\n  \"allow\": [\n    \"Bash(balise logs)\",\n    \"Bash(balise mails)\",\n    \"Bash(balise mails:*)\"\n  ]\n}\n"
         );
         // Idempotent when already present.
-        assert_eq!(with_allowed(&added, entries), (added.clone(), 0));
+        assert_eq!(with_allowed(&added, entries), Ok((added.clone(), 0)));
         assert_eq!(without_allowed(&added, entries), (base.to_string(), 2));
+
+        // Single-line empty `"allow": [],` followed by `"deny"` must never touch `"deny"`.
+        let inline_empty =
+            "{\n  \"allow\": [],\n  \"deny\": [\n    \"Bash(cargo add:*)\"\n  ]\n}\n";
+        let (added, n) = with_allowed(inline_empty, entries).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(
+            added,
+            "{\n  \"allow\": [\n    \"Bash(balise mails)\",\n    \"Bash(balise mails:*)\"\n  ],\n  \"deny\": [\n    \"Bash(cargo add:*)\"\n  ]\n}\n"
+        );
+        let (removed, n) = without_allowed(&added, entries);
+        assert_eq!(n, 2);
+        assert!(removed.contains("\"deny\": [\n    \"Bash(cargo add:*)\"\n  ]"));
+        assert!(!removed.contains("balise mails"));
+
+        // Single-line non-empty `"allow": ["mcp__balise"],` followed by `"deny"`.
+        let inline_one = "{\n  \"allow\": [\"mcp__balise\"],\n  \"deny\": [\n    \"Bash(cargo add:*)\"\n  ]\n}\n";
+        let (added, n) = with_allowed(inline_one, entries).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(
+            added,
+            "{\n  \"allow\": [\n    \"mcp__balise\",\n    \"Bash(balise mails)\",\n    \"Bash(balise mails:*)\"\n  ],\n  \"deny\": [\n    \"Bash(cargo add:*)\"\n  ]\n}\n"
+        );
+        let (removed, n) = without_allowed(&added, entries);
+        assert_eq!(n, 2);
+        assert_eq!(
+            removed,
+            "{\n  \"allow\": [\n    \"mcp__balise\"\n  ],\n  \"deny\": [\n    \"Bash(cargo add:*)\"\n  ]\n}\n"
+        );
+
+        // Missing `"allow"` array reports the entries that could not be placed.
+        assert_eq!(
+            with_allowed("{\n  \"deny\": []\n}\n", entries),
+            Err(entries.to_vec())
+        );
+    }
+
+    #[test]
+    fn mail_from_presence_is_detected() {
+        assert!(!has_mail_from("[mail]\n# from = \"a@b.example\"\n"));
+        assert!(has_mail_from("[mail]\nfrom = \"a@b.example\"\n"));
+        assert!(has_mail_from("[env.prod.mail]\nfrom = \"a@b.example\"\n"));
+        assert!(has_mail_from("mail.from = \"a@b.example\"\n"));
+        assert!(!has_mail_from("mail.poll = \"2s\"\n"));
     }
 
     #[test]

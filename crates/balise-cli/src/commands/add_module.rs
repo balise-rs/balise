@@ -117,6 +117,7 @@ pub fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                     &[("line", &line), ("module", name)],
                 ));
             }
+            note_mail_from = !modules::has_mail_from(&text);
         } else {
             let from = match parsed.value("--from") {
                 Some(sender) => Some(sender.trim().to_string()),
@@ -132,15 +133,24 @@ pub fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     }
 
     let allowed = root.join(".claude/settings.json");
-    if !module.allowed.is_empty()
-        && let Ok(text) = std::fs::read_to_string(&allowed)
-    {
-        let (edited, count) = modules::with_allowed(&text, module.allowed);
-        if count > 0 {
-            added.push(format!(
-                "{count} allowed command(s) in .claude/settings.json"
-            ));
-            writes.push((allowed, edited));
+    let mut unplaced_allowed: Vec<String> = Vec::new();
+    if !module.allowed.is_empty() {
+        match std::fs::read_to_string(&allowed) {
+            Ok(text) => match modules::with_allowed(&text, module.allowed) {
+                Ok((edited, count)) if count > 0 => {
+                    added.push(format!(
+                        "{count} allowed command(s) in .claude/settings.json"
+                    ));
+                    writes.push((allowed, edited));
+                }
+                Ok(_) => {}
+                Err(missing) => {
+                    unplaced_allowed = missing.into_iter().map(str::to_string).collect();
+                }
+            },
+            Err(_) => {
+                unplaced_allowed = module.allowed.iter().map(|s| s.to_string()).collect();
+            }
         }
     }
 
@@ -210,9 +220,15 @@ pub fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         };
         lines.push(format!("Its tables {how}: {}", quoted(&tables)));
     }
+    if !unplaced_allowed.is_empty() {
+        lines.push(format!(
+            "Could not update `.claude/settings.json`; add to `allow` by hand: {}",
+            quoted(&unplaced_allowed)
+        ));
+    }
     if note_mail_from {
         lines.push(
-            "note: `mail.from` is commented out in `balise.toml` and is required in production (set it there or pass `--from \"App <no-reply@example.com>\"`)"
+            "note: `mail.from` is not set in `balise.toml` and is required in production (set `from` in `[mail]` or pass `--from \"App <no-reply@example.com>\"`)"
                 .into(),
         );
     }
@@ -248,10 +264,41 @@ fn ask_from(context: &mut Context) -> Option<String> {
 
 /// The module `name`, when the project does not have it yet and can enable it.
 fn check_name(root: &Path, name: &str) -> Result<&'static Module, Failure> {
-    if let Some(why) = modules::base(name) {
-        let fix = match name {
-            "realtime" => "Nothing to add: realtime channels are already part of Balise.",
-            _ => "Create a new project with a database using `balise new`.",
+    if modules::base(name).is_some() {
+        let already = match name {
+            "orm" => project::has_orm(root),
+            "postgres" | "sqlite" => project::has_feature(root, name),
+            _ => false,
+        };
+        if already {
+            return Err(Failure::problem(CLI0033, &[("module", name)], &[]));
+        }
+        let (why, fix) = match name {
+            "realtime" => (
+                "the realtime channels are part of Balise, with no feature to turn on",
+                "Nothing to add: realtime channels are already part of Balise.",
+            ),
+            "orm" => (
+                "the database layer is chosen when the project is created, and this project has no database",
+                "Create a new project with a database using `balise new`.",
+            ),
+            "postgres" if project::has_orm(root) => (
+                "the database engine is chosen when the project is created, and this project uses another engine",
+                "Create a new project with `--db postgres` using `balise new`.",
+            ),
+            "postgres" => (
+                "the database engine is chosen when the project is created, and this project has no database",
+                "Create a new project with `--db postgres` using `balise new`.",
+            ),
+            "sqlite" if project::has_orm(root) => (
+                "the database engine is chosen when the project is created, and this project uses another engine",
+                "Create a new project with `--db sqlite` using `balise new`.",
+            ),
+            "sqlite" => (
+                "the database engine is chosen when the project is created, and this project has no database",
+                "Create a new project with `--db sqlite` using `balise new`.",
+            ),
+            _ => unreachable!("covered all base features"),
         };
         return Err(Failure::problem(
             CLI0034,

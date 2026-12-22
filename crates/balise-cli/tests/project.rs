@@ -1218,13 +1218,50 @@ fn adding_then_removing_mail_leaves_the_project_as_it_was() {
         false,
     );
     assert_eq!(code, 0, "{out}");
-    assert!(!out.contains("is commented out"), "{out}");
+    assert!(!out.contains("is not set in `balise.toml`"), "{out}");
     let toml = std::fs::read_to_string(root.join("balise.toml")).unwrap();
     assert!(
         toml.contains("from = \"Shop <no-reply@shop.example>\""),
         "{toml}"
     );
     let (out, code) = balise(&root, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn adding_then_removing_auth_leaves_the_project_as_it_was() {
+    let root = new_project("add_remove_auth", &["--db", "sqlite", "--no-example"]);
+    let before = snapshot(&root);
+
+    let (out, code) = balise(&root, &["add", "module", "auth"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Added the module `auth`:"), "{out}");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("\"auth\""), "{manifest}");
+    let guide = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(
+        guide.contains("<!-- balise:module auth -->") && guide.contains("## Users"),
+        "{guide}"
+    );
+    let draft = std::fs::read_to_string(root.join("migrations/draft/up.sql")).unwrap();
+    for table in [
+        "balise_sessions",
+        "balise_auth_tokens",
+        "balise_sign_in_failures",
+        "balise_devices",
+    ] {
+        assert!(
+            draft.contains(&format!("CREATE TABLE {table} (")),
+            "{table}: {draft}"
+        );
+    }
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
+
+    let (out, code) = balise(&root, &["remove", "module", "auth"], false);
     assert_eq!(code, 0, "{out}");
     let (out, code) = balise(&root, &["check"], false);
     assert_eq!((out.as_str(), code), ("✓ 0 errors · 0 warnings", 0));
@@ -1307,13 +1344,29 @@ fn adding_other_modules_and_refusals() {
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("CLI0033:"), "{out}");
 
-    let (out, code) = balise(&root, &["add", "module", "orm"], false);
+    // Base features already enabled on a SQLite project answer CLI0033, not CLI0034.
+    for already in ["orm", "sqlite"] {
+        let (out, code) = balise(&root, &["add", "module", already], false);
+        assert_eq!(code, 1, "{already}: {out}");
+        assert!(out.starts_with("CLI0033:"), "{already}: {out}");
+        assert!(out.contains("Nothing to add."), "{already}: {out}");
+    }
+    // Another database engine on a SQLite project answers CLI0034 with matching fix.
+    let (out, code) = balise(&root, &["add", "module", "postgres"], false);
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("CLI0034:"), "{out}");
+    assert!(
+        out.contains("another engine") && out.contains("`--db postgres`"),
+        "{out}"
+    );
 
     let (out, code) = balise(&root, &["add", "module", "realtime"], false);
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("CLI0034:"), "{out}");
+    assert!(
+        out.contains("Nothing to add: realtime channels are already part of Balise."),
+        "{out}"
+    );
 
     let (out, code) = balise(&root, &["add", "module", "nothing"], false);
     assert_eq!(code, 2, "{out}");
@@ -1373,13 +1426,85 @@ fn adding_other_modules_and_refusals() {
     assert!(out.starts_with("CLI0036: `balise.toml:"), "{out}");
     assert_eq!(snapshot(&root_no_mail), before_dotted);
 
-    // jobs and auth cannot be added to a --no-orm project.
+    // Existing [mail] without `from` (and without --from): succeeds, does not duplicate `[mail]`,
+    // and still prints the note that `mail.from` is required in production.
+    std::fs::write(&toml_path, format!("{orig_toml}\n[mail]\n# from = \"x\"\n")).unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("`mail.from` is not set in `balise.toml`"),
+        "{out}"
+    );
+    let toml = std::fs::read_to_string(&toml_path).unwrap();
+    assert_eq!(toml.matches("[mail]").count(), 1, "{toml}");
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Existing dotted `mail.poll` without `from` (and without --from): also prints the note.
+    std::fs::write(&toml_path, format!("mail.poll = \"2s\"\n{orig_toml}")).unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("`mail.from` is not set in `balise.toml`"),
+        "{out}"
+    );
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Existing `[mail]` with `from` set (and without --from): does NOT print the note.
+    std::fs::write(
+        &toml_path,
+        format!("{orig_toml}\n[mail]\nfrom = \"Shop <a@b.example>\"\n"),
+    )
+    .unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("`mail.from` is not set"), "{out}");
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+
+    // Missing `.claude/settings.json` or no `"allow"` array reports the entries to add by hand.
+    let settings_path = root_no_mail.join(".claude/settings.json");
+    std::fs::write(&settings_path, "{\n  \"deny\": []\n}\n").unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(".claude/settings.json")
+            && out.contains("Bash(balise mails)")
+            && out.contains("Bash(balise mails:*)"),
+        "{out}"
+    );
+    let (out, code) = balise(&root_no_mail, &["remove", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    std::fs::remove_file(&settings_path).unwrap();
+    let (out, code) = balise(&root_no_mail, &["add", "module", "mail"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(".claude/settings.json")
+            && out.contains("Bash(balise mails)")
+            && out.contains("Bash(balise mails:*)"),
+        "{out}"
+    );
+
+    // orm, jobs and auth cannot be added to a --no-orm project, with matching fixes.
     let no_orm = new_project("add_no_orm", &["--no-orm", "--no-example"]);
     let before_no_orm = snapshot(&no_orm);
+    let (out, code) = balise(&no_orm, &["add", "module", "orm"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("CLI0034:"), "{out}");
+    assert!(
+        out.contains("no database")
+            && out.contains("Create a new project with a database using `balise new`."),
+        "{out}"
+    );
     for module in ["jobs", "auth"] {
         let (out, code) = balise(&no_orm, &["add", "module", module], false);
         assert_eq!(code, 1, "{module}: {out}");
         assert!(out.starts_with("CLI0034:"), "{module}: {out}");
+        assert!(
+            out.contains("Create a new project with a database using `balise new`."),
+            "{module}: {out}"
+        );
     }
     assert_eq!(snapshot(&no_orm), before_no_orm);
 }

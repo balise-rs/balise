@@ -369,11 +369,12 @@ its `docker build` output, fix its Dockerfile, build context, or `build:` block 
     CLI0033 {
         title: "A module the project already uses",
         message: "The project already uses the `{module}` module",
-        fix: "Nothing to add. The modules a project has are the `features` of `balise` in its `Cargo.toml`.",
+        fix: "Nothing to add. The features of `balise` in `Cargo.toml` (with `postgres` or `sqlite` enabling `orm`) already include it.",
         explanation: r#"
 `balise add module <name>` turns on an optional module: `mail`, `http`, `jobs` or `auth`.
-A module is already on when its name is in the `features` of the `balise` dependency. One
-that is already on has nothing to add, and the command writes nothing.
+A module is already on when its name is in the `features` of the `balise` dependency (or,
+for `orm`, when `postgres` or `sqlite` is enabled). One that is already on has nothing to
+add, and the command writes nothing.
 "#,
     }
     CLI0034 {
