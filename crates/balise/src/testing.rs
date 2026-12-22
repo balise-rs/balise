@@ -403,7 +403,8 @@ impl TestApp {
     /// ```
     ///
     /// `.key("sha256:…")` declares the public key fingerprint a self-signed service shows
-    /// (see `FakeHttp::key`).
+    /// (see `FakeHttp::key`). A stream of server-sent events, for `.events()`, is faked with
+    /// `.events()`, its events, then `.end()`, `.cut()` or `.silent()` (see `FakeHttp::events`).
     ///
     /// Among the fakes that match a call, the `.once()` ones answer first, then the one that
     /// asks for the most parameters, the newest among equals. A fake replaces the older ones

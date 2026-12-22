@@ -73,6 +73,8 @@ Sources, from highest to lowest priority:
 | `http.connect_timeout` (`http` module) | `5s` | `BALISE_HTTP_CONNECT_TIMEOUT` |
 | `http.max_response` (`http` module) | `5MB` | `BALISE_HTTP_MAX_RESPONSE` |
 | `http.max_redirects` (`http` module) | `0` | `BALISE_HTTP_MAX_REDIRECTS` |
+| `http.idle_timeout` (`http` module) | `60s` | `BALISE_HTTP_IDLE_TIMEOUT` |
+| `http.max_event` (`http` module) | `1MB` | `BALISE_HTTP_MAX_EVENT` |
 
 With several instances, every one runs a worker of the `jobs` module, and a job is run by one: the settings above are per instance. A deploy that replaces instances one by one loses no job: a job running when its instance stops is waited for up to `shutdown.timeout`, then taken again by another instance once its lease ends (the longest time limit of a job plus a minute), so a deploy is also when jobs run twice in part: keep their effects on outside services safe to repeat. A job with a `schedule` runs once per period across the instances, whatever their number; the instances need no leader and no setting for it. Migrations come first: the tables `balise_jobs` and `balise_job_schedules` must exist before the new version's worker starts (`balise migrate` with `database.migrations = "separate"`).
 

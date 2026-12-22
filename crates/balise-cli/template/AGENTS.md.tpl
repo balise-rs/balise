@@ -10,7 +10,7 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section;
-  `balise explain api http` (`files`, `app`, `tasks`, `data`, `rules`, `query`, `write`,
+  `balise explain api http` (`files`, `app`, `calls`, `tasks`, `data`, `rules`, `query`, `write`,
   `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
   entries that mention the word. `balise explain api frameworks` lists the names of other
   frameworks (Axum, serde, sqlx…) that Balise does not have, with what to write instead.
@@ -229,11 +229,16 @@ also builds every extra service that has a `build:` section (named from its `ima
   UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
   call with `.pinned("sha256:<64 hex>")` (SPKI SHA-256, `https://` only; wrong key is `502`
   `UPS0011` before sending the request, malformed pin or `http://` is `500` `UPS0012`). A route that
-  answers on a status itself reads `.send().await?` and `response.status()`. In tests nothing
+  answers on a status itself reads `.send().await?` and `response.status()`. A stream of
+  server-sent events is read one by one, in a `balise::spawn` task:
+  `let mut events = http.get(url).events().await?;` then `while let Some(event) =
+  events.next().await? { … }` (`event.name()`, `event.json::<T>()`); a cut is `UPS0013`, and the app
+  reopens with `.last_event_id(…)`. In tests nothing
   reaches the network: `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")`
   limits it), `.status(503).empty()`, `.timeout()`, `.key("sha256:…")` to check `.pinned(…)`,
   `.query("codePostal", "75001")` to answer by parameter, `.once()` to answer one call, in order,
-  and `app.http_calls()` (`call.query("name")`); a call with no fake fails with `UPS0008`, one
+  and `app.http_calls()` (`call.query("name")`); a stream is faked with
+  `.events().event(FakeEvent::json(json!({ … }))).end()` (or `.cut()`, `.silent()`); a call with no fake fails with `UPS0008`, one
   after its `.once()` fakes `UPS0010`. An `AppError` may
   be a `502`, `503` or `504` for a service the route depends on.
   JSON kept as text is read by `from_json_text(&text)?` on any `Input`.

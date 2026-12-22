@@ -96,3 +96,64 @@ async fn a_pinned_service_checks_the_fakes_key(app: TestApp) -> Result<()> {
     assert_eq!(res.error().code(), "UPS0001");
     Ok(())
 }
+
+const METRICS: &str = "https://agent.local:8443/metrics";
+
+fn metric(cpu: u32) -> FakeEvent {
+    FakeEvent::json(json!({ "cpu": cpu })).name("metric")
+}
+
+#[balise::test]
+async fn a_cut_stream_is_reopened_after_its_last_event(app: TestApp) -> Result<()> {
+    app.fake_http(METRICS)
+        .once()
+        .events()
+        .event(metric(12).id("1"))
+        .cut();
+    app.fake_http(METRICS).events().event(metric(15).id("2")).end();
+    let res = app.get("/metrics").send().await;
+    res.assert_status(200);
+    res.assert_json_includes(json!({ "cpu": [12, 15] }));
+    let calls = app.http_calls();
+    assert_eq!(calls[0].header("last-event-id"), None);
+    assert_eq!(calls[0].header("accept"), Some("text/event-stream"));
+    assert_eq!(calls[1].header("last-event-id"), Some("1"));
+    Ok(())
+}
+
+#[balise::test]
+async fn a_stream_can_fall_silent_or_send_too_much(app: TestApp) -> Result<()> {
+    app.fake_http(METRICS).events().event(metric(1)).silent();
+    let res = app.get("/metrics").send().await;
+    res.assert_json_includes(json!({ "cpu": [1], "stopped_by": "UPS0014" }));
+    let long = FakeEvent::text(&"x".repeat(65));
+    app.fake_http(METRICS).events().event(long).end();
+    let res = app.get("/metrics").send().await;
+    res.assert_json_includes(json!({ "stopped_by": "UPS0015" }));
+    Ok(())
+}
+
+#[balise::test]
+async fn a_stream_is_refused_like_a_call(app: TestApp) -> Result<()> {
+    for (status, code) in [(401, "UPS0005"), (429, "UPS0002"), (302, "UPS0009")] {
+        app.fake_http(METRICS).status(status).empty();
+        let res = app.get("/metrics").send().await;
+        res.assert_status(502);
+        assert_eq!(res.error().code(), code);
+    }
+    app.fake_http(METRICS).json(json!({ "cpu": 1 }));
+    assert_eq!(app.get("/metrics").send().await.error().code(), "UPS0004");
+    app.fake_http(METRICS).unreachable();
+    assert_eq!(app.get("/metrics").send().await.error().code(), "UPS0001");
+    app.fake_http(METRICS)
+        .key("sha256:77bb9dc202a09f08ef9fbe1350616770ef576aae99715e30a7048776af1e0409")
+        .events()
+        .end();
+    assert_eq!(app.get("/metrics").send().await.error().code(), "UPS0001");
+    // Text written as the service would send it is read the same way.
+    app.fake_http(METRICS)
+        .bytes("text/event-stream", b"data: {\"cpu\": 7}\n\n");
+    let res = app.get("/metrics").send().await;
+    res.assert_json_includes(json!({ "cpu": [7], "stopped_by": null }));
+    Ok(())
+}

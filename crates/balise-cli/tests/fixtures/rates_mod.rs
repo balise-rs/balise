@@ -106,3 +106,40 @@ async fn agent(http: Http) -> Result<AgentView> {
         })?;
     Ok(AgentView { ok: status.ok })
 }
+
+#[derive(Input)]
+pub struct Metric {
+    pub cpu: u32,
+}
+
+#[derive(Output)]
+pub struct Watched {
+    pub cpu: Vec<u32>,
+    pub stopped_by: Option<String>,
+}
+
+/// Follows a stream of server-sent events, opening it once more after a cut.
+#[get("/metrics")]
+async fn metrics(http: Http) -> Result<Watched> {
+    let url = "https://agent.local:8443/metrics";
+    let mut cpu = Vec::new();
+    let mut last = String::new();
+    let mut stopped_by = None;
+    for _ in 0..2 {
+        let mut events = http.get(url).last_event_id(&last).max_event(64).events().await?;
+        let error = loop {
+            match events.next().await {
+                Ok(Some(event)) => cpu.push(event.json::<Metric>()?.cpu),
+                Ok(None) => break None,
+                Err(error) => break Some(error),
+            }
+        };
+        last = events.last_event_id().unwrap_or_default().to_string();
+        let cut = error.as_ref().is_some_and(|error| error.code() == "UPS0013");
+        stopped_by = error.map(|error| error.code().to_string());
+        if !cut {
+            break;
+        }
+    }
+    Ok(Watched { cpu, stopped_by })
+}
