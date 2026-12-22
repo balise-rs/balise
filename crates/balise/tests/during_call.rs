@@ -78,7 +78,7 @@ async fn read_source(id: Path<Id<Property>>, db: Db, http: Http) -> Result<Kept>
 }
 
 #[get("/properties/{id}/source-later")]
-async fn source_in_a_task(id: Path<Id<Property>>, db: Db, http: Http) -> Result<NoContent> {
+async fn source_in_a_task(id: Path<Id<Property>>) -> Result<NoContent> {
     balise::spawn(async move |db: Db, http: Http| {
         source(db, &http, id).await?;
         Ok(())
