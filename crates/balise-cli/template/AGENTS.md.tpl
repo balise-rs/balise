@@ -226,12 +226,15 @@ also builds every extra service that has a `build:` section (named from its `ima
   object of any keys, `{"USD": 1.08}`; `JsonValue` is any JSON, read with `value["a"][0].as_str()`
   (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
-  UPS0002`); `http.timeout` (10 s) bounds a call. A route that answers on a status itself reads
-  `.send().await?` and `response.status()`. In tests nothing reaches the network:
-  `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")` limits it),
-  `.status(503).empty()`, `.timeout()`, `.query("codePostal", "75001")` to answer by parameter,
-  `.once()` to answer one call, in order, and `app.http_calls()` (`call.query("name")`); a call
-  with no fake fails with `UPS0008`, one after its `.once()` fakes `UPS0010`. An `AppError` may
+  UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
+  call with `.pinned("sha256:<64 hex>")` (SPKI SHA-256, `https://` only; wrong key is `502`
+  `UPS0011` before sending the request, malformed pin or `http://` is `500` `UPS0012`). A route that
+  answers on a status itself reads `.send().await?` and `response.status()`. In tests nothing
+  reaches the network: `app.fake_http(url).json(json!({ … }))` (any method, `.method("POST")`
+  limits it), `.status(503).empty()`, `.timeout()`, `.key("sha256:…")` to check `.pinned(…)`,
+  `.query("codePostal", "75001")` to answer by parameter, `.once()` to answer one call, in order,
+  and `app.http_calls()` (`call.query("name")`); a call with no fake fails with `UPS0008`, one
+  after its `.once()` fakes `UPS0010`. An `AppError` may
   be a `502`, `503` or `504` for a service the route depends on.
   JSON kept as text is read by `from_json_text(&text)?` on any `Input`.
 <!-- /balise:module http -->

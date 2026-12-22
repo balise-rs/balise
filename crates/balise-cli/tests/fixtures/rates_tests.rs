@@ -67,3 +67,27 @@ async fn a_call_with_other_parameters_names_them(app: TestApp) -> Result<()> {
     assert_eq!(res.error().code(), "UPS0008");
     Ok(())
 }
+
+#[balise::test]
+async fn a_pinned_service_checks_the_fakes_key(app: TestApp) -> Result<()> {
+    const AGENT: &str = "https://agent.local:8443/status";
+    const KEY_A: &str = "sha256:77bb9dc202a09f08ef9fbe1350616770ef576aae99715e30a7048776af1e0409";
+    const KEY_B: &str = "sha256:d8cae5245b6a62301cb6dd2247c5edfda34ced3d9d620c73dc42d45e6e2d67a0";
+
+    app.fake_http(AGENT).key(KEY_A).json(json!({ "ok": true }));
+    let res = app.get("/agent").send().await;
+    res.assert_status(200);
+    res.assert_json_includes(json!({ "ok": true }));
+
+    app.fake_http(AGENT).key(KEY_B).json(json!({ "ok": true }));
+    let res = app.get("/agent").send().await;
+    res.assert_status(502);
+    assert_eq!(res.error().code(), "UPS0011");
+
+    // An unpinned route calling a fake that declares a key fails with UPS0001.
+    app.fake_http(RATES).key(KEY_A).json(json!({ "base": "EUR", "rates": { "USD": 1.2 } }));
+    let res = app.get("/rates").send().await;
+    res.assert_status(502);
+    assert_eq!(res.error().code(), "UPS0001");
+    Ok(())
+}

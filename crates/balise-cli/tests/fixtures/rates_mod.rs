@@ -61,3 +61,24 @@ async fn towns(http: Http) -> Result<Towns> {
         by_point: name(by_point),
     })
 }
+
+#[derive(Input)]
+pub struct AgentStatus {
+    pub ok: bool,
+}
+
+#[derive(Output)]
+pub struct AgentView {
+    pub ok: bool,
+}
+
+/// A service trusted by the fingerprint of its public key.
+#[get("/agent")]
+async fn agent(http: Http) -> Result<AgentView> {
+    let status: AgentStatus = http
+        .get("https://agent.local:8443/status")
+        .pinned("sha256:77bb9dc202a09f08ef9fbe1350616770ef576aae99715e30a7048776af1e0409")
+        .json()
+        .await?;
+    Ok(AgentView { ok: status.ok })
+}

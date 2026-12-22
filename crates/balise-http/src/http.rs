@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use balise_core::error::Error;
 use balise_core::error_codes::{
-    UPS0001, UPS0002, UPS0003, UPS0004, UPS0005, UPS0006, UPS0007, UPS0009,
+    UPS0001, UPS0002, UPS0003, UPS0004, UPS0005, UPS0006, UPS0007, UPS0009, UPS0011, UPS0012,
 };
 use balise_core::handler::{FromRequest, Request};
 use balise_core::input::{Upstream, read_upstream};
@@ -39,10 +39,12 @@ use crate::url;
 /// declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
 /// the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
 /// A service that fails is an error with a code, `502` (`UPS0001`,
-/// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`) or `504` (`UPS0003`), so `?` answers
-/// it; in production the body is the generic one and the code is in the logs. A call has
-/// `http.timeout` (10 s), and a test never reaches the network: `app.fake_http(url)`.
-/// A redirect is not followed unless `http.max_redirects` says so (0 by default).
+/// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`, `UPS0011`), `504` (`UPS0003`) or
+/// `500` (`UPS0007`, `UPS0012`), so `?` answers it; in production the body is the generic one
+/// and the code is in the logs. A call has `http.timeout` (10 s), and a test never reaches
+/// the network: `app.fake_http(url)`. A service with its own certificate is trusted per call
+/// with `.pinned("sha256:…")`. A redirect is not followed unless `http.max_redirects` says so
+/// (0 by default).
 #[doc(alias(
     "http_client",
     "client",
@@ -112,7 +114,9 @@ impl balise_core::describe::DescribeParam for Http {
             (502, UPS0005),
             (502, UPS0006),
             (502, UPS0009),
+            (502, UPS0011),
             (500, UPS0007),
+            (500, UPS0012),
         ] {
             route.raises(status, code, "Http");
         }
@@ -129,6 +133,7 @@ pub struct HttpRequest {
     body: Option<Vec<u8>>,
     timeout: Option<Duration>,
     max_size: Option<usize>,
+    pinned: Option<String>,
 }
 
 impl HttpRequest {
@@ -141,6 +146,7 @@ impl HttpRequest {
             body: None,
             timeout: None,
             max_size: None,
+            pinned: None,
         }
     }
 
@@ -185,6 +191,21 @@ impl HttpRequest {
         self
     }
 
+    /// Trusts the service by the SHA-256 fingerprint of its public key (SPKI) instead of the
+    /// public certificate authorities: `.pinned("sha256:<64 hex>")`.
+    ///
+    /// Only the leaf certificate's public key is checked (its name, dates and issuer are
+    /// ignored), so a service reached by IP address or a certificate renewed with the same key
+    /// keeps working. Requires an `https://` URL (`UPS0012` for an `http://` URL or a malformed
+    /// fingerprint). If the service shows another key, the TLS handshake fails before any part
+    /// of the request is sent (`502` `UPS0011`). Redirects to another host or port never
+    /// inherit the pin.
+    #[doc(alias("fingerprint", "tls", "certificate", "self_signed", "spki", "trust"))]
+    pub fn pinned(mut self, fingerprint: &str) -> HttpRequest {
+        self.pinned = Some(fingerprint.to_string());
+        self
+    }
+
     /// Makes the call and gives the answer whatever its status: the route reads
     /// `response.status()` itself. A service that cannot be reached, is too slow or answers
     /// too much is an error.
@@ -197,6 +218,7 @@ impl HttpRequest {
             body: self.body,
             timeout: self.timeout.unwrap_or(settings.timeout),
             max_response: self.max_size.unwrap_or(settings.max_response),
+            pinned: self.pinned,
         };
         if settings.environment == balise_core::config::Environment::Test {
             #[cfg(feature = "test")]
@@ -207,15 +229,20 @@ impl HttpRequest {
             // A test never reaches the network, even built without the fakes.
             #[cfg(not(feature = "test"))]
             return match url::parse(&call.url) {
-                Ok(target) => Err(Error::coded(
-                    500,
-                    balise_core::error_codes::UPS0008,
-                    &[
-                        ("method", &call.method),
-                        ("target", &target.without_query()),
-                        ("detail", ""),
-                    ],
-                )),
+                Ok(target) => {
+                    if let Err(reason) = crate::pin::validate(call.pinned.as_deref(), target.tls) {
+                        return outcome(String::new(), Err(Failure::InvalidPin(reason.into())));
+                    }
+                    Err(Error::coded(
+                        500,
+                        balise_core::error_codes::UPS0008,
+                        &[
+                            ("method", &call.method),
+                            ("target", &target.without_query()),
+                            ("detail", ""),
+                        ],
+                    ))
+                }
                 Err(reason) => outcome(String::new(), Err(Failure::Invalid(reason.into()))),
             };
         }
@@ -358,6 +385,14 @@ pub(crate) fn outcome(host: String, result: Result<Reply, Failure>) -> Result<Ht
             body: reply.body,
         }),
         Err(Failure::Invalid(reason)) => Err(Error::coded(500, UPS0007, &[("reason", &reason)])),
+        Err(Failure::InvalidPin(reason)) => Err(Error::coded(500, UPS0012, &[("reason", &reason)])),
+        Err(Failure::WrongKey(cause)) => {
+            let mut error = Error::coded(502, UPS0011, &[("host", &host)]);
+            if let Some(cause) = cause {
+                error = error.with_cause(cause);
+            }
+            Err(error)
+        }
         Err(Failure::Unreachable(cause)) => Err(Error::coded(
             502,
             UPS0001,
@@ -585,6 +620,7 @@ mod tests {
             body: None,
             timeout: Duration::from_secs(5),
             max_response: settings::settings().max_response,
+            pinned: None,
         };
         let none = settings::settings();
         let (_, answer) = client::make(call(), none).await;
@@ -631,5 +667,370 @@ mod tests {
         // From `http` to `https` of the same host keeps them.
         let plain = url::parse("http://a.example/x").unwrap();
         assert_eq!(names(client::carried(&headers, &plain, &same)).len(), 4);
+    }
+
+    #[test]
+    fn same_service_limits_pin_inheritance_to_same_https_host_and_port() {
+        let a = url::parse("https://Agent.Local:8443/status").unwrap();
+        let same_case = url::parse("https://agent.local:8443/v2/status").unwrap();
+        let other_port = url::parse("https://agent.local:9443/status").unwrap();
+        let other_host = url::parse("https://other.local:8443/status").unwrap();
+        let downgraded = url::parse("http://agent.local:8443/status").unwrap();
+        assert!(client::same_service(&a, &same_case));
+        assert!(!client::same_service(&a, &other_port));
+        assert!(!client::same_service(&a, &other_host));
+        assert!(!client::same_service(&a, &downgraded));
+        assert!(!client::same_service(&downgraded, &a));
+    }
+
+    #[test]
+    fn server_name_accepts_ipv6_host_as_url_parse_stores_it() {
+        let target = url::parse("https://[::1]:8443/status").unwrap();
+        assert_eq!(target.host, "::1");
+        assert!(rustls::pki_types::ServerName::try_from(target.host).is_ok());
+    }
+
+    /// A local TLS service using test-only self-signed certs/keys. Returns the bound port,
+    /// the requests that completed TLS and reached HTTP, the count of failed TLS handshakes,
+    /// and a join handle that finishes once all `answers` connections have been handled.
+    async fn tls_service_on(
+        listener: TcpListener,
+        cert_hex: &str,
+        key_hex: &str,
+        answers: Vec<String>,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let cert = CertificateDer::from(crate::pin::test_certs::decode_hex(cert_hex));
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            crate::pin::test_certs::decode_hex(key_hex),
+        ));
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let port = listener.local_addr().unwrap().port();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let handshake_errors = Arc::new(AtomicUsize::new(0));
+        let kept = received.clone();
+        let errs = handshake_errors.clone();
+        let task = tokio::spawn(async move {
+            for answer in answers {
+                let (tcp, _) = listener.accept().await.unwrap();
+                match acceptor.accept(tcp).await {
+                    Ok(mut stream) => {
+                        let mut request = Vec::new();
+                        let mut buffer = [0u8; 1024];
+                        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            let n = stream.read(&mut buffer).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&buffer[..n]);
+                        }
+                        if !request.is_empty() {
+                            kept.lock()
+                                .unwrap()
+                                .push(String::from_utf8_lossy(&request).into_owned());
+                        }
+                        let _ = stream.write_all(answer.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    Err(_) => {
+                        errs.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+        });
+        (port, received, handshake_errors, task)
+    }
+
+    async fn tls_service(
+        cert_hex: &str,
+        key_hex: &str,
+        answers: Vec<&str>,
+    ) -> (
+        u16,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let owned = answers.into_iter().map(str::to_string).collect();
+        tls_service_on(listener, cert_hex, key_hex, owned).await
+    }
+
+    #[tokio::test]
+    async fn pinned_call_accepts_self_signed_expired_cert_by_ip_and_name_and_after_renewal() {
+        use crate::pin::test_certs::*;
+
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let (port, received, _, task) = tls_service(CERT_A1_HEX, KEY_A_HEX, vec![ok, ok]).await;
+
+        // By IPv4 address (expired cert, non-matching CN).
+        let text = HTTP
+            .get(&format!("https://127.0.0.1:{port}/status"))
+            .pinned(FP_A)
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(text, "ok");
+
+        // By DNS name (`localhost`), with uppercase hex in the fingerprint.
+        let upper = format!(
+            "sha256:{}",
+            FP_A.strip_prefix("sha256:").unwrap().to_ascii_uppercase()
+        );
+        let text = HTTP
+            .get(&format!("https://localhost:{port}/status"))
+            .pinned(FP_B)
+            .pinned(&upper) // later `.pinned` replaces earlier one
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(text, "ok");
+        task.await.unwrap();
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        // Renewed certificate with the same keypair works with the exact same fingerprint.
+        let (port2, _, _, task2) = tls_service(
+            CERT_A2_HEX,
+            KEY_A_HEX,
+            vec!["HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nrenewed"],
+        )
+        .await;
+        let text = HTTP
+            .get(&format!("https://127.0.0.1:{port2}/status"))
+            .pinned(FP_A)
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(text, "renewed");
+        task2.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_call_works_over_ipv6_when_available() {
+        use crate::pin::test_certs::*;
+
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            // Skip cleanly on machines without IPv6 loopback.
+            return;
+        };
+        let (port, _, _, task) = tls_service_on(
+            listener,
+            CERT_A1_HEX,
+            KEY_A_HEX,
+            vec!["HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nipv6".into()],
+        )
+        .await;
+        let text = HTTP
+            .get(&format!("https://[::1]:{port}/status"))
+            .pinned(FP_A)
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(text, "ipv6");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wrong_key_fails_with_ups0011_before_sending_anything() {
+        use crate::pin::test_certs::*;
+        use std::sync::atomic::Ordering;
+
+        let (port, received, handshake_errors, task) = tls_service(
+            CERT_B_HEX,
+            KEY_B_HEX,
+            vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"],
+        )
+        .await;
+        let error = HTTP
+            .get(&format!("https://127.0.0.1:{port}/secret"))
+            .bearer("super-secret-token")
+            .pinned(FP_A)
+            .text()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0011"));
+        assert!(
+            error.message().contains("showed another key"),
+            "{}",
+            error.message()
+        );
+        let rendered = error.event().render_text(false);
+        assert!(rendered.contains(FP_B), "{rendered}");
+        assert!(!rendered.contains("super-secret-token"), "{rendered}");
+        task.await.unwrap();
+        assert!(
+            received.lock().unwrap().is_empty(),
+            "bearer token must never be sent when the key does not match"
+        );
+        assert_eq!(handshake_errors.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn two_services_with_different_keys_work_side_by_side() {
+        use crate::pin::test_certs::*;
+
+        let ok_a = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nfrom-a";
+        let ok_b = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nfrom-b";
+        let (port_a, _, _, task_a) = tls_service(CERT_A1_HEX, KEY_A_HEX, vec![ok_a, ok_a]).await;
+        let (port_b, _, _, task_b) = tls_service(CERT_B_HEX, KEY_B_HEX, vec![ok_b, ok_b]).await;
+
+        let (res_a, res_b) = tokio::join!(
+            HTTP.get(&format!("https://127.0.0.1:{port_a}/x"))
+                .pinned(FP_A)
+                .text(),
+            HTTP.get(&format!("https://127.0.0.1:{port_b}/x"))
+                .pinned(FP_B)
+                .text(),
+        );
+        assert_eq!(res_a.unwrap(), "from-a");
+        assert_eq!(res_b.unwrap(), "from-b");
+
+        // Swapping their pins fails both with UPS0011.
+        let (err_a, err_b) = tokio::join!(
+            HTTP.get(&format!("https://127.0.0.1:{port_a}/x"))
+                .pinned(FP_B)
+                .text(),
+            HTTP.get(&format!("https://127.0.0.1:{port_b}/x"))
+                .pinned(FP_A)
+                .text(),
+        );
+        assert_eq!(err_a.unwrap_err().code(), "UPS0011");
+        assert_eq!(err_b.unwrap_err().code(), "UPS0011");
+        task_a.await.unwrap();
+        task_b.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unpinned_call_still_refuses_self_signed_cert_with_ups0001() {
+        use crate::pin::test_certs::*;
+
+        let (port, received, _, task) = tls_service(
+            CERT_A1_HEX,
+            KEY_A_HEX,
+            vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"],
+        )
+        .await;
+        let error = HTTP
+            .get(&format!("https://127.0.0.1:{port}/status"))
+            .text()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0001"));
+        task.await.unwrap();
+        assert!(received.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn redirect_keeps_pin_on_same_service_and_drops_it_on_another_service() {
+        use crate::pin::test_certs::*;
+
+        let following = settings::Settings {
+            max_redirects: 2,
+            ..settings::settings()
+        };
+
+        // Same service (same host and port): keeps the pin and succeeds.
+        let (port_same, _, _, task_same) = tls_service(
+            CERT_A1_HEX,
+            KEY_A_HEX,
+            vec![
+                "HTTP/1.1 302 Found\r\nLocation: /v2/next\r\nContent-Length: 0\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nsame",
+            ],
+        )
+        .await;
+        let (_, reply) = client::make(
+            Call {
+                method: "GET".into(),
+                url: format!("https://127.0.0.1:{port_same}/v1"),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_secs(5),
+                max_response: following.max_response,
+                pinned: Some(FP_A.into()),
+            },
+            following,
+        )
+        .await;
+        assert_eq!(reply.unwrap().body, b"same");
+        task_same.await.unwrap();
+
+        // Cross-service redirect to another self-signed server (both different key and same key):
+        // the pin is dropped, default Mozilla CAs refuse the second server (UPS0001), and the
+        // second server receives nothing.
+        for (other_cert, other_key) in [(CERT_B_HEX, KEY_B_HEX), (CERT_A1_HEX, KEY_A_HEX)] {
+            let (port_other, received_other, _, task_other) = tls_service(
+                other_cert,
+                other_key,
+                vec!["HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno"],
+            )
+            .await;
+            let redirect = format!(
+                "HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1:{port_other}/next\r\nContent-Length: 0\r\n\r\n"
+            );
+            let listener_first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (port_first, _, _, task_first) =
+                tls_service_on(listener_first, CERT_A1_HEX, KEY_A_HEX, vec![redirect]).await;
+            let (host, result) = client::make(
+                Call {
+                    method: "GET".into(),
+                    url: format!("https://127.0.0.1:{port_first}/start"),
+                    headers: vec![("Authorization".into(), "Bearer secret".into())],
+                    body: None,
+                    timeout: Duration::from_secs(5),
+                    max_response: following.max_response,
+                    pinned: Some(FP_A.into()),
+                },
+                following,
+            )
+            .await;
+            let error = outcome(host, result).unwrap_err();
+            assert_eq!((error.status(), error.code()), (502, "UPS0001"));
+            task_first.await.unwrap();
+            task_other.await.unwrap();
+            assert!(received_other.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_pin_or_http_url_fails_with_ups0012_without_echoing_input() {
+        use crate::pin::test_certs::FP_A;
+
+        let error = HTTP
+            .get("http://127.0.0.1:1/x")
+            .pinned(FP_A)
+            .text()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (500, "UPS0012"));
+        assert!(error.message().contains("https://"), "{}", error.message());
+
+        let error = HTTP
+            .get("https://127.0.0.1:1/x")
+            .pinned("secret-passed-by-mistake")
+            .text()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (500, "UPS0012"));
+        assert!(
+            !error.message().contains("secret-passed-by-mistake"),
+            "{}",
+            error.message()
+        );
     }
 }

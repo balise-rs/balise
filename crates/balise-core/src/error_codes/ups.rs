@@ -148,4 +148,34 @@ without `.once()` does not discard the `.once()` fakes still waiting, so it can 
 after them.
 "#,
     }
+    UPS0011 {
+        title: "Service showed another key",
+        message: "`{host}` showed another key than the pinned one",
+        fix: "Check whether the service's key changed (re-pair it if expected, or investigate an unexpected server at that address). Nothing of the request was sent.",
+        explanation: r#"
+The call pinned the expected SHA-256 fingerprint of the service's public key with
+`.pinned("sha256:…")`, and during the TLS handshake the service presented a certificate
+with another public key. Balise closed the connection before sending any part of the HTTP
+request, so headers, bearer tokens and the body never reached the peer.
+
+This error is distinct from `UPS0001` (unreachable or untrusted certificate on an unpinned
+call) so the app can tell the user to re-pair the service or investigate an unexpected
+server. The route answers `502`. In production the response body is the generic `HTTP0500`
+with the `502` status; the code, the host and the server's key fingerprint are in the logs.
+"#,
+    }
+    UPS0012 {
+        title: "Invalid pinned key",
+        message: "The pinned key cannot be used: {reason}",
+        fix: "Pass the SHA-256 fingerprint of the service's public key (SPKI) as `sha256:` followed by 64 hexadecimal characters, and call an `https://` URL.",
+        explanation: r#"
+`.pinned(…)` accepts a fingerprint of the form `sha256:` followed by 64 hexadecimal
+characters (case-insensitive, without colons), matching the SHA-256 digest of the leaf
+certificate's DER-encoded SubjectPublicKeyInfo (SPKI), and requires an `https://` URL.
+
+The mistake is in the code or in the stored fingerprint, so the route answers `500` before
+opening any connection. The message never repeats the given string, in case a secret was
+passed by mistake.
+"#,
+    }
 }

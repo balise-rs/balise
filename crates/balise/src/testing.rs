@@ -372,42 +372,17 @@ impl TestApp {
     ///     .json(json!({ "base": "EUR", "rates": { "USD": 1.08 } }));
     /// app.fake_http("https://api.frankfurter.dev/v1/latest").status(503).empty();
     /// app.fake_http("https://api.frankfurter.dev/v1/latest").timeout();
-    /// app.fake_http("https://api.frankfurter.dev/v1/quote").json(json!({ "total": 42 }));
-    /// app.post("/quotes").body(json!({ "items": 3 })).send().await.assert_status(200);
-    /// assert_eq!(app.http_calls()[0].method(), "POST");
-    /// assert!(app.http_calls()[0].body().unwrap().contains("items"));
     /// ```
     ///
-    /// A fake answers every method, `GET`, `POST`, `PUT`, `PATCH` or `DELETE`; `.method("POST")`
-    /// limits it to one, to answer one method differently from the others. The body a call sent is `app.http_calls()[0].body()`.
+    /// Answers every method unless `.method("POST")` limits it; `.query(name, value)` matches
+    /// decoded query parameters (a call may send more, more specific wins); `.once()` answers
+    /// one call in order before persistent fakes; `.key("sha256:…")` declares a self-signed
+    /// service's public key fingerprint to check `.pinned(…)` (`UPS0011` on mismatch, `UPS0001`
+    /// if unpinned; a fake without `.key(…)` answers pinned calls alike).
     ///
-    /// A fake that asks for parameters answers only the calls that send them: `.query(name,
-    /// value)`, once per parameter, decoded; a call may send more. One endpoint called by town
-    /// code, then by point and radius, has a fake for each, and a fake without `.query(…)` is
-    /// the fallback for the other calls of the URL, also when it is declared later:
-    ///
-    /// ```ignore
-    /// app.fake_http("https://api.geo.example/communes")
-    ///     .query("codePostal", "75001").json(json!({ "towns": [{ "name": "Paris" }] }));
-    /// app.fake_http("https://api.geo.example/communes")
-    ///     .query("lat", "48.8").query("lon", "2.3").json(json!({ "towns": [{ "name": "Lutetia" }] }));
-    /// ```
-    ///
-    /// `.once()` answers one call, and the `.once()` fakes of a URL answer in the order
-    /// declared, before the others, which answer the calls left:
-    ///
-    /// ```ignore
-    /// app.fake_http(url).once().status(503).empty();      // the 1st call
-    /// app.fake_http(url).once().json(json!({ "ok": 1 })); // the 2nd
-    /// app.fake_http(url).json(json!({ "ok": 2 }));        // the 3rd and later
-    /// ```
-    ///
-    /// Among the fakes that match a call, the `.once()` ones answer first, then the one that
-    /// asks for the most parameters, the newest among equals. A fake replaces the older ones
-    /// with the same URL, method rule and `.query(…)` set, so a test changes what a service
-    /// says; a fake without `.method(…)` replaces those of any method. A call no fake
-    /// answers fails the test: `UPS0008`, with the names of the parameters it sent and those
-    /// the fakes ask for; one that comes after its `.once()` fakes are used up is `UPS0010`.
+    /// A fake replaces older ones with the same URL, method rule and `.query(…)` set (keeping
+    /// pending `.once()` fakes). An unmatched call fails with `UPS0008`, and one after all
+    /// `.once()` fakes are spent fails with `UPS0010`.
     #[cfg(feature = "http")]
     #[doc(alias("mock", "stub", "wiremock", "nock", "fake_service", "mock_http"))]
     pub fn fake_http(&self, url: &str) -> FakeHttp {
