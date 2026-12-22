@@ -708,6 +708,22 @@ jobs.cancel(&booking.reminder_job).await?;
 - **The jobs given up** are read by `jobs.failed()` (`Vec<FailedJob>`, `Output`, with `id`, `job`, `error`, `attempts`) and put back with `jobs.retry(&id)`, which refuses an id that is not a job given up (`JOB0007`, `404`) or a unique job whose payload is already pending (`JOB0012`, `409`). Both are the same in every build: a "Retry" button in production is a route the app writes. In dev, `balise jobs` lists the queue, `--failed` the jobs given up, and `balise jobs retry <id>` (or `--all-failed`) puts them back.
 - **Tests**: `send()` has run the jobs its request queued, and the jobs they queue, when it returns, as it settles the tasks it spawned: read their effects right after. Rate-limited excess runs stay pending after `send()`, like `enqueue_in`; `app.jobs().run().await` runs what waits (`enqueue_in`, rate-limited runs, a job that failed and waits for its retry) without waiting while still respecting `concurrency`, a failing job until it is given up; `app.jobs().pending().await` and `.failed().await` read what is left (`job`, `payload`, `attempts`, `error`). The worker itself does not run in tests. Test the body of a job by calling its function: `read_listing(args, db, http, jobs).await?`.
 
+#### Following jobs in dev
+
+The worker of `balise dev` says one line, level `info`, for each step of each job, with the job's name and id, and one for the next run of each schedule, at start and when a run is queued:
+
+```
+Job `app::read_listing` (`job_01…`) queued
+Job `app::read_listing` (`job_01…`) started, attempt 1 of 5
+Job `app::read_listing` (`job_01…`) done in 1.2 s
+Job `app::read_listing` (`job_01…`) held by `concurrency = 1`
+Job `app::read_listing` (`job_01…`) held by `rate = "10/m"`, next run at 2026-12-22T10:06:00Z
+Job `app::remind` (`job_01…`) cancelled
+Schedule `app::refresh_all` (0 3 * * * UTC): next run 2026-12-23T03:00:00Z
+```
+
+"Queued" and "cancelled" are said once committed, so what a rollback undoes is never said, and "done" once the job's transaction commits; a delayed job is `queued, to run at …`. A failed attempt is its `JOB0001`, `JOB0002` or `JOB0003` line, with no second one. A job held by its limit is said once for each wait, not at each look of the worker. A job put back by `balise jobs retry`, another process, is first seen when it starts. Follow one with `balise logs --job <name|id>`, the end of the function's module path or the job's id; `balise jobs` shows a job that failed and waits for its next attempt as `retrying`. Production builds and tests say none of these lines.
+
 #### Jobs on a schedule
 
 A job that runs by itself, every night or every few minutes, has a `schedule`: a cron expression of five fields. It takes no payload, only services; nobody queues it. Combining `schedule` with `unique` (`#[balise::job(schedule = "*/5 * * * *", unique)]`) skips a tick while a previous run is still pending or running.

@@ -39,7 +39,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise remove resource <name>` | remove a resource: its folder, its `mod` line, its marked blocks and its tables |
 | `balise add module <name>` | turn on `mail`, `http`, `jobs` or `auth` (`--from` for `mail`): its feature, its settings, its allowed commands, its tables and its blocks of `AGENTS.md` |
 | `balise remove module <name>` | turn off `mail`, `http`, `jobs` or `auth`: its feature, its settings, its allowed commands, its tables and its blocks of `AGENTS.md` |
-| `balise logs` | recent events of the app in dev and of `balise dev`, with the errors its pages threw in the browser, filtered by level, code, request and period |
+| `balise logs` | recent events of the app in dev and of `balise dev`, with the errors its pages threw in the browser, filtered by level, code, request, job and period |
 | `balise approve` | review and decide pending sensitive decisions ([Sensitive decisions](#sensitive-decisions)) |
 | `balise approvals` | list past decisions, filtered by author and date |
 | `balise fix [<code>]` | apply the safe fixes of the findings: an index a query needs, with the migration; an estimated total on a large table |
@@ -157,9 +157,9 @@ The tools are the commands for agents, under the same names, with their argument
 | `explain` | no | yes |
 | `check` | no | yes |
 | `routes`, `why`, `trace`, `config` (`config check`) | no | yes |
-| `logs` (recent events, filterable by code, level and period) | no | yes |
+| `logs` (recent events, filterable by code, level, job and period) | no | yes |
 | `mails` (emails captured in dev, with their links) | no | yes |
-| `jobs` (the job queue of the dev database; `retry` puts a job given up back) | yes (`retry`) | yes |
+| `jobs` (the job queue of the dev database, a job waiting for a retry shown as `retrying`; `retry` puts a job given up back) | yes (`retry`) | yes |
 | `approvals` (the decisions taken) | no | yes |
 | `audit` | no | yes |
 | `fix` | yes | yes |

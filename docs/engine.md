@@ -227,6 +227,7 @@ Compiled only in dev builds. A binary built with `dev` refuses to start with `BA
  
 - The dev journal, written for `balise logs` and `balise trace`, and the binary's `routes`, `why <METHOD> <path>` and `describe` commands, for `balise routes`, `balise why` and `balise introspect`, and the MCP tools of the same names that `balise mcp` serves on the host ([agent-experience.md](agent-experience.md#mcp)).
 - Detailed instrumentation: N+1 detection, query plans, blocked event loop.
+- A line for each step of each job and the next run of each schedule, said by the worker where it happens, nothing polled; "queued", "done" and "cancelled" wait for the commit, through the ORM's `Db::__on_commit` ([application.md](application.md#following-jobs-in-dev)).
 - Detailed error pages.
 - The page `/__balise/mails`: the mails the app sent, captured in the dev journal, never sent ([web.md](web.md#mail)).
 - Every request outside the API base passed to the front end's dev server, on the port `balise dev` gives in `BALISE_DEV_FRONT_PORT`, WebSocket upgrades included; `HTTP0016` when it does not answer ([web.md](web.md#dev-server)).

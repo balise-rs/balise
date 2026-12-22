@@ -592,7 +592,8 @@ Investigate through Balise, never inside its dependencies:
 - `balise jobs`: the job queue of the dev database, `--failed` for the jobs given up with their
   error, `--job <name>` for one function; `balise jobs retry <id>` (or `--all-failed`) puts a job
   given up back in the queue, after you fixed what it failed on; `balise jobs cancel <id>` removes
-  a job that waits or was given up;
+  a job that waits or was given up. To follow a chain of jobs, do not poll it: `balise dev` says
+  each step, and `balise logs --job <name|id>` gives those of one job;
 <!-- /balise:module jobs -->
 {{/if}}{{#if mail}}<!-- balise:module mail -->
 - `balise mails`: the last mails the app sent in dev, captured and never sent, with their
