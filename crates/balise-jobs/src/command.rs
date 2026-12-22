@@ -168,3 +168,37 @@ fn describe(job: &Listed) -> Value {
     }
     Value::Object(fields)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use balise_core::time::DateTime;
+
+    #[test]
+    fn a_job_that_failed_and_waits_is_retrying() {
+        let now = DateTime::now();
+        let state = |error: Option<&str>, claimed_until, failed_at| {
+            let job = Listed {
+                id: "job_a".into(),
+                job: "app::a".into(),
+                payload: "{}".into(),
+                attempts: 1,
+                run_at: now,
+                claimed_until,
+                failed_at,
+                error: error.map(str::to_string),
+                created_at: now,
+            };
+            match describe(&job) {
+                Value::Object(fields) => fields.into_iter().find(|(name, _)| name == "state"),
+                _ => None,
+            }
+            .map(|(_, value)| value)
+        };
+        let later = Some(now + std::time::Duration::from_secs(60));
+        assert_eq!(state(None, None, None), Some(text("queued")));
+        assert_eq!(state(Some("down"), None, None), Some(text("retrying")));
+        assert_eq!(state(Some("down"), later, None), Some(text("running")));
+        assert_eq!(state(Some("down"), None, Some(now)), Some(text("failed")));
+    }
+}
