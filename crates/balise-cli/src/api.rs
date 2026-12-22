@@ -72,6 +72,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
         "the tests: `#[balise::test]`, `TestApp`, factories, assertions",
     ),
     (
+        "fakes",
+        "fake services and calls recorded in a test: `FakeHttp`, `HttpCall`",
+    ),
+    (
         FRAMEWORKS,
         "names from other frameworks that Balise does not have, and what to write instead",
     ),

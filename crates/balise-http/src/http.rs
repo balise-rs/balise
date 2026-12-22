@@ -196,10 +196,25 @@ impl HttpRequest {
     ///
     /// Only the leaf certificate's public key is checked (its name, dates and issuer are
     /// ignored), so a service reached by IP address or a certificate renewed with the same key
-    /// keeps working. Requires an `https://` URL (`UPS0012` for an `http://` URL or a malformed
-    /// fingerprint). If the service shows another key, the TLS handshake fails before any part
-    /// of the request is sent (`502` `UPS0011`). Redirects to another host or port never
-    /// inherit the pin.
+    /// keeps working. Compute the digest of a PEM certificate with:
+    /// `openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256`.
+    /// Requires an `https://` URL (`UPS0012` for an `http://` URL or a malformed fingerprint).
+    /// If the service shows another key, TLS fails before any request byte is sent (`502`
+    /// `UPS0011`), distinct from `UPS0001` (unreachable). Redirects to another host or port
+    /// never inherit the pin.
+    ///
+    /// ```ignore
+    /// let status: Status = http
+    ///     .get(&url)
+    ///     .pinned(&fingerprint)
+    ///     .json()
+    ///     .await
+    ///     .map_err(|err| match err.code() {
+    ///         "UPS0011" => AgentError::KeyChanged.into(),
+    ///         "UPS0001" => AgentError::Unreachable.into(),
+    ///         _ => err,
+    ///     })?;
+    /// ```
     #[doc(alias("fingerprint", "tls", "certificate", "self_signed", "spki", "trust"))]
     pub fn pinned(mut self, fingerprint: &str) -> HttpRequest {
         self.pinned = Some(fingerprint.to_string());

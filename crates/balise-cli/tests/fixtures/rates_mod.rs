@@ -72,13 +72,37 @@ pub struct AgentView {
     pub ok: bool,
 }
 
-/// A service trusted by the fingerprint of its public key.
+#[derive(AppError)]
+pub enum AgentError {
+    #[error(
+        status = 502,
+        code = "AGT0001",
+        message = "The agent showed another key",
+        fix = "Verify the agent's new key fingerprint and update it."
+    )]
+    KeyChanged,
+    #[error(
+        status = 503,
+        code = "AGT0002",
+        message = "The agent is unreachable",
+        fix = "Check that the agent is running and reachable."
+    )]
+    Unreachable,
+}
+
+/// A service trusted by the fingerprint of its public key, reacting differently to a key
+/// change (`UPS0011`) and an unreachable service (`UPS0001`).
 #[get("/agent")]
 async fn agent(http: Http) -> Result<AgentView> {
     let status: AgentStatus = http
         .get("https://agent.local:8443/status")
         .pinned("sha256:77bb9dc202a09f08ef9fbe1350616770ef576aae99715e30a7048776af1e0409")
         .json()
-        .await?;
+        .await
+        .map_err(|err| match err.code() {
+            "UPS0011" => AgentError::KeyChanged.into(),
+            "UPS0001" => AgentError::Unreachable.into(),
+            _ => err,
+        })?;
     Ok(AgentView { ok: status.ok })
 }

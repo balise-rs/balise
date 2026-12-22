@@ -169,6 +169,7 @@ pub mod test {
         any(feature = "postgres", feature = "sqlite")
     ))]
     pub use crate::testing::{TestJob, TestJobs};
+    // Section: fakes. Fake services and calls recorded in a test, in the same module: `balise::test::FakeHttp`.
     #[cfg(all(feature = "test", feature = "http"))]
     pub use balise_http::testing::{FakeHttp, HttpCall};
 }

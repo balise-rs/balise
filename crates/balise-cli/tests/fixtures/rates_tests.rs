@@ -82,7 +82,12 @@ async fn a_pinned_service_checks_the_fakes_key(app: TestApp) -> Result<()> {
     app.fake_http(AGENT).key(KEY_B).json(json!({ "ok": true }));
     let res = app.get("/agent").send().await;
     res.assert_status(502);
-    assert_eq!(res.error().code(), "UPS0011");
+    assert_eq!(res.error().code(), "AGT0001");
+
+    app.fake_http(AGENT).unreachable();
+    let res = app.get("/agent").send().await;
+    res.assert_status(503);
+    assert_eq!(res.error().code(), "AGT0002");
 
     // An unpinned route calling a fake that declares a key fails with UPS0001.
     app.fake_http(RATES).key(KEY_A).json(json!({ "base": "EUR", "rates": { "USD": 1.2 } }));
