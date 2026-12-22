@@ -17,6 +17,7 @@ use balise_core::error::Error;
 use balise_core::error_codes::{DB0042, DB0049};
 use balise_core::shape::{Shaped, Stored};
 use balise_core::time::DateTime;
+use balise_core::watch;
 
 use crate::db::{Access, Db, located};
 use crate::model::Model;
@@ -70,11 +71,18 @@ impl<M: Model> Locked<M> {
         change: impl FnOnce(&mut M),
     ) -> impl Future<Output = Result<M, Error>> + Send {
         let at = Location::caller();
+        let call = watch::Call::Method(M::RUST_NAME, "update");
         let mut row = self.row;
-        let before = row.to_row();
+        let before = {
+            let _guard = watch::enter(call, Some(at));
+            row.to_row()
+        };
         change(&mut row);
-        let mut after = row.to_row();
-        async move {
+        let mut after = {
+            let _guard = watch::enter(call, Some(at));
+            row.to_row()
+        };
+        watch::future(call, Some(at), async move {
             let mut changed: Vec<usize> = (1..M::COLUMNS.len())
                 .filter(|&i| before[i] != after[i])
                 .collect();
@@ -134,7 +142,7 @@ impl<M: Model> Locked<M> {
             // The relations loaded stay, unless the update changed where they lead.
             written.keep_loaded(row);
             Ok(written)
-        }
+        })
     }
 
     /// Refuses to write a row that changed since a page read it: two people editing the same
@@ -193,15 +201,19 @@ impl<M: Model> Locked<M> {
     #[track_caller]
     pub fn delete(self, db: Db) -> impl Future<Output = Result<(), Error>> + Send {
         let at = Location::caller();
-        let id = self.row.to_row().swap_remove(0);
-        async move {
+        let call = watch::Call::Method(M::RUST_NAME, "delete");
+        let id = {
+            let _guard = watch::enter(call, Some(at));
+            self.row.to_row().swap_remove(0)
+        };
+        watch::future(call, Some(at), async move {
             let mut sql = Sql::of::<M>(db.engine());
             let param = sql.param(id);
             let filter = format!(" WHERE {} = {param}", ident(M::COLUMNS[0]));
             crate::files::delete_rows(db, M::TABLE, filter, sql.params, at)
                 .await
                 .map(|_| ())
-        }
+        })
     }
 }
 
@@ -226,11 +238,15 @@ pub trait Write: Model {
         new: impl NewRow<Model = Self>,
     ) -> impl Future<Output = Result<Self, Error>> + Send {
         let at = Location::caller();
-        let row = new.into_model().to_row();
-        async move {
+        let call = watch::Call::Method(Self::RUST_NAME, "create");
+        let row = {
+            let _guard = watch::enter(call, Some(at));
+            new.into_model().to_row()
+        };
+        watch::future(call, Some(at), async move {
             let mut rows = insert::<Self>(db, vec![row], at).await?;
             Ok(rows.pop().expect("one row inserted, one returned"))
-        }
+        })
     }
 
     /// Inserts rows in one query per few thousand, and returns them as written, in order.
@@ -241,11 +257,18 @@ pub trait Write: Model {
         new: impl IntoIterator<Item = N>,
     ) -> impl Future<Output = Result<Vec<Self>, Error>> + Send {
         let at = Location::caller();
+        let call = watch::Call::Method(Self::RUST_NAME, "create_many");
+        // Collect the caller's iterator outside the guard so a slow lazy app iterator is
+        // attributed to application code, not Balise; for a `Vec<N>` this is a move.
+        let items: Vec<N> = new.into_iter().collect();
         // Only the models are collected here, a move each: their rows are built in the
         // future, a few hundred between two yields, so that no step of a large batch holds
         // the thread.
-        let models: Vec<Self> = new.into_iter().map(|new| new.into_model()).collect();
-        async move {
+        let models: Vec<Self> = {
+            let _guard = watch::enter(call, Some(at));
+            items.into_iter().map(NewRow::into_model).collect()
+        };
+        watch::future(call, Some(at), async move {
             let mut written = Vec::with_capacity(models.len());
             let mut models = models.into_iter().peekable();
             while models.peek().is_some() {
@@ -257,7 +280,7 @@ pub trait Write: Model {
                 written.extend(insert::<Self>(db, rows, at).await?);
             }
             Ok(written)
-        }
+        })
     }
 
     /// Inserts a row, or updates the row with the same values in a unique key the model
@@ -272,9 +295,13 @@ pub trait Write: Model {
         key: impl FnOnce(&Self::KeyColumns) -> K,
     ) -> impl Future<Output = Result<Self, Error>> + Send {
         let at = Location::caller();
-        let row = new.into_model().to_row();
+        let call = watch::Call::Method(Self::RUST_NAME, "upsert");
         let _ = key(&Self::key_columns());
-        async move {
+        let row = {
+            let _guard = watch::enter(call, Some(at));
+            new.into_model().to_row()
+        };
+        watch::future(call, Some(at), async move {
             let key = K::COLUMNS;
             let mut sql = insert_sql::<Self>(db.engine(), std::slice::from_ref(&row), false);
             let updated: Vec<String> = Self::COLUMNS
@@ -325,7 +352,7 @@ pub trait Write: Model {
                 })
                 .await?;
             Ok(written)
-        }
+        })
     }
 
     /// Writes a locked row only: see [`Locked::update`].
@@ -557,8 +584,12 @@ impl Independent {
     #[track_caller]
     pub fn create<N: NewRow>(self, new: N) -> impl Future<Output = Result<N::Model, Error>> + Send {
         let at = Location::caller();
-        let model = new.into_model();
-        async move {
+        let call = watch::Call::Method(N::Model::RUST_NAME, "create");
+        let model = {
+            let _guard = watch::enter(call, Some(at));
+            new.into_model()
+        };
+        watch::future(call, Some(at), async move {
             let db = self.db.unscoped();
             #[cfg(any(feature = "postgres", feature = "sqlite"))]
             if let Some(scope) = self.db.must_queue().await {
@@ -573,7 +604,7 @@ impl Independent {
             }
             let mut rows = insert::<N::Model>(db, vec![model.to_row()], at).await?;
             Ok(rows.pop().expect("one row inserted, one returned"))
-        }
+        })
     }
 
     /// Raw SQL that inserts a row outside the request's transaction: for the tables of

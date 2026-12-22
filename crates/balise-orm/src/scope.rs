@@ -19,6 +19,7 @@ use balise_core::json::Value;
 use balise_core::registry::{Answering, Scope as Hooks};
 use balise_core::shape::Stored;
 use balise_core::task::TaskFuture;
+use balise_core::watch;
 
 use crate::database::{Failure, Link};
 use crate::pool::Lease;
@@ -390,15 +391,14 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
 /// Commits what the scope `id` wrote so far and goes on: what waited for the commit runs now,
 /// and the next write begins a new transaction. A commit that fails is `DB0024`.
 pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Result<(), Error> {
-    #[cfg(not(feature = "dev"))]
-    let _ = at;
     let Some(scope) = get(id) else {
         return Ok(());
     };
+    let call = watch::Call::Named("Db::commit");
     // The state stays locked until the COMMIT is done: a concurrent write of the same scope
     // (two futures joined on one `db`) waits for it, then begins its own transaction. Taken and
     // released before, it could begin one while this one still holds SQLite's only writer.
-    let committed = {
+    let committed = watch::future(call, Some(at), async {
         let mut state = scope.state.lock().await;
         #[cfg(feature = "dev")]
         crate::instrument::resumed(&mut state.quiet, scope.what, None);
@@ -422,8 +422,11 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
         // Under the state's lock: what a later write registers waits for its own commit.
         #[cfg(feature = "dev")]
         scope.take_on_commit().into_iter().for_each(|work| work());
-        committed
-    };
+        Ok(committed)
+    })
+    .await?;
+    // User `after_commit` futures run outside the Balise guard so their own stalls are
+    // attributed to the app (or whatever Balise calls they make).
     let after_commit =
         std::mem::take(&mut *scope.after_commit.lock().unwrap_or_else(|e| e.into_inner()));
     if committed {
@@ -434,7 +437,7 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
         }
     }
     let queued = std::mem::take(&mut *scope.queued.lock().unwrap_or_else(|e| e.into_inner()));
-    crate::db::run_queued(queued).await;
+    watch::future(call, Some(at), crate::db::run_queued(queued)).await;
     Ok(())
 }
 

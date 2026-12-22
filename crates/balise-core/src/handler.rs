@@ -188,6 +188,7 @@ pub async fn extract<T: FromRequest>(request: &mut Request) -> Result<T, Respons
 
 /// Turns a handler's result into a response, reported on the return type when it cannot.
 pub fn respond<T: IntoResponse>(value: T, request: &Request) -> Response {
+    let _guard = crate::watch::enter(crate::watch::Call::Response, None);
     value.into_response(request)
 }
 
