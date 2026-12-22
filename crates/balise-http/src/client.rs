@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper_util::rt::TokioIo;
@@ -14,6 +15,7 @@ use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::task::AbortHandle;
 
 use crate::pin;
 use crate::settings::Settings;
@@ -58,9 +60,64 @@ pub(crate) enum Failure {
     TooLarge(usize),
 }
 
+/// Why an open event stream stopped before its end.
+#[derive(Debug)]
+pub(crate) enum StreamFailure {
+    /// The connection was closed or broke: the cause.
+    Cut(String),
+    /// Nothing arrived for this long.
+    Idle(Duration),
+    /// An event is larger than the limit.
+    TooLarge(usize),
+    /// The stream is not UTF-8.
+    InvalidUtf8,
+}
+
+/// An answer whose body is still to be read, and the connection it comes by. Dropping it
+/// closes the connection, unless the body was read whole.
+pub(crate) struct Head {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Incoming,
+    _sender: http1::SendRequest<Full<Bytes>>,
+    connection: Option<AbortHandle>,
+}
+
+impl Drop for Head {
+    fn drop(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            connection.abort();
+        }
+    }
+}
+
 /// Makes `call`: connects, sends, reads the answer, follows redirects up to the setting.
 /// Returns the host the answer came from with it, for messages.
 pub(crate) async fn make(call: Call, settings: Settings) -> (String, Result<Reply, Failure>) {
+    let max = call.max_response;
+    let (host, result) = start(call, settings, Some(max)).await;
+    let reply = result.map(|(head, body)| Reply {
+        status: head.status,
+        headers: head.headers.clone(),
+        body,
+    });
+    (host, reply)
+}
+
+/// Opens `call` as [`make`] does, but stops at the headers of the last answer: its body is
+/// read by the caller, with no total time nor size. `call.timeout` bounds the opening.
+pub(crate) async fn open_stream(call: Call, settings: Settings) -> (String, Result<Head, Failure>) {
+    let (host, result) = start(call, settings, None).await;
+    (host, result.map(|(head, _)| head))
+}
+
+/// The last answer of `call`, and its body when `max` asks to read it (empty otherwise),
+/// the whole within `call.timeout`.
+async fn start(
+    call: Call,
+    settings: Settings,
+    max: Option<usize>,
+) -> (String, Result<(Head, Vec<u8>), Failure>) {
     let target = match url::parse(&call.url) {
         Ok(target) => target,
         Err(reason) => return (String::new(), Err(Failure::Invalid(reason.to_string()))),
@@ -72,7 +129,7 @@ pub(crate) async fn make(call: Call, settings: Settings) -> (String, Result<Repl
     let host = target.authority.clone();
     let total = call.timeout;
     let shown = Arc::new(std::sync::Mutex::new(host.clone()));
-    let followed = follow(call, target, expected_pin, settings, shown.clone());
+    let followed = follow(call, target, expected_pin, settings, max, shown.clone());
     let result = match tokio::time::timeout(total, followed).await {
         Ok(result) => result,
         Err(_) => Err(Failure::Slow(total)),
@@ -86,8 +143,9 @@ async fn follow(
     mut target: Target,
     expected_pin: Option<[u8; 32]>,
     settings: Settings,
+    max: Option<usize>,
     host: Arc<std::sync::Mutex<String>>,
-) -> Result<Reply, Failure> {
+) -> Result<(Head, Vec<u8>), Failure> {
     let first = target.clone();
     let (mut method, mut body) = (call.method.clone(), call.body.clone());
     let mut redirects = 0;
@@ -98,22 +156,18 @@ async fn follow(
         } else {
             None
         };
-        let reply = exchange(
-            &method,
-            &target,
-            &headers,
-            body.clone(),
-            hop_pin,
-            settings,
-            call.max_response,
-        )
-        .await?;
-        let location = reply
+        let mut head =
+            exchange(&method, &target, &headers, body.clone(), hop_pin, settings).await?;
+        let content = match max {
+            Some(max) => read_body(&mut head, max).await?,
+            None => Vec::new(),
+        };
+        let location = head
             .headers
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("location"))
             .map(|(_, value)| value.clone());
-        match (reply.status, location) {
+        match (head.status, location) {
             (301 | 302 | 303 | 307 | 308, Some(location)) if redirects < settings.max_redirects => {
                 redirects += 1;
                 target = url::redirect(&target, &location).map_err(|_| {
@@ -122,12 +176,12 @@ async fn follow(
                 if let Ok(mut shown) = host.lock() {
                     *shown = target.authority.clone();
                 }
-                if matches!(reply.status, 301..=303) && method != "HEAD" {
+                if matches!(head.status, 301..=303) && method != "HEAD" {
                     method = "GET".into();
                     body = None;
                 }
             }
-            _ => return Ok(reply),
+            _ => return Ok((head, content)),
         }
     }
 }
@@ -165,8 +219,7 @@ async fn exchange(
     body: Option<Vec<u8>>,
     pin: Option<[u8; 32]>,
     settings: Settings,
-    max_response: usize,
-) -> Result<Reply, Failure> {
+) -> Result<Head, Failure> {
     let request = build(method, target, headers, body)?;
     let connecting = async {
         let tcp = TcpStream::connect((target.host.as_str(), target.port))
@@ -200,8 +253,8 @@ async fn exchange(
         Err(_) => return Err(Failure::Slow(settings.connect_timeout)),
     };
     match connected {
-        Connected::Plain(stream) => talk(stream, request, max_response).await,
-        Connected::Tls(stream) => talk(*stream, request, max_response).await,
+        Connected::Plain(stream) => send_head(stream, request).await,
+        Connected::Tls(stream) => send_head(*stream, request).await,
     }
 }
 
@@ -210,7 +263,7 @@ enum Connected {
     Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
 }
 
-fn build(
+pub(crate) fn build(
     method: &str,
     target: &Target,
     headers: &[(String, String)],
@@ -235,8 +288,13 @@ fn build(
     for (name, value) in headers {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| invalid(format!("the header `{name}` is not a valid name")))?;
-        let value = HeaderValue::from_str(value)
-            .map_err(|_| invalid(format!("the value of the header `{name}` is not valid")))?;
+        // An event id is the service's own text, sent back as it came, UTF-8 included.
+        let value = match name.as_str() {
+            "last-event-id" => HeaderValue::from_bytes(value.as_bytes()),
+            _ => HeaderValue::from_str(value),
+        };
+        let value =
+            value.map_err(|_| invalid(format!("the value of the header `{name}` is not valid")))?;
         builder = builder.header(name, value);
     }
     builder
@@ -244,20 +302,23 @@ fn build(
         .map_err(|_| invalid("the request is not valid".into()))
 }
 
-async fn talk<S>(
+/// Sends `request` over `stream` and reads the headers of the answer.
+pub(crate) async fn send_head<S>(
     stream: S,
     request: hyper::Request<Full<Bytes>>,
-    max: usize,
-) -> Result<Reply, Failure>
+) -> Result<Head, Failure>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|error| Failure::Unreachable(describe_http(&error)))?;
-    tokio::spawn(async move {
+    let connection = tokio::spawn(async move {
         let _ = connection.await;
-    });
+    })
+    .abort_handle();
+    // A call given up while waiting closes its connection too.
+    let guard = AbortOnDrop(Some(connection));
     let response = sender
         .send_request(request)
         .await
@@ -273,17 +334,43 @@ where
             )
         })
         .collect();
-    let declared: Option<usize> = response
-        .headers()
-        .get(hyper::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok());
+    Ok(Head {
+        status,
+        headers,
+        body: response.into_body(),
+        _sender: sender,
+        connection: guard.disarm(),
+    })
+}
+
+struct AbortOnDrop(Option<AbortHandle>);
+
+impl AbortOnDrop {
+    fn disarm(mut self) -> Option<AbortHandle> {
+        self.0.take()
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+/// The whole body of an answer, at most `max` bytes.
+async fn read_body(head: &mut Head, max: usize) -> Result<Vec<u8>, Failure> {
+    let declared: Option<usize> = head
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.parse().ok());
     if declared.is_some_and(|length| length > max) {
         return Err(Failure::TooLarge(max));
     }
-    let mut body = response.into_body();
     let mut bytes = Vec::new();
-    while let Some(frame) = body.frame().await {
+    while let Some(frame) = head.body.frame().await {
         let frame = frame.map_err(|error| Failure::Unreachable(describe_http(&error)))?;
         if let Some(data) = frame.data_ref() {
             if bytes.len() + data.len() > max {
@@ -292,11 +379,9 @@ where
             bytes.extend_from_slice(data);
         }
     }
-    Ok(Reply {
-        status,
-        headers,
-        body: bytes,
-    })
+    // Read whole: the connection finishes by itself.
+    head.connection = None;
+    Ok(bytes)
 }
 
 fn crypto_provider() -> Arc<CryptoProvider> {
@@ -338,6 +423,22 @@ fn describe_http(error: &hyper::Error) -> String {
     match error.is_incomplete_message() || error.is_closed() {
         true => "the connection was closed before the answer".into(),
         false => "the answer is not valid HTTP".into(),
+    }
+}
+
+/// Why the body of an open stream stopped: closed or broken, unless what came is not HTTP.
+pub(crate) fn describe_cut(error: &hyper::Error) -> String {
+    let garbled = std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .is_some_and(|source| {
+            matches!(
+                source.kind(),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput
+            )
+        });
+    match garbled || error.is_parse() {
+        true => "the answer is not valid HTTP".into(),
+        false => "the connection was closed before the end of the stream".into(),
     }
 }
 

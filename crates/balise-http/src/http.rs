@@ -5,14 +5,17 @@ use std::time::Duration;
 use balise_core::error::Error;
 use balise_core::error_codes::{
     UPS0001, UPS0002, UPS0003, UPS0004, UPS0005, UPS0006, UPS0007, UPS0009, UPS0011, UPS0012,
+    UPS0013, UPS0014, UPS0015,
 };
 use balise_core::handler::{FromRequest, Request};
 use balise_core::input::{Upstream, read_upstream};
 use balise_core::output::OutputValue;
 use balise_core::task::FromTask;
+use http_body_util::BodyExt;
 
-use crate::client::{self, Call, Failure, Reply};
-use crate::settings::{settings, show_duration, show_size};
+use crate::client::{self, Call, Failure, Head, Reply, StreamFailure};
+use crate::settings::{Settings, settings, show_duration, show_size};
+use crate::sse::{Event, Parser};
 use crate::url;
 
 /// Calls another service: a handler or task parameter, `http: Http`.
@@ -39,12 +42,13 @@ use crate::url;
 /// declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
 /// the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
 /// A service that fails is an error with a code, `502` (`UPS0001`,
-/// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`, `UPS0011`), `504` (`UPS0003`) or
-/// `500` (`UPS0007`, `UPS0012`), so `?` answers it; in production the body is the generic one
+/// `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`, `UPS0011`, `UPS0013`, `UPS0015`),
+/// `504` (`UPS0003`, `UPS0014`) or `500` (`UPS0007`, `UPS0012`), so `?` answers it; in production the body is the generic one
 /// and the code is in the logs. A call has `http.timeout` (10 s), and a test never reaches
 /// the network: `app.fake_http(url)`. A service with its own certificate is trusted per call
 /// with `.pinned("sha256:…")`. A redirect is not followed unless `http.max_redirects` says so
-/// (0 by default).
+/// (0 by default). A service that streams server-sent events is read one event at a time with
+/// [`.events()`](HttpRequest::events).
 #[doc(alias(
     "http_client",
     "client",
@@ -117,6 +121,9 @@ impl balise_core::describe::DescribeParam for Http {
             (502, UPS0011),
             (500, UPS0007),
             (500, UPS0012),
+            (502, UPS0013),
+            (504, UPS0014),
+            (502, UPS0015),
         ] {
             route.raises(status, code, "Http");
         }
@@ -134,6 +141,9 @@ pub struct HttpRequest {
     timeout: Option<Duration>,
     max_size: Option<usize>,
     pinned: Option<String>,
+    last_event_id: Option<String>,
+    idle_timeout: Option<Duration>,
+    max_event: Option<usize>,
 }
 
 impl HttpRequest {
@@ -147,6 +157,9 @@ impl HttpRequest {
             timeout: None,
             max_size: None,
             pinned: None,
+            last_event_id: None,
+            idle_timeout: None,
+            max_event: None,
         }
     }
 
@@ -177,14 +190,18 @@ impl HttpRequest {
         self.header("Content-Type", "application/json")
     }
 
-    /// Gives this call `limit` instead of `http.timeout`, redirects and answer included.
+    /// Gives this call `limit` instead of `http.timeout`, redirects and answer included. For
+    /// [`events`](Self::events), it bounds opening the stream only: see
+    /// [`idle_timeout`](Self::idle_timeout).
     pub fn timeout(mut self, limit: Duration) -> HttpRequest {
         self.timeout = Some(limit);
         self
     }
 
     /// Gives this call `bytes` as the largest answer instead of `http.max_response`, larger
-    /// or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`.
+    /// or smaller: `.max_size(8 * 1024 * 1024)`. A larger answer is `UPS0006`. It applies to
+    /// the calls that read a whole answer, not to [`events`](Self::events), which has no total
+    /// size: see [`max_event`](Self::max_event).
     #[doc(alias("limit", "max_response", "size", "cap"))]
     pub fn max_size(mut self, bytes: usize) -> HttpRequest {
         self.max_size = Some(bytes);
@@ -221,12 +238,114 @@ impl HttpRequest {
         self
     }
 
-    /// Makes the call and gives the answer whatever its status: the route reads
-    /// `response.status()` itself. A service that cannot be reached, is too slow or answers
-    /// too much is an error.
-    pub async fn send(self) -> Result<HttpResponse, Error> {
+    /// Asks [`events`](Self::events) for what follows the event `id`, sent as
+    /// `Last-Event-ID`: after a cut, pass the `events.last_event_id()` of the stream. An empty
+    /// `id` sends nothing, and the other calls ignore it. As any header but `Accept` and
+    /// `Content-Type`, it does not follow a redirect to another host.
+    #[doc(alias("resume", "after", "cursor", "sse"))]
+    pub fn last_event_id(mut self, id: &str) -> HttpRequest {
+        self.last_event_id = Some(id.to_string()).filter(|id| !id.is_empty());
+        self
+    }
+
+    /// Lets the stream of [`events`](Self::events) stay silent for `limit` instead of
+    /// `http.idle_timeout` (60 s); a longer silence is `UPS0014`. The other calls ignore it:
+    /// they have [`timeout`](Self::timeout).
+    #[doc(alias("heartbeat", "keepalive", "silence", "read_timeout"))]
+    pub fn idle_timeout(mut self, limit: Duration) -> HttpRequest {
+        self.idle_timeout = Some(limit);
+        self
+    }
+
+    /// Lets one event of [`events`](Self::events) hold `bytes` of data instead of
+    /// `http.max_event` (1 MB); a larger one is `UPS0015`. The other calls ignore it: they have
+    /// [`max_size`](Self::max_size).
+    pub fn max_event(mut self, bytes: usize) -> HttpRequest {
+        self.max_event = Some(bytes);
+        self
+    }
+
+    /// Opens a stream of server-sent events and gives them one by one, as the service sends
+    /// them. It returns once the service has answered `200` with `text/event-stream`, within
+    /// `http.timeout`; the stream then has no total time nor size, only a longest silence
+    /// ([`idle_timeout`](Self::idle_timeout)) and a largest event
+    /// ([`max_event`](Self::max_event)). Dropping the [`HttpEvents`] closes the connection.
+    ///
+    /// ```ignore
+    /// #[derive(Input)]
+    /// pub struct Metric {
+    ///     pub cpu: f64,
+    /// }
+    ///
+    /// let mut events = http.get(&url).bearer(&key).events().await?;
+    /// while let Some(event) = events.next().await? {
+    ///     if event.name() == "metric" {
+    ///         let metric: Metric = event.json()?;
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Refused to open: `UPS0005` (`401`, `403`), `UPS0009` (`3xx`), `UPS0002` (any other
+    /// status, `429` too), and the errors of an unreachable service. Once open, `next()` tells
+    /// a normal end, `Ok(None)`, from a cut, `UPS0013`. Balise never reconnects: call again
+    /// with [`last_event_id`](Self::last_event_id). A route is bound by `limits.timeout`, so a
+    /// stream that lasts is read in a `balise::spawn` task.
+    #[doc(alias("sse", "stream", "event_source", "subscribe"))]
+    pub async fn events(mut self) -> Result<HttpEvents, Error> {
         let settings = settings();
-        let call = Call {
+        for (name, value) in [
+            ("Accept", "text/event-stream"),
+            ("Cache-Control", "no-cache"),
+        ] {
+            if !self.has_header(name) {
+                self = self.header(name, value);
+            }
+        }
+        if let Some(id) = self.last_event_id.clone() {
+            self = self.header("Last-Event-ID", id);
+        }
+        let idle_timeout = self.idle_timeout.unwrap_or(settings.idle_timeout);
+        let parser = Parser::new(
+            self.last_event_id.take(),
+            self.max_event.unwrap_or(settings.max_event),
+        );
+        let call = self.into_call(settings);
+        if settings.environment == balise_core::config::Environment::Test {
+            #[cfg(feature = "test")]
+            {
+                let (host, result) = crate::testing::open_stream(call).await?;
+                let opened = result.map_err(|failure| failed(&host, failure))?;
+                accepted(&host, opened.status, &opened.headers)?;
+                let source = Source::Fake {
+                    body: Some(opened.body.into()),
+                    ending: opened.ending,
+                };
+                return Ok(HttpEvents::new(
+                    host,
+                    opened.headers,
+                    source,
+                    parser,
+                    idle_timeout,
+                ));
+            }
+            // A test never reaches the network, even built without the fakes.
+            #[cfg(not(feature = "test"))]
+            return Err(no_fakes(call));
+        }
+        let (host, result) = client::open_stream(call, settings).await;
+        let head = result.map_err(|failure| failed(&host, failure))?;
+        accepted(&host, head.status, &head.headers)?;
+        Ok(HttpEvents::live(host, head, parser, idle_timeout))
+    }
+
+    fn has_header(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|(known, _)| known.eq_ignore_ascii_case(name))
+    }
+
+    fn into_call(self, settings: Settings) -> Call {
+        Call {
             method: self.method.to_string(),
             url: url::with_query(&self.url, &self.query),
             headers: self.headers,
@@ -234,7 +353,15 @@ impl HttpRequest {
             timeout: self.timeout.unwrap_or(settings.timeout),
             max_response: self.max_size.unwrap_or(settings.max_response),
             pinned: self.pinned,
-        };
+        }
+    }
+
+    /// Makes the call and gives the answer whatever its status: the route reads
+    /// `response.status()` itself. A service that cannot be reached, is too slow or answers
+    /// too much is an error.
+    pub async fn send(self) -> Result<HttpResponse, Error> {
+        let settings = settings();
+        let call = self.into_call(settings);
         if settings.environment == balise_core::config::Environment::Test {
             #[cfg(feature = "test")]
             {
@@ -243,23 +370,7 @@ impl HttpRequest {
             }
             // A test never reaches the network, even built without the fakes.
             #[cfg(not(feature = "test"))]
-            return match url::parse(&call.url) {
-                Ok(target) => {
-                    if let Err(reason) = crate::pin::validate(call.pinned.as_deref(), target.tls) {
-                        return outcome(String::new(), Err(Failure::InvalidPin(reason.into())));
-                    }
-                    Err(Error::coded(
-                        500,
-                        balise_core::error_codes::UPS0008,
-                        &[
-                            ("method", &call.method),
-                            ("target", &target.without_query()),
-                            ("detail", ""),
-                        ],
-                    ))
-                }
-                Err(reason) => outcome(String::new(), Err(Failure::Invalid(reason.into()))),
-            };
+            return Err(no_fakes(call));
         }
         let (host, result) = client::make(call, settings).await;
         outcome(host, result)
@@ -270,11 +381,7 @@ impl HttpRequest {
     /// `T` does not declare is ignored. An answer that is not a success is an error, see
     /// [`HttpResponse::json`].
     pub async fn json<T: Upstream>(mut self) -> Result<T, Error> {
-        if !self
-            .headers
-            .iter()
-            .any(|(n, _)| n.eq_ignore_ascii_case("accept"))
-        {
+        if !self.has_header("accept") {
             self = self.header("Accept", "application/json");
         }
         self.send().await?.json()
@@ -368,25 +475,262 @@ impl HttpResponse {
     }
 
     fn succeeded(&self) -> Result<(), Error> {
-        let status = self.status.to_string();
         match self.status {
             200..=299 => Ok(()),
-            401 | 403 => Err(Error::coded(
-                502,
-                UPS0005,
-                &[("host", &self.host), ("status", &status)],
-            )),
-            300..=399 => Err(Error::coded(
-                502,
-                UPS0009,
-                &[("host", &self.host), ("status", &status)],
-            )),
-            _ => Err(Error::coded(
-                502,
-                UPS0002,
-                &[("host", &self.host), ("status", &status)],
-            )),
+            _ => Err(refused(&self.host, self.status)),
         }
+    }
+}
+
+/// The error of a status that does not give what was asked.
+fn refused(host: &str, status: u16) -> Error {
+    let code = match status {
+        401 | 403 => UPS0005,
+        300..=399 => UPS0009,
+        _ => UPS0002,
+    };
+    Error::coded(
+        502,
+        code,
+        &[("host", host), ("status", &status.to_string())],
+    )
+}
+
+/// Whether the answer to `.events()` opens a stream.
+fn accepted(host: &str, status: u16, headers: &[(String, String)]) -> Result<(), Error> {
+    if status != 200 {
+        return Err(refused(host, status));
+    }
+    let is_stream = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .and_then(|(_, value)| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"));
+    match is_stream {
+        true => Ok(()),
+        false => Err(unreadable(host, "the answer is not `text/event-stream`")),
+    }
+}
+
+fn unreadable(host: &str, cause: &str) -> Error {
+    Error::coded(502, UPS0004, &[("host", host), ("cause", cause)])
+}
+
+/// A stream of server-sent events being read: [`HttpRequest::events`]. Dropping it closes the
+/// connection.
+pub struct HttpEvents {
+    host: String,
+    headers: Vec<(String, String)>,
+    /// Gone once the stream ended or failed.
+    source: Option<Source>,
+    parser: Parser,
+    idle_timeout: Duration,
+}
+
+/// Where the bytes of a stream come from.
+enum Source {
+    Live(Box<Head>),
+    /// What a fake service sends, then how it stops.
+    #[cfg(feature = "test")]
+    Fake {
+        body: Option<bytes::Bytes>,
+        ending: crate::testing::Ending,
+    },
+}
+
+impl std::fmt::Debug for HttpEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpEvents")
+            .field("host", &self.host)
+            .field("open", &self.source.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpEvents {
+    fn new(
+        host: String,
+        headers: Vec<(String, String)>,
+        source: Source,
+        parser: Parser,
+        idle_timeout: Duration,
+    ) -> HttpEvents {
+        HttpEvents {
+            host,
+            headers,
+            source: Some(source),
+            parser,
+            idle_timeout,
+        }
+    }
+
+    fn live(host: String, head: Head, parser: Parser, idle_timeout: Duration) -> HttpEvents {
+        let headers = head.headers.clone();
+        let source = Source::Live(Box::new(head));
+        HttpEvents::new(host, headers, source, parser, idle_timeout)
+    }
+
+    /// The next event, as soon as it has arrived whole; `None` once the service has ended the
+    /// stream. A cut is `UPS0013`, a silence longer than
+    /// [`idle_timeout`](HttpRequest::idle_timeout) `UPS0014`, an event over
+    /// [`max_event`](HttpRequest::max_event) `UPS0015`, text that is not UTF-8 `UPS0004`.
+    /// After the end or an error, the connection is closed and it returns `None`.
+    pub async fn next(&mut self) -> Result<Option<HttpEvent>, Error> {
+        let next = self.read().await;
+        if !matches!(next, Ok(Some(_))) {
+            self.source = None;
+        }
+        match next {
+            Ok(event) => Ok(event.map(|event| HttpEvent {
+                host: self.host.clone(),
+                event,
+            })),
+            Err(failure) => Err(self.broken(failure)),
+        }
+    }
+
+    async fn read(&mut self) -> Result<Option<Event>, StreamFailure> {
+        // The silence is measured from the last byte, not from the last frame.
+        let mut quiet = tokio::time::Instant::now();
+        loop {
+            let Some(source) = &mut self.source else {
+                return Ok(None);
+            };
+            if let Some(event) = self.parser.next()? {
+                return Ok(Some(event));
+            }
+            match source {
+                Source::Live(head) => {
+                    let left = self.idle_timeout.saturating_sub(quiet.elapsed());
+                    let frame = tokio::time::timeout(left, head.body.frame())
+                        .await
+                        .map_err(|_| StreamFailure::Idle(self.idle_timeout))?;
+                    let Some(frame) = frame else {
+                        return Ok(None);
+                    };
+                    let frame =
+                        frame.map_err(|error| StreamFailure::Cut(client::describe_cut(&error)))?;
+                    if let Ok(data) = frame.into_data()
+                        && !data.is_empty()
+                    {
+                        self.parser.feed(data);
+                        quiet = tokio::time::Instant::now();
+                    }
+                }
+                #[cfg(feature = "test")]
+                Source::Fake { body, ending } => match body.take() {
+                    Some(body) => self.parser.feed(body),
+                    None => {
+                        return match ending {
+                            crate::testing::Ending::End => Ok(None),
+                            crate::testing::Ending::Cut => {
+                                Err(StreamFailure::Cut("a test cut it".into()))
+                            }
+                            crate::testing::Ending::Silent => {
+                                Err(StreamFailure::Idle(self.idle_timeout))
+                            }
+                        };
+                    }
+                },
+            }
+        }
+    }
+
+    fn broken(&self, failure: StreamFailure) -> Error {
+        let host = &self.host;
+        match failure {
+            StreamFailure::Cut(cause) => {
+                Error::coded(502, UPS0013, &[("host", host), ("cause", &cause)])
+            }
+            StreamFailure::Idle(limit) => Error::coded(
+                504,
+                UPS0014,
+                &[("host", host), ("limit", &show_duration(limit))],
+            ),
+            StreamFailure::TooLarge(limit) => Error::coded(
+                502,
+                UPS0015,
+                &[("host", host), ("limit", &show_size(limit))],
+            ),
+            StreamFailure::InvalidUtf8 => unreadable(host, "the stream is not UTF-8 text"),
+        }
+    }
+
+    /// The id to resume after, for [`HttpRequest::last_event_id`]: that of the last event
+    /// received, or of the last one that had an id; the one the stream was opened with until
+    /// then. An empty `id:` of the service forgets it.
+    pub fn last_event_id(&self) -> Option<&str> {
+        self.parser.last_id.as_deref()
+    }
+
+    /// How long the service asks to wait before opening the stream again, its last `retry:`,
+    /// if it sent one.
+    pub fn retry(&self) -> Option<Duration> {
+        self.parser.retry
+    }
+
+    /// A header of the answer that opened the stream, by name, whatever its case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// One server-sent event: [`HttpEvents::next`].
+#[derive(Debug, Clone)]
+pub struct HttpEvent {
+    host: String,
+    event: Event,
+}
+
+impl HttpEvent {
+    /// What kind of event it is, its `event:` line; `"message"` when it has none.
+    #[doc(alias("event", "kind", "type"))]
+    pub fn name(&self) -> &str {
+        &self.event.name
+    }
+
+    /// The `id:` of this event, if it has one. To resume, prefer
+    /// [`HttpEvents::last_event_id`], which keeps the last id over events without one.
+    #[doc(alias("identifier", "last_event_id"))]
+    pub fn id(&self) -> Option<&str> {
+        self.event.id.as_deref()
+    }
+
+    /// What it carries, its `data:` lines joined by `\n`.
+    #[doc(alias("text", "body", "content", "payload"))]
+    pub fn data(&self) -> &str {
+        &self.event.data
+    }
+
+    /// The data read as JSON into `T`, an `Input`, a `Vec` of them or a `JsonValue`, as
+    /// [`HttpResponse::json`] reads an answer: `502` `UPS0004` if `T` cannot read it.
+    pub fn json<T: Upstream>(&self) -> Result<T, Error> {
+        read_upstream(self.event.data.as_bytes()).map_err(|cause| unreadable(&self.host, &cause))
+    }
+}
+
+/// The error of a call made in a test built without the fakes.
+#[cfg(not(feature = "test"))]
+fn no_fakes(call: Call) -> Error {
+    match url::parse(&call.url) {
+        Ok(target) => {
+            if let Err(reason) = crate::pin::validate(call.pinned.as_deref(), target.tls) {
+                return failed("", Failure::InvalidPin(reason.into()));
+            }
+            Error::coded(
+                500,
+                balise_core::error_codes::UPS0008,
+                &[
+                    ("method", &call.method),
+                    ("target", &target.without_query()),
+                    ("detail", ""),
+                ],
+            )
+        }
+        Err(reason) => failed("", Failure::Invalid(reason.into())),
     }
 }
 
@@ -399,30 +743,35 @@ pub(crate) fn outcome(host: String, result: Result<Reply, Failure>) -> Result<Ht
             headers: reply.headers,
             body: reply.body,
         }),
-        Err(Failure::Invalid(reason)) => Err(Error::coded(500, UPS0007, &[("reason", &reason)])),
-        Err(Failure::InvalidPin(reason)) => Err(Error::coded(500, UPS0012, &[("reason", &reason)])),
-        Err(Failure::WrongKey(cause)) => {
-            let mut error = Error::coded(502, UPS0011, &[("host", &host)]);
-            if let Some(cause) = cause {
-                error = error.with_cause(cause);
+        Err(failure) => Err(failed(&host, failure)),
+    }
+}
+
+/// Why `host` gave no answer, as an error.
+fn failed(host: &str, failure: Failure) -> Error {
+    match failure {
+        Failure::Invalid(reason) => Error::coded(500, UPS0007, &[("reason", &reason)]),
+        Failure::InvalidPin(reason) => Error::coded(500, UPS0012, &[("reason", &reason)]),
+        Failure::WrongKey(cause) => {
+            let error = Error::coded(502, UPS0011, &[("host", host)]);
+            match cause {
+                Some(cause) => error.with_cause(cause),
+                None => error,
             }
-            Err(error)
         }
-        Err(Failure::Unreachable(cause)) => Err(Error::coded(
-            502,
-            UPS0001,
-            &[("host", &host), ("cause", &cause)],
-        )),
-        Err(Failure::Slow(limit)) => Err(Error::coded(
+        Failure::Unreachable(cause) => {
+            Error::coded(502, UPS0001, &[("host", host), ("cause", &cause)])
+        }
+        Failure::Slow(limit) => Error::coded(
             504,
             UPS0003,
-            &[("host", &host), ("limit", &show_duration(limit))],
-        )),
-        Err(Failure::TooLarge(limit)) => Err(Error::coded(
+            &[("host", host), ("limit", &show_duration(limit))],
+        ),
+        Failure::TooLarge(limit) => Error::coded(
             502,
             UPS0006,
-            &[("host", &host), ("limit", &show_size(limit))],
-        )),
+            &[("host", host), ("limit", &show_size(limit))],
+        ),
     }
 }
 
@@ -1047,5 +1396,258 @@ mod tests {
             "{}",
             error.message()
         );
+    }
+
+    const STREAM: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\
+        Transfer-Encoding: chunked\r\n\r\n";
+
+    async fn read_head(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> String {
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buffer).await.unwrap();
+            assert!(n > 0, "the request is cut");
+            request.extend_from_slice(&buffer[..n]);
+        }
+        String::from_utf8_lossy(&request).to_ascii_lowercase()
+    }
+
+    async fn send_chunk(stream: &mut (impl tokio::io::AsyncWrite + Unpin), text: &str) {
+        let chunk = format!("{:x}\r\n{text}\r\n", text.len());
+        stream.write_all(chunk.as_bytes()).await.unwrap();
+    }
+
+    /// Opens the stream `request` asks of a local service the test then drives by hand:
+    /// what it received, its side of the connection, and what the call gave.
+    async fn open(
+        request: impl FnOnce(String) -> HttpRequest,
+    ) -> (String, tokio::net::TcpStream, HttpEvents) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/events", listener.local_addr().unwrap());
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let received = read_head(&mut stream).await;
+            stream.write_all(STREAM.as_bytes()).await.unwrap();
+            (received, stream)
+        };
+        let (events, (received, stream)) = tokio::join!(request(url).events(), serve);
+        (received, stream, events.unwrap())
+    }
+
+    async fn next(events: &mut HttpEvents) -> HttpEvent {
+        events.next().await.unwrap().expect("an event")
+    }
+
+    #[tokio::test]
+    async fn events_are_given_as_they_are_sent_and_the_stream_ends() {
+        let (received, mut server, mut events) = open(|url| HTTP.get(&url)).await;
+        assert!(received.contains("accept: text/event-stream"), "{received}");
+        assert!(received.contains("cache-control: no-cache"), "{received}");
+        assert!(!received.contains("last-event-id"), "{received}");
+        assert!(events.header("content-type").is_some());
+        // Each is read before the next one is written.
+        send_chunk(&mut server, "event: metric\nid: 1\ndata: [1,").await;
+        send_chunk(&mut server, "2]\nretry: 500\n\n").await;
+        let event = next(&mut events).await;
+        assert_eq!((event.name(), event.id()), ("metric", Some("1")));
+        assert_eq!(event.data(), "[1,2]");
+        let value: balise_core::json::Value = event.json().unwrap();
+        assert_eq!(value.to_string(), "[1,2]");
+        assert_eq!(events.retry(), Some(Duration::from_millis(500)));
+        send_chunk(&mut server, "data: not json\n\n").await;
+        let event = next(&mut events).await;
+        assert_eq!((event.name(), event.id()), ("message", None));
+        assert_eq!(events.last_event_id(), Some("1"));
+        let error = event.json::<balise_core::json::Value>().unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0004"));
+        server.write_all(b"0\r\n\r\n").await.unwrap();
+        assert!(events.next().await.unwrap().is_none());
+        assert!(events.next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cut_is_told_from_an_end_and_the_stream_resumes_after_an_event() {
+        let (_, mut server, mut events) = open(|url| HTTP.get(&url)).await;
+        // The third event is not whole: it is not received.
+        send_chunk(
+            &mut server,
+            "id: é1\ndata: a\n\ndata: b\n\nid: 3\ndata: c\n",
+        )
+        .await;
+        drop(server);
+        next(&mut events).await;
+        next(&mut events).await;
+        let error = events.next().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0013"));
+        assert!(error.message().contains("closed"), "{}", error.message());
+        assert!(events.next().await.unwrap().is_none());
+        let last = events.last_event_id().unwrap().to_string();
+        assert_eq!(last, "é1");
+
+        let (received, _, events) =
+            open(|url| HTTP.post(&url).body(&"go".to_string()).last_event_id(&last)).await;
+        assert!(received.starts_with("post /events"), "{received}");
+        assert!(received.contains("last-event-id: é1"), "{received}");
+        assert_eq!(events.last_event_id(), Some("é1"));
+    }
+
+    #[tokio::test]
+    async fn a_stream_has_no_total_time_nor_size() {
+        let (_, mut server, mut events) = open(|url| HTTP.get(&url).max_size(64)).await;
+        // Past `http.timeout`, which bounded the opening only.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::time::resume();
+        let event = format!("data: {}\n\n", "a".repeat(64 * 1024));
+        // Past `http.max_response` in total.
+        for _ in 0..100 {
+            let (_, got) = tokio::join!(send_chunk(&mut server, &event), next(&mut events));
+            assert_eq!(got.data().len(), 64 * 1024);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_too_large_or_not_utf8_is_an_error_and_closes_the_connection() {
+        for text in [
+            format!("data: {}\n\n", "a".repeat(65)),
+            format!("data: {0}\ndata: {0}\n\n", "a".repeat(40)),
+            format!(": {}", "a".repeat(200)),
+        ] {
+            let (_, mut server, mut events) = open(|url| HTTP.get(&url).max_event(64)).await;
+            send_chunk(&mut server, &text).await;
+            let error = events.next().await.unwrap_err();
+            assert_eq!((error.status(), error.code()), (502, "UPS0015"));
+            assert!(error.message().contains("64B"), "{}", error.message());
+            closed(server).await;
+        }
+        let (_, mut server, mut events) = open(|url| HTTP.get(&url)).await;
+        server.write_all(b"2\r\n\xff\n\r\n").await.unwrap();
+        let error = events.next().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0004"));
+    }
+
+    /// Waits for the app to close its side.
+    async fn closed(mut server: tokio::net::TcpStream) {
+        let mut buffer = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(20), server.read(&mut buffer));
+        // A reset closes too.
+        assert_eq!(read.await.expect("still open").unwrap_or(0), 0);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_stream_closes_the_connection() {
+        let (_, mut server, mut events) = open(|url| HTTP.get(&url)).await;
+        send_chunk(&mut server, "data: a\n\n").await;
+        next(&mut events).await;
+        drop(events);
+        closed(server).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silence_is_an_error_and_a_heartbeat_breaks_it() {
+        // A pipe in memory: with no socket, the paused clock moves only when both sides wait.
+        let (client_side, mut server) = tokio::io::duplex(4096);
+        let target = url::parse("http://agent.local/events").unwrap();
+        let request = client::build("GET", &target, &[], None).unwrap();
+        let serve = async {
+            read_head(&mut server).await;
+            server.write_all(STREAM.as_bytes()).await.unwrap();
+        };
+        let (head, ()) = tokio::join!(client::send_head(client_side, request), serve);
+        let minute = Duration::from_secs(60);
+        let mut events = HttpEvents::live(
+            "agent.local".into(),
+            head.unwrap(),
+            Parser::new(None, 1024),
+            minute,
+        );
+        let beats = async {
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_secs(40)).await;
+                send_chunk(&mut server, ": ping\n").await;
+            }
+            send_chunk(&mut server, "data: late\n\n").await;
+        };
+        let started = tokio::time::Instant::now();
+        let (event, ()) = tokio::join!(next(&mut events), beats);
+        assert_eq!(event.data(), "late");
+        assert!(started.elapsed() >= Duration::from_secs(200));
+        let error = events.next().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (504, "UPS0014"));
+        assert!(error.message().contains("60s"), "{}", error.message());
+        // The connection is closed with it.
+        let mut buffer = [0u8; 8];
+        assert_eq!(server.read(&mut buffer).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_does_not_open_is_an_error_of_its_own() {
+        let answers = [
+            ("401 Unauthorized", "UPS0005"),
+            ("403 Forbidden", "UPS0005"),
+            ("429 Too Many Requests", "UPS0002"),
+            ("503 Service Unavailable", "UPS0002"),
+            ("204 No Content", "UPS0002"),
+            ("302 Found\r\nLocation: /elsewhere", "UPS0009"),
+            ("200 OK\r\nContent-Type: text/html", "UPS0004"),
+        ];
+        let (base, _) = service(
+            answers
+                .iter()
+                .map(|(status, _)| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"))
+                .collect(),
+        )
+        .await;
+        for (status, code) in answers {
+            let error = HTTP.get(&base).events().await.unwrap_err();
+            assert_eq!((error.status(), error.code()), (502, code), "{status}");
+        }
+        let (base, _) = service(vec!["hang"]).await;
+        let error = HTTP
+            .get(&base)
+            .timeout(Duration::from_millis(100))
+            .events()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (504, "UPS0003"));
+    }
+
+    #[tokio::test]
+    async fn a_pinned_key_is_checked_on_a_stream_as_on_a_call() {
+        use crate::pin::test_certs::*;
+
+        let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+            Content-Length: 9\r\n\r\ndata: a\n\n";
+        let (port, _, _, task) = tls_service(CERT_A1_HEX, KEY_A_HEX, vec![answer]).await;
+        let url = format!("https://127.0.0.1:{port}/events");
+        let mut events = HTTP.get(&url).pinned(FP_A).events().await.unwrap();
+        assert_eq!(next(&mut events).await.data(), "a");
+        task.await.unwrap();
+
+        let (port, received, _, task) = tls_service(CERT_B_HEX, KEY_B_HEX, vec![answer]).await;
+        let url = format!("https://127.0.0.1:{port}/events");
+        let error = HTTP.get(&url).pinned(FP_A).events().await.unwrap_err();
+        assert_eq!((error.status(), error.code()), (502, "UPS0011"));
+        task.await.unwrap();
+        assert!(received.lock().unwrap().is_empty());
+
+        let error = HTTP
+            .get("http://127.0.0.1:1/x")
+            .pinned(FP_A)
+            .events()
+            .await
+            .unwrap_err();
+        assert_eq!((error.status(), error.code()), (500, "UPS0012"));
+    }
+
+    #[test]
+    fn a_stream_can_be_read_in_a_spawned_task() {
+        fn send<T: Send>(_: &T) {}
+        let call = HTTP.get("http://agent.local/events").events();
+        send(&call);
+        fn events(mut events: HttpEvents) {
+            send(&events.next());
+        }
+        let _ = events;
     }
 }

@@ -29,4 +29,4 @@ tokio-rustls.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "io-util"] }
+tokio = { workspace = true, features = ["macros", "io-util", "test-util"] }

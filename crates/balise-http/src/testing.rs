@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use balise_core::error::Error;
 use balise_core::error_codes::{UPS0008, UPS0010};
@@ -47,6 +48,21 @@ enum Answer {
     },
     Timeout,
     Unreachable,
+    /// An event stream: what it sends, then how it stops.
+    Stream {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+        ending: Ending,
+    },
+}
+
+/// How a faked stream stops.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Ending {
+    End,
+    Cut,
+    Silent,
 }
 
 tokio::task_local! {
@@ -129,7 +145,7 @@ pub fn calls(shared: &Shared) -> Vec<HttpCall> {
 }
 
 /// What a service answers, being declared: `app.fake_http(url).json(json!({ … }))`.
-#[must_use = "a fake answers once it ends with `.json(…)`, `.text(…)`, `.bytes(…)`, `.empty()`, `.timeout()` or `.unreachable()`"]
+#[must_use = "a fake answers once it ends with `.json(…)`, `.text(…)`, `.bytes(…)`, `.empty()`, `.timeout()`, `.unreachable()`, or `.events()` then `.end()`, `.cut()` or `.silent()`"]
 pub struct FakeHttp {
     shared: Shared,
     url: String,
@@ -277,6 +293,36 @@ impl FakeHttp {
         self.register(Answer::Unreachable)
     }
 
+    /// Answers with a stream of server-sent events, for `.events()`: its events in order, then
+    /// how it stops, `.end()`, `.cut()` or `.silent()`. Refusals are `.status(401).empty()`.
+    ///
+    /// ```ignore
+    /// app.fake_http(url)
+    ///     .once()
+    ///     .events()
+    ///     .event(FakeEvent::json(json!({ "cpu": 12 })).name("metric").id("1"))
+    ///     .cut();
+    /// app.fake_http(url)
+    ///     .events()
+    ///     .event(FakeEvent::json(json!({ "cpu": 15 })).name("metric").id("2"))
+    ///     .end();
+    /// ```
+    #[doc(alias("sse", "stream", "event_source"))]
+    pub fn events(mut self) -> FakeEvents {
+        if !self
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            self.headers
+                .push(("content-type".into(), "text/event-stream".into()));
+        }
+        FakeEvents {
+            fake: self,
+            body: String::new(),
+        }
+    }
+
     fn register(self, answer: Answer) {
         let mut faked = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         faked.declare(Fake {
@@ -289,6 +335,109 @@ impl FakeHttp {
             answer,
         });
     }
+}
+
+/// The stream a fake service sends, being declared: `app.fake_http(url).events()`.
+#[must_use = "a fake stream answers once it ends with `.end()`, `.cut()` or `.silent()`"]
+pub struct FakeEvents {
+    fake: FakeHttp,
+    /// The events as the service would write them.
+    body: String,
+}
+
+impl FakeEvents {
+    /// Sends this event next.
+    pub fn event(mut self, event: FakeEvent) -> FakeEvents {
+        if let Some(name) = &event.name {
+            self.body.push_str(&format!("event: {name}\n"));
+        }
+        if let Some(id) = &event.id {
+            self.body.push_str(&format!("id: {id}\n"));
+        }
+        for line in event.data.replace("\r\n", "\n").split(['\r', '\n']) {
+            self.body.push_str(&format!("data: {line}\n"));
+        }
+        self.body.push('\n');
+        self
+    }
+
+    /// Asks the app to wait `delay` before opening the stream again: `events.retry()`.
+    pub fn retry(mut self, delay: Duration) -> FakeEvents {
+        self.body
+            .push_str(&format!("retry: {}\n", delay.as_millis()));
+        self
+    }
+
+    /// The service ends the stream: `next()` returns `None` after the events.
+    pub fn end(self) {
+        self.register(Ending::End)
+    }
+
+    /// The connection is cut after the events: `next()` fails as `UPS0013`.
+    pub fn cut(self) {
+        self.register(Ending::Cut)
+    }
+
+    /// The service says nothing more: `next()` fails as `UPS0014` after the events, at once.
+    pub fn silent(self) {
+        self.register(Ending::Silent)
+    }
+
+    fn register(self, ending: Ending) {
+        let answer = Answer::Stream {
+            status: self.fake.status,
+            headers: self.fake.headers.clone(),
+            body: self.body.into_bytes(),
+            ending,
+        };
+        self.fake.register(answer)
+    }
+}
+
+/// An event of a faked stream: `FakeEvent::json(json!({ "cpu": 12 })).name("metric").id("1")`.
+#[derive(Debug, Clone)]
+pub struct FakeEvent {
+    name: Option<String>,
+    id: Option<String>,
+    data: String,
+}
+
+impl FakeEvent {
+    /// An event whose data is `body` as JSON.
+    pub fn json(body: impl SendJson) -> FakeEvent {
+        let mut text = String::new();
+        json::write_value(&mut text, &balise_core::wire::to_value(body));
+        FakeEvent::text(&text)
+    }
+
+    /// An event whose data is `body` as text.
+    pub fn text(body: &str) -> FakeEvent {
+        FakeEvent {
+            name: None,
+            id: None,
+            data: body.to_string(),
+        }
+    }
+
+    /// Names the event, `event.name()`; `"message"` by default. Panics on a line break.
+    pub fn name(mut self, name: &str) -> FakeEvent {
+        self.name = Some(one_line("name", name));
+        self
+    }
+
+    /// Gives the event an id, `event.id()`. Panics on a line break.
+    pub fn id(mut self, id: &str) -> FakeEvent {
+        self.id = Some(one_line("id", id));
+        self
+    }
+}
+
+fn one_line(what: &str, value: &str) -> String {
+    assert!(
+        !value.contains(['\r', '\n']),
+        "`FakeEvent::{what}` needs a value without line breaks"
+    );
+    value.to_string()
 }
 
 /// What a call finds among the fakes.
@@ -401,22 +550,29 @@ fn describe(query: &[(String, String)], asked: &[Vec<String>]) -> String {
     }
 }
 
-/// The answer of the fake that matches `call`, after recording the call.
-pub(crate) async fn answer(
-    call: Call,
-    _settings: Settings,
-) -> Result<(String, Result<Reply, Failure>), Error> {
+/// The fake that matches a call, checked as far as a connection goes: what it answers, or
+/// why the call fails before an answer.
+struct Matched {
+    host: String,
+    result: Result<Answer, Failure>,
+}
+
+/// Finds the fake that matches `call`, after recording the call.
+fn matched(call: &Call) -> Result<Matched, Error> {
     let target = url::parse(&call.url);
     let Ok(target) = target else {
-        return Ok((
-            String::new(),
-            Err(Failure::Invalid(target.unwrap_err().to_string())),
-        ));
+        return Ok(Matched {
+            host: String::new(),
+            result: Err(Failure::Invalid(target.unwrap_err().to_string())),
+        });
     };
     let expected_pin = match pin::validate(call.pinned.as_deref(), target.tls) {
         Ok(expected) => expected,
         Err(reason) => {
-            return Ok((String::new(), Err(Failure::InvalidPin(reason.to_string()))));
+            return Ok(Matched {
+                host: String::new(),
+                result: Err(Failure::InvalidPin(reason.to_string())),
+            });
         }
     };
     let shared = CURRENT.try_with(|shared| shared.clone()).ok();
@@ -483,53 +639,100 @@ pub(crate) async fn answer(
             ));
         }
     };
-    match answer {
-        Answer::Timeout => Ok((host, Err(Failure::Slow(call.timeout)))),
-        Answer::Unreachable => Ok((
-            host,
-            Err(Failure::Unreachable("a test made it unreachable".into())),
-        )),
+    // The connection comes before the key, and the key before the answer.
+    let result = match (answer, fake_key) {
+        (Answer::Timeout, _) => Err(Failure::Slow(call.timeout)),
+        (Answer::Unreachable, _) => Err(Failure::Unreachable("a test made it unreachable".into())),
+        (answer, None) => Ok(answer),
+        (answer, Some(server_key)) => match expected_pin {
+            None => Err(Failure::Unreachable(
+                "the service shows a key of its own and the call pins none".into(),
+            )),
+            Some(pinned) if pinned != server_key => Err(Failure::WrongKey(Some(format!(
+                "server key is {}",
+                pin::format(&server_key)
+            )))),
+            Some(_) => Ok(answer),
+        },
+    };
+    Ok(Matched { host, result })
+}
+
+/// The whole answer of the fake that matches `call`.
+pub(crate) async fn answer(
+    call: Call,
+    _settings: Settings,
+) -> Result<(String, Result<Reply, Failure>), Error> {
+    let Matched { host, result } = matched(&call)?;
+    let result = result.and_then(|answer| {
+        let (status, headers, body) = match answer {
+            Answer::Reply {
+                status,
+                headers,
+                body,
+            } => (status, headers, body),
+            // A stream read as a whole answer: it must end to be one.
+            Answer::Stream {
+                status,
+                headers,
+                body,
+                ending,
+            } => match ending {
+                Ending::End => (status, headers, body),
+                Ending::Cut => return Err(Failure::Unreachable("a test cut it".into())),
+                Ending::Silent => return Err(Failure::Slow(call.timeout)),
+            },
+            Answer::Timeout | Answer::Unreachable => unreachable!("`matched` gives a failure"),
+        };
+        match body.len() > call.max_response {
+            true => Err(Failure::TooLarge(call.max_response)),
+            false => Ok(Reply {
+                status,
+                headers,
+                body,
+            }),
+        }
+    });
+    Ok((host, result))
+}
+
+/// What the fake of an event stream answers.
+pub(crate) struct Opened {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub ending: Ending,
+}
+
+/// The stream of the fake that matches `call`. A fake of a whole answer is read as a stream
+/// that ends.
+pub(crate) async fn open_stream(call: Call) -> Result<(String, Result<Opened, Failure>), Error> {
+    let Matched { host, result } = matched(&call)?;
+    let result = result.map(|answer| match answer {
         Answer::Reply {
             status,
             headers,
             body,
-        } => {
-            if let Some(server_key) = fake_key {
-                match expected_pin {
-                    None => {
-                        return Ok((
-                            host,
-                            Err(Failure::Unreachable(
-                                "the service shows a key of its own and the call pins none".into(),
-                            )),
-                        ));
-                    }
-                    Some(pinned) if pinned != server_key => {
-                        return Ok((
-                            host,
-                            Err(Failure::WrongKey(Some(format!(
-                                "server key is {}",
-                                pin::format(&server_key)
-                            )))),
-                        ));
-                    }
-                    Some(_) => {}
-                }
-            }
-            if body.len() > call.max_response {
-                Ok((host, Err(Failure::TooLarge(call.max_response))))
-            } else {
-                Ok((
-                    host,
-                    Ok(Reply {
-                        status,
-                        headers,
-                        body,
-                    }),
-                ))
-            }
-        }
-    }
+        } => Opened {
+            status,
+            headers,
+            body,
+            ending: Ending::End,
+        },
+        Answer::Stream {
+            status,
+            headers,
+            body,
+            ending,
+        } => Opened {
+            status,
+            headers,
+            body,
+            ending,
+        },
+        Answer::Timeout | Answer::Unreachable => unreachable!("`matched` gives a failure"),
+    });
+    Ok((host, result))
 }
 
 #[cfg(test)]
