@@ -71,6 +71,8 @@ impl Jobs {
     ) -> Result<String, Error> {
         let written = queue::write(self.db, P::NAME, payload.to_json(), P::UNIQUE, when).await?;
         if written.queued {
+            #[cfg(feature = "dev")]
+            crate::steps::queued(self.db, P::NAME, &written.id, Some(when));
             balise_core::after::on_success(worker::wake);
         }
         Ok(written.id)
@@ -82,7 +84,16 @@ impl Jobs {
     /// a job a worker is running now: a cancel does not stop an attempt.
     pub async fn cancel(&self, id: &str) -> Result<(), Error> {
         let cancelled = match RowId::parse(id) {
-            Some(row) => queue::cancel(self.db, row).await?,
+            Some(row) => {
+                #[cfg(feature = "dev")]
+                let (bits, name) = (row.0, queue::name_of(self.db, RowId(row.0)).await?);
+                let cancelled = queue::cancel(self.db, row).await?;
+                #[cfg(feature = "dev")]
+                if let (Cancelled::Removed, Some(name)) = (&cancelled, name) {
+                    crate::steps::cancelled(self.db, name, bits, id);
+                }
+                cancelled
+            }
             None => Cancelled::Gone,
         };
         match cancelled {
@@ -121,7 +132,9 @@ impl Jobs {
             None => Retried::NotFailed,
         };
         match retried {
-            Retried::Queued => {
+            Retried::Queued { job: _job } => {
+                #[cfg(feature = "dev")]
+                crate::steps::queued(self.db, &_job, id, None);
                 balise_core::after::on_success(worker::wake);
                 Ok(())
             }

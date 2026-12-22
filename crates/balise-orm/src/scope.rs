@@ -29,6 +29,15 @@ pub(crate) type AfterCommit = (
     &'static Location<'static>,
 );
 
+/// In dev, what runs right after the `COMMIT`: `Db::__on_commit`.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub(crate) struct OnCommit {
+    work: Vec<Box<dyn FnOnce() + Send>>,
+    /// How much `work` held when each open savepoint began.
+    marks: Vec<usize>,
+}
+
 /// An insert of `db.independent()` that waits for the end of the transaction, on SQLite.
 pub(crate) struct Queued {
     pub sql: String,
@@ -49,6 +58,8 @@ pub(crate) struct Scope {
     /// In dev, the queries it ran, for what they tell once it ends.
     #[cfg(feature = "dev")]
     records: Mutex<Vec<crate::instrument::Record>>,
+    #[cfg(feature = "dev")]
+    on_commit: Mutex<OnCommit>,
 }
 
 pub(crate) struct State {
@@ -176,6 +187,42 @@ impl Scope {
             .push(work);
     }
 
+    /// Runs `work` right after the commit, before the `after_commit` work, in dev.
+    #[cfg(feature = "dev")]
+    pub fn on_commit(&self, work: Box<dyn FnOnce() + Send>) {
+        self.hooks().work.push(work);
+    }
+
+    #[cfg(feature = "dev")]
+    fn hooks(&self) -> std::sync::MutexGuard<'_, OnCommit> {
+        self.on_commit.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A savepoint begins: what is registered from here goes if it is rolled back.
+    #[cfg(feature = "dev")]
+    pub fn mark_on_commit(&self) {
+        let mut hooks = self.hooks();
+        let mark = hooks.work.len();
+        hooks.marks.push(mark);
+    }
+
+    /// The savepoint ends, kept or rolled back.
+    #[cfg(feature = "dev")]
+    pub fn end_on_commit_mark(&self, kept: bool) {
+        let mut hooks = self.hooks();
+        if let Some(mark) = hooks.marks.pop()
+            && !kept
+        {
+            hooks.work.truncate(mark);
+        }
+    }
+
+    /// Takes what waits for the commit, to run or to drop.
+    #[cfg(feature = "dev")]
+    fn take_on_commit(&self) -> Vec<Box<dyn FnOnce() + Send>> {
+        std::mem::take(&mut self.hooks().work)
+    }
+
     /// Runs an insert once the transaction ends, committed or not.
     pub fn queue(&self, insert: Queued) {
         self.queued
@@ -257,6 +304,8 @@ pub(crate) fn open(what: &'static str, database: u32) -> u64 {
         queued: Mutex::new(Vec::new()),
         #[cfg(feature = "dev")]
         records: Mutex::new(Vec::new()),
+        #[cfg(feature = "dev")]
+        on_commit: Mutex::new(OnCommit::default()),
     });
     let mut scopes = SCOPES.lock().unwrap_or_else(|e| e.into_inner());
     scopes.get_or_insert_with(HashMap::new).insert(id, scope);
@@ -320,6 +369,10 @@ pub(crate) async fn finish(id: u64, ok: bool) -> Result<(), Error> {
         },
         None => ok,
     };
+    #[cfg(feature = "dev")]
+    if committed {
+        scope.take_on_commit().into_iter().for_each(|work| work());
+    }
     let after_commit =
         std::mem::take(&mut *scope.after_commit.lock().unwrap_or_else(|e| e.into_inner()));
     if committed {
@@ -355,6 +408,9 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
             Some(transaction) => match transaction.end(true).await {
                 Ok(()) => true,
                 Err(failure) => {
+                    // What it wrote is gone: a later commit must not announce it.
+                    #[cfg(feature = "dev")]
+                    drop(scope.take_on_commit());
                     return Err(Error::coded(500, DB0024, &[("what", scope.what)])
                         .with_cause(failure.cause));
                 }
@@ -363,6 +419,9 @@ pub(crate) async fn checkpoint(id: u64, at: &'static Location<'static>) -> Resul
         };
         #[cfg(feature = "dev")]
         crate::instrument::paused(&mut state.quiet, at);
+        // Under the state's lock: what a later write registers waits for its own commit.
+        #[cfg(feature = "dev")]
+        scope.take_on_commit().into_iter().for_each(|work| work());
         committed
     };
     let after_commit =

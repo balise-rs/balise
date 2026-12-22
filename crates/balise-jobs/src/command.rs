@@ -65,7 +65,7 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
                     None => Retried::NotFailed,
                 };
                 match retried {
-                    Retried::Queued => Ok(Value::Object(vec![
+                    Retried::Queued { .. } => Ok(Value::Object(vec![
                         ("retried".into(), Value::Number(Number::Unsigned(1))),
                         ("id".into(), text(id)),
                     ])),
@@ -138,12 +138,14 @@ fn command(config: &Config, files: &Files, args: &[String]) -> Result<Value, Eve
     })
 }
 
-/// A job as the command answers: with its state, `failed`, `running` or `queued`.
+/// A job as the command answers: with its state, `failed`, `running`, `retrying` (it failed
+/// and waits for its next attempt) or `queued`.
 fn describe(job: &Listed) -> Value {
     let now = balise_core::time::DateTime::now();
     let state = match (&job.failed_at, &job.claimed_until) {
         (Some(_), _) => "failed",
         (None, Some(until)) if *until > now => "running",
+        _ if job.error.is_some() => "retrying",
         _ => "queued",
     };
     let mut fields = vec![
@@ -165,4 +167,38 @@ fn describe(job: &Listed) -> Value {
         fields.push(("error".to_string(), text(error)));
     }
     Value::Object(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use balise_core::time::DateTime;
+
+    #[test]
+    fn a_job_that_failed_and_waits_is_retrying() {
+        let now = DateTime::now();
+        let state = |error: Option<&str>, claimed_until, failed_at| {
+            let job = Listed {
+                id: "job_a".into(),
+                job: "app::a".into(),
+                payload: "{}".into(),
+                attempts: 1,
+                run_at: now,
+                claimed_until,
+                failed_at,
+                error: error.map(str::to_string),
+                created_at: now,
+            };
+            match describe(&job) {
+                Value::Object(fields) => fields.into_iter().find(|(name, _)| name == "state"),
+                _ => None,
+            }
+            .map(|(_, value)| value)
+        };
+        let later = Some(now + std::time::Duration::from_secs(60));
+        assert_eq!(state(None, None, None), Some(text("queued")));
+        assert_eq!(state(Some("down"), None, None), Some(text("retrying")));
+        assert_eq!(state(Some("down"), later, None), Some(text("running")));
+        assert_eq!(state(Some("down"), None, Some(now)), Some(text("failed")));
+    }
 }

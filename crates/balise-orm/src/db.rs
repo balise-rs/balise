@@ -534,6 +534,8 @@ impl Db {
             .await
             .map_err(|failure| failed(failure, link, at))?;
         #[cfg(feature = "dev")]
+        scope.mark_on_commit();
+        #[cfg(feature = "dev")]
         crate::instrument::paused(&mut state.quiet, at);
         Ok(name)
     }
@@ -549,6 +551,8 @@ impl Db {
         let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
         let mut state = scope.state.lock().await;
         state.savepoints = state.savepoints.saturating_sub(1);
+        #[cfg(feature = "dev")]
+        scope.end_on_commit_mark(ok);
         let Some(transaction) = &state.transaction else {
             return Ok(());
         };
@@ -617,6 +621,22 @@ impl Db {
                 Ok(())
             }
         }
+    }
+
+    /// Runs `work` right after the transaction commits, before the `after_commit` work, and
+    /// drops it on a rollback, of the transaction or of a savepoint around this call; outside
+    /// a request or task, at once. For what the dev build of a module says of its writes.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn __on_commit(self, work: impl FnOnce() + Send + 'static) {
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if self.scope != 0 {
+            if let Some(scope) = scope::get(self.scope) {
+                scope.on_commit(Box::new(work));
+            }
+            return;
+        }
+        work();
     }
 
     /// Runs `work` once the transaction of the request or task commits: a message to send, a

@@ -35,6 +35,8 @@ pub(crate) fn wake() {
 /// the app has started, with its migrations, states and startup functions done, and stops
 /// taking jobs when the shutdown begins: those running are waited for.
 pub(crate) fn start() {
+    #[cfg(feature = "dev")]
+    crate::steps::start();
     tokio::spawn(async {
         balise_engine::started().await;
         let slots = Arc::new(Semaphore::new(settings(|s| s.concurrency) as usize));
@@ -199,13 +201,26 @@ pub(crate) async fn run(db: Db, claimed: Claimed) {
     };
     let timeout = job.timeout.unwrap_or_else(|| settings(|s| s.timeout));
     let (row, claim, name) = (claimed.id.0, claimed.claim.clone(), claimed.job.clone());
+    #[cfg(feature = "dev")]
+    let (since, shown) = {
+        let text = claimed.id.text();
+        crate::steps::started(&claimed.job, row, &text, claimed.attempts, max);
+        (std::time::Instant::now(), text)
+    };
     // The job and its removal from the queue are one transaction, with what the job wrote.
     let work = async move {
         future.await?;
         let db = <Db as FromTask>::from_task().await?;
         match queue::finish(db, queue::RowId(row), &claim).await? {
-            true => Ok(()),
-            false => Err(Error::coded(500, JOB0006, &[("job", &name)])),
+            true => {
+                #[cfg(feature = "dev")]
+                crate::steps::done(db, &name, &shown, since.elapsed());
+                Ok(())
+            }
+            false => {
+                let id = queue::RowId(row).text();
+                Err(Error::coded(500, JOB0006, &[("job", &name), ("id", &id)]))
+            }
         }
     };
     let outcome = tokio::time::timeout(timeout, balise_engine::run_job(Box::pin(work), job.name));
@@ -255,8 +270,10 @@ async fn failed(
     let shown = format_duration(wait);
     let attempts = claimed.attempts.to_string();
     let max_shown = max.to_string();
+    let id = claimed.id.text();
     let mut all: Vec<(&str, &str)> = vec![
         ("job", job.name),
+        ("id", &id),
         ("attempts", &attempts),
         ("max", &max_shown),
         ("wait", &shown),

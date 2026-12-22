@@ -192,15 +192,18 @@ fn render(value: &Value, p: Painter) -> Vec<String> {
                 lines.push(format!("    retry: balise jobs retry {}", field("id")));
                 lines.push(format!("    cancel: balise jobs cancel {}", field("id")));
             }
-            "queued" => lines.push(format!("    cancel: balise jobs cancel {}", field("id"))),
+            "queued" | "retrying" => {
+                lines.push(format!("    cancel: balise jobs cancel {}", field("id")))
+            }
             _ => {}
         }
     }
     if !jobs.is_empty() {
         lines.push(format!(
-            "{} queued · {} running · {} given up",
+            "{} queued · {} running · {} retrying · {} given up",
             count("queued"),
             count("running"),
+            count("retrying"),
             count("failed")
         ));
     }
@@ -233,7 +236,8 @@ mod tests {
         let value = json::parse(
             br#"{"jobs":[
             {"id":"job_a","job":"app::read_listing","state":"queued","attempts":0,"run_at":"2026-12-15T10:00:00Z"},
-            {"id":"job_b","job":"app::enrich","state":"failed","attempts":5,"run_at":"2026-12-15T10:00:00Z","error":"EXT0001: down"}
+            {"id":"job_b","job":"app::enrich","state":"failed","attempts":5,"run_at":"2026-12-15T10:00:00Z","error":"EXT0001: down"},
+            {"id":"job_c","job":"app::notify","state":"retrying","attempts":1,"run_at":"2026-12-15T10:01:00Z","error":"EXT0001: busy"}
             ]}"#,
         )
         .unwrap();
@@ -252,8 +256,13 @@ mod tests {
             lines.contains("cancel: balise jobs cancel job_b"),
             "{lines}"
         );
+        assert!(lines.contains("app::notify  retrying"), "{lines}");
         assert!(
-            lines.ends_with("1 queued · 0 running · 1 given up"),
+            lines.contains("cancel: balise jobs cancel job_c"),
+            "{lines}"
+        );
+        assert!(
+            lines.ends_with("1 queued · 0 running · 1 retrying · 1 given up"),
             "{lines}"
         );
     }
