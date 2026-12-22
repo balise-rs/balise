@@ -358,11 +358,14 @@ pub fn with_allowed<'a>(text: &str, allowed: &[&'a str]) -> Result<(String, usiz
     if allowed.is_empty() {
         return Ok((text.to_string(), 0));
     }
-    let present = |entry: &str| {
-        text.lines()
-            .any(|line| line.trim().trim_end_matches(',').trim_matches('"') == entry)
+    let Some(old_entries) = allow_entries(text) else {
+        return Err(allowed.to_vec());
     };
-    let missing: Vec<&'a str> = allowed.iter().copied().filter(|e| !present(e)).collect();
+    let missing: Vec<&'a str> = allowed
+        .iter()
+        .copied()
+        .filter(|e| !old_entries.iter().any(|existing| existing == e))
+        .collect();
     if missing.is_empty() {
         return Ok((text.to_string(), 0));
     }
@@ -375,16 +378,11 @@ pub fn with_allowed<'a>(text: &str, allowed: &[&'a str]) -> Result<(String, usiz
     };
     let line = &out[allow_line];
     let open_bracket = line.find('[').unwrap();
-    if let Some(close_rel) = line[open_bracket + 1..].find(']') {
+    let after_open = &line[open_bracket + 1..];
+    if let Some((existing, close_rel)) = scan_inline_array(after_open) {
         // Single-line `"allow": []` or `"allow": ["a", "b"]`: expand in place without
         // touching any later array such as `"deny"`.
         let close_bracket = open_bracket + 1 + close_rel;
-        let existing: Vec<String> = line[open_bracket + 1..close_bracket]
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_string)
-            .collect();
         let base_indent_len = line.len() - line.trim_start().len();
         let base_indent = &line[..base_indent_len];
         let item_indent = format!("{base_indent}  ");
@@ -392,7 +390,9 @@ pub fn with_allowed<'a>(text: &str, allowed: &[&'a str]) -> Result<(String, usiz
         let suffix = line[close_bracket..].trim_end().to_string();
         let mut all_items = existing;
         for entry in &missing {
-            all_items.push(format!("\"{entry}\""));
+            let mut encoded = String::new();
+            balise_core::json::write_string(&mut encoded, entry);
+            all_items.push(encoded);
         }
         let mut replacement = vec![prefix];
         let total = all_items.len();
@@ -402,49 +402,155 @@ pub fn with_allowed<'a>(text: &str, allowed: &[&'a str]) -> Result<(String, usiz
         }
         replacement.push(format!("{base_indent}{suffix}"));
         out.splice(allow_line..=allow_line, replacement);
-        let mut result = out.join("\n");
-        result.push('\n');
-        return Ok((result, missing.len()));
-    }
-    let Some(close_rel) = out[allow_line + 1..]
-        .iter()
-        .position(|line| line.trim_start().starts_with(']'))
-    else {
-        return Err(missing);
-    };
-    let close = allow_line + 1 + close_rel;
-    // Refuse to edit if another JSON structure appears before the closing `]`.
-    if out[allow_line + 1..close].iter().any(|l| {
-        let t = l.trim();
-        !t.is_empty() && !t.starts_with('"')
-    }) {
-        return Err(missing);
-    }
-    let indent = if close > allow_line + 1 {
-        let prev = &out[close - 1];
-        let indent_len = prev.len() - prev.trim_start().len();
-        let indent = prev[..indent_len].to_string();
-        if !prev.trim_end().ends_with(',') {
-            out[close - 1] = format!("{},", prev.trim_end());
+    } else if after_open.trim().is_empty() {
+        let Some(close_rel) = out[allow_line + 1..]
+            .iter()
+            .position(|line| line.trim_start().starts_with(']'))
+        else {
+            return Err(missing);
+        };
+        let close = allow_line + 1 + close_rel;
+        // Refuse to edit if another JSON structure appears before the closing `]`.
+        if out[allow_line + 1..close].iter().any(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('"')
+        }) {
+            return Err(missing);
         }
-        indent
+        let indent = if close > allow_line + 1 {
+            let prev = &out[close - 1];
+            let indent_len = prev.len() - prev.trim_start().len();
+            let indent = prev[..indent_len].to_string();
+            if !prev.trim_end().ends_with(',') {
+                out[close - 1] = format!("{},", prev.trim_end());
+            }
+            indent
+        } else {
+            let close_indent_len = out[close].len() - out[close].trim_start().len();
+            format!("{}  ", &out[close][..close_indent_len])
+        };
+        let count = missing.len();
+        let inserted: Vec<String> = missing
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let comma = if i + 1 < count { "," } else { "" };
+                let mut encoded = String::new();
+                balise_core::json::write_string(&mut encoded, entry);
+                format!("{indent}{encoded}{comma}")
+            })
+            .collect();
+        out.splice(close..close, inserted);
     } else {
-        let close_indent_len = out[close].len() - out[close].trim_start().len();
-        format!("{}  ", &out[close][..close_indent_len])
-    };
-    let count = missing.len();
-    let inserted: Vec<String> = missing
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            let comma = if i + 1 < count { "," } else { "" };
-            format!("{indent}\"{entry}\"{comma}")
-        })
-        .collect();
-    out.splice(close..close, inserted);
+        return Err(missing);
+    }
     let mut result = out.join("\n");
     result.push('\n');
-    Ok((result, count))
+    // Final guard: verify the edited JSON parses and `allow` holds the old entries and the new ones.
+    let Some(new_entries) = allow_entries(&result) else {
+        return Err(missing);
+    };
+    let expected_len = old_entries.len() + missing.len();
+    if new_entries.len() != expected_len
+        || new_entries[..old_entries.len()] != old_entries
+        || !new_entries[old_entries.len()..]
+            .iter()
+            .zip(&missing)
+            .all(|(actual, expected)| actual == expected)
+    {
+        return Err(missing);
+    }
+    Ok((result, missing.len()))
+}
+
+/// Parses `text` as JSON and returns the string entries of its `"allow"` array.
+fn allow_entries(text: &str) -> Option<Vec<String>> {
+    use balise_core::json::Value;
+
+    fn find(value: &Value) -> Option<&[Value]> {
+        match value {
+            Value::Object(entries) => {
+                for (key, val) in entries {
+                    if key == "allow"
+                        && let Value::Array(items) = val
+                    {
+                        return Some(items);
+                    }
+                }
+                for (_, val) in entries {
+                    if let Some(found) = find(val) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    let value = balise_core::json::parse(text.as_bytes()).ok()?;
+    let items = find(&value)?;
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Text(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Scans a single-line JSON string array starting just after `[`. Returns the raw string
+/// literals and the byte offset of the closing `]` in `after_open`, respecting quotes and
+/// backslash escapes.
+fn scan_inline_array(after_open: &str) -> Option<(Vec<String>, usize)> {
+    let bytes = after_open.as_bytes();
+    let mut i = 0;
+    let skip_ws = |i: &mut usize| {
+        while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+    };
+    let mut items = Vec::new();
+    skip_ws(&mut i);
+    if i < bytes.len() && bytes[i] == b']' {
+        return Some((items, i));
+    }
+    loop {
+        if i >= bytes.len() || bytes[i] != b'"' {
+            return None;
+        }
+        let start = i;
+        i += 1;
+        let mut escaped = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                break;
+            }
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'"' {
+            return None;
+        }
+        items.push(after_open[start..=i].to_string());
+        i += 1;
+        skip_ws(&mut i);
+        if i >= bytes.len() {
+            return None;
+        }
+        match bytes[i] {
+            b',' => {
+                i += 1;
+                skip_ws(&mut i);
+            }
+            b']' => return Some((items, i)),
+            _ => return None,
+        }
+    }
 }
 
 /// Whether `text` of `balise.toml` sets `mail.from` (uncommented, in `[mail]`, `[env.prod.mail]`,
@@ -846,9 +952,37 @@ mod tests {
             "{\n  \"allow\": [\n    \"mcp__balise\"\n  ],\n  \"deny\": [\n    \"Bash(cargo add:*)\"\n  ]\n}\n"
         );
 
-        // Missing `"allow"` array reports the entries that could not be placed.
+        // Single-line entries containing `,`, `]`, escaped quotes, and an already-present entry.
+        let tricky = "{\n  \"allow\": [\"Bash(ls {a,b})\", \"Bash(grep [ab] \\\"x\\\")\", \"Bash(balise mails)\"],\n  \"deny\": [\n    \"Bash(cargo add:*)\"\n  ]\n}\n";
+        let (added, n) = with_allowed(tricky, entries).unwrap();
+        assert_eq!(n, 1, "already-present entry must not be added again");
+        assert_eq!(
+            allow_entries(&added).unwrap(),
+            vec![
+                "Bash(ls {a,b})",
+                "Bash(grep [ab] \"x\")",
+                "Bash(balise mails)",
+                "Bash(balise mails:*)",
+            ]
+        );
+        assert!(added.contains("\"deny\": [\n    \"Bash(cargo add:*)\"\n  ]"));
+        let (removed, n) = without_allowed(&added, entries);
+        assert_eq!(n, 2);
+        assert_eq!(
+            allow_entries(&removed).unwrap(),
+            vec!["Bash(ls {a,b})", "Bash(grep [ab] \"x\")"]
+        );
+
+        // Missing `"allow"` array or invalid JSON reports the entries that could not be placed.
         assert_eq!(
             with_allowed("{\n  \"deny\": []\n}\n", entries),
+            Err(entries.to_vec())
+        );
+        assert_eq!(with_allowed("{ not json", entries), Err(entries.to_vec()));
+        // Valid JSON where `"allow"` is on a line with other keys (cannot be safely spliced):
+        // returns Err(missing) and leaves the file alone.
+        assert_eq!(
+            with_allowed("{\"allow\": [\"a\"], \"deny\": []}\n", entries),
             Err(entries.to_vec())
         );
     }
