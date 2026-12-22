@@ -1839,11 +1839,73 @@ async fn stale_rate_rows_are_pruned_globally_by_age() {
     }
 }
 
-fn test_app_files(engine: Engine, url: Option<&str>) -> balise_core::config::load::Files {
+#[tokio::test(flavor = "multi_thread")]
+async fn run_due_keeps_to_the_rate_and_run_all_does_not_wait_for_it() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("run-rate") {
+        let db = test_database(engine, &url).await.unwrap();
+        for i in 0..4 {
+            insert_raw(db, TWO_PER_MINUTE, &format!(r#"{{"text":"r{i}"}}"#)).await;
+        }
+        // What `send()` calls runs what the rate allows.
+        assert_eq!(run_due(db).await.unwrap(), 2, "{engine:?}");
+        assert_eq!(notes(db).await.len(), 2, "{engine:?}");
+        let left = pending(db).await.unwrap();
+        assert_eq!(left.len(), 2, "{engine:?}");
+        assert!(left.iter().all(|j| j.attempts == 0), "{engine:?}");
+
+        // What `app.jobs().run()` calls runs the rest without waiting for the window.
+        assert_eq!(run_all(db).await.unwrap(), 2, "{engine:?}");
+        assert!(pending(db).await.unwrap().is_empty(), "{engine:?}");
+        assert_eq!(notes(db).await.len(), 4, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_due_and_run_all_stop_at_a_held_concurrency_place() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("run-held") {
+        let db = test_database(engine, &url).await.unwrap();
+        for i in 0..3 {
+            insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"held{i}"}}"#)).await;
+        }
+        assert_eq!(take_without_running(db).await.unwrap().len(), 1);
+
+        // The one place is taken: both return without running or looping.
+        assert_eq!(run_due(db).await.unwrap(), 0, "{engine:?}");
+        assert_eq!(run_all(db).await.unwrap(), 0, "{engine:?}");
+        let left = pending(db).await.unwrap();
+        assert_eq!(left.len(), 3, "{engine:?}");
+        assert_eq!(left.iter().filter(|j| j.attempts == 0).count(), 2);
+
+        // Once it is free, `run_all` runs all 3, one at a time.
+        expire_leases(db).await.unwrap();
+        assert_eq!(run_all(db).await.unwrap(), 3, "{engine:?}");
+        assert!(pending(db).await.unwrap().is_empty(), "{engine:?}");
+        assert_eq!(notes(db).await.len(), 3, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_due_runs_a_concurrency_limited_burst_one_after_the_other() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("run-burst") {
+        let db = test_database(engine, &url).await.unwrap();
+        for i in 0..3 {
+            insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"b{i}"}}"#)).await;
+        }
+        assert_eq!(run_due(db).await.unwrap(), 3, "{engine:?}");
+        assert!(pending(db).await.unwrap().is_empty(), "{engine:?}");
+        assert_eq!(notes(db).await.len(), 3, "{engine:?}");
+    }
+}
+
+fn test_app_files() -> balise_core::config::load::Files {
     use balise_core::config::Migration;
     use balise_core::config::load::Files;
     use balise_orm::{diff, migration, snapshot::Snapshot, sql, tables};
 
+    let engine = Engine::Sqlite;
     let empty = Snapshot::empty(engine);
     let models = Snapshot::of(engine, &tables(engine).unwrap());
     let changes = diff::diff(&empty, &models, &[]).unwrap().changes;
@@ -1860,15 +1922,8 @@ fn test_app_files(engine: Engine, url: Option<&str>) -> balise_core::config::loa
         sql: Box::leak(sql.into_boxed_str()),
         schema: Box::leak(models.to_json().into_boxed_str()),
     };
-    let config = match (engine, url) {
-        (Engine::Sqlite, _) => "[database]\nengine = \"sqlite\"\n".to_string(),
-        (Engine::Postgres, Some(url)) => {
-            format!("[database]\nengine = \"postgres\"\nurl = \"{url}\"\n")
-        }
-        (Engine::Postgres, None) => unreachable!(),
-    };
     Files {
-        config: Box::leak(config.into_boxed_str()),
+        config: "[database]\nengine = \"sqlite\"\n",
         budgets: "",
         crate_name: "jobs_test_app",
         version: "0.1.0",
@@ -1882,101 +1937,83 @@ fn test_app_files(engine: Engine, url: Option<&str>) -> balise_core::config::loa
 #[test]
 fn test_app_send_enforces_rate_and_jobs_run_drains() {
     let _one = ONE.blocking_lock();
-    let mut targets = vec![(Engine::Sqlite, None)];
-    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
-        targets.push((Engine::Postgres, Some(url)));
-    }
-    for (engine, url) in targets {
-        balise::__private::test::run_with(
-            test_app_files(engine, url.as_deref()),
-            "test_app_jobs_rate",
-            true,
-            |mut ctx| async move {
-                let app = ctx.app();
-                let db = ctx.db();
+    balise::__private::test::run_with(
+        test_app_files(),
+        "test_app_jobs_rate",
+        true,
+        |mut ctx| async move {
+            let app = ctx.app();
+            let db = ctx.db();
 
-                // Route queues 4 runs of `two_per_minute` (`rate = "2/m"`): `send()` runs 2
-                // and leaves 2 pending with attempts == 0.
-                app.post("/queue-rate-burst")
-                    .send()
-                    .await
-                    .assert_status(204);
-                assert_eq!(notes(db).await.len(), 2, "{engine:?}");
-                let left = app.jobs().pending().await;
-                assert_eq!(left.len(), 2, "{engine:?}");
-                assert!(left.iter().all(|j| j.attempts == 0), "{engine:?}");
+            // Route queues 4 runs of `two_per_minute` (`rate = "2/m"`): `send()` runs 2
+            // and leaves 2 pending with attempts == 0.
+            app.post("/queue-rate-burst")
+                .send()
+                .await
+                .assert_status(204);
+            assert_eq!(notes(db).await.len(), 2);
+            let left = app.jobs().pending().await;
+            assert_eq!(left.len(), 2);
+            assert!(left.iter().all(|j| j.attempts == 0));
 
-                // `app.jobs().run()` drains the remaining 2 without waiting for the rate window.
-                app.jobs().run().await;
-                assert!(app.jobs().pending().await.is_empty(), "{engine:?}");
-                assert_eq!(notes(db).await.len(), 4, "{engine:?}");
-            },
-        );
-    }
+            // `app.jobs().run()` drains the remaining 2 without waiting for the rate window.
+            app.jobs().run().await;
+            assert!(app.jobs().pending().await.is_empty());
+            assert_eq!(notes(db).await.len(), 4);
+        },
+    );
 }
 
 #[test]
 fn test_app_jobs_run_respects_concurrency_without_looping() {
     let _one = ONE.blocking_lock();
-    let mut targets = vec![(Engine::Sqlite, None)];
-    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
-        targets.push((Engine::Postgres, Some(url)));
-    }
-    for (engine, url) in targets {
-        balise::__private::test::run_with(
-            test_app_files(engine, url.as_deref()),
-            "test_app_jobs_concurrency",
-            true,
-            |mut ctx| async move {
-                let app = ctx.app();
-                let db = ctx.db();
+    balise::__private::test::run_with(
+        test_app_files(),
+        "test_app_jobs_concurrency",
+        true,
+        |mut ctx| async move {
+            let app = ctx.app();
+            let db = ctx.db();
 
-                // Hold 1 run of `single_slot` (`concurrency = 1`) with 2 more queued:
-                // `app.jobs().run()` respects `concurrency = 1` and returns cleanly without
-                // looping forever, leaving the 2 queued rows untouched (attempts == 0).
-                for i in 0..3 {
-                    insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"held{i}"}}"#)).await;
-                }
-                assert_eq!(take_without_running(db).await.unwrap().len(), 1);
-                app.jobs().run().await;
-                let left = app.jobs().pending().await;
-                assert_eq!(left.len(), 3, "{engine:?}");
-                assert_eq!(left.iter().filter(|j| j.attempts == 0).count(), 2);
+            // Hold 1 run of `single_slot` (`concurrency = 1`) with 2 more queued:
+            // `app.jobs().run()` respects `concurrency = 1` and returns cleanly without
+            // looping forever, leaving the 2 queued rows untouched (attempts == 0).
+            for i in 0..3 {
+                insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"held{i}"}}"#)).await;
+            }
+            assert_eq!(take_without_running(db).await.unwrap().len(), 1);
+            app.jobs().run().await;
+            let left = app.jobs().pending().await;
+            assert_eq!(left.len(), 3);
+            assert_eq!(left.iter().filter(|j| j.attempts == 0).count(), 2);
 
-                // Expiring the lease lets `app.jobs().run()` drain all 3 sequentially.
-                app.jobs().expire_leases().await;
-                app.jobs().run().await;
-                assert!(app.jobs().pending().await.is_empty(), "{engine:?}");
-                assert_eq!(notes(db).await.len(), 3, "{engine:?}");
-            },
-        );
-    }
+            // Expiring the lease lets `app.jobs().run()` drain all 3 sequentially.
+            app.jobs().expire_leases().await;
+            app.jobs().run().await;
+            assert!(app.jobs().pending().await.is_empty());
+            assert_eq!(notes(db).await.len(), 3);
+        },
+    );
 }
 
 #[test]
 fn test_app_send_runs_concurrency_limited_burst_sequentially() {
     let _one = ONE.blocking_lock();
-    let mut targets = vec![(Engine::Sqlite, None)];
-    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
-        targets.push((Engine::Postgres, Some(url)));
-    }
-    for (engine, url) in targets {
-        balise::__private::test::run_with(
-            test_app_files(engine, url.as_deref()),
-            "test_app_jobs_single_burst",
-            true,
-            |mut ctx| async move {
-                let app = ctx.app();
-                let db = ctx.db();
+    balise::__private::test::run_with(
+        test_app_files(),
+        "test_app_jobs_single_burst",
+        true,
+        |mut ctx| async move {
+            let app = ctx.app();
+            let db = ctx.db();
 
-                // `concurrency = 1`: `send()` runs all 3 sequentially.
-                app.post("/queue-single-burst")
-                    .send()
-                    .await
-                    .assert_status(204);
-                assert_eq!(notes(db).await.len(), 3, "{engine:?}");
-                assert!(app.jobs().pending().await.is_empty(), "{engine:?}");
-            },
-        );
-    }
+            // `concurrency = 1`: `send()` runs all 3 sequentially.
+            app.post("/queue-single-burst")
+                .send()
+                .await
+                .assert_status(204);
+            assert_eq!(notes(db).await.len(), 3);
+            assert!(app.jobs().pending().await.is_empty());
+        },
+    );
 }
