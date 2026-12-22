@@ -439,6 +439,40 @@ impl Db {
         outcome
     }
 
+    /// Opens the scope's write transaction now (`BEGIN IMMEDIATE` on SQLite, `BEGIN` on
+    /// PostgreSQL), so reads that follow run inside the serialized transaction: for internal
+    /// modules that check state before writing.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn begin_write(self) -> impl Future<Output = Result<(), Error>> + Send {
+        let at = Location::caller();
+        async move {
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            {
+                if self.scope == 0 {
+                    return Ok(());
+                }
+                let database = current(self.database).ok_or_else(|| no_database(at))?;
+                let scope = scope::get(self.scope).ok_or_else(|| ended(at))?;
+                let mut state = scope.state.lock().await;
+                if state.transaction.is_none() {
+                    state.transaction = Some(begin(&database, false, at).await?);
+                    #[cfg(feature = "dev")]
+                    {
+                        crate::instrument::resumed(&mut state.quiet, scope.what, Some(at));
+                        crate::instrument::paused(&mut state.quiet, at);
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+            {
+                let _ = at;
+                Err(no_database(at))
+            }
+        }
+    }
+
     /// Runs `work` in a transaction of its own: committed if it returns `Ok`, rolled back
     /// otherwise. For a test; handlers, tasks and `#[balise::startup]` functions have one already, and
     /// inside them it is a savepoint: an error rolls back what `work` wrote, and only that.

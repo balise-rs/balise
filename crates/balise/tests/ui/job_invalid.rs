@@ -46,4 +46,49 @@ async fn duplicate_unique(args: Payload) -> balise::Result<()> {
     Ok(())
 }
 
+#[balise::job(concurrency = 0)]
+async fn zero_concurrency(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(concurrency = 101)]
+async fn high_concurrency(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(concurrency = "1")]
+async fn text_concurrency(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(concurrency = 1, concurrency = 2)]
+async fn duplicate_concurrency(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(rate = "0/m")]
+async fn zero_rate_count(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(rate = "10/0s")]
+async fn zero_rate_period(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(rate = "10")]
+async fn missing_rate_period(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(rate = 10)]
+async fn non_text_rate(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
+#[balise::job(rate = "1/m", rate = "2/m")]
+async fn duplicate_rate(args: Payload) -> balise::Result<()> {
+    Ok(())
+}
+
 fn main() {}

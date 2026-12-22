@@ -19,8 +19,8 @@ use balise_core::router::Router;
 use balise_core::time::DateTime;
 use balise_engine::{Call, CallBody, Server};
 use balise_jobs::testing::{
-    expire_leases, failed, pending, retry_all, run_all, run_due, schedules, set_next_run,
-    set_schedule, take_without_running, tick,
+    claim_at, expire_leases, failed, insert_rate, pending, prune_stale_rates, rate_count,
+    retry_all, run_all, run_due, schedules, set_next_run, set_schedule, take_without_running, tick,
 };
 
 #[derive(Model, Debug)]
@@ -168,6 +168,71 @@ async fn yearly_unique(db: Db) -> Result<()> {
     note(db, "yearly_unique").await
 }
 
+#[balise::job(schedule = "0 0 2 1 *", concurrency = 1, rate = "1/h")]
+async fn yearly_limited(db: Db) -> Result<()> {
+    note(db, "yearly_limited").await
+}
+
+#[derive(JobArgs)]
+struct SingleSlot {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct DoubleSlot {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct TwoPerMinute {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct OnePerMinute {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct PacedFast {
+    text: String,
+}
+
+#[derive(JobArgs)]
+struct LimitedUnique {
+    text: String,
+}
+
+#[balise::job(concurrency = 1)]
+async fn single_slot(args: SingleSlot, db: Db) -> Result<()> {
+    note(db, &format!("single:{}", args.text)).await
+}
+
+#[balise::job(concurrency = 2)]
+async fn double_slot(args: DoubleSlot, db: Db) -> Result<()> {
+    note(db, &format!("double:{}", args.text)).await
+}
+
+#[balise::job(rate = "2/m")]
+async fn two_per_minute(args: TwoPerMinute, db: Db) -> Result<()> {
+    note(db, &format!("rate2:{}", args.text)).await
+}
+
+#[balise::job(rate = "1/m")]
+async fn one_per_minute(args: OnePerMinute, db: Db) -> Result<()> {
+    note(db, &format!("rate1:{}", args.text)).await
+}
+
+#[balise::job(rate = "1/300ms")]
+async fn paced_fast(args: PacedFast, db: Db) -> Result<()> {
+    note(db, &format!("paced:{}", args.text)).await
+}
+
+#[balise::job(concurrency = 1, rate = "2/m", unique)]
+async fn limited_unique(args: LimitedUnique, db: Db) -> Result<()> {
+    note(db, &format!("limuniq:{}", args.text)).await
+}
+
 #[derive(JobArgs)]
 struct UniqueNote {
     text: String,
@@ -212,6 +277,13 @@ async fn unique_flaky(args: UniqueFlaky, db: Db) -> Result<()> {
 
 const NIGHTLY: &str = "jobs::nightly";
 const YEARLY_UNIQUE: &str = "jobs::yearly_unique";
+const YEARLY_LIMITED: &str = "jobs::yearly_limited";
+const SINGLE_SLOT: &str = "jobs::single_slot";
+const DOUBLE_SLOT: &str = "jobs::double_slot";
+const TWO_PER_MINUTE: &str = "jobs::two_per_minute";
+const ONE_PER_MINUTE: &str = "jobs::one_per_minute";
+const PACED_FAST: &str = "jobs::paced_fast";
+const LIMITED_UNIQUE: &str = "jobs::limited_unique";
 
 fn at(text: &str) -> DateTime {
     text.parse().unwrap()
@@ -347,6 +419,38 @@ async fn queue_unique_flaky(text: Path<String>, jobs: Jobs) -> Result<Queued> {
 #[post("/doomed")]
 async fn queue_doomed(jobs: Jobs) -> Result<Queued> {
     let id = jobs.enqueue(Doomed).await?;
+    Ok(Queued { id })
+}
+
+#[post("/queue-rate-burst")]
+async fn queue_rate_burst(jobs: Jobs) -> Result<NoContent> {
+    for i in 0..4 {
+        jobs.enqueue(TwoPerMinute {
+            text: format!("b{i}"),
+        })
+        .await?;
+    }
+    Ok(NoContent)
+}
+
+#[post("/queue-single-burst")]
+async fn queue_single_burst(jobs: Jobs) -> Result<NoContent> {
+    for i in 0..3 {
+        jobs.enqueue(SingleSlot {
+            text: format!("s{i}"),
+        })
+        .await?;
+    }
+    Ok(NoContent)
+}
+
+#[post("/limited-unique/{text}")]
+async fn queue_limited_unique(text: Path<String>, jobs: Jobs) -> Result<Queued> {
+    let id = jobs
+        .enqueue(LimitedUnique {
+            text: text.to_string(),
+        })
+        .await?;
     Ok(Queued { id })
 }
 
@@ -933,7 +1037,7 @@ async fn a_schedule_is_made_once_then_queues_its_run_when_its_time_comes() {
         // The first tick makes the rows and runs nothing: no run is made up for the past.
         assert_eq!(tick(db, at("2026-06-01T10:00:00Z")).await.unwrap(), 0);
         let rows = schedules(db).await.unwrap();
-        assert_eq!(rows.len(), 3, "{engine:?}");
+        assert_eq!(rows.len(), 4, "{engine:?}");
         let nightly = rows.iter().find(|r| r.job == NIGHTLY).unwrap();
         assert_eq!(nightly.schedule, "0 3 * * * UTC");
         assert_eq!(nightly.next_run_at, at("2026-06-02T03:00:00Z"));
@@ -1347,5 +1451,498 @@ async fn a_source_writes_queues_and_sends_without_a_transaction() {
             .await;
         assert_eq!(mails.lock().unwrap().len(), 1, "{engine:?}");
         session.leave().await;
+    }
+}
+
+#[test]
+fn limited_jobs_are_registered_with_their_concurrency_and_rate() {
+    use balise_core::registry::JobRate;
+    let find = |name: &str| {
+        balise_core::registry::jobs()
+            .iter()
+            .find(|j| j.name == name)
+            .unwrap_or_else(|| panic!("missing job {name}"))
+    };
+    let unlimited = find(WRITE);
+    assert_eq!(unlimited.concurrency, None);
+    assert_eq!(unlimited.rate, None);
+
+    let single = find(SINGLE_SLOT);
+    assert_eq!(single.concurrency, Some(1));
+    assert_eq!(single.rate, None);
+
+    let rated = find(TWO_PER_MINUTE);
+    assert_eq!(rated.concurrency, None);
+    assert_eq!(
+        rated.rate,
+        Some(JobRate {
+            count: 2,
+            period: Duration::from_secs(60),
+        })
+    );
+
+    let combined = find(LIMITED_UNIQUE);
+    assert_eq!(combined.concurrency, Some(1));
+    assert_eq!(
+        combined.rate,
+        Some(JobRate {
+            count: 2,
+            period: Duration::from_secs(60),
+        })
+    );
+    assert!(combined.unique);
+
+    let scheduled = find(YEARLY_LIMITED);
+    assert_eq!(scheduled.schedule, Some("0 0 2 1 *"));
+    assert_eq!(scheduled.concurrency, Some(1));
+    assert_eq!(
+        scheduled.rate,
+        Some(JobRate {
+            count: 1,
+            period: Duration::from_secs(3600),
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrency_limit_holds_across_concurrent_workers() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("concurrency") {
+        let db = test_database(engine, &url).await.unwrap();
+        for i in 0..10 {
+            insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"one-{i}"}}"#)).await;
+        }
+        let workers: Vec<_> = (0..4)
+            .map(|_| tokio::spawn(async move { take_without_running(db).await.unwrap() }))
+            .collect();
+        let mut taken = Vec::new();
+        for worker in workers {
+            taken.extend(worker.await.unwrap());
+        }
+        assert_eq!(taken.len(), 1, "{engine:?}: concurrency = 1");
+        let queued = pending(db).await.unwrap();
+        assert_eq!(queued.len(), 10, "{engine:?}");
+        assert_eq!(
+            queued.iter().filter(|j| j.attempts == 0).count(),
+            9,
+            "{engine:?}: blocked runs burn no attempts"
+        );
+
+        // Now add 10 runs of a `concurrency = 2` job alongside the saturated `single_slot`.
+        for i in 0..10 {
+            insert_raw(db, DOUBLE_SLOT, &format!(r#"{{"text":"two-{i}"}}"#)).await;
+        }
+        let workers: Vec<_> = (0..4)
+            .map(|_| tokio::spawn(async move { take_without_running(db).await.unwrap() }))
+            .collect();
+        let mut taken2 = Vec::new();
+        for worker in workers {
+            taken2.extend(worker.await.unwrap());
+        }
+        assert_eq!(taken2.len(), 2, "{engine:?}: concurrency = 2");
+        let double_pending: Vec<_> = pending(db)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|j| j.job == DOUBLE_SLOT)
+            .collect();
+        assert_eq!(
+            double_pending.iter().filter(|j| j.attempts == 0).count(),
+            8,
+            "{engine:?}: blocked runs of concurrency = 2 burn no attempts"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dead_worker_lease_expiry_frees_concurrency_slot() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("concurrency-lease") {
+        let db = test_database(engine, &url).await.unwrap();
+        for i in 0..3 {
+            insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"d{i}"}}"#)).await;
+        }
+        // One worker claims a run and dies without finishing it.
+        assert_eq!(
+            take_without_running(db).await.unwrap().len(),
+            1,
+            "{engine:?}"
+        );
+        // Another claim takes 0 and leaves the 2 queued rows untouched (attempts == 0).
+        assert!(
+            take_without_running(db).await.unwrap().is_empty(),
+            "{engine:?}"
+        );
+        let waiting = pending(db).await.unwrap();
+        assert_eq!(waiting.len(), 3, "{engine:?}");
+        assert_eq!(waiting.iter().filter(|j| j.attempts == 0).count(), 2);
+
+        // Once the lease expires, `run_due` reclaims the expired job and drains the rest.
+        expire_leases(db).await.unwrap();
+        assert_eq!(run_due(db).await.unwrap(), 3, "{engine:?}");
+        assert_eq!(
+            notes(db).await,
+            ["single:d0", "single:d1", "single:d2"],
+            "{engine:?}"
+        );
+        assert!(pending(db).await.unwrap().is_empty(), "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limit_enforces_rolling_window_across_concurrent_workers() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("rate-window") {
+        let db = test_database(engine, &url).await.unwrap();
+        for i in 0..5 {
+            insert_raw(db, TWO_PER_MINUTE, &format!(r#"{{"text":"r{i}"}}"#)).await;
+        }
+        let t0 = DateTime::now() + Duration::from_secs(1);
+
+        // Four concurrent workers at t0 claim exactly 2 total.
+        let workers: Vec<_> = (0..4)
+            .map(|_| tokio::spawn(async move { claim_at(db, 10, t0).await.unwrap() }))
+            .collect();
+        let mut taken = Vec::new();
+        for worker in workers {
+            taken.extend(worker.await.unwrap().0);
+        }
+        assert_eq!(taken.len(), 2, "{engine:?}: rate = 2/m");
+
+        // At t0 + 30s, the window is still full: 0 claimed, next_at == t0 + 60s, 3 untouched.
+        let (mid, next_at) = claim_at(db, 10, t0 + Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert!(mid.is_empty(), "{engine:?}");
+        assert_eq!(
+            next_at,
+            Some(t0 + Duration::from_secs(60)),
+            "{engine:?}: next_at points to window opening"
+        );
+        let waiting = pending(db).await.unwrap();
+        assert_eq!(waiting.iter().filter(|j| j.attempts == 0).count(), 3);
+
+        // At t0 + 60s, the window opens, expired entries are pruned, and 2 more are claimed.
+        let (later, _) = claim_at(db, 10, t0 + Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(later.len(), 2, "{engine:?}");
+        assert_eq!(
+            rate_count(db, Some(TWO_PER_MINUTE)).await.unwrap(),
+            2,
+            "{engine:?}: expired rows pruned"
+        );
+        let waiting = pending(db).await.unwrap();
+        assert_eq!(waiting.iter().filter(|j| j.attempts == 0).count(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrency_rate_and_unique_hold_together() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("combined-limits") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server();
+
+        // Unique deduplicates equal payloads while distinct payloads queue separately.
+        let a1 = json_field(&call(&app, "POST", "/limited-unique/a").await.body, "id");
+        let a2 = json_field(&call(&app, "POST", "/limited-unique/a").await.body, "id");
+        assert_eq!(a1, a2, "{engine:?}: unique dedup");
+        let _b = json_field(&call(&app, "POST", "/limited-unique/b").await.body, "id");
+        let _c = json_field(&call(&app, "POST", "/limited-unique/c").await.body, "id");
+        assert_eq!(pending(db).await.unwrap().len(), 3, "{engine:?}");
+
+        let t0 = DateTime::now() + Duration::from_secs(1);
+        // Concurrency = 1 caps simultaneous claims to 1 even though rate allows 2/m.
+        let (first, _) = claim_at(db, 10, t0).await.unwrap();
+        assert_eq!(first.len(), 1, "{engine:?}: concurrency = 1");
+        let (blocked_by_conc, _) = claim_at(db, 10, t0).await.unwrap();
+        assert!(blocked_by_conc.is_empty(), "{engine:?}: still active");
+
+        // Finish all due via `run_due` after expiring the held lease? No, test fresh DB flow:
+        // Expire lease to let `run_due` run: `t0` already recorded 1 rate start, so `run_due`
+        // (at `now <= t0`, within the 60s window) runs 1 more (reaching 2/m) and leaves 2 pending!
+        expire_leases(db).await.unwrap();
+        assert_eq!(run_due(db).await.unwrap(), 1, "{engine:?}: rate 2/m cap");
+        assert_eq!(pending(db).await.unwrap().len(), 2, "{engine:?}");
+
+        // `run_all` bypasses rate while still respecting concurrency = 1, draining the rest.
+        assert_eq!(run_all(db).await.unwrap(), 2, "{engine:?}");
+        assert!(pending(db).await.unwrap().is_empty(), "{engine:?}");
+        assert_eq!(
+            notes(db).await,
+            ["limuniq:a", "limuniq:b", "limuniq:c"],
+            "{engine:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocked_limited_jobs_do_not_head_of_line_block_other_jobs() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("no-hol-blocking") {
+        let db = test_database(engine, &url).await.unwrap();
+        // Enqueue 10 runs of a concurrency = 1 job and 10 runs of a rate = 1/m job first.
+        for i in 0..10 {
+            insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"s{i}"}}"#)).await;
+            insert_raw(db, ONE_PER_MINUTE, &format!(r#"{{"text":"r{i}"}}"#)).await;
+        }
+        let t0 = DateTime::now() + Duration::from_secs(1);
+        // Saturate both limited jobs at t0 (1 each).
+        let (saturated, _) = claim_at(db, 20, t0).await.unwrap();
+        assert_eq!(saturated.len(), 2, "{engine:?}");
+
+        // Now enqueue 3 unlimited jobs and 2 runs of a `concurrency = 2` job (later run_at).
+        for i in 0..3 {
+            insert_raw(
+                db,
+                WRITE,
+                &format!(r#"{{"text":"u{i}","kind":"plain","tags":[],"count":1}}"#),
+            )
+            .await;
+        }
+        for i in 0..2 {
+            insert_raw(db, DOUBLE_SLOT, &format!(r#"{{"text":"d{i}"}}"#)).await;
+        }
+
+        let t1 = DateTime::now() + Duration::from_secs(2);
+        let (taken, next_at) = claim_at(db, 20, t1).await.unwrap();
+        assert_eq!(
+            taken.len(),
+            5,
+            "{engine:?}: 3 unlimited + 2 double_slot claimed despite 18 blocked rows ahead"
+        );
+        assert_eq!(
+            next_at,
+            Some(t0 + Duration::from_secs(60)),
+            "{engine:?}: reports rate window opening of blocked job"
+        );
+
+        let all_pending = pending(db).await.unwrap();
+        let untouched_single = all_pending
+            .iter()
+            .filter(|j| j.job == SINGLE_SLOT && j.attempts == 0)
+            .count();
+        let untouched_rate = all_pending
+            .iter()
+            .filter(|j| j.job == ONE_PER_MINUTE && j.attempts == 0)
+            .count();
+        assert_eq!(untouched_single, 9, "{engine:?}");
+        assert_eq!(untouched_rate, 9, "{engine:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_wakes_for_short_rate_window_faster_than_poll() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("worker-rate-wakeup") {
+        let db = test_database(engine, &url).await.unwrap();
+        balise_engine::run_all_startups().await.unwrap();
+        balise_jobs::testing::start_worker();
+
+        let started = std::time::Instant::now();
+        for i in 0..3 {
+            insert_raw(db, PACED_FAST, &format!(r#"{{"text":"p{i}"}}"#)).await;
+        }
+        // Wake the worker as a commit would, then wait for all 3 runs of `1/300ms`.
+        let mut done = false;
+        for _ in 0..100 {
+            if notes(db).await.len() == 3 {
+                done = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let elapsed = started.elapsed();
+        assert!(done, "{engine:?}: worker did not finish all 3 runs");
+        assert!(
+            elapsed >= Duration::from_millis(550),
+            "{engine:?}: ran too fast ({elapsed:?}), did not respect 1/300ms"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "{engine:?}: took too long ({elapsed:?}), waited for 5s jobs.poll"
+        );
+        assert_eq!(
+            notes(db).await,
+            ["paced:p0", "paced:p1", "paced:p2"],
+            "{engine:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_rate_rows_are_pruned_globally_by_age() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("rate-prune") {
+        let db = test_database(engine, &url).await.unwrap();
+        let now = DateTime::now();
+        let old = now - Duration::from_secs(25 * 3600);
+        let recent = now - Duration::from_secs(3600);
+
+        // Rows from a renamed/removed job and a job whose rate limit was removed, plus a recent row.
+        insert_rate(db, "removed::old_job", old).await.unwrap();
+        insert_rate(db, WRITE, old).await.unwrap();
+        insert_rate(db, TWO_PER_MINUTE, recent).await.unwrap();
+        assert_eq!(rate_count(db, None).await.unwrap(), 3, "{engine:?}");
+
+        let pruned = prune_stale_rates(db, now).await.unwrap();
+        assert_eq!(
+            pruned, 2,
+            "{engine:?}: removed both stale rows across all jobs"
+        );
+        assert_eq!(
+            rate_count(db, Some("removed::old_job")).await.unwrap(),
+            0,
+            "{engine:?}"
+        );
+        assert_eq!(rate_count(db, Some(WRITE)).await.unwrap(), 0, "{engine:?}");
+        assert_eq!(
+            rate_count(db, Some(TWO_PER_MINUTE)).await.unwrap(),
+            1,
+            "{engine:?}: recent row kept"
+        );
+    }
+}
+
+fn test_app_files(engine: Engine, url: Option<&str>) -> balise_core::config::load::Files {
+    use balise_core::config::Migration;
+    use balise_core::config::load::Files;
+    use balise_orm::{diff, migration, snapshot::Snapshot, sql, tables};
+
+    let empty = Snapshot::empty(engine);
+    let models = Snapshot::of(engine, &tables(engine).unwrap());
+    let changes = diff::diff(&empty, &models, &[]).unwrap().changes;
+    let steps = sql::steps(&changes, &empty, &models);
+    let sql = migration::render(
+        &["The models of the jobs TestApp test."],
+        &[],
+        false,
+        &steps,
+        &migration::Parsed::default(),
+    );
+    let migration = Migration {
+        name: "0001_create",
+        sql: Box::leak(sql.into_boxed_str()),
+        schema: Box::leak(models.to_json().into_boxed_str()),
+    };
+    let config = match (engine, url) {
+        (Engine::Sqlite, _) => "[database]\nengine = \"sqlite\"\n".to_string(),
+        (Engine::Postgres, Some(url)) => {
+            format!("[database]\nengine = \"postgres\"\nurl = \"{url}\"\n")
+        }
+        (Engine::Postgres, None) => unreachable!(),
+    };
+    Files {
+        config: Box::leak(config.into_boxed_str()),
+        budgets: "",
+        crate_name: "jobs_test_app",
+        version: "0.1.0",
+        commit: None,
+        root: env!("CARGO_MANIFEST_DIR"),
+        migrations: Box::leak(Box::new([migration])),
+        assets: &[],
+    }
+}
+
+#[test]
+fn test_app_send_enforces_rate_and_jobs_run_drains() {
+    let _one = ONE.blocking_lock();
+    let mut targets = vec![(Engine::Sqlite, None)];
+    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+        targets.push((Engine::Postgres, Some(url)));
+    }
+    for (engine, url) in targets {
+        balise::__private::test::run_with(
+            test_app_files(engine, url.as_deref()),
+            "test_app_jobs_rate",
+            true,
+            |mut ctx| async move {
+                let app = ctx.app();
+                let db = ctx.db();
+
+                // Route queues 4 runs of `two_per_minute` (`rate = "2/m"`): `send()` runs 2
+                // and leaves 2 pending with attempts == 0.
+                app.post("/queue-rate-burst")
+                    .send()
+                    .await
+                    .assert_status(204);
+                assert_eq!(notes(db).await.len(), 2, "{engine:?}");
+                let left = app.jobs().pending().await;
+                assert_eq!(left.len(), 2, "{engine:?}");
+                assert!(left.iter().all(|j| j.attempts == 0), "{engine:?}");
+
+                // `app.jobs().run()` drains the remaining 2 without waiting for the rate window.
+                app.jobs().run().await;
+                assert!(app.jobs().pending().await.is_empty(), "{engine:?}");
+                assert_eq!(notes(db).await.len(), 4, "{engine:?}");
+            },
+        );
+    }
+}
+
+#[test]
+fn test_app_jobs_run_respects_concurrency_without_looping() {
+    let _one = ONE.blocking_lock();
+    let mut targets = vec![(Engine::Sqlite, None)];
+    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+        targets.push((Engine::Postgres, Some(url)));
+    }
+    for (engine, url) in targets {
+        balise::__private::test::run_with(
+            test_app_files(engine, url.as_deref()),
+            "test_app_jobs_concurrency",
+            true,
+            |mut ctx| async move {
+                let app = ctx.app();
+                let db = ctx.db();
+
+                // Hold 1 run of `single_slot` (`concurrency = 1`) with 2 more queued:
+                // `app.jobs().run()` respects `concurrency = 1` and returns cleanly without
+                // looping forever, leaving the 2 queued rows untouched (attempts == 0).
+                for i in 0..3 {
+                    insert_raw(db, SINGLE_SLOT, &format!(r#"{{"text":"held{i}"}}"#)).await;
+                }
+                assert_eq!(take_without_running(db).await.unwrap().len(), 1);
+                app.jobs().run().await;
+                let left = app.jobs().pending().await;
+                assert_eq!(left.len(), 3, "{engine:?}");
+                assert_eq!(left.iter().filter(|j| j.attempts == 0).count(), 2);
+
+                // Expiring the lease lets `app.jobs().run()` drain all 3 sequentially.
+                app.jobs().expire_leases().await;
+                app.jobs().run().await;
+                assert!(app.jobs().pending().await.is_empty(), "{engine:?}");
+                assert_eq!(notes(db).await.len(), 3, "{engine:?}");
+            },
+        );
+    }
+}
+
+#[test]
+fn test_app_send_runs_concurrency_limited_burst_sequentially() {
+    let _one = ONE.blocking_lock();
+    let mut targets = vec![(Engine::Sqlite, None)];
+    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+        targets.push((Engine::Postgres, Some(url)));
+    }
+    for (engine, url) in targets {
+        balise::__private::test::run_with(
+            test_app_files(engine, url.as_deref()),
+            "test_app_jobs_single_burst",
+            true,
+            |mut ctx| async move {
+                let app = ctx.app();
+                let db = ctx.db();
+
+                // `concurrency = 1`: `send()` runs all 3 sequentially.
+                app.post("/queue-single-burst")
+                    .send()
+                    .await
+                    .assert_status(204);
+                assert_eq!(notes(db).await.len(), 3, "{engine:?}");
+                assert!(app.jobs().pending().await.is_empty(), "{engine:?}");
+            },
+        );
     }
 }

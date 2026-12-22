@@ -23,7 +23,7 @@ fn the_template_tables_follow_the_models() {
         }),
         ("mail", &|table| table == "balise_outbox"),
         ("jobs", &|table| {
-            table == "balise_jobs" || table == "balise_job_schedules"
+            table == "balise_jobs" || table == "balise_job_schedules" || table == "balise_job_rates"
         }),
     ]);
 }

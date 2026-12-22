@@ -2,6 +2,18 @@
   "engine": "sqlite",
   "tables": [
     {
+      "name": "balise_job_rates",
+      "columns": [
+        {"name":"id","type":"BLOB","nullable":false},
+        {"name":"job","type":"TEXT","nullable":false},
+        {"name":"started_at","type":"TEXT","nullable":false}
+      ],
+      "indexes": [
+        {"name":"balise_job_rates_job_started_at_idx","columns":["job","started_at"],"unique":false},
+        {"name":"balise_job_rates_started_at_idx","columns":["started_at"],"unique":false}
+      ]
+    },
+    {
       "name": "balise_job_schedules",
       "columns": [
         {"name":"id","type":"BLOB","nullable":false},
@@ -31,7 +43,8 @@
       ],
       "indexes": [
         {"name":"balise_jobs_claim_idx","columns":["claim"],"unique":false},
-        {"name":"balise_jobs_job_idx","columns":["job"],"unique":false},
+        {"name":"balise_jobs_job_claimed_until_when_claimed_until_not_n_6da0916a","columns":["job","claimed_until"],"unique":false,"when":"claimed_until IS NOT NULL AND failed_at IS NULL"},
+        {"name":"balise_jobs_job_run_at_idx","columns":["job","run_at"],"unique":false},
         {"name":"balise_jobs_job_unique_key_when_unique_key_not_null_an_584b62fe","columns":["job","unique_key"],"unique":true,"when":"unique_key IS NOT NULL AND failed_at IS NULL"},
         {"name":"balise_jobs_run_at_idx","columns":["run_at"],"unique":false}
       ]

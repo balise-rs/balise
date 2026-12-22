@@ -59,7 +59,7 @@ pub const MODULES: &[Module] = &[
         name: "jobs",
         requires_orm: true,
         settings: "jobs",
-        tables: &["balise_jobs", "balise_job_schedules"],
+        tables: &["balise_jobs", "balise_job_schedules", "balise_job_rates"],
         api: &[
             "Jobs",
             "JobArgs",

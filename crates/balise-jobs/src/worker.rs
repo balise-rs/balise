@@ -21,6 +21,9 @@ use crate::settings::settings;
 /// The longest wait between two attempts of a job.
 const LONGEST_WAIT: Duration = Duration::from_secs(3600);
 
+/// How often the worker prunes old rows of `balise_job_rates` across every job.
+const RATE_PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
+
 static WAKE: Notify = Notify::const_new();
 
 /// Tells the worker that jobs were committed: it takes them now, not at its next look.
@@ -35,23 +38,53 @@ pub(crate) fn start() {
     tokio::spawn(async {
         balise_engine::started().await;
         let slots = Arc::new(Semaphore::new(settings(|s| s.concurrency) as usize));
+        let mut next_prune = std::time::Instant::now();
         loop {
             if balise_engine::stopping() {
                 return;
             }
             // The app's database, outside any request.
+            let mut next_at = None;
             if let Ok(db) = <Db as FromTask>::from_task().await {
                 // The runs that have come due are queued first, then taken like any job.
                 tick(db).await;
-                take(db, &slots).await;
+                if std::time::Instant::now() >= next_prune {
+                    prune_rates(db).await;
+                    next_prune = std::time::Instant::now() + RATE_PRUNE_INTERVAL;
+                }
+                next_at = take(db, &slots).await;
             }
-            let poll = settings(|s| s.poll);
+            let wait = sleep_duration(settings(|s| s.poll), next_at);
             tokio::select! {
-                _ = tokio::time::timeout(poll, WAKE.notified()) => {}
+                _ = tokio::time::timeout(wait, WAKE.notified()) => {}
                 _ = balise_engine::stopped() => return,
             }
         }
     });
+}
+
+/// How long the worker sleeps before looking again: `jobs.poll`, or sooner when a
+/// rate-limited job's rolling window opens before `poll`.
+fn sleep_duration(poll: Duration, next_at: Option<DateTime>) -> Duration {
+    let Some(at) = next_at else {
+        return poll;
+    };
+    let delta_micros = at.as_micros().saturating_sub(DateTime::now().as_micros());
+    let wait = if delta_micros <= 0 {
+        Duration::from_millis(1)
+    } else {
+        Duration::from_micros(delta_micros as u64).max(Duration::from_millis(1))
+    };
+    poll.min(wait)
+}
+
+/// Prunes old rows from `balise_job_rates` across every job.
+async fn prune_rates(db: Db) {
+    if let Err(error) = queue::prune_stale_rates(db, DateTime::now()).await {
+        let mut event = error.event();
+        event.level = Level::Warn;
+        event.emit();
+    }
 }
 
 /// Queues the runs of the schedules that have come due.
@@ -68,27 +101,36 @@ async fn tick(db: Db) {
 }
 
 /// Claims the jobs due as long as a slot is free, and runs each on a task of its own.
-async fn take(db: Db, slots: &Arc<Semaphore>) {
+/// Returns the earliest instant when a rate-limited job's window opens again, if any hit
+/// its rate limit.
+async fn take(db: Db, slots: &Arc<Semaphore>) -> Option<DateTime> {
+    let mut next_at: Option<DateTime> = None;
     loop {
         let free = slots.available_permits() as u32;
         if free == 0 || balise_engine::stopping() {
-            return;
+            return next_at;
         }
-        let claimed = match queue::claim(db, free, DateTime::now()).await {
-            Ok(claimed) => claimed,
+        let batch = match queue::claim(db, free, DateTime::now()).await {
+            Ok(batch) => batch,
             Err(error) => {
                 let mut event = error.event();
                 event.level = Level::Warn;
                 event.emit();
-                return;
+                return next_at;
             }
         };
-        if claimed.is_empty() {
-            return;
+        if let Some(at) = batch.next_at {
+            next_at = Some(match next_at {
+                Some(earlier) => earlier.min(at),
+                None => at,
+            });
         }
-        for job in claimed {
+        if batch.claimed.is_empty() {
+            return next_at;
+        }
+        for job in batch.claimed {
             let Ok(slot) = slots.clone().acquire_owned().await else {
-                return;
+                return next_at;
             };
             tokio::spawn(async move {
                 run(db, job).await;
@@ -101,17 +143,27 @@ async fn take(db: Db, slots: &Arc<Semaphore>) {
 }
 
 /// Runs the jobs due until none is left, as the worker would, one after the other: what a
-/// test uses. The jobs are due before `until`, or before now, read again each time. Returns
-/// how many ran.
+/// test uses. The jobs are due before `until`, or before now, read again each time.
+/// Enforces per-job `rate` when `until` is `None` (`send()`), and bypasses rate waits when
+/// `until` is `Some` (`app.jobs().run()`), while still respecting `concurrency`. Returns how
+/// many ran.
 pub(crate) async fn run_until(db: Db, until: Option<DateTime>) -> Result<usize, Error> {
     let mut ran = 0;
     loop {
-        let claimed = queue::claim(db, 20, until.unwrap_or_else(DateTime::now)).await?;
-        if claimed.is_empty() {
+        let now = DateTime::now();
+        let batch = Box::pin(queue::claim_at(
+            db,
+            20,
+            now,
+            until.unwrap_or(now),
+            until.is_none(),
+        ))
+        .await?;
+        if batch.claimed.is_empty() {
             return Ok(ran);
         }
-        for job in claimed {
-            run(db, job).await;
+        for job in batch.claimed {
+            Box::pin(run(db, job)).await;
             ran += 1;
         }
     }

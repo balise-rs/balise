@@ -187,8 +187,11 @@ also builds every extra service that has a `build:` section (named from its `ima
   duration)` and `enqueue_at(payload, when)`), awaited, written in the request's transaction, so a
   failed request queues nothing, and run once it commits, after a restart too. An `Err`, a panic or a
   time out rolls back the attempt's writes and runs it again, 5 times with waits that double from
-  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m", unique)]`, or the `[jobs]` settings);
-  then it is given up (`JOB0003`) and kept with its error. With `unique`, queueing an equal payload
+  30 s (`#[balise::job(attempts = 6, backoff = "30s", timeout = "2m", concurrency = 1, rate = "10/m", unique)]`,
+  or the `[jobs]` settings); then it is given up (`JOB0003`) and kept with its error. `concurrency`
+  (1 to 100) caps simultaneous runs of that job across all instances, and `rate` (`"<count>/<period>"`,
+  rolling window, e.g. `"10/m"`, `"5/s"`, `"10/30s"`) caps how often it starts without burning
+  attempts. With `unique`, queueing an equal payload
   while a run is pending or running skips adding a row and returns the pending job's id (a request
   made while the job runs is dropped, so the run may have read older data; `schedule` + `unique`
   skips a tick while a previous run is pending or running). What it writes to the database is done
