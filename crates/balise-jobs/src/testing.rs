@@ -108,6 +108,21 @@ pub async fn claim_at(
     ))
 }
 
+/// [`claim_at`] with a job queued between the listing of the jobs due and their claim, as
+/// a request that commits at that moment would: for a test of that race.
+pub async fn claim_at_queuing(
+    db: Db,
+    limit: u32,
+    now: DateTime,
+    job: &str,
+    payload: &str,
+) -> Result<Vec<String>, Error> {
+    let due = queue::due_jobs(db, now, now).await?;
+    insert_raw(db, job, payload).await?;
+    let batch = queue::claim_due(db, due, limit, now, now, true).await?;
+    Ok(batch.claimed.iter().map(|job| job.id.text()).collect())
+}
+
 /// Inserts a row into `balise_job_rates` at `started_at`: for tests of stale-rate pruning.
 pub async fn insert_rate(db: Db, job: &str, started_at: DateTime) -> Result<(), Error> {
     queue::insert_rate(db, job, started_at).await

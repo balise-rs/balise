@@ -19,8 +19,9 @@ use balise_core::router::Router;
 use balise_core::time::DateTime;
 use balise_engine::{Call, CallBody, Server};
 use balise_jobs::testing::{
-    claim_at, expire_leases, failed, insert_rate, pending, prune_stale_rates, rate_count,
-    retry_all, run_all, run_due, schedules, set_next_run, set_schedule, take_without_running, tick,
+    claim_at, claim_at_queuing, expire_leases, failed, insert_rate, pending, prune_stale_rates,
+    rate_count, retry_all, run_all, run_due, schedules, set_next_run, set_schedule,
+    take_without_running, tick,
 };
 
 #[derive(Model, Debug)]
@@ -1678,6 +1679,39 @@ async fn concurrency_rate_and_unique_hold_together() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_limited_job_queued_during_a_claim_is_not_taken_past_its_limit() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("limit-race") {
+        let db = test_database(engine, &url).await.unwrap();
+        // The one run `concurrency = 1` allows is held, and the rate of 1/m is used up.
+        insert_raw(db, SINGLE_SLOT, r#"{"text":"held"}"#).await;
+        insert_raw(db, ONE_PER_MINUTE, r#"{"text":"first"}"#).await;
+        let t0 = DateTime::now() + Duration::from_secs(60);
+        assert_eq!(claim_at(db, 10, t0).await.unwrap().0.len(), 2);
+
+        for (job, text) in [(SINGLE_SLOT, "single"), (ONE_PER_MINUTE, "rate")] {
+            // Only an unlimited job is due when the claim lists them.
+            insert_raw(
+                db,
+                WRITE,
+                &format!(r#"{{"text":"{text}","kind":"plain","tags":[],"count":1}}"#),
+            )
+            .await;
+            let taken = claim_at_queuing(db, 10, t0, job, &format!(r#"{{"text":"{text}"}}"#))
+                .await
+                .unwrap();
+            assert_eq!(taken.len(), 1, "{engine:?}: {job} taken past its limit");
+            let waiting = pending(db).await.unwrap();
+            assert!(
+                waiting.iter().any(|j| j.job == job && j.attempts == 0),
+                "{engine:?}: {job} still queued"
+            );
+        }
+        assert_eq!(rate_count(db, Some(ONE_PER_MINUTE)).await.unwrap(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn blocked_limited_jobs_do_not_head_of_line_block_other_jobs() {
     let _one = ONE.lock().await;
     for (engine, url) in databases("no-hol-blocking") {
@@ -1849,7 +1883,7 @@ fn test_app_files(engine: Engine, url: Option<&str>) -> balise_core::config::loa
 fn test_app_send_enforces_rate_and_jobs_run_drains() {
     let _one = ONE.blocking_lock();
     let mut targets = vec![(Engine::Sqlite, None)];
-    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
         targets.push((Engine::Postgres, Some(url)));
     }
     for (engine, url) in targets {
@@ -1885,7 +1919,7 @@ fn test_app_send_enforces_rate_and_jobs_run_drains() {
 fn test_app_jobs_run_respects_concurrency_without_looping() {
     let _one = ONE.blocking_lock();
     let mut targets = vec![(Engine::Sqlite, None)];
-    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
         targets.push((Engine::Postgres, Some(url)));
     }
     for (engine, url) in targets {
@@ -1923,7 +1957,7 @@ fn test_app_jobs_run_respects_concurrency_without_looping() {
 fn test_app_send_runs_concurrency_limited_burst_sequentially() {
     let _one = ONE.blocking_lock();
     let mut targets = vec![(Engine::Sqlite, None)];
-    if let Ok(url) = std::env::var("BALISE_TEST_POSTGRES") {
+    if let Ok(url) = std::env::var("TEST_BALISE_POSTGRES") {
         targets.push((Engine::Postgres, Some(url)));
     }
     for (engine, url) in targets {

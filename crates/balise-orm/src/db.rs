@@ -467,7 +467,6 @@ impl Db {
             }
             #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
             {
-                let _ = at;
                 Err(no_database(at))
             }
         }

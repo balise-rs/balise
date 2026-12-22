@@ -390,7 +390,7 @@ pub(crate) struct ClaimBatch {
     pub(crate) next_at: Option<DateTime>,
 }
 
-struct DueJob {
+pub(crate) struct DueJob {
     job: String,
 }
 
@@ -484,26 +484,32 @@ pub(crate) async fn claim_at(
             next_at: None,
         });
     }
-    // Discover distinct due job names in order of earliest due row to prevent a saturated
-    // limited job from blocking unlimited jobs or other limited jobs behind it.
-    let due_jobs: Vec<DueJob> = db
-        .sql(
-            "SELECT job FROM balise_jobs WHERE failed_at IS NULL AND run_at <= $1 AND (claimed_until IS NULL OR claimed_until < $2) GROUP BY job ORDER BY MIN(run_at), job",
-            (until, now),
-        )
-        .await?;
+    let due = due_jobs(db, now, until).await?;
+    claim_due(db, due, limit, now, until, enforce_rate).await
+}
+
+/// The names of the jobs that have a row to claim, in the order of their earliest one.
+pub(crate) async fn due_jobs(db: Db, now: DateTime, until: DateTime) -> Result<Vec<DueJob>, Error> {
+    db.sql(
+        "SELECT job FROM balise_jobs WHERE failed_at IS NULL AND run_at <= $1 AND (claimed_until IS NULL OR claimed_until < $2) GROUP BY job ORDER BY MIN(run_at), job",
+        (until, now),
+    )
+    .await
+}
+
+/// Claims up to `limit` rows of the jobs found due. Each claim names its job, so that a
+/// limited job committed since they were listed is not taken without its limits checked.
+pub(crate) async fn claim_due(
+    db: Db,
+    due_jobs: Vec<DueJob>,
+    limit: u32,
+    now: DateTime,
+    until: DateTime,
+    enforce_rate: bool,
+) -> Result<ClaimBatch, Error> {
     if due_jobs.is_empty() {
         return Ok(ClaimBatch {
             claimed: Vec::new(),
-            next_at: None,
-        });
-    }
-    let any_due_limited = due_jobs
-        .iter()
-        .any(|row| find_job(&row.job).is_some_and(|spec| is_limited(spec, enforce_rate)));
-    if !any_due_limited {
-        return Ok(ClaimBatch {
-            claimed: claim_any(db, limit, now, until).await?,
             next_at: None,
         });
     }
@@ -535,7 +541,8 @@ pub(crate) async fn claim_at(
     Ok(ClaimBatch { claimed, next_at })
 }
 
-/// Fast path when no due job has an active limit: claims up to `limit` due rows in one query.
+/// Claims up to `limit` due rows in one query, whatever their job: only when no declared job
+/// is limited.
 async fn claim_any(
     db: Db,
     limit: u32,
