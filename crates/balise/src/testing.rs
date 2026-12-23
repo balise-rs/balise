@@ -1320,7 +1320,7 @@ mod tests {
         balise_core::json::write_value(&mut text, &value);
         assert_eq!(
             text,
-            r#"{"quantity":0,"tags":["a",{"b":null}],"note":null,"price":-1.5}"#
+            r#"{"note":null,"price":-1.5,"quantity":0,"tags":["a",{"b":null}]}"#
         );
     }
 

@@ -514,6 +514,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   `.send().await`. Check the response by its type: `res.assert_status(201)`, then
   `let order: OrderView = res.json();`; an error with `res.error().code()` and
   `res.error().fields()`. A body the app must refuse is written with `json!({ … })`.
+  A helper returns it as a `JsonValue`; a test then changes it with `body["key"] = json!(…)`,
+  or drops a required field with `body.remove("key")`.
 - A route whose input holds files is sent a form: `.field("caption", "New")`, and
   `.file("logo", TestFile::sample("logo.png"))` for each file, whose content is of the type
   its extension names; `.size(3 * 1024 * 1024)` for a route's limits.
