@@ -4,8 +4,10 @@ use crate::id::Id;
 use crate::model::Model;
 
 /// The owner of rows, for `.owned_by(owner)` on a model declared `owned_by` or
-/// `owned_through`. Never built from an id a client sent: `Owner::trusted` says why the id is
-/// the current user's. The `auth` module will give it from `CurrentUser`.
+/// `owned_through`, and the owner field of a new row. Never built from an id a client sent.
+/// `Copy`, so passed by value (`&owner` is `CMP0067`). A helper that writes or reads a user's
+/// rows takes `owner: Owner<User>`: a route calls it with `user.owner()`, a seed with
+/// `Owner::trusted(ann.id, "…")`, built once.
 #[doc(alias("current_user", "tenant", "scope"))]
 pub struct Owner<T> {
     id: Id<T>,

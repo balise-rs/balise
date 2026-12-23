@@ -2317,8 +2317,10 @@ or a path, where an id with another prefix is refused. With the `orm` module.
 `pub struct Owner<T>` · in the prelude
 
 The owner of rows, for `.owned_by(owner)` on a model declared `owned_by` or
-`owned_through`. Never built from an id a client sent: `Owner::trusted` says why the id is
-the current user's. The `auth` module will give it from `CurrentUser`.
+`owned_through`, and the owner field of a new row. Never built from an id a client sent.
+`Copy`, so passed by value (`&owner` is `CMP0067`). A helper that writes or reads a user's
+rows takes `owner: Owner<User>`: a route calls it with `user.owner()`, a seed with
+`Owner::trusted(ann.id, "…")`, built once.
 
 ### Owner::trusted
 
@@ -4149,6 +4151,7 @@ session.lifetime = "30d"
 - `CMP0064` Answer type not readable
 - `CMP0065` An upsert key no unique key of the model has
 - `CMP0066` A type that does not derive `Input`
+- `CMP0067` A reference to an `Owner`
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
