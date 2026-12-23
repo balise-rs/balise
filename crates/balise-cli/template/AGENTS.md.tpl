@@ -227,7 +227,11 @@ also builds every extra service that has a `build:` section (named from its `ima
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
   object of any keys, `{"USD": 1.08}`; `JsonValue` is any JSON, read with `value["a"][0].as_str()`
-  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). An empty body fails
+  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). Declare only the
+  fields you read, not the whole answer: the others are ignored. A declared one that changes type, or is
+  required and goes missing (removed, renamed), is `UPS0004`; a missing `Option<T>` field is not an error.
+  Use `JsonValue` to declare none, for an answer stored or passed on as it came, or whose shape varies: a
+  missing key is then `null`, not an error. An empty body fails
   (`UPS0004`): if a service answers one, or `null`, when it has nothing, read `Option<T>`. Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
