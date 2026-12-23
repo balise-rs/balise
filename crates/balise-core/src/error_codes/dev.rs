@@ -605,4 +605,21 @@ should give the `db` service of its `compose.yaml` `stop_grace_period: 60s`, and
 container, and `docker compose logs db` the progress of the recovery.
 "#,
     }
+    DEV0045 {
+        title: "The front-end tests could not run",
+        message: "The front-end tests could not run: {cause}",
+        fix: "Fix what the cause says, then run the command again. With Docker, `balise dev start` installs the packages in the dev container; without it, run `pnpm install` in `frontend/`.",
+        explanation: r#"
+`balise test` and `balise audit` run the `test` script of `frontend/package.json` with pnpm:
+in the dev container when it runs, with the pnpm of this machine when the packages are
+installed there, or in a temporary container of the dev image, which installs them first.
+Balise never installs packages on this machine. This error means that no test ran: there is
+no `test` script, nothing can run pnpm, the packages did not install (their lockfile does not
+match `package.json`, for instance), or the script's command was not found. A `vitest` script
+with no test file in `frontend/` is not run, and raises it with `--only front` only.
+
+A project created before the template had front-end tests gives its `package.json` the script
+`"test": "vitest run --passWithNoTests"`, and vitest with `balise add npm vitest --dev`.
+"#,
+    }
 }

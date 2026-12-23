@@ -677,6 +677,35 @@ mod tests {
         assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
     }
 
+    /// The front-end tests' runner is for development only: the production image keeps the
+    /// binary alone.
+    #[test]
+    fn the_front_end_has_a_test_runner_for_development() {
+        let files = render(&Choices {
+            name: "shop",
+            dependency: "\"=0.1.0\"",
+            test_dependency: "\"=0.1.0\"",
+            checkout: None,
+            example: false,
+            database: None,
+            postgis: false,
+            front: Some("react"),
+            auth: None,
+            mail: false,
+        });
+        let (_, content) = files
+            .iter()
+            .find(|(path, _)| path == "frontend/package.json")
+            .expect("a React project has its package.json");
+        let package = balise_core::json::parse(content).unwrap();
+        let get = |list: &str, name: &str| {
+            crate::value::get(&package, list).and_then(|l| crate::value::text(l, name))
+        };
+        assert_eq!(get("scripts", "test"), Some("vitest run --passWithNoTests"));
+        assert!(get("devDependencies", "vitest").is_some());
+        assert_eq!(get("dependencies", "vitest"), None);
+    }
+
     #[test]
     fn the_front_end_follows_its_framework() {
         let files = |front, example| {

@@ -4285,6 +4285,7 @@ session.lifetime = "30d"
 - `DEV0042` The headless browser refused a command
 - `DEV0043` The headless browser cannot emulate a safe area
 - `DEV0044` The dev database is still recovering
+- `DEV0045` The front-end tests could not run
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
@@ -4409,8 +4410,8 @@ session.lifetime = "30d"
 - `balise add npm|crate <package>[@version] | module <name> | postgis`: Add a dependency once it is checked, `balise add npm zod` or `balise add crate serde`: a name not made to look like a popular one, the newest version 7 days old, no install script, no known advisory. The only way to add one. `balise add module mail` turns on an optional module (`mail`, `http`, `jobs` or `auth`): its feature, its settings, its allowed commands, its tables and its blocks of `AGENTS.md`. `balise add postgis` switches the dev database of a PostgreSQL project to the PostGIS image that geographic data (`Point`, `Polygon`, geo) needs, checks it, and puts everything back when a step fails.
 - `balise remove resource <name> | module <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration. Or a module, `balise remove module mail`: its feature, its settings, its tables and its blocks of `AGENTS.md`.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
-- `balise test [<cargo test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own. Its arguments go to cargo: `balise test orders -- --nocapture`.
-- `balise audit`: Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.
+- `balise test [<test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own; then the front-end tests, the `test` script of `frontend/package.json`. Its arguments go to cargo: `balise test orders -- --nocapture`; a filter alone goes to both sides, and `--only front` gives the arguments to the front end's runner.
+- `balise audit`: Run the tests with the instrumentation of dev, and the front-end tests, and report what the requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.
 - `balise fix [<code>]`: Apply the safe fixes of the findings of `balise check` and of the last `balise audit`: the index a query needs added to its model, the draft migration written again (`PERF0005`, `PERF0007`); an estimated total on a large table (`PERF0008`). `balise fix PERF0007` applies those of one code, its information too.
 - `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights, plus an image for each extra service of `compose.yaml` with a `build:` section; or that binary only, written to `target/balise/` (extra services skipped). Refuses a project with errors or a draft migration.
 - `balise why <METHOD> <path>`: Say which route answers a request, or why none does: `balise why GET /api/orders/5`.

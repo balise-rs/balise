@@ -808,7 +808,7 @@ async fn a_new_order_is_pending(db: Db) -> Result<()> {
 - Factories build valid rows of fake values, realistic for each field's name (`email`, `name`, `city`, `unit_price_cents`), within the field's rules: a test only sets what it checks. `Order::fake().create(db)` creates the rows the order refers to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a parent, `.owned_by(&user)` an owner, `.create_many(db, 20)` several rows. An optional field is filled; an optional reference or file is left empty, `StoredFile::sample("logo.png")` gives a file. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`.
 - An input has one too: `CreateOrder::fake()` is a valid value, `.set(|i| …)` changes it, and `#[input(fake = …)]` sets a field's fake value once on the struct (for an optional field that must stay `None`, or a field with an app-side check).
 - Fake values come from a seed. A failing test prints it: `BALISE_SEED=… cargo test orders::tests::name` draws the same values again.
-- `balise test` starts the test database, then runs `cargo test` with its arguments; `cargo test` works as is on SQLite.
+- `balise test` starts the test database, then runs `cargo test` with its arguments; `cargo test` works as is on SQLite. With a front end, it then runs the front-end tests ([web.md](web.md#front-end-tests)).
 - Factories exist in dev and test builds only, never in production.
  
 ### Calling routes
