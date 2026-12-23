@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -82,7 +82,9 @@ fn built(engine: &str) -> PathBuf {
         "use crate::users::model::{CurrentUser, NewUser, User};\nuse api::{CurrentUserView, SignIn, SignUp};",
         "use crate::users::model::{CurrentUser, User};\nuse api::{CurrentUserView, SignIn};",
     );
-    std::fs::write(&routes, closed).unwrap();
+    // A channel of a signed-in user, to see its subscription close.
+    let followed = "#[channel(\"/auth/events\")]\nasync fn events(_user: CurrentUser) -> Result<Channel<CurrentUserView>> {\n    Ok(Channel::open())\n}\n";
+    std::fs::write(&routes, format!("{closed}\n{followed}")).unwrap();
     // The dataset of dev creates a user too.
     edit(
         &root.join("src/seeds/dev.rs"),
@@ -128,6 +130,7 @@ impl App {
             .args(args)
             .current_dir(&self.folder)
             .env("BALISE_SESSION_CACHE", "1s")
+            .env("BALISE_REALTIME_RECHECK", "1s")
             .env_remove("BALISE_ENV")
             .env_remove("DATABASE_URL");
         if let Some(database) = &self.database {
@@ -209,9 +212,35 @@ impl Serving {
         response
     }
 
+    /// A subscription to the channel of `path`, once it is accepted.
+    fn subscribe(&self, path: &str, cookie: &str) -> BufReader<TcpStream> {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap();
+        stream.set_read_timeout(Some(BOUND)).unwrap();
+        let request =
+            format!("GET /api{path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut live = BufReader::new(stream);
+        until(&mut live, "\"subscribed\":true");
+        live
+    }
+
     fn sign_in(&self, password: &str) -> String {
         let body = format!(r#"{{"username":"ann","password":"{password}"}}"#);
         self.call("POST", "/auth/sign-in", "", &body)
+    }
+}
+
+/// Reads a subscription until a line holds `text`.
+fn until(live: &mut BufReader<TcpStream>, text: &str) {
+    let started = Instant::now();
+    let mut line = String::new();
+    while !line.contains(text) {
+        line.clear();
+        let read = live.read_line(&mut line).unwrap();
+        assert!(
+            read > 0 && started.elapsed() < BOUND,
+            "no `{text}` on the subscription"
+        );
     }
 }
 
@@ -261,6 +290,7 @@ fn accounts_from_the_command_line(app: &App) {
     let session = session_of(&signed_in);
     let me = serving.call("GET", "/auth/me", &session, "");
     assert_eq!(status(&me), "200", "{me}");
+    let mut live = serving.subscribe("/auth/events", &session);
     for _ in 0..10 {
         serving.sign_in("a wrong guess");
     }
@@ -275,6 +305,10 @@ fn accounts_from_the_command_line(app: &App) {
         said.starts_with("✓ Password changed for ann. Its sessions end within 1s"),
         "{said}"
     );
+    assert!(
+        said.contains("Its open subscriptions close within 2s (`realtime.recheck`)."),
+        "{said}"
+    );
     assert!(!text(&changed.stderr).contains("battery"), "{changed:?}");
 
     // The new password works at once, the old session ends within `session.cache`.
@@ -285,6 +319,9 @@ fn accounts_from_the_command_line(app: &App) {
         assert!(started.elapsed() < BOUND, "the old session stays");
         std::thread::sleep(Duration::from_millis(100));
     }
+
+    // The subscription of the session, open meanwhile, is closed by its recheck.
+    until(&mut live, "AUTH0004");
 
     // What the binary does not take is named, never what followed: it may be a password.
     for (args, code) in [
@@ -526,9 +563,7 @@ struct Container(String);
 
 impl Drop for Container {
     fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-fv", &self.0])
-            .output();
+        let _ = Command::new("docker").args(["rm", "-fv", &self.0]).output();
     }
 }
 
