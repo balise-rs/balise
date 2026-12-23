@@ -20,7 +20,10 @@ pub enum Invocation {
     /// `--help`.
     Help(String),
     /// An unknown command (`CFG0008`), or arguments it refuses (`CFG0019`), with its usage.
-    Refused { event: Event, usage: Option<String> },
+    Refused {
+        event: Box<Event>,
+        usage: Option<String>,
+    },
 }
 
 /// Reads `words`, a command of the app and its arguments, loading nothing: `Err` when the app
@@ -35,14 +38,14 @@ pub fn read_command(words: &[String]) -> Result<Invocation, Event> {
         // The first word only: what follows may be a password typed in the wrong place.
         let name = first.split('=').next().unwrap_or_default();
         return Ok(Invocation::Refused {
-            event: Event::coded(Level::Error, CFG0008, &[("command", name)]),
+            event: Box::new(Event::coded(Level::Error, CFG0008, &[("command", name)])),
             usage: None,
         });
     };
     let args = (command.args)();
     let usage = || command::usage(command.name, command.about, &args);
     let refused = |event| Invocation::Refused {
-        event,
+        event: Box::new(event),
         usage: Some(usage()),
     };
     Ok(match command::parse(command.name, &args, &words[1..]) {

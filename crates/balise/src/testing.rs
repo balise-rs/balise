@@ -411,7 +411,7 @@ impl TestApp {
     /// let run = app.command(&["import-prices", "tests/prices.csv"]).run().await;
     /// run.assert_code(0);
     /// assert_eq!(run.stdout(), "2 prices imported\n");
-    /// assert_eq!(Price::all().count(db).await?, 2);
+    /// assert_eq!(Price::query().count(db).await?, 2);
     ///
     /// let run = app.command(&["purge"]).answer("y").run().await;
     /// ```

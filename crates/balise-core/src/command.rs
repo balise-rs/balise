@@ -302,14 +302,20 @@ pub fn refused(command: &str, problem: &str) -> Event {
     )
 }
 
+/// How `command` is written: `./app import-prices <file> [--dry-run]`.
+pub fn synopsis(command: &str, args: &[Arg]) -> String {
+    let mut out = format!("./app {command}");
+    for arg in args {
+        out.push(' ');
+        out.push_str(&arg.shown());
+    }
+    out
+}
+
 /// The help of `command`: how it is written, what it does, and each argument.
 pub fn usage(command: &str, about: &str, args: &[Arg]) -> String {
     let shown: Vec<String> = args.iter().map(Arg::shown).collect();
-    let mut out = format!("./app {command}");
-    for arg in &shown {
-        out.push(' ');
-        out.push_str(arg);
-    }
+    let mut out = synopsis(command, args);
     out.push_str(&format!("\n\n{about}"));
     if !args.is_empty() {
         out.push('\n');

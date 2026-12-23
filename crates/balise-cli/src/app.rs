@@ -98,6 +98,76 @@ pub fn ask_in_container(
     Ok(answer(root, output, Some(note)))
 }
 
+/// How the app's process is linked to this one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// It reads and writes what this process does; `terminal` when all three are one.
+    Passed { terminal: bool },
+    /// It reads nothing, and what it writes is kept.
+    Kept,
+}
+
+/// Builds the app with `dev` and runs a command of it, `args`, for `balise run`: from the
+/// project's root, in the dev container when the database is PostgreSQL or this machine has
+/// no Rust. What it writes is left as it is.
+pub fn run_command(
+    context: &mut Context,
+    root: &Path,
+    args: &[&str],
+    stdio: Link,
+) -> Result<Output, Failure> {
+    const COMMAND: &str = "run";
+    let postgres = project::uses_postgres(root);
+    let here = !postgres && context.machine.installed("cargo");
+    let mut command = if here {
+        let built = Building::start(root).built(COMMAND)?;
+        let mut command = Command::new(&built.binary);
+        command.args(args).current_dir(root);
+        command
+    } else {
+        if !context.machine.installed("docker") {
+            return Err(Failure::problem(CLI0013, &[("command", COMMAND)], &[]));
+        }
+        let compose = Compose::new(root, context.machine, false)?;
+        if postgres {
+            compose.database_up(context.machine)?;
+        }
+        let running = compose.running(context.machine)?;
+        if context.interactive {
+            let _ = writeln!(context.output, "{}", docker::note(running));
+        }
+        let name = project::package_name(root).unwrap_or_default();
+        // Built apart from the run, whose input is the command's.
+        let build = format!(
+            r#"cargo build --features dev --quiet 2>/dev/null </dev/null || exit {DOES_NOT_BUILD}"#
+        );
+        let (_, built) = compose.run_in(running, &build, &[])?;
+        if !built.status.success() {
+            return Err(does_not_build(COMMAND));
+        }
+        let script = format!(r#"exec target/debug/{name} "$@""#);
+        match stdio {
+            Link::Passed { terminal: true } => {
+                compose.command_at_terminal(running, &script, args)?
+            }
+            _ => compose.command(running, &script, args)?,
+        }
+    };
+    let ran = match stdio {
+        Link::Passed { .. } => command.status().map(|status| Output {
+            status,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        }),
+        Link::Kept => command.stdin(Stdio::null()).output(),
+    };
+    ran.map_err(|error| does_not_answer(COMMAND, &error.to_string()))
+}
+
+fn does_not_build(command: &str) -> Failure {
+    Failure::problem(DEV0009, &[("command", command)], &[("command", command)])
+}
+
 /// Builds the app with `dev` with this machine's cargo, then runs it with `args`.
 pub fn ask_here(root: &Path, command: &str, args: &[&str]) -> Result<Answer, Failure> {
     Building::start(root).built(command)?.ask(command, args)

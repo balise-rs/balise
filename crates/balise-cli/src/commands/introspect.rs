@@ -185,13 +185,14 @@ fn models(description: &Value) -> &[Value] {
         .map_or(&[], |orm| array(orm, "models"))
 }
 
-/// The resources of the app: the folders of `src/` with routes or models, in the order of
-/// the description.
+/// The resources of the app: the folders of `src/` with routes, models or commands, in the
+/// order of the description.
 fn resources(description: &Value) -> Vec<&str> {
     let mut resources: Vec<&str> = Vec::new();
     for resource in array(description, "routes")
         .iter()
         .chain(models(description))
+        .chain(array(description, "commands"))
         .map(located)
     {
         if !resources.contains(&resource) {
@@ -402,6 +403,18 @@ fn map(
             ));
             label.clear();
         }
+        for command in array(description, "commands")
+            .iter()
+            .filter(|command| located(command) == *resource)
+        {
+            detailed.push(format!(
+                "  {label:<w$}  command {}  {}  {}",
+                p.command(text(command, "usage").unwrap_or_default()),
+                first_line(command),
+                p.dim(text(command, "location").unwrap_or_default()),
+            ));
+            label.clear();
+        }
         for page in pages
             .iter()
             .filter(|page| page.resource(&known) == *resource)
@@ -436,6 +449,15 @@ fn map(
                 [one] => summary.push_str(&format!(", model {one}")),
                 many => summary.push_str(&format!(", models {}", many.join(", "))),
             }
+            match array(description, "commands")
+                .iter()
+                .filter(|command| located(command) == *resource)
+                .count()
+            {
+                0 => {}
+                1 => summary.push_str(", 1 command"),
+                n => summary.push_str(&format!(", {n} commands")),
+            }
             match pages
                 .iter()
                 .filter(|page| page.resource(&known) == *resource)
@@ -464,6 +486,12 @@ fn map(
         p.command("balise why <METHOD> <path>"),
     ));
     lines.join("\n")
+}
+
+/// The first line of the description of a command.
+fn first_line(command: &Value) -> &str {
+    let about = text(command, "description").unwrap_or_default();
+    about.lines().next().unwrap_or_default()
 }
 
 /// What a route reads from the client: its body, `?` its query.
@@ -789,6 +817,28 @@ fn details(
         lines.extend(allowed_lines(allowed, p));
     }
 
+    let commands: Vec<&Value> = array(description, "commands")
+        .iter()
+        .filter(|command| located(command) == resource)
+        .collect();
+    if !commands.is_empty() {
+        lines.push(String::new());
+        lines.push(p.bold("Commands"));
+        for command in commands {
+            lines.push(format!(
+                "  {}  {}",
+                p.command(text(command, "usage").unwrap_or_default()),
+                p.dim(text(command, "location").unwrap_or_default()),
+            ));
+            let about = text(command, "description").unwrap_or_default();
+            lines.extend(
+                about
+                    .lines()
+                    .map(|line| format!("    {line}").trim_end().to_string()),
+            );
+        }
+    }
+
     lines.push(String::new());
     match tests.is_empty() {
         true => lines.push(format!(
@@ -1050,6 +1100,7 @@ fn only(
         ("routes".into(), keep(array(description, "routes"))),
         ("types".into(), keep(array(description, "types"))),
         ("models".into(), keep(models(description))),
+        ("commands".into(), keep(array(description, "commands"))),
         ("pages".into(), Value::Array(pages)),
         (
             "allowed_calls".into(),

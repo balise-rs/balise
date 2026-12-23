@@ -1137,6 +1137,109 @@ that fails sends nothing.
 Sends `mail` once the request or task succeeds. Refused only for an address that is
 not one, `MAIL0001`; what the mail server answers comes later, in the logs.
 
+### Console
+
+`pub struct Console` · `use balise::Console;`
+
+The output and the questions of a command of the app, `console: Console`:
+`console.line(…)` writes a line of its result on stdout, `console.ask(…)` and
+`console.confirm(…)` ask whoever runs it. Questions, logs and errors go to stderr, so that
+`./app export > prices.csv` holds the result only. A line that cannot be written fails the
+command.
+
+```
+/// Writes the prices as CSV.
+#[balise::command]
+async fn export_prices(_: ExportPrices, db: Db, console: Console) -> Result<()> {
+    for price in Price::query().unbounded("the export").all(db).await? {
+        console.line(format!("{},{}", price.sku, price.cents));
+    }
+    Ok(())
+}
+```
+
+### Console::line
+
+`pub fn line(&self, line: impl Display)` · method of `Console`
+
+Writes `line` on stdout, and ends the line.
+
+### Console::ask
+
+`pub fn ask(&self, question: impl Display) -> impl Future<Output = Result<String, Error>> + Send` · method of `Console`
+
+Asks `question` on stderr and returns the line typed, without its end, empty when
+only Enter was. It is never asked again.
+
+Ask before writing: once the command has written or locked a row, asking is `CFG0021`,
+since the others who write would wait for someone typing; `db.commit()` ends that.
+Without a terminal it is `CFG0020`, and `CFG0022` when the input ends. What is typed
+shows: never ask for a password.
+
+```
+let name = console.ask("Name of the new shop:").await?;
+```
+
+### Console::confirm
+
+`pub fn confirm(&self, question: impl Display) -> impl Future<Output = Result<bool, Error>> + Send` · method of `Console`
+
+Asks `question` followed by ` [y/N] `: `true` for `y` or `yes`, `false` for `n`, `no`
+or Enter alone, and asks again for anything else. Refused as `ask`(Console::ask) is.
+For a script, give the command a flag that skips the question.
+
+```
+if !args.yes && !console.confirm(format!("Delete {count} old orders?")).await? {
+    return Ok(());
+}
+```
+
+### #[derive(CommandArgs)]
+
+derive, in the prelude
+
+`#[derive(CommandArgs)]`: the arguments of a command, `#[balise::command]`. The doc comment
+of a field is its help.
+
+| field | written |
+|---|---|
+| `file: T` | `<file>`, by itself, in the order declared |
+| `limit: Option<T>` | `--limit 10` or `--limit=10` |
+| `dry_run: bool` | `--dry-run` |
+| `tag: Vec<T>` | `--tag a --tag b`, possibly none |
+
+`T` is text, an integer, a float, a date, a time, an enum that derives `Enum` or an
+`Id<Model>`. After `--`, every word is a value.
+
+### #[command]
+
+attribute, `use balise::command;`
+
+`#[balise::command]`: a command of the app's binary, run by hand or by a script:
+`./app import-prices prices.csv` in production, `balise run import-prices prices.csv` in
+dev. Its name is the function's, in kebab-case, and its doc comment is its description,
+required. Its first parameter is its arguments, a struct that derives `CommandArgs` (a unit
+struct when it takes none); then services, as a task's, and `Console` for its output and
+its questions.
+
+```
+#[derive(CommandArgs)]
+struct ImportPrices {
+    /// The CSV file to read.
+    file: String,
+    /// Check the file, write nothing.
+    dry_run: bool,
+}
+
+/// Imports the prices of a CSV file.
+#[balise::command]
+async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()> { … }
+```
+
+Its writes commit together when it returns `Ok`, and `db.commit()` commits between
+batches; an error or a panic rolls them back, and the command exits with `1`. A name Balise
+takes is `CMP0070`.
+
 ### Http
 
 `pub struct Http` · in the prelude
@@ -3150,7 +3253,7 @@ Deletes a locked row only: see `Locked::delete`.
 
 ### test
 
-module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestField`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::TestJob`, `balise::test::TestJobs`, `balise::test::FakeEvent`, `balise::test::FakeEvents`, `balise::test::FakeHttp`, `balise::test::HttpCall`
+module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestApp`, `balise::test::TestError`, `balise::test::TestEvent`, `balise::test::TestField`, `balise::test::TestFile`, `balise::test::TestRequest`, `balise::test::TestResponse`, `balise::test::TestSubscription`, `balise::test::TestJob`, `balise::test::TestJobs`, `balise::test::TestCommand`, `balise::test::TestRun`, `balise::test::TestMail`, `balise::test::FakeEvent`, `balise::test::FakeEvents`, `balise::test::FakeHttp`, `balise::test::HttpCall`
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
@@ -3191,13 +3294,6 @@ Writes the row, and returns it as written.
 `pub fn create_many(self, db: Db, count: usize) -> impl Future<Output = Result<Vec<M>, Error>> + Send + 'a` · method of `test::Fake`
 
 Writes `count` rows, each with its own fake values, in one insert.
-
-### test::TestMail::links
-
-`pub fn links(&self) -> Vec<String>` · method of `test::TestMail`
-
-Its links, `https://…` and `http://…`, in its text then its HTML, each once: what the
-user would follow.
 
 ### test::TestApp::setting
 
@@ -3292,6 +3388,24 @@ What waits (`enqueue_in`, a job that failed and waits to be retried) is left to 
 app.post("/listings").body(NewListing::fake()).send().await.assert_status(201);
 app.jobs().run().await; // delayed jobs and retries, without waiting
 assert!(app.jobs().failed().await.is_empty());
+```
+
+### test::TestApp::command
+
+`pub fn command(&self, words: &[&str]) -> TestCommand<'_>` · method of `test::TestApp`
+
+A command of the app, `#[balise::command]`, as its binary would run it: its name, then
+its arguments, one item each. `.run()` runs it on the test's database, states, mails
+and fake services, its writes committed when it succeeds, and returns once the tasks it
+spawned and the jobs it queued are done.
+
+```
+let run = app.command(&["import-prices", "tests/prices.csv"]).run().await;
+run.assert_code(0);
+assert_eq!(run.stdout(), "2 prices imported\n");
+assert_eq!(Price::query().count(db).await?, 2);
+
+let run = app.command(&["purge"]).answer("y").run().await;
 ```
 
 ### test::TestApp::fake_http
@@ -3677,6 +3791,56 @@ The jobs given up after their last attempt, the latest first.
 
 Ends the leases of the jobs being run, as if the workers that held them had died: the
 jobs are taken again by the next `run()`.
+
+### test::TestCommand::answer
+
+`pub fn answer(mut self, line: &str) -> Self` · method of `test::TestCommand`
+
+What is typed at the next question of `console.ask` or `console.confirm`; given again
+for the next one. Without any, the command has no terminal, as in a script
+(`CFG0020`); a question with no answer left fails the test.
+
+```
+app.command(&["create-shop"]).answer("Paris").answer("y").run().await.assert_code(0);
+```
+
+### test::TestCommand::run
+
+`pub async fn run(self) -> TestRun` · method of `test::TestCommand`
+
+Runs it, as `./app <name> …` does.
+
+### test::TestRun::code
+
+`pub fn code(&self) -> i32` · method of `test::TestRun`
+
+Its exit code: `0` when it succeeded, `1` when it failed, `2` when its arguments were
+refused.
+
+### test::TestRun::stdout
+
+`pub fn stdout(&self) -> &str` · method of `test::TestRun`
+
+What it wrote with `console.line`, or its help for `--help`.
+
+### test::TestRun::stderr
+
+`pub fn stderr(&self) -> &str` · method of `test::TestRun`
+
+Its questions and its error. What it logs goes with the test's output.
+
+### test::TestRun::assert_code
+
+`pub fn assert_code(&self, code: i32)` · method of `test::TestRun`
+
+Fails the test unless the command exited with `code`, showing what it wrote.
+
+### test::TestMail::links
+
+`pub fn links(&self) -> Vec<String>` · method of `test::TestMail`
+
+Its links, `https://…` and `http://…`, in its text then its HTML, each once: what the
+user would follow.
 
 ### test::FakeEvent::json
 
@@ -4087,6 +4251,10 @@ session.lifetime = "30d"
 - `CFG0017` Not a setting of the app
 - `CFG0018` Settings read outside the app
 - `CFG0019` Wrong arguments for a command of the app's binary
+- `CFG0020` A command asks a question with no terminal
+- `CFG0021` A command asks a question while it holds a write
+- `CFG0022` A question of a command got no answer
+- `CFG0023` A command cannot write its output
 - `CLI0001` Unknown command
 - `CLI0002` Unknown option
 - `CLI0003` Missing argument
@@ -4190,6 +4358,9 @@ session.lifetime = "30d"
 - `CMP0065` An upsert key no unique key of the model has
 - `CMP0066` A type that does not derive `Input`
 - `CMP0067` A reference to an `Owner`
+- `CMP0068` A command Balise cannot run
+- `CMP0069` Arguments a command cannot read
+- `CMP0070` A command named as one of Balise's
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
@@ -4381,6 +4552,7 @@ session.lifetime = "30d"
 - `RUN0011` An input loosens a rule of its model
 - `RUN0012` A number too large for JavaScript
 - `RUN0013` A startup function failed
+- `RUN0014` Two commands of one name
 - `SEC0001` A cross-site request refused
 - `UPS0001` Service unreachable
 - `UPS0002` Service answered an error
@@ -4428,6 +4600,7 @@ session.lifetime = "30d"
 - `balise remove resource <name> | module <name>`: Remove a resource, `balise remove resource orders`: its folder, its `mod` line, its blocks in the datasets and the front end, its pages, and its tables from the draft migration. Or a module, `balise remove module mail`: its feature, its settings, its tables and its blocks of `AGENTS.md`.
 - `balise seed <name>`: Empty the dev database and load a dataset of `src/seeds/`: `balise seed dev`. `balise dev` loads `dev` in a new database.
 - `balise test [<test arguments>]`: Run the tests, `cargo test`, with the test database started: each `#[balise::test]` gets a database of its own; then the front-end tests, the `test` script of `frontend/package.json`. Its arguments go to cargo: `balise test orders -- --nocapture`; a filter alone goes to both sides, and `--only front` gives the arguments to the front end's runner.
+- `balise run [<name> [<arguments>]]`: Run a command of the app, `#[balise::command]`, or of its accounts, `user create`, on the dev database: the app is built, then run from the project's root, in the dev container on PostgreSQL. Everything after the name is the command's, as given to `./app <name>` in production; without a name, the commands are listed. Its exit code is this command's. As a tool it answers `exit_code`, `stdout` and `stderr`, and cannot answer a question of the command.
 - `balise audit`: Run the tests with the instrumentation of dev, and the front-end tests, and report what the requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.
 - `balise fix [<code>]`: Apply the safe fixes of the findings of `balise check` and of the last `balise audit`: the index a query needs added to its model, the draft migration written again (`PERF0005`, `PERF0007`); an estimated total on a large table (`PERF0008`). `balise fix PERF0007` applies those of one code, its information too.
 - `balise build`: Build for production with Docker, as `build.output` says: the image (by default), the binary alone, static, with the front end inside, run by a user without rights, plus an image for each extra service of `compose.yaml` with a `build:` section; or that binary only, written to `target/balise/` (extra services skipped). Refuses a project with errors or a draft migration.

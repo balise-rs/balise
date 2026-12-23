@@ -1,7 +1,8 @@
 //! Balise, a Rust web framework designed for AI coding agents.
 //!
 //! Each public name is under a `// Section: <name>.` line, its section of
-//! `balise explain api`: `http`, `realtime`, `files`, `app`, `calls`, `tasks`, `data`, `query` or `test`. The index of the API
+//! `balise explain api`: `http`, `realtime`, `files`, `app`, `commands`, `calls`, `tasks`, `data`,
+//! `query` or `test`. The index of the API
 //! refuses a name without one.
 
 // Section: http.
@@ -81,11 +82,13 @@ pub use balise_core::json::Value as JsonValue;
 pub use balise_core::state::State;
 pub use balise_core::time::{Date, DateTime, Time};
 pub use balise_macros::{seed, state};
-// A command of the app's binary, run by hand or by a script, its arguments and its output.
-pub use balise_core::console::Console;
-pub use balise_macros::{CommandArgs, command};
 #[cfg(feature = "mail")]
 pub use balise_mail::{Mail, Mailer};
+
+// Section: commands. A command of the app's binary, run by hand or by a script: its
+// arguments, its output and its questions.
+pub use balise_core::console::Console;
+pub use balise_macros::{CommandArgs, command};
 
 // Section: calls. Calls to other services, their answers and their event streams.
 #[cfg(feature = "http")]
@@ -167,20 +170,27 @@ pub mod test {
 
     #[cfg(feature = "test")]
     pub use crate::__json as json;
-    #[cfg(all(feature = "test", feature = "mail"))]
-    pub use crate::testing::TestMail;
     #[cfg(feature = "test")]
     pub use crate::testing::{
-        TestApp, TestCommand, TestError, TestEvent, TestField, TestFile, TestRequest, TestResponse,
-        TestRun, TestSubscription,
+        TestApp, TestError, TestEvent, TestField, TestFile, TestRequest, TestResponse,
+        TestSubscription,
     };
+    // Section: tasks. The jobs a test reads and runs, `app.jobs()`, in the same module:
+    // `balise::test::TestJobs`.
     #[cfg(all(
         feature = "test",
         feature = "jobs",
         any(feature = "postgres", feature = "sqlite")
     ))]
     pub use crate::testing::{TestJob, TestJobs};
-    // Section: fakes. Fake services and calls recorded in a test, in the same module: `balise::test::FakeHttp`.
+    // Section: commands. A command run by a test, `app.command(…)`, and what it did, in the
+    // same module: `balise::test::TestRun`.
+    #[cfg(feature = "test")]
+    pub use crate::testing::{TestCommand, TestRun};
+    // Section: fakes. Fake services, and the mails and calls recorded in a test, in the same
+    // module: `balise::test::FakeHttp`.
+    #[cfg(all(feature = "test", feature = "mail"))]
+    pub use crate::testing::TestMail;
     #[cfg(all(feature = "test", feature = "http"))]
     pub use balise_http::testing::{FakeEvent, FakeEvents, FakeHttp, HttpCall};
 }

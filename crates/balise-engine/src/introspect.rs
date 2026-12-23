@@ -32,8 +32,8 @@ pub fn routes(files: Files, build: Environment, variables: &[(String, String)]) 
 }
 
 /// `describe`: what the app is made of, for `balise introspect` and the generated client:
-/// each route with its parameters, responses, errors and limits, the types they reach, and
-/// what the optional modules add.
+/// each route with its parameters, responses, errors and limits, the types they reach, what
+/// the optional modules add, and the commands of the app.
 pub fn description(files: Files, build: Environment, variables: &[(String, String)]) -> i32 {
     let config = match load_config(&files, build, variables) {
         Ok(config) => config,
@@ -70,6 +70,24 @@ pub fn description(files: Files, build: Environment, variables: &[(String, Strin
             Err(event) => return failed(&event),
         }
     }
+    if let Err(event) = registry::check_commands() {
+        return failed(&event);
+    }
+    let commands = registry::commands()
+        .into_iter()
+        .map(|command| {
+            let usage = balise_core::command::synopsis(command.name, &(command.args)());
+            Value::Object(vec![
+                ("name".into(), text(command.name)),
+                ("usage".into(), text(&usage)),
+                ("description".into(), text(command.about)),
+                (
+                    "location".into(),
+                    text(&format!("{}:{}", command.file, command.line)),
+                ),
+            ])
+        })
+        .collect();
     let secrets = secrets(&files).into_iter().map(text).collect();
     let declared = balise_core::settings::variables()
         .into_iter()
@@ -80,6 +98,7 @@ pub fn description(files: Files, build: Environment, variables: &[(String, Strin
         ("routes".into(), Value::Array(routes)),
         ("types".into(), types.to_value()),
         ("modules".into(), Value::Array(modules)),
+        ("commands".into(), Value::Array(commands)),
         ("secrets".into(), Value::Array(secrets)),
         ("variables".into(), Value::Array(declared)),
     ]));

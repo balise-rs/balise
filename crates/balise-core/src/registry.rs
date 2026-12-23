@@ -219,6 +219,9 @@ pub fn config_checks() -> &'static [ConfigCheck] {
     &CONFIG_CHECKS
 }
 
+/// Answers whether the transaction of the task running holds a write or a lock.
+pub type HoldsWrites = fn() -> Pin<Box<dyn Future<Output = bool> + Send>>;
+
 /// What an optional module does around each handler and each task: the ORM gives them a
 /// transaction, opened at their first write and committed when they succeed.
 pub struct Scope {
@@ -228,7 +231,7 @@ pub struct Scope {
     pub source: fn(TaskFuture) -> TaskFuture,
     /// Whether the transaction of the task running holds a write or a lock: a command asks
     /// no one anything while others wait for it.
-    pub holds_writes: Option<fn() -> Pin<Box<dyn Future<Output = bool> + Send>>>,
+    pub holds_writes: Option<HoldsWrites>,
 }
 
 /// What a scope needs to answer with an error of its own: a commit that failed.
