@@ -719,20 +719,20 @@ struct Buffer(Arc<Mutex<Vec<u8>>>);
 
 impl Buffer {
     fn push(&self, text: &str) {
-        let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        bytes.extend_from_slice(text.as_bytes());
+        let mut written = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        written.extend_from_slice(text.as_bytes());
     }
 
     fn text(&self) -> String {
-        let bytes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        String::from_utf8_lossy(&bytes).into_owned()
+        let written = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&written).into_owned()
     }
 }
 
 impl std::io::Write for Buffer {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        bytes.extend_from_slice(data);
+        let mut written = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        written.extend_from_slice(data);
         Ok(data.len())
     }
 
