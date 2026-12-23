@@ -37,6 +37,7 @@ const OUT: &str = "target/balise";
 
 fn run(_: &crate::args::Parsed, context: &mut Context) -> Result<Report, Failure> {
     let root = project::require(&context.cwd, "build")?;
+    project::builds_in_a_container(&root)?;
     let name = project::package_name(&root).unwrap_or_else(|| "app".to_string());
     let variables: Vec<(String, String)> = std::env::vars().collect();
     let config = project::loaded(&root, &variables)

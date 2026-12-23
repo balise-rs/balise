@@ -163,11 +163,11 @@ pub(crate) fn checked(
     }
     let compose = Compose::new(root, context.machine, false)?;
     let running = compose.running(context.machine)?;
-    let note = crate::dev::docker::note(running);
-    if context.interactive {
+    let note = crate::dev::docker::note(running, context.machine);
+    if let (true, Some(note)) = (context.interactive, note) {
         let _ = writeln!(context.output, "{}", p.dim(note));
     }
-    Ok((compose.check(running, ci)?, Some(note)))
+    Ok((compose.check(running, ci)?, note))
 }
 
 /// Whether the hook's event asks for a check: the end of a task, once. Claude Code says

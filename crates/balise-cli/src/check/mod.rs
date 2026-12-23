@@ -641,7 +641,8 @@ fn cargo(root: &Path, target: &Path, args: &[&str]) -> Result<Vec<Diagnostic>, F
         .filter_map(|line| json::parse(line.as_bytes()).ok())
         .filter(|message| diagnostic::text(message, "reason") == Some("compiler-message"))
         .filter_map(|message| {
-            let message = diagnostic::get(&message, "message")?.clone();
+            let mut message = diagnostic::get(&message, "message")?.clone();
+            localize(root, &project::prefix(root), &mut message);
             Diagnostic::from_rustc(root, &message)
         })
         .collect();
@@ -661,6 +662,35 @@ fn cargo(root: &Path, target: &Path, args: &[&str]) -> Result<Vec<Diagnostic>, F
         return Err(cargo_failed(&cause));
     }
     Ok(diagnostics)
+}
+
+/// Makes the paths of a compiler's diagnostic relative to the project: the files of its
+/// spans, and those its messages name. The source lines and the replacements are the code's.
+fn localize(root: &Path, prefix: &str, value: &mut Value) {
+    if prefix.is_empty() {
+        return;
+    }
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                localize(root, prefix, value);
+            }
+        }
+        Value::Object(entries) => {
+            for (key, value) in entries {
+                match value {
+                    Value::Text(file) if key == "file_name" => {
+                        *file = project::compiler_path(root, file);
+                    }
+                    Value::Text(text) if key == "message" => {
+                        *text = project::local(root, std::mem::take(text));
+                    }
+                    _ => localize(root, prefix, value),
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `CMP0054`: the folder of the builds, `target/`, belongs to another user.

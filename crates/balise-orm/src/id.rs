@@ -156,6 +156,12 @@ impl<T: Model> balise_core::describe::DescribeOutput for Id<T> {
     }
 }
 
+impl<T: Model> balise_core::command::CommandValue for Id<T> {
+    fn value_name() -> String {
+        "id".to_string()
+    }
+}
+
 impl<T: Model> FromParam for Id<T> {
     const EXPECTED: &'static str = T::ID_EXPECTED;
     fn from_param(text: &str) -> Option<Id<T>> {

@@ -45,6 +45,7 @@ balise_core::__register_scope!(
         request: |response, _| response,
         task: |work| work,
         source,
+        holds_writes: None,
     }
 );
 

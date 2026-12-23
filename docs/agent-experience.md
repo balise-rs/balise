@@ -35,6 +35,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise dev` | start the dev environment, with reload; `--detach` runs it in the background and returns once the app answers, or says why it does not; `balise dev status` waits for a rebuild the same way, `balise dev stop` stops it; `balise dev stop --volumes` starts over from scratch |
 | `balise check` | compile and enrich errors, run TypeScript on the front end, refuse calls to the API by hand; `--ci` checks everything, the release configuration included |
 | `balise test` | start the test database, then run `cargo test` with its arguments: each `#[balise::test]` gets a database of its own; answers with how many ran and each test that failed, with its panic; then the [front-end tests](web.md#front-end-tests) (`--only front` or `back` runs one side) |
+| `balise run [<name> [args]]` | run a command of the app, `#[balise::command]`, on the dev database, in the dev container on PostgreSQL; without a name, list them. As a tool, it answers `exit_code`, `stdout` and `stderr`, and cannot answer a question |
 | `balise seed <name>` | empty the dev database and load a dataset of `src/seeds/` |
 | `balise remove resource <name>` | remove a resource: its folder, its `mod` line, its marked blocks and its tables |
 | `balise add module <name>` | turn on `mail`, `http`, `jobs` or `auth` (`--from` for `mail`): its feature, its settings, its allowed commands, its tables and its blocks of `AGENTS.md` |
@@ -156,6 +157,7 @@ The tools are the commands for agents, under the same names, with their argument
 | `search` | no | yes |
 | `explain` | no | yes |
 | `check` | no | yes |
+| `run` (a command of the app, with its words as `arguments`) | yes | yes |
 | `routes`, `why`, `trace`, `config` (`config check`) | no | yes |
 | `logs` (recent events, filterable by code, level, job and period) | no | yes |
 | `mails` (emails captured in dev, with their links) | no | yes |

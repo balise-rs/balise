@@ -1,0 +1,15 @@
+error: CMP0070: `seed` is a command of Balise
+         fix: Rename the function: the app cannot declare `./app seed`.
+         more: balise explain CMP0070
+ --> tests/ui/command_reserved_name.rs:8:10
+  |
+8 | async fn seed(_: Nothing) -> Result<()> {
+  |          ^^^^
+
+error: CMP0070: `check-draft` is a command of Balise
+         fix: Rename the function: the app cannot declare `./app check-draft`.
+         more: balise explain CMP0070
+  --> tests/ui/command_reserved_name.rs:14:10
+   |
+14 | async fn check_draft(_: Nothing) -> Result<()> {
+   |          ^^^^^^^^^^^

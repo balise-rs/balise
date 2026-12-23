@@ -478,6 +478,17 @@ fn task(task: TaskFuture) -> TaskFuture {
     })
 }
 
+/// Whether the scope running has opened its transaction, which its first write or lock does.
+fn holds_writes() -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    let scope = get(current());
+    Box::pin(async move {
+        match scope {
+            Some(scope) => scope.state.lock().await.transaction.is_some(),
+            None => false,
+        }
+    })
+}
+
 /// A channel's source lasts: no scope, so each statement commits on its own, on the database
 /// of the test that subscribed.
 fn source(work: TaskFuture) -> TaskFuture {
@@ -489,7 +500,8 @@ balise_core::__register_scope!(
     Hooks {
         request,
         task,
-        source
+        source,
+        holds_writes: Some(holds_writes)
     }
 );
 

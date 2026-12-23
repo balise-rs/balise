@@ -195,6 +195,7 @@ balise_core::__register_scope!(
         request: |response, _| response,
         task,
         source: task,
+        holds_writes: None,
     }
 );
 

@@ -630,4 +630,34 @@ A project created before the template had front-end tests gives its `package.jso
 `"test": "vitest run --passWithNoTests"`, and vitest with `balise add npm vitest --dev`.
 "#,
     }
+    DEV0046 {
+        title: "The dev container cannot build a project that needs its workspace",
+        message: "The container sees only the project's folder: {cause}",
+        fix: "Install Rust (https://rustup.rs) and use `balise dev --native` (on PostgreSQL, set `DATABASE_URL` too, which `test`, `audit`, `seed`, `jobs` and `run` then use), or take the project out of its workspace and keep what it depends on inside its folder.",
+        explanation: r#"
+`balise dev` and `balise build` with Docker mount or copy the project's folder only. A member of
+a Cargo workspace that inherits from it (`workspace = true`) or depends on a crate by a path
+outside its folder cannot be built there. `balise dev --native`, `check`, `migrate` and the other
+commands that run with this machine's cargo work in a workspace. On PostgreSQL, `test`, `audit`,
+`seed`, `jobs` and `run` run in the dev container and raise this error too, unless
+`DATABASE_URL` is set and this machine has Rust: they then run with its cargo, on that database.
+The tests create databases of their own on its server, so its user must be allowed to.
+"#,
+    }
+    DEV0047 {
+        title: "`seed` only empties a database of this machine",
+        message: "`balise seed` empties the database it loads, and {cause}",
+        fix: "Name a PostgreSQL of this machine in `DATABASE_URL` (`BALISE_DATABASE_URL` wins over it when set), or load the data another way.",
+        explanation: r#"
+`seed` deletes every row of the app before it loads a dataset. In the dev container it only
+reaches the dev database. A member of a workspace that the container cannot build runs `seed`
+with this machine's cargo instead, on whatever database the configuration names: a
+`DATABASE_URL` left in a shell may be a shared or a production one. It is therefore refused
+unless every host of the address is `localhost`, `127.0.0.0/8`, `::1` or a socket, and when
+the address cannot be read.
+
+This is stricter than the other commands: `test` only creates and drops databases of its own,
+and `jobs` and `run` act on what you name.
+"#,
+    }
 }

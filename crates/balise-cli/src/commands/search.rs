@@ -381,6 +381,7 @@ mod tests {
             output: &mut output,
             color: false,
             machine: &crate::System,
+            passthrough: false,
         };
         let report = run(&parsed, &mut context).unwrap();
         let result = text(&report.data, "result").unwrap().to_string();

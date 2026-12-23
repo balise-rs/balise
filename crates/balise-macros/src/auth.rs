@@ -124,6 +124,21 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         (false, _) => quote!(true),
     };
 
+    let confirm = match by_email {
+        true => quote! {
+            let update = <#name as ::balise::__private::orm::Read>::query()
+                .filter(|user| user.id.eq(id))
+                .update(db, |user| {
+                    user.confirmed_at
+                        .set(::balise::__private::DateTime::now())
+                });
+            async move { update.await.map(|_| ()) }
+        },
+        false => quote! {
+            let _ = (db, id);
+            async { ::core::result::Result::Ok(()) }
+        },
+    };
     let vis = &model.vis;
     let links = match by_email {
         true => links(name, vis),
@@ -173,7 +188,19 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                     .update(db, |user| user.password_hash.set(hash));
                 async move { update.await.map(|_| ()) }
             }
+
+            fn confirm(
+                db: #private::orm::Db,
+                id: #private::orm::Id<#name>,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<(), #private::Error>,
+            > + ::core::marker::Send {
+                #confirm
+            }
         }
+
+        // `./app user …`: the commands of accounts are for this model.
+        #private::auth::__register_user_model!(#name);
 
         impl #name {
             #[doc = #doc]

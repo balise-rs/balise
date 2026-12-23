@@ -10,7 +10,7 @@ longer needs it, remove it with `balise remove resource orders`.{{/if}}
 Look up what you are about to use; never guess a name:
 
 - `balise explain api`: Balise's API, each name with what it is for, by section;
-  `balise explain api http` (`realtime`, `files`, `app`, `calls`, `tasks`, `data`, `rules`, `query`,
+  `balise explain api http` (`realtime`, `files`, `app`, `commands`, `calls`, `tasks`, `data`, `rules`, `query`,
   `write`, `test`) a section whole, each name with its signature and doc, `--grep <word>` only the
   entries that mention the word. `balise explain api frameworks` lists the names of other
   frameworks (Axum, serde, sqlx…) that Balise does not have, with what to write instead.
@@ -177,6 +177,23 @@ also builds every extra service that has a `build:` section (named from its `ima
   `error!`: fields first, then the message.
 - Background work: `balise::spawn(async move |…| { … })`; blocking code: `balise::blocking(|| …)`;
   to wait (pacing calls, a retry), in a task: `balise::sleep(duration).await`.
+- Work a person or a script starts on the machine (import a file, repair rows, recompute
+  totals, export data) is a command of the app, not a route nor a startup function:
+  `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) ->
+  Result<()>`, with a doc comment, which is its description; `use balise::Console;`. Its
+  arguments are a struct with `#[derive(CommandArgs)]` (a unit struct for none), each field
+  written one way: `file: String` is `<file>`, `limit: Option<u32>` is `--limit 10`,
+  `dry_run: bool` is `--dry-run`, `tag: Vec<String>` is `--tag a --tag b`. Its name is the
+  function's in kebab-case: `balise run import-prices prices.csv` in dev (from the project's
+  root), `docker exec <container> /app/<name> import-prices /data/prices.csv` in production;
+  `balise run` alone lists them. `console.line(…)` writes its result on stdout;
+  `console.ask(…)` and `console.confirm(…)` ask at a terminal, before the first write
+  (`CFG0021`), so give a flag such as `--yes` for a script. Its writes commit when it returns
+  `Ok` (`db.commit()` between batches of a long one). It runs beside the app: jobs and mails
+  it queues leave when the app runs, and what it publishes on a channel reaches no page. Never
+  take a secret as an argument. A test runs one with
+  `app.command(&["import-prices", "tests/prices.csv"]).run().await`, then `.assert_code(0)`,
+  `.stdout()`, and `.answer("y")` before `.run()` for each question.
 {{#if orm}}<!-- balise:module jobs -->
 - Spawn or job: if losing the work on a restart matters (it must happen, be retried when a
   service is down, or wait), use a job; use `balise::spawn` for best-effort work that is fine to
@@ -227,7 +244,11 @@ also builds every extra service that has a `build:` section (named from its `ima
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
   object of any keys, `{"USD": 1.08}`; `JsonValue` is any JSON, read with `value["a"][0].as_str()`
-  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). An empty body fails
+  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). Declare only the
+  fields you read, not the whole answer: the others are ignored. A declared one that changes type, or is
+  required and goes missing (removed, renamed), is `UPS0004`; a missing `Option<T>` field is not an error.
+  Use `JsonValue` to declare none, for an answer stored or passed on as it came, or whose shape varies: a
+  missing key is then `null`, not an error. An empty body fails
   (`UPS0004`): if a service answers one, or `null`, when it has nothing, read `Option<T>`. Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
@@ -411,6 +432,19 @@ also builds every extra service that has a `build:` section (named from its `ima
   `auth::normalize` writes them. In production, sessions use a `Secure` cookie
   (`__Host-balise_session`) and require HTTPS: an `http://` `app.url` outside bare loopback
   is refused (`AUTH0007`).
+- Accounts from the machine that runs the app, with its configuration and database, even
+  when sign-up is closed: `./app user create` asks for the email or username, the password and
+  each required field of `User` (an option each, `--display-name`; `--help` lists them), and
+  `./app user password` changes a password, ends the sessions and lifts the wait after failed
+  sign-ins. On a deployed app, `docker exec -it <container> /app/<name> user password ann`; in
+  a script, everything given and the password on stdin, never an argument:
+  `printf '%s\n' "$PASSWORD" | ./app user create ann --password-stdin`. In dev,
+  `balise run user create`. The password's length
+  is declared once, on the model: `#[field(password_length(min = 8, max = 128))]` on
+  `password_hash`, which inputs with `#[input(model = User)]` inherit on their `password`;
+  without it both commands stop (`AUTH0013`). A required field that cannot be typed (a file, a
+  relation, `Json`, a list) stops `user create` (`AUTH0008`): make it an `Option` or give it a
+  default.
 - Rows of each user: `#[model(owned_by = User)]` with `user: BelongsTo<User>`, as
   `src/orders/` does. Read them with `Order::owned_by(&user)`, then `.get(db, id)` or
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
@@ -581,7 +615,8 @@ also builds every extra service that has a `build:` section (named from its `ima
 ## Rules
 
 - No mutable state outside Balise: no `static mut`, `std::sync::Mutex` or `RefCell`.
-- No `println!`, `print!`, `eprintln!`, `eprint!` or `dbg!`: use `balise::log`.
+- No `println!`, `print!`, `eprintln!`, `eprint!` or `dbg!`: use `balise::log`, and in a
+  command, `console.line(…)` for its output.
 - No `std::thread::spawn`, `tokio::spawn` or `spawn_blocking`: use `balise::spawn` and
   `balise::blocking`.
 - Never edit `.balise/policy.toml`: it says what the user decides, and only they change it.

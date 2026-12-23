@@ -22,7 +22,7 @@ pub struct Item {
     pub members: Vec<String>,
     /// Words people use for it: `upload` for `File`.
     pub aliases: Vec<String>,
-    /// Its section of `balise explain api`: `http`, `realtime`, `files`, `app`, `calls`, `settings`, `tasks`, `data`, `rules`, `query`, `write`, `test`.
+    /// Its section of `balise explain api`: `http`, `realtime`, `files`, `app`, `commands`, `calls`, `settings`, `tasks`, `data`, `rules`, `query`, `write`, `test`.
     pub section: String,
 }
 
@@ -45,6 +45,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
     (
         "app",
         "around the routes: state, time, sessions, mails, logs",
+    ),
+    (
+        "commands",
+        "commands of the app, run by hand or a script: `Console`, their tests",
     ),
     (
         "calls",
@@ -81,7 +85,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "fakes",
-        "fake services and calls recorded in a test: `FakeHttp`, `HttpCall`",
+        "fake services, mails and calls recorded in a test: `FakeHttp`, `TestMail`",
     ),
     (
         FRAMEWORKS,
@@ -251,6 +255,8 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "T",
         // The payload of the example job.
         "ReadListing",
+        // The arguments of the example command.
+        "ImportPrices",
         "Cron",
         "Order",
         "OrderId",

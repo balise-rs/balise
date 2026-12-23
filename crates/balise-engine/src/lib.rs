@@ -4,6 +4,7 @@
 //! boundary into the facade: errors leave as Balise events with their codes.
 
 mod assets;
+mod commands;
 mod csrf;
 #[cfg(feature = "dev")]
 mod front;
@@ -22,11 +23,12 @@ mod tasks;
 #[cfg(feature = "test")]
 mod testing;
 
+pub use commands::{Invocation, read_command, run_command};
 pub use shutdown::signal;
 pub use shutdown::{stopped, stopping};
-pub use start::start;
+pub use start::{balise_command, start};
 pub use startup::{run as run_startups, run_all as run_all_startups, started};
-pub use tasks::{Shared, SharedRead, SharedWrite, blocking, run_job, sleep, spawn};
+pub use tasks::{Shared, SharedRead, SharedWrite, as_task, blocking, run_job, sleep, spawn};
 #[cfg(feature = "test")]
 pub use testing::{run_test, settled, subscribe_test, test_server};
 
@@ -79,32 +81,35 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// At most one report per period for the same accept error, with the number of occurrences.
 const REPORT_PERIOD: Duration = Duration::from_secs(1);
 
+/// What must hold of the app and its configuration for its code to run: to serve, or a
+/// command of it.
+#[allow(clippy::result_large_err)] // once per run: the size costs nothing
+fn checks(config: &Config) -> Result<(), Event> {
+    error_codes::check_app_codes()?;
+    registry::check_commands()?;
+    registry::check_linked_inputs()?;
+    balise_core::settings::check()?;
+    // What the modules need of the configuration, which `config check` reports as well.
+    if let Some(need) = registry::config_checks()
+        .iter()
+        .flat_map(|check| check(config))
+        .next()
+    {
+        return Err(need.event);
+    }
+    for check in registry::startup_checks() {
+        check()?;
+    }
+    Ok(())
+}
+
 /// Builds the router from the registered routes, starts the runtime, runs the startup tasks
 /// of the optional modules (the ORM's migrations) and serves, with each route's limits,
 /// until `SIGTERM` or Ctrl-C. Never returns: exits with `0` after a graceful shutdown, and on
 /// a fatal error, reports it and exits with a non-zero code.
 pub fn run(config: Config, limits: RouteLimits, files: Files) -> ! {
-    if let Err(event) = error_codes::check_app_codes() {
+    if let Err(event) = checks(&config) {
         fail(event);
-    }
-    if let Err(event) = registry::check_linked_inputs() {
-        fail(event);
-    }
-    if let Err(event) = balise_core::settings::check() {
-        fail(event);
-    }
-    // What the modules need of the configuration, which `config check` reports as well.
-    if let Some(need) = registry::config_checks()
-        .iter()
-        .flat_map(|check| check(&config))
-        .next()
-    {
-        fail(need.event);
-    }
-    for check in registry::startup_checks() {
-        if let Err(event) = check() {
-            fail(event);
-        }
     }
     balise_core::file::set_storage(&config.storage_dir);
     let server = match Router::build(registry::routes(), &config.api_base()) {

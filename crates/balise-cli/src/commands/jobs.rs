@@ -132,7 +132,8 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         }
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let answer = app::ask_with_database(context, &root, "jobs", &args)?;
+    let here = app::runs_here(&root, context.machine);
+    let answer = app::ask_with_database(context, &root, "jobs", &args, here)?;
     let value = answer.json("jobs")?;
     let p = Painter(context.color);
     let mut out = match get(&value, "retried") {

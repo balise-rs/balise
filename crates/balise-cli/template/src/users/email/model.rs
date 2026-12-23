@@ -15,6 +15,7 @@ pub struct User {
     pub email: String,
     /// From `balise::auth::hash_password`, never the password. A model is never sent: it
     /// never leaves the server.
+    #[field(password_length(min = 8, max = 128))]
     pub password_hash: String,
     /// Set when the user follows the link of the confirmation mail: sign-in waits for it.
     pub confirmed_at: Option<DateTime>,

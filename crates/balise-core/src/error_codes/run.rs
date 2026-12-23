@@ -187,4 +187,22 @@ instances do not take the same one. A task started with `balise::spawn` from it 
 the function has returned `Ok`, and its errors are logged only.
 "#,
     }
+    RUN0014 {
+        title: "Two commands of one name",
+        message: "The command `{name}` is declared twice, first at {first}",
+        fix: "Rename one of the two functions: a command is run by its function's name, `./app import-prices` for `import_prices`, whatever its module.",
+        explanation: r#"
+A command of the app, `#[balise::command]`, is run by the name of its function, in
+kebab-case. Two functions of one name, in two modules, would be two commands of one name, so
+the app does not start, and runs neither.
+
+    // src/prices/mod.rs
+    #[balise::command]
+    async fn import(args: ImportPrices, db: Db) -> Result<()> { … }
+
+    // src/shops/mod.rs: `import` again. Name them `import_prices` and `import_shops`.
+    #[balise::command]
+    async fn import(args: ImportShops, db: Db) -> Result<()> { … }
+"#,
+    }
 }

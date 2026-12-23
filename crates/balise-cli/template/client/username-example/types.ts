@@ -14,7 +14,7 @@ export interface CreateOrder {
   contact: string;
 }
 
-/** src/auth/api.rs:24 */
+/** src/auth/api.rs:25 */
 export interface CurrentUserView {
   id: UserId;
   username: string;
@@ -41,13 +41,13 @@ export interface OrderView {
   updatedAt: string;
 }
 
-/** src/auth/api.rs:15 */
+/** src/auth/api.rs:16 */
 export interface SignIn {
   username: string;
   password: string;
 }
 
-/** src/auth/api.rs:7 */
+/** src/auth/api.rs:8 */
 export interface SignUp {
   username: string;
   password: string;

@@ -86,6 +86,7 @@ pub const COMMANDS: &[&Command] = &[
     &commands::remove::COMMAND,
     &commands::seed::COMMAND,
     &commands::test::COMMAND,
+    &commands::run::COMMAND,
     &commands::audit::COMMAND,
     &commands::fix::COMMAND,
     &commands::build::COMMAND,
@@ -115,6 +116,9 @@ pub struct Context<'a> {
     /// Whether what a person reads is colored: questions, and results styled by the command.
     pub color: bool,
     pub machine: &'a dyn Machine,
+    /// Whether a command of the app run by `balise run` reads this process's input and writes
+    /// its output itself: at the command line, not for the MCP tool or a test.
+    pub passthrough: bool,
 }
 
 /// What a command returns: the text a person or an agent reads, and the same as data.
@@ -249,7 +253,7 @@ pub fn run(args: &[String], context: &mut Context) -> (String, u8) {
 
 /// [`run`], saying whether the command failed or reported a result.
 pub fn execute(args: &[String], context: &mut Context) -> Outcome {
-    let json = args.iter().any(|arg| arg == "--json");
+    let json = args::own(args).iter().any(|arg| arg == "--json");
     let result = dispatch(args, context);
     let (text, exit, failed) = match (result, json) {
         (Ok(report), false) => (report.text, report.exit, false),

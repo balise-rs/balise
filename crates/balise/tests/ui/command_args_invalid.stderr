@@ -1,0 +1,97 @@
+error: CMP0069: These arguments cannot be read from the command line: its fields have no names: name each one, `file: String`
+         fix: Derive `CommandArgs` on a struct with named fields, or on a unit struct: `T`, `Option<T>` and `Vec<T>` of text, integers, floats, dates, times, enums and ids, and `bool` for a flag.
+         more: balise explain CMP0069
+ --> tests/ui/command_args_invalid.rs:4:13
+  |
+4 | struct Tuple(String);
+  |             ^^^^^^^^
+
+error: CMP0069: These arguments cannot be read from the command line: a field is an `Option<bool>`: a `bool` flag is already given or not, remove the `Option`
+         fix: Derive `CommandArgs` on a struct with named fields, or on a unit struct: `T`, `Option<T>` and `Vec<T>` of text, integers, floats, dates, times, enums and ids, and `bool` for a flag.
+         more: balise explain CMP0069
+ --> tests/ui/command_args_invalid.rs:8:12
+  |
+8 |     force: Option<bool>,
+  |            ^^^^^^
+
+error: CMP0069: These arguments cannot be read from the command line: a field is named `help`, which `--help` already is: rename it
+         fix: Derive `CommandArgs` on a struct with named fields, or on a unit struct: `T`, `Option<T>` and `Vec<T>` of text, integers, floats, dates, times, enums and ids, and `bool` for a flag.
+         more: balise explain CMP0069
+  --> tests/ui/command_args_invalid.rs:13:5
+   |
+13 |     help: String,
+   |     ^^^^
+
+error[E0277]: CMP0069: `Vec<String>` cannot be an argument of a command
+  --> tests/ui/command_args_invalid.rs:19:19
+   |
+19 |     limit: Option<Vec<String>>,
+   |                   ^^^ Balise cannot read it from the command line
+   |
+   = help: the trait `balise::__private::CommandValue` is not implemented for `Vec<String>`
+   = note: fix: Use text, an integer, a float, a date, a time, an enum that derives `Enum` or an id of a model, alone, in an `Option` or a `Vec`; a `bool` alone is a flag.
+   = note: more: balise explain CMP0069
+   = help: the following other types implement trait `balise::__private::CommandValue`:
+             Date
+             DateTime
+             Id<T>
+             String
+             Time
+             f64
+             i16
+             i32
+           and $N others
+
+error[E0277]: CMP0069: `std::fs::File` cannot be an argument of a command
+  --> tests/ui/command_args_invalid.rs:18:11
+   |
+18 |     file: std::fs::File,
+   |           ^^^ Balise cannot read it from the command line
+   |
+   = help: the trait `balise::__private::CommandValue` is not implemented for `std::fs::File`
+   = note: fix: Use text, an integer, a float, a date, a time, an enum that derives `Enum` or an id of a model, alone, in an `Option` or a `Vec`; a `bool` alone is a flag.
+   = note: more: balise explain CMP0069
+   = help: the following other types implement trait `balise::__private::CommandValue`:
+             Date
+             DateTime
+             Id<T>
+             String
+             Time
+             f64
+             i16
+             i32
+           and $N others
+note: required by a bound in `balise::__private::Args::take`
+  --> $WORKSPACE/crates/balise-core/src/command.rs
+   |
+   | impl Args {
+...
+   |     pub fn take<T: CommandValue>(&self, name: &str) -> Result<T, String> {
+   |                    ^^^^^^^^^^^^ required by this bound in `Args::take`
+
+error[E0277]: CMP0069: `Vec<String>` cannot be an argument of a command
+  --> tests/ui/command_args_invalid.rs:19:19
+   |
+19 |     limit: Option<Vec<String>>,
+   |                   ^^^ Balise cannot read it from the command line
+   |
+   = help: the trait `balise::__private::CommandValue` is not implemented for `Vec<String>`
+   = note: fix: Use text, an integer, a float, a date, a time, an enum that derives `Enum` or an id of a model, alone, in an `Option` or a `Vec`; a `bool` alone is a flag.
+   = note: more: balise explain CMP0069
+   = help: the following other types implement trait `balise::__private::CommandValue`:
+             Date
+             DateTime
+             Id<T>
+             String
+             Time
+             f64
+             i16
+             i32
+           and $N others
+note: required by a bound in `balise::__private::Args::take_optional`
+  --> $WORKSPACE/crates/balise-core/src/command.rs
+   |
+   | impl Args {
+...
+   |     pub fn take_optional<T: CommandValue>(&self, name: &str) -> Result<Option<T>, String> {
+   |                             ^^^^^^^^^^^^ required by this bound in `Args::take_optional`

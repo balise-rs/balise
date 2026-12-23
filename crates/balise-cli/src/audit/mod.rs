@@ -17,7 +17,7 @@ use balise_core::json::{self, Value};
 
 use crate::dev::docker::Compose;
 use crate::value::{array, get, number, text};
-use crate::{Context, Failure, project};
+use crate::{Context, Failure, app, project};
 
 /// Where the runs write, in the project.
 pub const DIR: &str = ".balise/dev/audit";
@@ -197,7 +197,7 @@ pub fn run_tests(
         args.extend(only.iter().map(String::as_str));
     }
     let postgres = project::uses_postgres(root);
-    let output = match !postgres && context.machine.installed("cargo") {
+    let output = match app::runs_here(root, context.machine) {
         true => {
             let output = Command::new("cargo")
                 .args(args)
@@ -242,7 +242,8 @@ pub fn run_tests(
                 .map_err(|stderr| (String::new(), stderr))
         }
     };
-    let mut run = Run::read(&std::fs::read_to_string(root.join(&file)).unwrap_or_default());
+    let records = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
+    let mut run = Run::read(&project::local(root, records));
     let stdout = match &output {
         Ok(stdout) | Err((stdout, _)) => stdout,
     };
@@ -415,7 +416,8 @@ pub fn handlers(routes: &Value) -> Vec<String> {
 }
 
 /// A digest of what the tests run: the sources, the manifest and the migrations of the
-/// project. Two audits with the same digest ran the same code.
+/// project, then those of the crates it shares with a workspace. Two audits with the same
+/// digest ran the same code.
 pub fn sources_digest(root: &Path) -> String {
     fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -441,11 +443,22 @@ pub fn sources_digest(root: &Path) -> String {
             hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    for file in files {
+    // After the project's own, so that the digest of a project alone does not move.
+    let mut shared: Vec<(std::path::PathBuf, std::path::PathBuf)> =
+        project::shared_files(&project::shared_crates(root), true)
+            .into_iter()
+            .map(|file| (project::shown(root, &file), file))
+            .collect();
+    shared.sort();
+    shared.dedup();
+    let own = files.into_iter().map(|file| {
+        let relative = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
+        (relative, file)
+    });
+    for (relative, file) in own.chain(shared) {
         let Ok(content) = std::fs::read(&file) else {
             continue;
         };
-        let relative = file.strip_prefix(root).unwrap_or(&file);
         feed(relative.to_string_lossy().as_bytes());
         feed(&[0]);
         feed(&content);
@@ -456,7 +469,9 @@ pub fn sources_digest(root: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputRules, RULES, RouteRules, ran, read_rules, seed_from, write_rules};
+    use super::{
+        InputRules, RULES, RouteRules, ran, read_rules, seed_from, sources_digest, write_rules,
+    };
 
     #[test]
     fn the_tests_cargo_ran_are_counted_from_its_results() {
@@ -490,5 +505,48 @@ mod tests {
         // A list of routes without types has no rules to compare.
         let routes = balise_core::json::parse(br#"{"routes":[]}"#).unwrap();
         assert_eq!(RouteRules::of(&routes), None);
+    }
+
+    #[test]
+    fn the_digest_counts_the_shared_crates() {
+        use crate::project::workspace_fixture::{create, write};
+        let folder = create("digest-workspace");
+        let root = folder.join("ws/app");
+        let mut last = sources_digest(&root);
+        for (file, counts) in [
+            ("ws/shared/src/lib.rs", true),
+            ("ws/deeper/src/lib.rs", true),
+            ("ws/testing/src/lib.rs", true),
+            ("away/src/lib.rs", true),
+            ("ws/balise/src/lib.rs", false),
+        ] {
+            write(&folder, file, "// changed");
+            let now = sources_digest(&root);
+            assert_eq!(now != last, counts, "{file}");
+            last = now;
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The constant was computed by the CLI before it followed shared crates: a report
+    /// written then stays comparable.
+    #[test]
+    fn the_digest_of_a_project_alone_does_not_move() {
+        use crate::project::workspace_fixture::write;
+        let root = std::env::temp_dir().join(format!("balise-digest-{}", std::process::id()));
+        for (file, content) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\n\n[dependencies]\nbalise = \"0.1\"\n",
+            ),
+            ("src/main.rs", "fn main() {}\n"),
+            ("src/orders/mod.rs", "// orders\n"),
+            ("tests/api.rs", "// api\n"),
+            ("migrations/0001_init/up.sql", "CREATE TABLE a ();\n"),
+        ] {
+            write(&root, file, content);
+        }
+        assert_eq!(sources_digest(&root), "19038256eac646f1");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

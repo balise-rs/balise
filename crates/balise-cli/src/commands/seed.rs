@@ -46,7 +46,13 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     if !project::has_orm(&root) {
         return Err(Failure::problem(DB0002, &[("command", "seed")], &[]));
     }
-    let answer = app::ask_with_database(context, &root, "seed", &["seed", name])?;
+    // Decided once: the guard, the run and its note cannot disagree.
+    let here = app::runs_here(&root, context.machine);
+    if here && project::uses_postgres(&root) {
+        // Before anything is built, migrated or written.
+        app::empties_this_machine_only(&root)?;
+    }
+    let answer = app::ask_with_database(context, &root, "seed", &["seed", name], here)?;
     let value = answer.json("seed")?;
     let p = Painter(context.color);
     let mut text = p.success(&format!(

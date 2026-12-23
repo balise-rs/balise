@@ -86,6 +86,7 @@ fn balise(
         output: &mut asked,
         color: false,
         machine,
+        passthrough: false,
     };
     let (out, code) = run(&args, &mut context);
     (out, code, String::from_utf8(asked).unwrap())

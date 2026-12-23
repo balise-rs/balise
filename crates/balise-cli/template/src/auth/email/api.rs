@@ -4,21 +4,23 @@ use balise::prelude::*;
 
 use crate::users::model::{User, UserId};
 
+/// Linked to the model: the rules of `email` and of the password are declared there.
 #[derive(Input)]
+#[input(model = User)]
 pub struct SignUp {
-    #[input(email, length(max = 254))]
     pub email: String,
     /// With `auth.sign_up = "password"` only: otherwise, it is chosen from the mail's link.
-    #[input(secret, length(min = 8, max = 128))]
+    #[input(secret)]
     pub password: Option<String>,
 }
 
 #[derive(Input)]
+#[input(model = User)]
 pub struct ConfirmEmail {
     /// The `token` of the link.
     pub token: String,
     /// With `auth.sign_up = "link"` only: the password chosen now.
-    #[input(secret, length(min = 8, max = 128))]
+    #[input(secret)]
     pub password: Option<String>,
 }
 
@@ -36,10 +38,11 @@ pub struct RequestPasswordReset {
 }
 
 #[derive(Input)]
+#[input(model = User)]
 pub struct ResetPassword {
     /// The `token` of the link.
     pub token: String,
-    #[input(secret, length(min = 8, max = 128))]
+    #[input(secret)]
     pub password: String,
 }
 

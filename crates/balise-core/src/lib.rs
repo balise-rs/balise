@@ -3,7 +3,10 @@
 #[cfg(feature = "runtime")]
 pub mod after;
 pub mod body;
+pub mod command;
 pub mod config;
+#[cfg(feature = "runtime")]
+pub mod console;
 #[cfg(feature = "runtime")]
 pub mod cookies;
 pub mod cron;
@@ -43,6 +46,9 @@ pub mod settings;
 pub mod shape;
 pub mod state;
 pub mod task;
+#[cfg(feature = "runtime")]
+#[doc(hidden)]
+pub mod terminal;
 pub mod text;
 pub mod time;
 #[doc(hidden)]

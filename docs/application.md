@@ -33,6 +33,20 @@ src/
 - Add a new resource with `balise generate resource <name>`, its name in the plural: it creates the folder, with its routes, inputs and outputs, model and tests, declares its module in `main.rs`, and adds its rows to the dev dataset and its pages to the front end. It compiles and passes its tests as it is: fill it in.
 - Do not create `controllers/`, `services/` or `utils/` folders in `src/`. A helper about one model is a method on it, in `model.rs`; a helper for the handlers stays in `mod.rs`, below them.
 - Routes are collected automatically. There is no router file to update: `main.rs` declares modules, not routes. A resource folder missing from `main.rs` is reported by `balise check`, since its routes would silently not exist.
+
+### In a Cargo workspace
+
+A project may be a member of a workspace, to share a crate of types with other programs: add its folder to `members`, move `Cargo.lock` and the `[profile]` sections to the workspace's root, and declare `balise` in the member's own `Cargo.toml`, with its features. The commands that run with this machine's cargo (`check`, `dev --native`, `migrate`, `routes`, `why`, `generate`, `add`…) work as in a project alone: they build where cargo says, and give files relative to the project (`src/orders/mod.rs`). What the app prints itself (the production logs, the terminal of `balise dev`, the body of an error answered in dev) keeps the path cargo gives, from the workspace's root.
+
+The crates the project depends on by a path are followed, directly or not: `balise dev` rebuilds after a change in one, and `balise audit` counts them among the sources it ran. That is their `Cargo.toml`, `build.rs` and sources, and the workspace's `Cargo.toml`; not the paths of `[patch]`, nor the files outside `src/` that `include_str!` reads. They hold no routes and no models.
+
+On PostgreSQL, a member the dev container cannot build (below) runs `test`, `audit`, `seed`, `jobs` and `run` with this machine's cargo when `DATABASE_URL` is set. It must name a server of yours (`compose.yaml` publishes none): the tests create and drop databases of their own there, so its user must be allowed to, and `seed` empties the database it names, which must be on this machine (`DEV0047`). Without `DATABASE_URL`, they ask for it (`DEV0046`).
+
+What does not work:
+
+- `balise dev` and `balise build` with Docker, which see the project's folder only, when the project inherits from the workspace (`workspace = true`) or depends on a crate outside its folder (`DEV0046`). Use `balise dev --native`.
+- `balise new` inside a workspace.
+
 ## Starting the app
  
 ```rust
@@ -563,6 +577,96 @@ async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
 - `Cron` is a struct of settings, a service like `CurrentUser`: see [Settings](#settings). A test gives it the token with `app.setting("cron.token", "token")`.
 - A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
 - In dev, `balise call POST /api/cron/run --bearer <token>` calls the route of the running app, and `--header 'X-Api-Key: k'` sends any other header.
+
+## Commands
+
+Work that a person or a script starts on the machine (import a file once, repair rows after a bug, recompute totals, export data) is a command of the app: a function in the folder of the resource it works on, run by the app's binary with the app's configuration and database, while it serves.
+
+```rust
+use balise::{Console, prelude::*};
+
+#[derive(CommandArgs)]
+pub struct ImportPrices {
+    /// The CSV file to read.
+    file: String,
+    /// Stop after this many rows.
+    limit: Option<u32>,
+    /// Check the file, write nothing.
+    dry_run: bool,
+}
+
+/// Imports the prices of a CSV file.
+#[balise::command]
+async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()> {
+    // …
+    console.line(format!("{count} prices imported"));
+    Ok(())
+}
+```
+
+- **Declaring.** The first parameter is the arguments, a struct that derives `CommandArgs` (a unit struct when there is none); the others are services, as a task's (`Db`, `State<T>`, `Mailer`, `Jobs`, `Http`, settings), and `Console`. There is no `CurrentUser`. The name is the function's in kebab-case, and the doc comment, required, is its description. A name Balise takes (`migrate`, `user`, `seed`…) is `CMP0070`, and two commands of one name stop the app (`RUN0014`).
+- **Arguments.** Each field is written one way, which its type says; its doc comment is its help.
+
+| Field | Written |
+|---|---|
+| `file: T` | `<file>`, by itself, in the order declared |
+| `limit: Option<T>` | `--limit 10` or `--limit=10` |
+| `dry_run: bool` | `--dry-run` |
+| `tag: Vec<T>` | `--tag a --tag b`, possibly none |
+
+  `T` is text, an integer, a float, a date, a time, an enum or `Id<Model>`. After `--` every word is a value, and a negative number is one anyway. A wrong or missing argument is `CFG0019`, with the usage, and nothing runs. Arguments show in the machine's process list and in its shell history: never take a password, a token or a key as one.
+- **Running.** In production, `./app import-prices prices.csv`, in a container `docker exec <container> /app/<name> import-prices /data/prices.csv`. In dev, `balise run import-prices prices.csv`: the app is built and run from the project's root, in the dev container on PostgreSQL, and everything after the name is the command's. It works on the dev database as `balise dev` or `balise seed` left it: a command applies no migration. `./app --help`, or `balise run` alone, lists the commands; `./app import-prices --help` shows one; `balise introspect` shows each with its usage and its location.
+- **Output.** `console.line(…)` writes the result on stdout. Logs, questions and errors go to stderr, so `./app export-prices > prices.csv` holds the result only. The exit code is `0` for `Ok`, `1` for an error or a panic, `2` for arguments refused or an unknown command.
+- **Writes** commit together when the command returns `Ok`, and are rolled back when it fails. A long one commits a batch at a time with `db.commit()`, which also lets others write on SQLite, whose writers wait 5 s. A command has no time limit.
+- **Questions.** `console.ask(question)` gives the line typed, and `console.confirm(question)` asks `[y/N]`. Both refuse when there is no terminal (`CFG0020`), when the input ends (`CFG0022`), and once the command holds a write (`CFG0021`), since the others who write would wait for someone typing: ask first, or `db.commit()`. For a script, give the command a flag such as `--yes`. What is typed shows: a password is never asked.
+- **Beside the app.** A command is another process than the server, and runs no startup function. The jobs it queues and the mails of its outbox are sent by the app running, at its next look (`jobs.poll`, `mail.poll`). What it publishes on a channel reaches no subscriber, as between instances. The tasks it spawns run before it exits.
+- **Testing.** `app.command(&["import-prices", "tests/prices.csv"]).run().await` runs it on the test's database, states, mails and fake services, and returns once its spawned tasks and due jobs are done: `run.assert_code(0)`, `run.stdout()`, `run.stderr()`. `.answer("y")` before `.run()` answers a question; without any answer the command has no terminal.
+
+## Accounts from the command line
+
+With the `auth` module, the app's binary creates an account and changes a password, in every build, with the app's own configuration and database, while it runs: the way in when sign-up is closed, or when a password is lost and no mail can reset it. Whoever can run the binary is trusted.
+
+```
+./app user create [<email|username>] [--<field> <value>]… [--password-stdin]
+./app user password [<email|username>] [--password-stdin]
+docker exec -it <container> /app/<name> user password ann
+```
+
+- **`user create`** asks for the email or username, the password twice without showing it, then each field of the user model that is required and has no default. Each answer is checked against the field's rules (`min`, `max`, `length`, `email`, `url`, `refuse`), and a refused one is asked again; a `check = "…"` or another unique key is the database's error. A field with a default, or an `Option`, is not asked. A required field added to the model is asked for with no other change. Text, numbers, booleans, `Date`, `Time`, `DateTime` and enums can be typed; a `StoredFile`, a reference, `Json`, a place, an area, a list or an id cannot, and the command refuses the model before asking anything (`AUTH0008`). By email, the account is confirmed: it signs in at once.
+- **`user password`** changes the password of the account of this email or username, confirms its email, drops the links of mails already sent, lifts the wait of `auth.lockout`, and ends every session. The app running sees the sessions gone within `session.cache` (10 s), and closes their subscriptions within `realtime.recheck` (60 s) more: the command says so, with the settings' values.
+- **The password's length is declared on the model**, on `password_hash`, and inherited by the inputs that take a password, `#[input(model = User)]` on each, so that it is written once. Both commands require it (`AUTH0013`); the app serves without it.
+
+```rust
+#[auth::user]
+#[derive(Model)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    #[field(unique, length(min = 3, max = 32))]
+    pub username: String,
+    #[field(password_length(min = 8, max = 128))]
+    pub password_hash: String,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+
+#[derive(Input)]
+#[input(model = User)]
+pub struct SignUp {
+    pub username: String,
+    #[input(secret)]
+    pub password: String,
+}
+```
+
+- **Without a terminal**, in a script or `docker exec` without `-it`, nothing is asked: the email or username is the argument, each asked field an option, and the password the first line of stdin, with `--password-stdin`. A value missing is an error (`AUTH0009`), never a wait. A password is never an argument.
+
+```
+printf '%s\n' "$PASSWORD" | ./app user create ann --display-name Ann --password-stdin
+```
+
+- Questions, errors and logs go to stderr; stdout holds the line that says what was done, or the help asked with `--help`. The exit code is `0`, `1` for an error, `2` for arguments the command does not take (`CFG0019`).
+- A command applies no migration: with one pending, it stops (`DB0043`). In dev, run it with `balise run user create`.
 
 ## Settings
 

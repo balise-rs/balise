@@ -9,7 +9,7 @@ use balise_core::event::{Event, Level};
 use balise_core::panic::Catch;
 use balise_core::registry::{self, Startup};
 
-use crate::tasks::watch;
+use crate::tasks::{as_task, watch};
 
 /// Set once the startup functions have run: the app is about to serve.
 static STARTED: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
@@ -34,9 +34,7 @@ pub async fn run_all() -> Result<(), Event> {
 /// `Ok`, and what it spawns starts then; an error rolls both back.
 pub async fn run(hooks: &[&Startup]) -> Result<(), Event> {
     for hook in hooks {
-        let work = registry::task_scoped((hook.run)());
-        let work = balise_realtime::deferred(work, Result::is_ok);
-        let work = balise_core::after::scoped(work, Result::is_ok);
+        let work = as_task((hook.run)());
         let outcome = match Catch(watch(work, "a startup function")).await {
             Ok(result) => result,
             Err(report) => Err(Error::panicked(

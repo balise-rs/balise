@@ -352,6 +352,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 quote!(#private::orm::IndexInfo { columns: &[#column], unique: true, when: &[] }),
             );
         }
+        // The rules of the password, of which `password_hash` is the hash: no column holds it,
+        // so no `CHECK`; inputs linked to the model give them to their field `password`, and
+        // the commands of accounts read them.
+        if declared.password.any() {
+            let data = declared.password.data(&private);
+            model_rules.push(quote!(#private::FieldRules { field: "password", rules: #data }));
+        }
         // The rules are data, which inputs linked to the model read; their types are checked
         // here, on the field.
         let rules_data = declared.rules.data(&private);
@@ -1234,6 +1241,8 @@ fn rows(text: &str) -> Option<u64> {
 struct FieldDeclaration {
     column: Option<LitStr>,
     rules: FieldRules,
+    /// `password_length`, on `password_hash`.
+    password: FieldRules,
     unique: Option<Ident>,
     default: Option<Expr>,
     fake: Option<Expr>,
@@ -1251,7 +1260,7 @@ const MODEL_ATTRIBUTES: &str =
 /// The option of `#[relation(…)]`, as the error lists it.
 const RELATION_ATTRIBUTES: &str = "`by = <field>`";
 
-const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `unique`, `default = …`, `fake = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
+const FIELD_ATTRIBUTES: &str = "`column = \"…\"`, `min`, `max`, `length(min = …, max = …)`, `password_length(min = …, max = …)`, `email`, `url`, `refuse(ends_with(\"…\"), message = \"…\")`, `unique`, `default = …`, `fake = …`, `on_delete = restrict | cascade | set_null`, `check = \"…\"`, `constraint = \"…\"`, `sql_type = \"…\"`";
 
 impl FieldDeclaration {
     fn parse(field: &syn::Field) -> syn::Result<FieldDeclaration> {
@@ -1268,6 +1277,16 @@ impl FieldDeclaration {
                 let Some(key) = meta.path.get_ident().cloned() else {
                     return Err(unknown());
                 };
+                if key == "password_length" {
+                    if field.ident.as_ref().is_none_or(|i| i != "password_hash") {
+                        return Err(invalid(
+                            key.span(),
+                            "`password_length` goes on `password_hash`, the hash of the password it is the length of",
+                        ));
+                    }
+                    declared.password.rule(&meta, &key, false, "Model")?;
+                    return Ok(());
+                }
                 if declared.rules.rule(&meta, &key, float, "Model")? {
                     return Ok(());
                 }
@@ -1366,6 +1385,7 @@ impl FieldDeclaration {
             })?;
         }
         declared.rules.met(declared.default.as_ref(), field)?;
+        declared.password.met(None, field)?;
         Ok(declared)
     }
 }

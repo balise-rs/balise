@@ -1,5 +1,5 @@
 //! `balise build` on a new project: the production image built with Docker, then run, and
-//! the binary alone, run without Docker. It needs Docker and the network, to download images
+//! the binary alone, run without Docker, serving and running a command. It needs Docker and the network, to download images
 //! and packages: only when `TEST_BALISE_DOCKER` is set, `just test-build`.
 
 mod support;
@@ -7,7 +7,8 @@ mod support;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use balise_cli::{Context, System, run};
@@ -23,8 +24,23 @@ fn balise(cwd: &Path, args: &[&str]) -> (String, u8) {
         output: &mut asked,
         color: false,
         machine: &System,
+        passthrough: false,
     };
     run(&args, &mut context)
+}
+
+/// The workspace of Balise, after naming the target folder its test projects share.
+fn workspace() -> std::path::PathBuf {
+    static TARGET: Once = Once::new();
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    TARGET.call_once(|| {
+        // SAFETY: set once, before any test of this file runs cargo.
+        unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
+    });
+    workspace
 }
 
 /// The response of `GET path` on `port`, headers and body, once the app answers.
@@ -54,13 +70,8 @@ fn the_production_image_holds_the_app_and_its_front_end() {
         eprintln!("skipped: set TEST_BALISE_DOCKER, or run `just test-build`");
         return;
     }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap();
-    // SAFETY: set before this test, the only one of its binary, runs cargo.
-    unsafe { std::env::set_var("CARGO_TARGET_DIR", workspace.join("target/new-projects")) };
-    let cwd = support::temp("balise-build-tests");
+    let workspace = workspace();
+    let cwd = support::temp("balise-build-tests").join("image");
     let _ = std::fs::remove_dir_all(&cwd);
     std::fs::create_dir_all(&cwd).unwrap();
     let path = workspace.to_str().unwrap();
@@ -128,7 +139,7 @@ fn the_production_image_holds_the_app_and_its_front_end() {
     assert!(api.starts_with("HTTP/1.1 200"), "{api}");
 
     // The binary alone, run without Docker, from a folder of its own for `storage/`.
-    // SAFETY: as above.
+    // SAFETY: the other test of this file builds a binary too, as its `balise.toml` says.
     unsafe { std::env::set_var("BALISE_BUILD_OUTPUT", "binary") };
     let (out, code) = balise(&root, &["build"]);
     assert_eq!(code, 0, "{out}");
@@ -183,6 +194,142 @@ fn the_production_image_holds_the_app_and_its_front_end() {
     assert!(page.contains("src=\"/assets/index-"), "{page}");
     assert!(runs.join("storage").is_dir());
 }
+
+/// A command of the production binary, run while the app serves: what it writes, what the
+/// task it spawned writes and what the job it queued does are read through a route.
+#[test]
+fn a_command_runs_beside_the_app() {
+    if std::env::var_os("TEST_BALISE_DOCKER").is_none() {
+        eprintln!("skipped: set TEST_BALISE_DOCKER, or run `just test-build`");
+        return;
+    }
+    let workspace = workspace();
+    let cwd = support::temp("balise-build-tests").join("command");
+    let _ = std::fs::remove_dir_all(&cwd);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let args = [
+        "new",
+        "beside",
+        "--db",
+        "sqlite",
+        "--no-front",
+        "--no-auth",
+        "--no-mail",
+        "--balise-path",
+        workspace.to_str().unwrap(),
+    ];
+    let (out, code) = balise(&cwd, &args);
+    assert_eq!(code, 0, "{out}");
+    let root = cwd.join("beside");
+    let manifest = root.join("balise.toml");
+    let toml = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, toml + "\n[build]\noutput = \"binary\"\n").unwrap();
+    let handlers = root.join("src/orders/mod.rs");
+    let code_of = std::fs::read_to_string(&handlers).unwrap();
+    std::fs::write(&handlers, code_of + ADD_ORDERS).unwrap();
+    let (out, code) = balise(&root, &["migrate", "freeze"]);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["build"]);
+    assert_eq!(code, 0, "{out}");
+
+    let runs = cwd.join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let binary = root.join("target/balise/beside");
+    let run = |args: &[&str]| {
+        Command::new(&binary)
+            .args(args)
+            .current_dir(&runs)
+            .output()
+            .unwrap()
+    };
+    let help = run(&["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(
+        String::from_utf8_lossy(&help.stdout).contains("add-orders"),
+        "{help:?}"
+    );
+
+    let port = free_port();
+    let mut app = Command::new(&binary)
+        .current_dir(&runs)
+        .env("BALISE_PORT", port.to_string())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let ready = get(port, "/ready", "");
+    let added = run(&["add-orders", "example.com"]);
+    // The job waits for the app's next look at its queue.
+    let started = Instant::now();
+    let orders = loop {
+        let orders = get(port, "/api/orders", "");
+        let all = ["command", "task", "job"]
+            .iter()
+            .all(|by| orders.contains(&format!("{by}@example.com")));
+        if all || started.elapsed() > Duration::from_secs(60) {
+            break orders;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let _ = app.kill();
+    let _ = app.wait();
+
+    assert!(ready.starts_with("HTTP/1.1 200"), "{ready}");
+    assert!(added.status.success(), "{added:?}");
+    assert_eq!(String::from_utf8_lossy(&added.stdout), "added\n");
+    for by in ["command", "task", "job"] {
+        assert!(orders.contains(&format!("{by}@example.com")), "{orders}");
+    }
+}
+
+/// A command that writes an order, spawns a task that writes one and queues a job that
+/// writes one.
+const ADD_ORDERS: &str = r#"
+#[derive(CommandArgs)]
+pub struct AddOrders {
+    domain: String,
+}
+
+#[derive(balise::JobArgs)]
+pub struct AddOrder {
+    contact: String,
+}
+
+async fn add(db: Db, contact: String) -> Result<()> {
+    Order::create(
+        db,
+        NewOrder {
+            quantity: 1,
+            unit_price_cents: 100,
+            note: None,
+            contact,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[balise::job]
+async fn add_order(args: AddOrder, db: Db) -> Result<()> {
+    add(db, args.contact).await
+}
+
+/// Adds three orders.
+#[balise::command]
+async fn add_orders(
+    args: AddOrders,
+    db: Db,
+    jobs: balise::Jobs,
+    console: balise::Console,
+) -> Result<()> {
+    add(db, format!("command@{}", args.domain)).await?;
+    let contact = format!("job@{}", args.domain);
+    jobs.enqueue(AddOrder { contact }).await?;
+    let contact = format!("task@{}", args.domain);
+    balise::spawn(async move |db: Db| add(db, contact).await);
+    console.line("added");
+    Ok(())
+}
+"#;
 
 fn free_port() -> u16 {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))

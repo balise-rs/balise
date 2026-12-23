@@ -4,11 +4,12 @@ use balise::prelude::*;
 
 use crate::users::model::{User, UserId};
 
+/// Linked to the model: the rules of `username` and of the password are declared there.
 #[derive(Input)]
+#[input(model = User)]
 pub struct SignUp {
-    #[input(length(min = 3, max = 32))]
     pub username: String,
-    #[input(secret, length(min = 8, max = 128))]
+    #[input(secret)]
     pub password: String,
 }
 

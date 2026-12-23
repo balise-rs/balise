@@ -6,12 +6,12 @@ export type OrderId = Id<"Order">;
 
 export type UserId = Id<"User">;
 
-/** src/auth/api.rs:46 */
+/** src/auth/api.rs:49 */
 export interface AuthSettings {
   passwordAtSignUp: boolean;
 }
 
-/** src/auth/api.rs:16 */
+/** src/auth/api.rs:17 */
 export interface ConfirmEmail {
   token: string;
   password?: string | null;
@@ -25,7 +25,7 @@ export interface CreateOrder {
   contact: string;
 }
 
-/** src/auth/api.rs:54 */
+/** src/auth/api.rs:57 */
 export interface CurrentUserView {
   id: UserId;
   email: string;
@@ -52,24 +52,24 @@ export interface OrderView {
   updatedAt: string;
 }
 
-/** src/auth/api.rs:32 */
+/** src/auth/api.rs:34 */
 export interface RequestPasswordReset {
   email: string;
 }
 
-/** src/auth/api.rs:38 */
+/** src/auth/api.rs:40 */
 export interface ResetPassword {
   token: string;
   password: string;
 }
 
-/** src/auth/api.rs:25 */
+/** src/auth/api.rs:27 */
 export interface SignIn {
   email: string;
   password: string;
 }
 
-/** src/auth/api.rs:7 */
+/** src/auth/api.rs:8 */
 export interface SignUp {
   email: string;
   password?: string | null;

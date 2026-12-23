@@ -20,6 +20,7 @@ fn balise(cwd: &Path, args: &[&str]) -> (String, u8) {
         output: &mut asked,
         color: false,
         machine: &System,
+        passthrough: false,
     };
     run(&args, &mut context)
 }

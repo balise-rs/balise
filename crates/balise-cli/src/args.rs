@@ -109,6 +109,8 @@ pub struct Arg {
     /// tool always runs (`config check`): not a parameter.
     pub values: &'static [&'static str],
     pub required: bool,
+    /// The last argument, several words: an array of strings in the MCP tool.
+    pub list: bool,
 }
 
 impl Arg {
@@ -118,6 +120,7 @@ impl Arg {
             help,
             values: &[],
             required: true,
+            list: false,
         }
     }
 
@@ -128,6 +131,7 @@ impl Arg {
             help,
             values: &[],
             required: false,
+            list: false,
         }
     }
 
@@ -143,6 +147,15 @@ impl Arg {
             help,
             values,
             required,
+            list: false,
+        }
+    }
+
+    /// Several words the tool may leave out, the last argument: the MCP tool takes an array.
+    pub const fn list(name: &'static str, help: &'static str) -> Arg {
+        Arg {
+            list: true,
+            ..Arg::optional(name, help)
         }
     }
 
@@ -153,6 +166,7 @@ impl Arg {
             help: "",
             values: value,
             required: true,
+            list: false,
         }
     }
 }
@@ -198,6 +212,18 @@ impl Parsed {
     }
 }
 
+/// The arguments `balise` reads itself: all of them, but for `balise run`, which passes on
+/// to the app its command's name and everything after it.
+pub fn own(args: &[String]) -> &[String] {
+    match args.split_first() {
+        Some((command, rest)) if command == "run" => {
+            let name = rest.iter().position(|arg| !arg.starts_with('-'));
+            &args[..name.map_or(args.len(), |at| at + 1)]
+        }
+        _ => args,
+    }
+}
+
 /// Reads `args` for `command`, whose options are `options` and the global ones. `exclusive`
 /// lists groups of options of which at most one may be given.
 pub fn parse(
@@ -220,6 +246,11 @@ pub fn parse(
         let short = all().find(|opt| opt.short == Some(arg.as_str()));
         if short.is_none() && !arg.starts_with("--") {
             parsed.positionals.push(arg.clone());
+            // What follows the name of the app's command is the command's.
+            if command == "run" {
+                parsed.positionals.extend(args[i..].iter().cloned());
+                break;
+            }
             continue;
         }
         let (name, inline) = match arg.split_once('=') {
@@ -344,6 +375,18 @@ mod tests {
         assert_eq!(parsed.positionals, ["-X"]);
         let missing = run(&["-T"]).unwrap_err();
         assert!(missing.contains("a value after `-T`"), "{missing}");
+    }
+
+    #[test]
+    fn what_follows_the_name_of_an_app_command_is_passed_on() {
+        let given: Vec<String> = ["run", "--json", "purge", "--json", "--help", "--", "x"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(own(&given), &given[..2]);
+        let parsed = parse("run", &given[1..], &[], &[]).unwrap();
+        assert_eq!(parsed.flags, ["--json"]);
+        assert_eq!(parsed.positionals, ["purge", "--json", "--help", "--", "x"]);
+        assert_eq!(own(&given[3..]), &given[3..]);
     }
 
     #[test]

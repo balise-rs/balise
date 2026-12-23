@@ -238,6 +238,7 @@ impl Compose {
     /// until Ctrl-C stops them, or in the background. `quiet` hides compose's progress:
     /// nobody watches it, and an agent would pay for every line.
     pub fn up(&self, machine: &dyn Machine, detach: bool, quiet: bool) -> Result<(), Failure> {
+        project::builds_in_a_container(&self.root)?;
         // A container of this project already holds the port: compose attaches to it.
         if !self.running(machine)? && TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)).is_err() {
             let other = self.port.saturating_add(1).to_string();
@@ -363,15 +364,40 @@ impl Compose {
             .map(|(_, command)| command)
     }
 
+    /// [`command`](Self::command) with a terminal in the container, for a command someone
+    /// talks to.
+    pub fn command_at_terminal(
+        &self,
+        running: bool,
+        script: &str,
+        args: &[&str],
+    ) -> Result<Command, Failure> {
+        self.command_how(running, script, args, true)
+            .map(|(_, command)| command)
+    }
+
     fn command_in(
         &self,
         running: bool,
         script: &str,
         args: &[&str],
     ) -> Result<(&'static str, Command), Failure> {
-        let (name, how): (&str, &[&str]) = match running {
-            true => ("exec", &["exec", "-T", SERVICE]),
-            false => ("run", &["run", "--rm", "--no-deps", "-T", SERVICE]),
+        self.command_how(running, script, args, false)
+    }
+
+    fn command_how(
+        &self,
+        running: bool,
+        script: &str,
+        args: &[&str],
+        terminal: bool,
+    ) -> Result<(&'static str, Command), Failure> {
+        project::builds_in_a_container(&self.root)?;
+        let (name, how): (&str, &[&str]) = match (running, terminal) {
+            (true, false) => ("exec", &["exec", "-T", SERVICE]),
+            (true, true) => ("exec", &["exec", SERVICE]),
+            (false, false) => ("run", &["run", "--rm", "--no-deps", "-T", SERVICE]),
+            (false, true) => ("run", &["run", "--rm", "--no-deps", SERVICE]),
         };
         // A temporary container starts from an image up to date; building it and creating the
         // container quietly keeps their progress out of the answer, and their errors still show.
@@ -833,16 +859,20 @@ fn write_env(root: &Path, variables: &[(&str, String)]) {
     }
 }
 
-/// What a command run without Rust on the machine says about it.
-pub fn note(running: bool) -> &'static str {
-    match running {
+/// What a command run in the dev container says about it when this machine has no Rust.
+/// `None` when it has: there is nothing to install.
+pub fn note(running: bool, machine: &dyn Machine) -> Option<&'static str> {
+    if machine.installed("cargo") {
+        return None;
+    }
+    Some(match running {
         true => {
             "No Rust on this machine: ran in the running dev container, which is slower. Installing Rust (https://rustup.rs) makes it faster."
         }
         false => {
             "No Rust on this machine: ran in a temporary dev container, which is slower. Installing Rust (https://rustup.rs), or keeping `balise dev` running, makes it faster."
         }
-    }
+    })
 }
 
 /// The last line of standard output as JSON.
@@ -1430,6 +1460,58 @@ mod tests {
         ) -> Result<String, String> {
             Err("failed".into())
         }
+    }
+
+    /// A machine with Docker, and Rust only when `cargo` says so.
+    struct Tools {
+        cargo: bool,
+    }
+
+    impl Machine for Tools {
+        fn installed(&self, program: &str) -> bool {
+            match program {
+                "cargo" => self.cargo,
+                _ => true,
+            }
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            "Linux".into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn note_is_said_only_without_rust() {
+        let without = Tools { cargo: false };
+        let with = Tools { cargo: true };
+        assert_eq!(
+            note(true, &without),
+            Some(
+                "No Rust on this machine: ran in the running dev container, which is slower. Installing Rust (https://rustup.rs) makes it faster."
+            )
+        );
+        assert_eq!(
+            note(false, &without),
+            Some(
+                "No Rust on this machine: ran in a temporary dev container, which is slower. Installing Rust (https://rustup.rs), or keeping `balise dev` running, makes it faster."
+            )
+        );
+        assert_eq!(note(true, &with), None);
+        assert_eq!(note(false, &with), None);
     }
 
     #[test]

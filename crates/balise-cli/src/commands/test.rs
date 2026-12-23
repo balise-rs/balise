@@ -1,7 +1,9 @@
 //! `balise test`: runs `cargo test` with the test database started. Each `#[balise::test]`
 //! with `db: Db` creates a database of its own there, a copy of a template that the
 //! migrations build once per run. On PostgreSQL, the tests run in the dev container, next to
-//! the database of `balise dev`; on SQLite, on this machine when it has Rust. With a `test`
+//! the database of `balise dev`, or with this machine's cargo and `DATABASE_URL` for a member
+//! of a workspace the container cannot build; on SQLite, on this machine when it has Rust.
+//! With a `test`
 //! script in `frontend/package.json`, the front-end tests run after cargo's, both always;
 //! `--only` runs one side.
 
@@ -13,7 +15,7 @@ use crate::commands::check;
 use crate::dev::docker::Compose;
 use crate::front_tests::{self, Script};
 use crate::style::Painter;
-use crate::{Command, Context, Failure, Report, project};
+use crate::{Command, Context, Failure, Report, app, project};
 
 pub const COMMAND: Command = Command {
     name: "test",
@@ -88,8 +90,10 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     let sides = sides(only, &args, script);
     let filter = args.iter().find(|arg| !arg.starts_with('-')).copied();
     let p = Painter(context.color);
+    // Decided once: the run and its note cannot disagree.
+    let here = sides.cargo && app::runs_here(&root, context.machine);
     let cargo = match sides.cargo {
-        true => Some(cargo(&root, context, &args)?),
+        true => Some(cargo(&root, context, &args, here)?),
         false => None,
     };
     // Cargo's results are said even when the front end cannot run.
@@ -115,6 +119,10 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     if let Some(note) = note {
         report.text.push_str(&format!("\n{}", p.dim(&note)));
     }
+    if here && project::uses_postgres(&root) {
+        let note = format!("note: {}", app::HERE_NOTE);
+        report.text.push_str(&format!("\n{}", p.dim(&note)));
+    }
     Ok(report)
 }
 
@@ -125,9 +133,14 @@ struct Cargo {
 }
 
 /// Runs `cargo test` with `args`, the test database started.
-fn cargo(root: &std::path::Path, context: &mut Context, args: &[&str]) -> Result<Cargo, Failure> {
+fn cargo(
+    root: &std::path::Path,
+    context: &mut Context,
+    args: &[&str],
+    here: bool,
+) -> Result<Cargo, Failure> {
     let postgres = project::uses_postgres(root);
-    let mut command = match !postgres && context.machine.installed("cargo") {
+    let mut command = match here {
         true => {
             let mut command = std::process::Command::new("cargo");
             command.arg("test").args(args).current_dir(root);
@@ -145,7 +158,8 @@ fn cargo(root: &std::path::Path, context: &mut Context, args: &[&str]) -> Result
             compose.command(running, r#"exec cargo test "$@""#, args)?
         }
     };
-    let (status, said) = shown(&mut command, context.output).map_err(|error| {
+    let prefix = project::prefix(root);
+    let (status, said) = shown(&mut command, &prefix, context.output).map_err(|error| {
         Failure::problem(
             balise_core::error_codes::DEV0010,
             &[("command", "test"), ("cause", &error.to_string())],
@@ -242,6 +256,7 @@ impl Cargo {
 /// cargo's progress, go where the command's go.
 fn shown(
     command: &mut std::process::Command,
+    prefix: &str,
     output: &mut dyn std::io::Write,
 ) -> std::io::Result<(std::process::ExitStatus, String)> {
     use std::io::BufRead;
@@ -252,6 +267,7 @@ fn shown(
     let mut said = String::new();
     if let Some(out) = child.stdout.take() {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let line = project::without_prefix(prefix, &line);
             let _ = writeln!(output, "{line}");
             said.push_str(&line);
             said.push('\n');

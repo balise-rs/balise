@@ -80,6 +80,7 @@ fn balise(root: &Path, args: &[&str], machine: &Registries) -> (String, u8) {
         output: &mut said,
         color: false,
         machine,
+        passthrough: false,
     };
     run(&args, &mut context)
 }
