@@ -281,3 +281,68 @@ test("page text leaves out hidden and off-screen elements while keeping visible 
     assert.ok(!report.text.includes(absent), `unexpected ${JSON.stringify(absent)} in ${JSON.stringify(report.text)}`);
   }
 });
+
+test("`name#2` picks among controls and fields of one name", async () => {
+  const clicked: string[] = [];
+  const button = (text: string, id: string) => h("button", { type: "button", onClick: () => clicked.push(id) }, text);
+  const block = (title: string, id: string) =>
+    h("section", null, h("h2", null, title), h("label", null, "Product", h("input", { name: `${id}.product` })), button("Show", id));
+  const page = h(
+    "div",
+    null,
+    block("Cadastre", "a"),
+    block("Zoning", "b"),
+    button("Version #2", "literal"),
+    button("Order #2", "order"),
+  );
+  const report = await renderedPage(page, [
+    "click Show#2",
+    "fill product#2=pear",
+    "click Version #2",
+    "click Order #2",
+    "click Show#1",
+    "click Show",
+  ]);
+  assert.deepEqual(clicked, ["b", "literal", "order", "a"]);
+  assert.deepEqual(
+    report.fields.map((f: any) => f.value),
+    ["", "pear"],
+  );
+  assert.equal(report.failed_action.cause, "several");
+  assert.equal(report.failed_action.total, 2);
+  assert.deepEqual(report.failed_action.candidates, ["show#1", "show#2"]);
+  assert.deepEqual(report.failed_action.about, ['button, under "Cadastre"', 'button, under "Zoning"']);
+});
+
+test("a number past the matches lists them, and a name before `#` that matches nothing is not numbered", async () => {
+  const page = h(
+    "div",
+    null,
+    h("table", null, h("caption", null, "Lines"), h("tbody", null, h("tr", null, h("td", null, h("input", { name: "qty", "aria-label": "Quantity" }))))),
+    h("fieldset", null, h("legend", null, "Totals"), h("input", { name: "total", "aria-label": "Quantity" })),
+    h("input", { name: "other", "aria-label": "Quantity" }),
+  );
+  const report = await renderedPage(page, ["fill Quantity#4=1"]);
+  assert.equal(report.failed_action.cause, "none");
+  assert.equal(report.failed_action.total, 3);
+  assert.deepEqual(report.failed_action.about, [
+    'input, name qty, under "Lines"',
+    'input, name total, under "Totals"',
+    "input, name other",
+  ]);
+});
+
+test("`Order #2` is not read as a number", async () => {
+  const report = await renderedPage(h("button", { type: "button" }, "Order"), ["click Order #2"]);
+  assert.equal(report.failed_action.cause, "none");
+  assert.equal(report.failed_action.total, undefined);
+  assert.deepEqual(report.failed_action.candidates, ["order"]);
+});
+
+test("the matches are counted past the thirty listed", async () => {
+  const page = h("div", null, ...Array.from({ length: 40 }, (_, i) => h("button", { type: "button", key: i }, "Show")));
+  const report = await renderedPage(page, ["click Show"]);
+  assert.equal(report.failed_action.total, 40);
+  assert.equal(report.failed_action.candidates.length, 30);
+  assert.equal(report.failed_action.about.length, 30);
+});

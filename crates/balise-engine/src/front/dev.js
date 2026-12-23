@@ -669,16 +669,58 @@
 
   const refuse = (cause, detail, candidates) => ({ ok: false, cause, detail, candidates: (candidates ?? []).slice(0, 30) });
 
+  // What `text` names: the only match of the whole of it, or, for `name#2`, the second match
+  // of `name`, in document order. A name that holds `#2` is still found whole.
+  function pick(text, find) {
+    let found = find(text);
+    let name = text;
+    let nth = 0;
+    const numbered = !found.length && /^(.*\S)#([1-9]\d*)$/.exec(text);
+    if (numbered) {
+      name = numbered[1];
+      nth = Number(numbered[2]);
+      found = find(name);
+    }
+    const el = nth ? found[nth - 1] : found.length === 1 ? found[0] : undefined;
+    return { el, found, name, nth };
+  }
+
+  // The refusal of a name that has matches, none of them picked: each one as it is written
+  // to be picked, what it is, and how many there are.
+  function unpicked(text, { found, name, nth }) {
+    const numbers = found.map((_, i) => `${norm(name)}#${i + 1}`);
+    return {
+      ...refuse(nth ? "none" : "several", text, numbers),
+      total: found.length,
+      about: found.slice(0, 30).map(about),
+    };
+  }
+
+  // What tells one match from another: its tag, a field's `name`, and the last shown heading
+  // before it, or the legend or caption of what holds it.
+  function about(el) {
+    const parts = [el.tagName.toLowerCase()];
+    if (el.matches("input, select, textarea") && el.name) parts.push(`name ${el.name}`);
+    let under = "";
+    for (const title of document.querySelectorAll("h1, h2, h3, h4, h5, h6, [role=heading], legend, caption")) {
+      if (title.contains(el) || !(title.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      // A legend or a caption titles its own group only, not what comes after it.
+      if (title.matches("legend, caption") && !title.parentElement.contains(el)) continue;
+      if (shown(title)) under = accessibleName(title).slice(0, 60) || under;
+    }
+    if (under) parts.push(`under "${under}"`);
+    return parts.join(", ");
+  }
+
   function fill(spec) {
     const at = spec.indexOf("=");
     if (at < 1) return refuse("unusable", "a fill is `label=value`", []);
     const [label, value] = [spec.slice(0, at), spec.slice(at + 1)];
-    const found = fieldsNamed(label);
-    if (found.length !== 1) {
-      const list = (found.length ? found : fieldElements()).map(describeField);
-      return refuse(found.length ? "several" : "none", label, list);
+    const picked = pick(label, fieldsNamed);
+    const field = picked.el;
+    if (!field) {
+      return picked.found.length ? unpicked(label, picked) : refuse("none", label, fieldElements().map(describeField));
     }
-    const field = found[0];
     const type = (field.getAttribute("type") || field.tagName).toLowerCase();
     if (field.disabled || field.readOnly) return refuse("unusable", `\`${label}\` is disabled`, []);
     if (type === "file") return refuse("unusable", `\`${label}\` is a file field, which --fill does not fill`, []);
@@ -702,14 +744,12 @@
   }
 
   function click(text) {
-    const found = controlsNamed(text);
-    if (found.length !== 1) {
-      const all = found.length
-        ? found.map((el) => `${textOf(el) || el.tagName.toLowerCase()} (${el.tagName.toLowerCase()})`)
-        : [...document.querySelectorAll(clickable)].filter(shown).map(textOf).filter(Boolean);
-      return refuse(found.length ? "several" : "none", text, all);
+    const picked = pick(text, controlsNamed);
+    const el = picked.el;
+    if (!el) {
+      if (picked.found.length) return unpicked(text, picked);
+      return refuse("none", text, [...document.querySelectorAll(clickable)].filter(shown).map(textOf).filter(Boolean));
     }
-    const el = found[0];
     if (el.disabled || el.getAttribute("aria-disabled") === "true") return refuse("unusable", `\`${text}\` is disabled`, []);
     el.click();
     return { ok: true, detail: textOf(el) };
@@ -787,7 +827,8 @@
     const text = rest.join(" ");
     const result = kind === "fill" ? fill(text) : kind === "click" ? click(text) : refuse("unusable", `no action \`${kind}\``, []);
     if (!result.ok) {
-      failed = { kind, text, cause: result.cause, detail: result.detail, candidates: result.candidates };
+      const { ok, ...refusal } = result;
+      failed = { kind, text, ...refusal };
       finish(true);
       return;
     }

@@ -24,7 +24,7 @@ use balise_core::text::format_duration;
 use crate::args::{Arg, Opt, Parsed};
 use crate::dev::cdp::{self, Cdp, CdpError};
 use crate::dev::docker::Compose;
-use crate::value::{get, number, text};
+use crate::value::{array, get, number, text};
 use crate::{Command, Context, Failure, Report, journal, missing, project};
 
 pub const COMMAND: Command = Command {
@@ -42,14 +42,14 @@ pub const COMMAND: Command = Command {
             "--fill",
             "label=value",
             &[],
-            "type into a field, as a person does; repeatable, run in order with `--click`. The field is found by its accessible name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name` (a list's lines: `lines.1.product`), else its placeholder, whole, ignoring case and extra spaces. A checkbox or a radio takes `checked` or `not checked`, a select an option's text or value. Several fields (DEV0032) or none (DEV0031) stop the run",
+            "type into a field, as a person does; repeatable, run in order with `--click`. The field is found by its accessible name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name` (a list's lines: `lines.1.product`), else its placeholder, whole, ignoring case and extra spaces. `name#2=value` fills the second of the fields that name matches, counted from 1 in document order. A checkbox or a radio takes `checked` or `not checked`, a select an option's text or value. Several fields (DEV0032, which numbers them) or none (DEV0031) stop the run",
         )
         .cli_only(),
         Opt::value(
             "--click",
             "text",
             &[],
-            "press the button, link or control whose accessible name (visible text without hidden content, `aria-labelledby` or `aria-label`) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it; repeatable, in order with `--fill`. The report is of the page it leads to",
+            "press the button, link or control whose accessible name (visible text without hidden content, `aria-labelledby` or `aria-label`) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it. `text#2` presses the second of the controls with that name, counted from 1 in document order (DEV0032 lists them); repeatable, in order with `--fill`. The report is of the page it leads to",
         )
         .cli_only(),
         Opt::value(
@@ -110,7 +110,7 @@ pub const COMMAND: Command = Command {
         ),
         Opt::tool_list(
             "--actions",
-            "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"click Add\", \"click Create\"]`; `fill label=value` and `click text` as the command line's `--fill` and `--click`",
+            "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"click Add\", \"click Create\"]`; `fill label=value` and `click text` as the command line's `--fill` and `--click`, `name#2` for the second of several with one name",
         ),
     ],
     for_agents: true,
@@ -826,6 +826,7 @@ fn missed_selector(found: &Value, path: &str, user: Option<&str>) -> Option<Fail
 }
 
 /// The actions asked, in the order of the command line: `fill label=value`, `click text`.
+/// A `name#2` is left as written: the page reads it.
 fn actions(parsed: &Parsed) -> Result<Vec<String>, Failure> {
     let mut out = Vec::new();
     for (name, value) in &parsed.values {
@@ -911,10 +912,6 @@ pub(crate) fn session_line(name: &str, jar: Option<&Jar>) -> String {
 fn refused_action(action: &Value, path: &str) -> Failure {
     let kind = text(action, "kind").unwrap_or("fill");
     let given = text(action, "text").unwrap_or_default();
-    let label = given
-        .split_once('=')
-        .filter(|_| kind == "fill")
-        .map_or(given, |(l, _)| l);
     let detail = text(action, "detail").unwrap_or_default();
     let candidates: Vec<String> = match get(action, "candidates") {
         Some(Value::Array(items)) => items
@@ -930,14 +927,33 @@ fn refused_action(action: &Value, path: &str) -> Failure {
         "fill" => "fields",
         _ => "controls",
     };
-    let list = match candidates.is_empty() {
-        true => format!("The page shows no {what}."),
-        false => format!("The page has these {what}: {}.", candidates.join(", ")),
+    // How many match the name: then the candidates are these matches, `name#1`, `name#2`…
+    let total = number(action, "total");
+    let matches = {
+        let mut listed: Vec<String> = candidates
+            .iter()
+            .zip(array(action, "about"))
+            .map(|(candidate, about)| match about {
+                Value::Text(about) => format!("{candidate} ({about})"),
+                _ => candidate.clone(),
+            })
+            .collect();
+        if total > listed.len() {
+            listed.push(format!("and {} more, up to #{total}", total - listed.len()));
+        }
+        listed.join(", ")
+    };
+    let list = match (total, candidates.is_empty()) {
+        (0, true) => format!("The page shows no {what}."),
+        (0, false) => format!("The page has these {what}: {}.", candidates.join(", ")),
+        (1, _) => format!("Only 1 matches the name before the `#`: {matches}."),
+        _ => format!("Only {total} match the name before the `#`: {matches}."),
     };
     let quoted = format!("\"{given}\"");
     match text(action, "cause") {
         Some("none") => {
             let fix = match kind {
+                _ if total > 0 => "Give one of the numbers listed, as written.",
                 "fill" => {
                     "Use one of these labels or names as written; if the field comes after another action (a click on Add, a page that loads it), put that action first."
                 }
@@ -958,10 +974,10 @@ fn refused_action(action: &Value, path: &str) -> Failure {
         }
         Some("several") => {
             let fix = match kind {
-                "fill" => format!(
-                    "Name the field by its `name`, the part in brackets, which tells a list's lines apart: `--fill \"lines.1.product=pear\"`; `{label}` is the label of several."
-                ),
-                _ => "Change the page so that two controls do not say the same, or click the one that is alone with its text.".to_string(),
+                "fill" => {
+                    "Give the number of the one meant, as listed: `--fill \"quantity#2=3\"`; a `name` that only one field has also names it."
+                }
+                _ => "Give the number of the one meant, as listed: `--click \"delete#2\"`.",
             };
             Failure::problem(
                 DEV0032,
@@ -969,10 +985,10 @@ fn refused_action(action: &Value, path: &str) -> Failure {
                     ("page", path),
                     ("action", kind),
                     ("text", &quoted),
-                    ("count", &candidates.len().to_string()),
-                    ("have", &candidates.join(", ")),
+                    ("count", &total.to_string()),
+                    ("have", &matches),
                 ],
-                &[("fix", &fix)],
+                &[("fix", fix)],
             )
         }
         _ => {
@@ -1668,6 +1684,11 @@ mod tests {
             ]
         );
         assert!(actions(&parsed(&["/"]).unwrap()).unwrap().is_empty());
+        let numbered = parsed(&["/", "--fill", "Quantity#2=3", "--click", "Add#2"]).unwrap();
+        assert_eq!(
+            actions(&numbered).unwrap(),
+            ["fill Quantity#2=3", "click Add#2"]
+        );
         for bad in [["--fill", "no value"], ["--fill", "=2"], ["--click", " "]] {
             let failure = actions(&parsed(&["/", bad[0], bad[1]]).unwrap()).unwrap_err();
             assert_eq!(failure.code.code(), "CLI0004");
@@ -1736,7 +1757,7 @@ mod tests {
             none.message
         );
         let several = refused(
-            r#"{"kind":"fill","text":"Product=a","cause":"several","candidates":["product (lines.0.product)","product (lines.1.product)"]}"#,
+            r#"{"kind":"fill","text":"Product=a","cause":"several","candidates":["product#1","product#2"],"total":2,"about":["input, name lines.0.product","input, name lines.1.product"]}"#,
         );
         assert_eq!(several.code.code(), "DEV0032");
         assert!(
@@ -1744,11 +1765,36 @@ mod tests {
             "{}",
             several.message
         );
-        assert!(several.fix.contains("lines.1.product"), "{}", several.fix);
-        let click = refused(
-            r#"{"kind":"click","text":"Go","cause":"several","candidates":["go (a)","go (button)"]}"#,
+        assert!(several.fix.contains("--fill"), "{}", several.fix);
+        assert!(
+            several
+                .message
+                .contains("`product#2` (input, name lines.1.product)"),
+            "{}",
+            several.message
         );
-        assert!(!click.fix.contains("--fill"), "{}", click.fix);
+        let click = refused(
+            r#"{"kind":"click","text":"Go","cause":"several","candidates":["go#1","go#2"],"total":40,"about":["a, under \"Cadastre\"","button"]}"#,
+        );
+        assert!(
+            click.message.contains(
+                "matches 40 on the page: `go#1` (a, under \"Cadastre\"), `go#2` (button), and 38 more, up to #40"
+            ),
+            "{}",
+            click.message
+        );
+        assert!(click.fix.contains("--click"), "{}", click.fix);
+        let past = refused(
+            r#"{"kind":"click","text":"Go#3","cause":"none","candidates":["go#1","go#2"],"total":2,"about":["a","button"]}"#,
+        );
+        assert_eq!(past.code.code(), "DEV0031");
+        assert!(
+            past.message.contains(
+                "`--click \"Go#3\"` matches nothing on the page. Only 2 match the name before the `#`: `go#1` (a), `go#2` (button)."
+            ),
+            "{}",
+            past.message
+        );
         let unusable = refused(
             r#"{"kind":"click","text":"Create","cause":"unusable","detail":"`Create` is disabled"}"#,
         );
