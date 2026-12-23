@@ -43,7 +43,7 @@ pub fn build(root: &Path) -> Result<Built, Failure> {
             warnings: warnings(&stderr),
         },
         false => {
-            let (errors, lines) = errors(&stderr);
+            let (errors, lines) = errors(&crate::project::local(root, stderr.into_owned()));
             Built::Failed { errors, lines }
         }
     })

@@ -145,7 +145,8 @@ fn cargo(root: &std::path::Path, context: &mut Context, args: &[&str]) -> Result
             compose.command(running, r#"exec cargo test "$@""#, args)?
         }
     };
-    let (status, said) = shown(&mut command, context.output).map_err(|error| {
+    let prefix = project::prefix(root);
+    let (status, said) = shown(&mut command, &prefix, context.output).map_err(|error| {
         Failure::problem(
             balise_core::error_codes::DEV0010,
             &[("command", "test"), ("cause", &error.to_string())],
@@ -242,6 +243,7 @@ impl Cargo {
 /// cargo's progress, go where the command's go.
 fn shown(
     command: &mut std::process::Command,
+    prefix: &str,
     output: &mut dyn std::io::Write,
 ) -> std::io::Result<(std::process::ExitStatus, String)> {
     use std::io::BufRead;
@@ -252,6 +254,7 @@ fn shown(
     let mut said = String::new();
     if let Some(out) = child.stdout.take() {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let line = project::without_prefix(prefix, &line);
             let _ = writeln!(output, "{line}");
             said.push_str(&line);
             said.push('\n');

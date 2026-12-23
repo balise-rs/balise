@@ -630,4 +630,16 @@ A project created before the template had front-end tests gives its `package.jso
 `"test": "vitest run --passWithNoTests"`, and vitest with `balise add npm vitest --dev`.
 "#,
     }
+    DEV0046 {
+        title: "The dev container cannot build a project that needs its workspace",
+        message: "The container sees only the project's folder: {cause}",
+        fix: "Install Rust (https://rustup.rs) and use `balise dev --native`, or take the project out of its workspace and keep what it depends on inside its folder.",
+        explanation: r#"
+`balise dev` and `balise build` with Docker mount or copy the project's folder only. A member of
+a Cargo workspace that inherits from it (`workspace = true`) or depends on a crate by a path
+outside its folder cannot be built there. `balise dev --native`, `check`, `migrate` and the other
+commands that run with this machine's cargo work in a workspace. On PostgreSQL, `test`, `audit`,
+`seed` and `jobs` run in the dev container: they raise this error too.
+"#,
+    }
 }

@@ -174,6 +174,11 @@ fn rehearse(context: &mut Context, root: &std::path::Path) -> Result<Vec<String>
             "Not rehearsed on rows: PostgreSQL is reached through Docker or `DATABASE_URL`, and neither is there.".to_string(),
         ]);
     }
+    if in_container && project::builds_in_a_container(root).is_err() {
+        return Ok(vec![
+            "Not rehearsed on rows: the dev container cannot build a project that needs the rest of its workspace (DEV0046). Set `DATABASE_URL` to rehearse with this machine's cargo.".to_string(),
+        ]);
+    }
     let answer = match in_container {
         true => app::ask_in_container(context, root, command, args, true)?,
         false => app::ask(context, root, command, args)?,

@@ -51,6 +51,7 @@ pub fn read(root: &Path) -> Option<Vec<Record>> {
             continue;
         };
         found = true;
+        let content = crate::project::local(root, content);
         records.extend(
             content
                 .lines()

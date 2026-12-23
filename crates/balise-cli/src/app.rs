@@ -95,7 +95,7 @@ pub fn ask_in_container(
             &[("command", command)],
         ));
     }
-    Ok(answer(output, Some(note)))
+    Ok(answer(root, output, Some(note)))
 }
 
 /// Builds the app with `dev` with this machine's cargo, then runs it with `args`.
@@ -183,12 +183,14 @@ pub fn run_built(
         .current_dir(root)
         .output()
         .map_err(|error| does_not_answer(command, &error.to_string()))?;
-    Ok(answer(output, None))
+    Ok(answer(root, output, None))
 }
 
-fn answer(output: Output, note: Option<&'static str>) -> Answer {
+/// What the app answered, its locations relative to the project: in a workspace, the
+/// compiler gave them from the workspace's root.
+fn answer(root: &Path, output: Output, note: Option<&'static str>) -> Answer {
     Answer {
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stdout: project::local(root, String::from_utf8_lossy(&output.stdout).into_owned()),
         exit: output.status.code().unwrap_or(1),
         note,
     }
