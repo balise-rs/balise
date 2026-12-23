@@ -22,7 +22,7 @@ use crate::terminal::Terminal;
 /// /// Writes the prices as CSV.
 /// #[balise::command]
 /// async fn export_prices(_: ExportPrices, db: Db, console: Console) -> Result<()> {
-///     for price in Price::all().all(db).await? {
+///     for price in Price::query().unbounded("the export").all(db).await? {
 ///         console.line(format!("{},{}", price.sku, price.cents));
 ///     }
 ///     Ok(())
@@ -180,5 +180,32 @@ impl FromCommand for Console {
     async fn from_command() -> Result<Console, Error> {
         // Only a command asks for one, and it runs in its console.
         Ok(CONSOLE.with(Clone::clone))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::Tty;
+
+    struct Closed;
+
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_written_is_kept() {
+        let console = Console::new(Closed, Tty);
+        assert_eq!(console.failure(), None);
+        console.line("a");
+        console.line("b");
+        assert!(console.failure().is_some());
     }
 }

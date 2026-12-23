@@ -171,8 +171,8 @@ pub mod test {
     pub use crate::testing::TestMail;
     #[cfg(feature = "test")]
     pub use crate::testing::{
-        TestApp, TestError, TestEvent, TestField, TestFile, TestRequest, TestResponse,
-        TestSubscription,
+        TestApp, TestCommand, TestError, TestEvent, TestField, TestFile, TestRequest, TestResponse,
+        TestRun, TestSubscription,
     };
     #[cfg(all(
         feature = "test",

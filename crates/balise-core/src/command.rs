@@ -16,6 +16,7 @@ pub const RESERVED: &[&str] = &[
     "config",
     "report",
     "migrate",
+    "jobs",
     "user",
     "routes",
     "describe",

@@ -1194,8 +1194,8 @@ command: take the path of the file, or the id of the row.
         fix: "Rename the function: the app cannot declare `./app {name}`.",
         explanation: r#"
 The app's binary already has commands of its own, which a command of the app cannot take the
-name of: `config`, `report`, `migrate`, `user`, `routes`, `describe`, `why`, `seed`,
-`schema`, `check-draft` and `rehearse-draft`. They are reserved in every build, whatever the
+name of: `config`, `report`, `migrate`, `jobs`, `user`, `routes`, `describe`, `why`,
+`seed`, `schema`, `check-draft` and `rehearse-draft`. They are reserved in every build, whatever the
 modules and the profile, so that an app that compiles in dev compiles in production.
 
     /// Seeds the catalog.

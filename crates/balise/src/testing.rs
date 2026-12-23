@@ -2,6 +2,7 @@
 //! as its parameters ask, a database of its own and the app, called in the process. The
 //! database is dropped when the test ends, passed or not.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
@@ -10,10 +11,12 @@ use std::task::{Context, Poll};
 
 use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment};
+use balise_core::console::Console;
 use balise_core::error::Error;
 use balise_core::json::{Number, Value};
+use balise_core::terminal::{Answer, Terminal};
 use balise_core::wire::{ReadJson, SendJson};
-use balise_engine::{Call, CallBody, Server};
+use balise_engine::{Call, CallBody, Invocation, Server};
 #[cfg(feature = "http")]
 use balise_http::{
     Http,
@@ -375,6 +378,23 @@ impl TestApp {
         TestJobs { app: self }
     }
 
+    /// What follows a command that committed, as after a request: the jobs it queued that are
+    /// due are run, the files of the rows it deleted are removed.
+    async fn after_command(&self) {
+        #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
+        if let Some(db) = self.db {
+            self.within(balise_jobs::testing::run_due(db))
+                .await
+                .unwrap_or_else(|error| panic!("{}", error.event().render_text(false)));
+        }
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if let Some(db) = self.db {
+            self.within(balise_orm::testing::remove_deleted_files(db))
+                .await;
+        }
+        balise_core::after::detached_done().await;
+    }
+
     /// The database of the test.
     #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
     fn database(&self) -> balise_orm::Db {
@@ -382,9 +402,30 @@ impl TestApp {
             .expect("`app.jobs()` needs the test's database: ask for `db: Db` or `app: TestApp`")
     }
 
+    /// A command of the app, `#[balise::command]`, as its binary would run it: its name, then
+    /// its arguments, one item each. `.run()` runs it on the test's database, states, mails
+    /// and fake services, its writes committed when it succeeds, and returns once the tasks it
+    /// spawned and the jobs it queued are done.
+    ///
+    /// ```ignore
+    /// let run = app.command(&["import-prices", "tests/prices.csv"]).run().await;
+    /// run.assert_code(0);
+    /// assert_eq!(run.stdout(), "2 prices imported\n");
+    /// assert_eq!(Price::all().count(db).await?, 2);
+    ///
+    /// let run = app.command(&["purge"]).answer("y").run().await;
+    /// ```
+    #[doc(alias("manage_py", "artisan", "rake", "management_command", "cli"))]
+    pub fn command(&self, words: &[&str]) -> TestCommand<'_> {
+        TestCommand {
+            app: self,
+            words: words.iter().map(|word| word.to_string()).collect(),
+            answers: None,
+        }
+    }
+
     /// Runs `work` as a request of this app would run: its states, mails, fake services and
     /// database.
-    #[cfg(all(feature = "jobs", any(feature = "postgres", feature = "sqlite")))]
     async fn within<T>(&self, work: impl Future<Output = T>) -> T {
         let work = balise_engine::settled(work);
         let work = balise_core::state::with_store(self.states(), work);
@@ -392,7 +433,11 @@ impl TestApp {
         let work = balise_mail::testing::capturing(self.mails.clone(), work);
         #[cfg(feature = "http")]
         let work = balise_http::testing::scoped(self.http.clone(), work);
-        balise_orm::testing::on_database(self.database(), work).await
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if let Some(db) = self.db {
+            return balise_orm::testing::on_database(db, work).await;
+        }
+        work.await
     }
 
     /// Declares what a service the app calls answers; the test never reaches the network.
@@ -550,6 +595,196 @@ impl TestApp {
             #[cfg(feature = "http")]
             held: None,
         }
+    }
+}
+
+/// A command of the app a test builds, then runs with `.run().await`.
+pub struct TestCommand<'a> {
+    app: &'a TestApp,
+    words: Vec<String>,
+    /// What is typed at its terminal, `None` when it has none.
+    answers: Option<VecDeque<String>>,
+}
+
+impl TestCommand<'_> {
+    /// What is typed at the next question of `console.ask` or `console.confirm`; given again
+    /// for the next one. Without any, the command has no terminal, as in a script
+    /// (`CFG0020`); a question with no answer left fails the test.
+    ///
+    /// ```ignore
+    /// app.command(&["create-shop"]).answer("Paris").answer("y").run().await.assert_code(0);
+    /// ```
+    pub fn answer(mut self, line: &str) -> Self {
+        self.answers
+            .get_or_insert_default()
+            .push_back(line.to_string());
+        self
+    }
+
+    /// Runs it, as `./app <name> …` does.
+    pub async fn run(self) -> TestRun {
+        Box::pin(self.ran()).await
+    }
+
+    async fn ran(self) -> TestRun {
+        let written = Buffer::default();
+        let errors = Buffer::default();
+        let unanswered = Arc::new(Mutex::new(None));
+        let complain = |text: &str| errors.push(&format!("{text}\n"));
+        let code = match balise_engine::read_command(&self.words) {
+            Err(event) => panic!("{}", event.render_text(false)),
+            Ok(Invocation::Help(usage)) => {
+                written.push(&format!("{usage}\n"));
+                0
+            }
+            Ok(Invocation::Refused { event, usage }) => {
+                complain(&event.render_text(false));
+                if let Some(usage) = usage {
+                    complain(&usage);
+                }
+                2
+            }
+            Ok(Invocation::Run(command, work)) => {
+                let terminal = Answers {
+                    interactive: self.answers.is_some(),
+                    answers: self.answers.unwrap_or_default(),
+                    asked: errors.clone(),
+                    unanswered: unanswered.clone(),
+                };
+                let console = Console::new(written.clone(), terminal);
+                let app = self.app;
+                let ran = Box::pin(balise_engine::run_command(command, work, console));
+                let ran = Box::pin(app.within(ran)).await;
+                app.after_command().await;
+                match ran {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        complain(&error.event().render_text(false));
+                        1
+                    }
+                }
+            }
+        };
+        if let Some(question) = unanswered.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            panic!("the command asked `{question}`, and no `.answer(…)` is left for it");
+        }
+        TestRun {
+            code,
+            stdout: written.text(),
+            stderr: errors.text(),
+        }
+    }
+}
+
+/// What a command of the app did, run by a test.
+pub struct TestRun {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl TestRun {
+    /// Its exit code: `0` when it succeeded, `1` when it failed, `2` when its arguments were
+    /// refused.
+    pub fn code(&self) -> i32 {
+        self.code
+    }
+
+    /// What it wrote with `console.line`, or its help for `--help`.
+    pub fn stdout(&self) -> &str {
+        &self.stdout
+    }
+
+    /// Its questions and its error. What it logs goes with the test's output.
+    pub fn stderr(&self) -> &str {
+        &self.stderr
+    }
+
+    /// Fails the test unless the command exited with `code`, showing what it wrote.
+    #[track_caller]
+    pub fn assert_code(&self, code: i32) {
+        assert!(
+            self.code == code,
+            "the command exited with {}, not {code}\nstdout: {}\nstderr: {}",
+            self.code,
+            self.stdout,
+            self.stderr
+        );
+    }
+}
+
+/// An output of a command, kept.
+#[derive(Clone, Default)]
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl Buffer {
+    fn push(&self, text: &str) {
+        let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+
+    fn text(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+impl std::io::Write for Buffer {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The terminal of a test's command: the answers of `.answer(…)`, one per question.
+struct Answers {
+    interactive: bool,
+    answers: VecDeque<String>,
+    /// The questions go to its stderr, each on a line, as if answered.
+    asked: Buffer,
+    /// The first question no answer was left for.
+    unanswered: Arc<Mutex<Option<String>>>,
+}
+
+impl Terminal for Answers {
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    fn stdin_is_terminal(&self) -> bool {
+        self.interactive
+    }
+
+    fn ask(&mut self, prompt: String) -> Answer<'_> {
+        self.asked.push(&format!("{prompt}\n"));
+        let answer = self.answers.pop_front();
+        if answer.is_none() {
+            let mut unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+            unanswered.get_or_insert(prompt.trim_end().to_string());
+        }
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn ask_hidden(&mut self, prompt: String) -> Answer<'_> {
+        self.ask(prompt)
+    }
+
+    fn stdin_line(&mut self) -> Answer<'_> {
+        let line = self.answers.pop_front();
+        Box::pin(async move { Ok(line) })
+    }
+
+    fn say(&mut self, line: &str) {
+        self.asked.push(&format!("{line}\n"));
+    }
+
+    fn done(&mut self, line: &str) {
+        self.asked.push(&format!("{line}\n"));
     }
 }
 
