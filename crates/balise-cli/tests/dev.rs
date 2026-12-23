@@ -291,6 +291,12 @@ fn a_call_to_an_app_that_does_not_run_is_said() {
     let (out, code) = balise(&root, &["call", "GET"], &none);
     assert_eq!(code, 2, "{out}");
     assert!(out.starts_with("CLI0003: "), "{out}");
+    // A bad header is refused before the app is looked for.
+    let args = ["call", "GET", "/api/orders", "-H", "s3cret"];
+    let (out, code) = balise(&root, &args, &none);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("CLI0004: "), "{out}");
+    assert!(!out.contains("s3cret"), "{out}");
 }
 
 #[test]

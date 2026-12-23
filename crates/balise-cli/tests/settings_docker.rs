@@ -143,4 +143,15 @@ fn the_declared_settings_reach_the_container_from_the_shell_and_from_env() {
     started(&root);
     let out = call(&root);
     assert!(out.contains("CRN0001") && !out.contains("CFG0016"), "{out}");
+
+    // The guard reads the token the call sends: refused when wrong, run when right.
+    let run_cron = ["call", "POST", "/api/cron/run", "--bearer"];
+    let (out, _) = balise(&root, &[&run_cron[..], &["wrong"]].concat());
+    assert!(out.contains("CRN0001"), "{out}");
+    let (out, code) = balise(&root, &[&run_cron[..], &["dev-secret"]].concat());
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("POST /api/cron/run → 2"), "{out}");
+    let header = "Authorization: Bearer dev-secret";
+    let (out, _) = balise(&root, &["call", "POST", "/api/cron/run", "-H", header]);
+    assert!(out.starts_with("POST /api/cron/run → 2"), "{out}");
 }
