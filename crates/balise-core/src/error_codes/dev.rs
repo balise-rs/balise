@@ -345,8 +345,11 @@ sees it.
         fix: "{fix}",
         explanation: r#"
 `balise page` waits until the page is loaded and its calls are answered, with no call for
-half a second: the page has settled, and its text is read. It did not within
-`page.timeout` (15 s by default, in `balise.toml`).
+half a second: the page has settled, and its text is read. It does not wait for the page's
+own timers (such as a search or a save that waits after typing): put `--wait 1s` after
+`--fill` or at the end, before the report, when an action triggers a delayed call. The whole
+rendering, actions and `--wait` included, has `page.timeout` (15 s by default, in
+`balise.toml`).
 
 A call still waiting is named, with what the page showed meanwhile: a route that never
 answers, or a page that calls again and again (a hook whose key changes at each render).
@@ -408,13 +411,15 @@ route that is slow on this machine, and not wrong, gets a longer `call.timeout`.
 compared without case and without extra spaces, and the whole of it: a field by its accessible
 name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name`,
 else its placeholder; a button, a link or another control by its accessible name; the name of a
-checkbox or a radio is its label's. `name#2` is the second of several with that name, counted
-from 1 in document order: past the last one, nothing matches, and the matches there are listed.
+checkbox or a radio is its label's. A point click (`--click "canvas@50%,50%"`) and a drag
+(`--drag "Radius handle -> +100,0"`) try the accessible name first, then a CSS selector.
+`name#2` is the second of several with that name, counted from 1 in document order (written
+before `@` on a point): past the last one, nothing matches, and the matches there are listed.
 
 Nothing matched. The page may not show it yet (an earlier action leads to it: put that one
-first), a text may be written differently (`Add line` is not `Add`), or the page is another
-than the one meant: the action stopped the run, with the page as it was and what it has.
-`balise page` reports what a page has in `Fields` and `Links`.
+first, or `--wait` if it waits on a timer), a text may be written differently (`Add line` is
+not `Add`), or the page is another than the one meant: the action stopped the run, with the
+page as it was and what it has. `balise page` reports what a page has in `Fields` and `Links`.
 "#,
     }
     DEV0032 {
@@ -422,15 +427,16 @@ than the one meant: the action stopped the run, with the page as it was and what
         message: "`balise page {page}`: `--{action} {text}` matches {count} on the page: {have}",
         fix: "{fix}",
         explanation: r#"
-An action must find one field or one control. Several match: two lines of a list share a
-label (`Product`), or a button and a link share a text.
+An action must find one field, control or element. Several match: two lines of a list share a
+label (`Product`), a button and a link share a text, or two canvases match `canvas`.
 
 Each match is listed as it is written to pick it, `name#2`, with its tag, a field's `name`
-and the heading it is under: `--click "Delete#2"`, `--fill "Quantity#2=3"`. The number counts
-from 1 in document order, so an item added before moves it. A field can also be named by a
-`name` that only it has, which a form's hooks give each field, a list's by its index:
-`--fill "lines.1.product=pear"`. A text that holds `#2` itself is found whole first. The action
-stopped the run, with the page as it was.
+and the heading it is under: `--click "Delete#2"`, `--fill "Quantity#2=3"`,
+`--click "canvas#2@50%,50%"`, `--drag ".handle#2 -> +100,0"`. The number counts from 1 in
+document order, so an item added before moves it. A field can also be named by a `name` that
+only it has, which a form's hooks give each field, a list's by its index:
+`--fill "lines.1.product=pear"`. A text that holds `#2` itself is found whole first. The
+action stopped the run, with the page as it was.
 "#,
     }
     DEV0033 {
@@ -438,10 +444,11 @@ stopped the run, with the page as it was.
         message: "`balise page {page}`: `--{action} {text}`: {cause}",
         fix: "{fix}",
         explanation: r#"
-The action found its field or control, and cannot do it: the field is disabled or read-only,
-is a file field (`--fill` does not fill files), is a checkbox or a radio (its value is
-`checked` or `not checked`), a select without that option, or the control is disabled, as a
-Create button is while a form is being sent.
+The action found its field, control or element, and cannot do it: the field is disabled or
+read-only, is a file field (`--fill` does not fill files), is a checkbox or a radio (its value
+is `checked` or `not checked`), a select without that option, the control is disabled (as a
+Create button is while a form is being sent), or a point click or drag targets an element with
+no size or a point outside the element or the window.
 
 The action stopped the run, with the page as it was.
 "#,
@@ -566,9 +573,10 @@ the page is said to have settled; an element a click reveals needs the click fir
         fix: "Run `balise dev stop`, then the command again: the browser starts again. If it keeps failing, the image of the `browser` service in `compose.yaml` is too old or too new for this version of Balise: use the one `balise new` writes.",
         explanation: r#"
 `balise page` drives the headless browser through its DevTools protocol, over a WebSocket,
-to give the page a size, a colour scheme, a time zone and safe-area insets, to answer its
-dialogs, and to take a screenshot. This error means that the connection could not be opened, that the browser closed
-it, or that the browser answered a command with an error, which the cause quotes.
+to give the page a size, a colour scheme, a time zone and safe-area insets, to dispatch real
+mouse input for point clicks and drags, to answer its dialogs, and to take a screenshot. This
+error means that the connection could not be opened, that the browser closed it, or that the
+browser answered a command with an error, which the cause quotes.
 
 The browser of the `browser` service may have crashed, or be of a version that does not know
 a command. `balise dev stop` removes it, and the next `balise page` starts it again.

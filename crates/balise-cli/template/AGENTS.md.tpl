@@ -460,11 +460,17 @@ also builds every extra service that has a `build:` section (named from its `ima
   canvas or video that has no size is listed under `No size`: read it before saying a
   screen works. Run it after a change of a page, before saying it works; a detail page is
   opened by a link of the list.
-  To type and press as a person does, add `--fill "Quantity=2"` and `--click "Create"`,
-  as many as needed, run in order once the page has settled: the report is of the page
-  they lead to, with the calls they made and the errors the page shows under its fields
-  (a label or a text must match whole, a list's lines by `name`: `lines.1.product`; of
-  several with one name, `"Delete#2"` is the second, and DEV0032 lists them). A
+  To type and press as a person does, add `--fill "Quantity=2"`, `--click "Create"`,
+  `--drag "Radius handle -> +100,0"` and `--wait 1s`, as many as needed, run in order once
+  the page has settled: the report is of the page they lead to, with the calls they made
+  and the errors the page shows under its fields (a label or a text must match whole, a
+  list's lines by `name`: `lines.1.product`; of several with one name, `"Delete#2"` is the
+  second, and DEV0032 lists them). Use `--wait <duration>` after `--fill` (or at the end
+  before the report) when a search or save waits on a timer before calling the API. For a
+  canvas or map, click a point with `--click "canvas@50%,50%"` or `--click "@400,300"`
+  (CSS px or `%`, `#N` before `@`; points and drags fall back to CSS selectors when no
+  accessible name matches) and drag with `--drag "<from> -> <to>"` (target, `@x,y`, or a
+  relative `+100,0` end). A
   `confirm`, `prompt` or `beforeunload` the page opens is dismissed unless `--dialog
   accept`, `--dialog dismiss` or `--dialog "accept=<text>"` answers it, one each, in
   order; every dialog is listed under `Dialogs` with what it got. One
