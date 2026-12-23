@@ -616,11 +616,14 @@ Investigate through Balise, never inside its dependencies:
   A session lasts across commands only when asked: `--session <name>` on `balise page` and
   `balise call` keeps the sign-in of `--as` and the cookies the app sets (a confirmation
   page opens one), and says so in a `session:` line;
-{{/if}}- `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
+{{/if}}- `balise call <METHOD> <path> [--as <user>] [--body '<json>'] [--header 'Name: value']
+  [--bearer <token>]`: a route of the app
   `balise dev` runs, called as a user of the dev database without signing in (`--as` left
   out: a visitor; a `note:` says when a real sign-in would refuse that account): the
   status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
-  (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
+  (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. `--header`, once for
+  each, sends a request header, and `--bearer` the token of a route whose guard reads
+  `Headers`. Use it, not `curl`
   with a cookie file and a sign-in first, to check a route after a change.{{#if mail}} The mails the
   request sent are shown under the body, with their links: no `balise mails` after it.{{/if}}
   `--session <name>` sends the session kept under that name and keeps what the app sets;

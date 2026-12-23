@@ -560,6 +560,7 @@ async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
 
 - `Cron` is a struct of settings, a service like `CurrentUser`: see [Settings](#settings). A test gives it the token with `app.setting("cron.token", "token")`.
 - A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
+- In dev, `balise call POST /api/cron/run --bearer <token>` calls the route of the running app, and `--header 'X-Api-Key: k'` sends any other header.
 
 ## Settings
 

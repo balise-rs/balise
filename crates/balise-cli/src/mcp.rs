@@ -183,6 +183,16 @@ fn describe((command, args): (&Command, &[Arg])) -> Value {
             properties.push((parameter(opt), object(list)));
             continue;
         }
+        if opt.repeated {
+            let items = schema("string", "one value", opt.values);
+            let list = vec![
+                ("type", string("array")),
+                ("description", string(opt.help)),
+                ("items", items),
+            ];
+            properties.push((parameter(opt), object(list)));
+            continue;
+        }
         let kind = match opt.value {
             Some(_) => "string",
             None => "boolean",
@@ -330,6 +340,20 @@ fn command_line(
                 let item = as_argument(item);
                 let (name, rest) = item.split_once(' ').unwrap_or((&item, ""));
                 argv.push(format!("--{name}={rest}"));
+            }
+            continue;
+        }
+        if opt.repeated {
+            // The value is not said: it may be a secret.
+            let Value::Array(items) = value else {
+                return Err(Failure::usage(
+                    CLI0004,
+                    &[("value", "…"), ("option", key), ("expected", "an array")],
+                    &[],
+                ));
+            };
+            for item in items {
+                argv.push(format!("{}={}", opt.name, as_argument(item)));
             }
             continue;
         }
@@ -694,6 +718,47 @@ mod tests {
                 "--screenshot"
             ]
         );
+    }
+
+    #[test]
+    fn the_headers_of_a_call_are_an_array_and_the_bearer_a_string() {
+        let (command, args) = tools().find(|(command, _)| command.name == "call").unwrap();
+        let tool = describe((command, args));
+        let properties = get(get(&tool, "inputSchema").unwrap(), "properties").unwrap();
+        let header = get(properties, "header").unwrap();
+        assert_eq!(text(header, "type"), Some("array"));
+        assert_eq!(text(get(header, "items").unwrap(), "type"), Some("string"));
+        let bearer = get(properties, "bearer").unwrap();
+        assert_eq!(text(bearer, "type"), Some("string"));
+        assert!(get(properties, "H").is_none());
+
+        let given = vec![
+            ("method".to_string(), string("GET")),
+            ("path".to_string(), string("/api/orders")),
+            (
+                "header".to_string(),
+                Value::Array(vec![string("X-B: 2"), string("X-A: a=1")]),
+            ),
+            ("bearer".to_string(), string("dev-secret")),
+        ];
+        assert_eq!(
+            command_line(command, args, &given).unwrap(),
+            [
+                "call",
+                "GET",
+                "/api/orders",
+                "--header=X-B: 2",
+                "--header=X-A: a=1",
+                "--bearer=dev-secret"
+            ]
+        );
+        let result = call(
+            "call",
+            r#"{"method":"GET","path":"/","header":"Authorization: Bearer s3cret"}"#,
+        );
+        assert!(is_error(&result));
+        assert!(content(&result).starts_with("CLI0004: "));
+        assert!(!content(&result).contains("s3cret"));
     }
 
     #[test]
