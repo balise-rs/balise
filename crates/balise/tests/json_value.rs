@@ -1,5 +1,6 @@
 //! `JsonValue`: any JSON, as a field of an `Input` and an `Output`, and as what `.json()` reads
-//! from a service, whatever its root; `.json::<Vec<T>>()` reads a root list of `Input`s.
+//! from a service, whatever its root; `.json::<Vec<T>>()` reads a root list of `Input`s, and
+//! `.json::<Option<T>>()` an empty body or a `null` as `None`.
 
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ use balise::__private::wire::{ReadJson, SendJson};
 use balise::__private::{Fields, Input, Output, OutputValue, routes};
 use balise::prelude::*;
 use balise_core::config::Config;
+use balise_core::input::read_upstream;
 use balise_core::router::Router;
 use balise_engine::Server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -303,4 +305,30 @@ fn json_values_are_held_by_lists_maps_and_documents_and_described_as_json() {
         "Vec<JsonValue>"
     );
     assert_eq!(Type::Json.to_value().to_string(), r#"{"kind":"json"}"#);
+}
+
+#[test]
+fn an_option_reads_an_empty_body_or_null_as_none_and_the_others_do_not() {
+    for body in ["", " \r\n\t", "null", " null\n"] {
+        let body = body.as_bytes();
+        assert_eq!(read_upstream::<Option<JsonValue>>(body), Ok(None));
+        assert!(matches!(read_upstream::<Option<Building>>(body), Ok(None)));
+        assert!(matches!(
+            read_upstream::<Option<Vec<Building>>>(body),
+            Ok(None)
+        ));
+    }
+    for body in ["", " \n"] {
+        let empty = Some("the answer is empty".to_string());
+        let body = body.as_bytes();
+        assert_eq!(read_upstream::<JsonValue>(body).err(), empty);
+        assert_eq!(read_upstream::<Building>(body).err(), empty);
+        assert_eq!(read_upstream::<Vec<Building>>(body).err(), empty);
+    }
+    let one = read_upstream::<Option<Building>>(br#"{"id":"b1","floors":2}"#).unwrap();
+    assert_eq!(one.map(|b| b.id), Some("b1".to_string()));
+    let list = read_upstream::<Option<Vec<Building>>>(b"[]").unwrap();
+    assert_eq!(list.map(|l| l.len()), Some(0));
+    assert!(read_upstream::<Option<Building>>(b"{}").is_err());
+    assert!(read_upstream::<Option<JsonValue>>(b"<html>").is_err());
 }
