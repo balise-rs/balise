@@ -259,6 +259,7 @@ A field of the model that is a relation becomes the view of what it loaded: `Sho
 | `Page<T>` | `200` with a page of a list, by cursor |
 | `NumberedPage<T>` | `200` with a numbered page of a list, and its total |
 | `Created<T>` | `201` with JSON |
+| `Created<Vec<T>>` | `201` with a JSON array |
 | `NoContent` | `204` |
 | `Result<T>` | the status of `T`, or the error's |
 | `Redirect` | `303` |

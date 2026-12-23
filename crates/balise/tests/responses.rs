@@ -65,6 +65,11 @@ async fn list() -> Vec<OrderView> {
     vec![OrderView { id: 1 }, OrderView { id: 2 }]
 }
 
+#[post("/orders/batch")]
+async fn create_batch() -> Result<Created<Vec<OrderView>>> {
+    Ok(Created(vec![OrderView { id: 3 }, OrderView { id: 4 }]))
+}
+
 #[delete("/orders/{id}")]
 async fn delete(_id: Path<u32>) -> NoContent {
     NoContent
@@ -139,6 +144,10 @@ async fn the_return_type_decides_the_status() {
 
     let response = request(address, "GET", "/orders").await;
     assert!(response.ends_with(r#"[{"id":1},{"id":2}]"#), "{response}");
+
+    let response = request(address, "POST", "/orders/batch").await;
+    assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+    assert!(response.ends_with(r#"[{"id":3},{"id":4}]"#), "{response}");
 
     let response = request(address, "DELETE", "/orders/1").await;
     assert!(response.starts_with("HTTP/1.1 204"), "{response}");
