@@ -96,6 +96,12 @@ fn a_page_is_rendered_signed_in_or_not() {
         // Two controls of one name (#72).
         r#"<h2>Cadastre</h2><button type="button" onclick="document.getElementById('shown').textContent='Cadastre shown'">Show data</button>"#,
         r#"<h2>Zoning</h2><button type="button" onclick="document.getElementById('shown').textContent='Zoning shown'">Show data</button><p id="shown"></p>"#,
+        // Dialogs (#73): each button says what its dialog gave it.
+        r#"<button type="button" onclick="document.getElementById('said').textContent=confirm('Delete this property?')?'Deleted':'Kept'">Delete property</button>"#,
+        r#"<button type="button" onclick="alert('Saved');document.getElementById('said').textContent='Renamed to '+prompt('Rename to:','Flat')">Rename</button><p id="said"></p>"#,
+        // A guard of unsaved changes: the browser asks only of a page a person has used.
+        r#"<button type="button" onclick="window.addEventListener('beforeunload',(event)=>event.preventDefault());document.getElementById('said').textContent='Unsaved'">Edit</button>"#,
+        r#"<a href="/orders">Leave</a>"#,
     );
     std::fs::write(
         &index,
@@ -233,6 +239,50 @@ fn a_page_is_rendered_signed_in_or_not() {
             // Two buttons of one name: refused with their numbers, then picked by one.
             balise(&root, &["page", "/", "--click", "Show data"]),
             balise(&root, &["page", "/", "--click", "Show data#2"]),
+            // A confirm nothing answers is dismissed, and said.
+            balise(&root, &["page", "/", "--click", "Delete property"]),
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/",
+                    "--click",
+                    "Delete property",
+                    "--dialog",
+                    "accept",
+                ],
+            ),
+            // An alert, which takes no answer, then a prompt.
+            balise(
+                &root,
+                &["page", "/", "--click", "Rename", "--dialog", "accept=Villa"],
+            ),
+            // Two confirms of one run, in order, and an answer for nothing.
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/",
+                    "--click",
+                    "Delete property",
+                    "--click",
+                    "Delete property",
+                    "--dialog",
+                    "dismiss",
+                    "--dialog",
+                    "accept",
+                    "--dialog",
+                    "accept",
+                ],
+            ),
+            // Leaving a page that guards its changes: kept there, then let go.
+            balise(&root, &["page", "/", "--click", "Edit", "--click", "Leave"]),
+            balise(
+                &root,
+                &[
+                    "page", "/", "--click", "Edit", "--click", "Leave", "--dialog", "accept",
+                ],
+            ),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
@@ -257,6 +307,12 @@ fn a_page_is_rendered_signed_in_or_not() {
         (accessible, accessible_code),
         (twice, twice_code),
         (second, second_code),
+        (kept, kept_code),
+        (deleted, deleted_code),
+        (renamed, renamed_code),
+        (both, both_code),
+        (stayed, stayed_code),
+        (gone, gone_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
@@ -404,4 +460,47 @@ fn a_page_is_rendered_signed_in_or_not() {
     );
     assert_eq!(second_code, 0, "{second}");
     assert!(second.contains("  Zoning shown"), "{second}");
+
+    assert_eq!(kept_code, 0, "{kept}");
+    assert!(
+        kept.contains("\nDialogs (1):\n  confirm \"Delete this property?\" → dismissed (nothing answered it: `--dialog accept` accepts it)\n"),
+        "{kept}"
+    );
+    assert!(kept.contains("  Kept\n"), "{kept}");
+    assert_eq!(deleted_code, 0, "{deleted}");
+    assert!(
+        deleted.contains("  confirm \"Delete this property?\" → accepted\n"),
+        "{deleted}"
+    );
+    assert!(deleted.contains("  Deleted\n"), "{deleted}");
+    assert_eq!(renamed_code, 0, "{renamed}");
+    assert!(
+        renamed.contains("\nDialogs (2):\n  alert \"Saved\" → closed\n  prompt \"Rename to:\" → accepted with \"Villa\"\n"),
+        "{renamed}"
+    );
+    assert!(renamed.contains("  Renamed to Villa\n"), "{renamed}");
+    assert_eq!(both_code, 0, "{both}");
+    assert!(
+        both.contains("\nDialogs (2):\n  confirm \"Delete this property?\" → dismissed\n  confirm \"Delete this property?\" → accepted\n"),
+        "{both}"
+    );
+    assert!(
+        both.contains("\nnote: 1 `--dialog` answer was not used"),
+        "{both}"
+    );
+    assert!(both.contains("  Deleted\n"), "{both}");
+    assert_eq!(stayed_code, 0, "{stayed}");
+    assert!(
+        stayed.contains(
+            "\n  beforeunload → dismissed (nothing answered it: `--dialog accept` accepts it)\n"
+        ),
+        "{stayed}"
+    );
+    assert!(stayed.contains("  Unsaved\n"), "{stayed}");
+    assert_eq!(gone_code, 0, "{gone}");
+    assert!(gone.contains("\n  beforeunload → accepted\n"), "{gone}");
+    assert!(
+        gone.contains("\nPages: / → /sign-in?next=%2Forders\n"),
+        "{gone}"
+    );
 }

@@ -566,8 +566,8 @@ the page is said to have settled; an element a click reveals needs the click fir
         fix: "Run `balise dev stop`, then the command again: the browser starts again. If it keeps failing, the image of the `browser` service in `compose.yaml` is too old or too new for this version of Balise: use the one `balise new` writes.",
         explanation: r#"
 `balise page` drives the headless browser through its DevTools protocol, over a WebSocket,
-to give the page a size, a colour scheme, a time zone and safe-area insets, and to take a
-screenshot. This error means that the connection could not be opened, that the browser closed
+to give the page a size, a colour scheme, a time zone and safe-area insets, to answer its
+dialogs, and to take a screenshot. This error means that the connection could not be opened, that the browser closed
 it, or that the browser answered a command with an error, which the cause quotes.
 
 The browser of the `browser` service may have crashed, or be of a version that does not know

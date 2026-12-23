@@ -1,11 +1,13 @@
-//! `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"]`: a page of the
-//! front end rendered in a headless browser, on the app `balise dev` runs, and what it showed:
-//! its text, its links, the values of its fields, its console errors, its calls to the API
-//! with their status, and the channels it listens to. The actions run in order once the page
-//! has settled, each by the page's own script, and the report is of the page they lead to. The browser is the `browser` service of
-//! `compose.yaml`, started at the first use; the page's own script, added by `balise dev`,
-//! says once the page has settled.
+//! `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--dialog accept]`:
+//! a page of the front end rendered in a headless browser, on the app `balise dev` runs, and
+//! what it showed: its text, its links, the values of its fields, its console errors, its calls
+//! to the API with their status, and the channels it listens to. The actions run in order once
+//! the page has settled, each by the page's own script, and the report is of the page they lead
+//! to. The dialogs the page opens are answered over the browser's protocol, since they block
+//! that script. The browser is the `browser` service of `compose.yaml`, started at the first
+//! use; the page's own script, added by `balise dev`, says once the page has settled.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
@@ -23,13 +25,14 @@ use balise_core::text::format_duration;
 
 use crate::args::{Arg, Opt, Parsed};
 use crate::dev::cdp::{self, Cdp, CdpError};
+use crate::dev::dialogs::{self, Answer, Dialogs};
 use crate::dev::docker::Compose;
 use crate::value::{array, get, number, text};
 use crate::{Command, Context, Failure, Report, journal, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "page",
-    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made; the whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.",
+    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made. The dialogs of the page (`alert`, `confirm`, `prompt`, `beforeunload`) are reported under `Dialogs`; `--dialog` answers them, else they are dismissed. The whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.",
     arguments: "<path>",
     options: &[
         Opt::value(
@@ -50,6 +53,13 @@ pub const COMMAND: Command = Command {
             "text",
             &[],
             "press the button, link or control whose accessible name (visible text without hidden content, `aria-labelledby` or `aria-label`) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it. `text#2` presses the second of the controls with that name, counted from 1 in document order (DEV0032 lists them); repeatable, in order with `--fill`. The report is of the page it leads to",
+        )
+        .cli_only(),
+        Opt::value(
+            "--dialog",
+            "answer",
+            &[],
+            "answer a dialog of the page: `accept`, `dismiss`, or `accept=<text>` to type the text in a `prompt` (`accept` alone keeps its default). Repeatable: each answers the next `confirm`, `prompt` or `beforeunload` opened, in order. One that nothing answers is dismissed; an `alert` is closed and uses up no answer. Every dialog is listed under `Dialogs`",
         )
         .cli_only(),
         Opt::value(
@@ -110,7 +120,7 @@ pub const COMMAND: Command = Command {
         ),
         Opt::tool_list(
             "--actions",
-            "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"click Add\", \"click Create\"]`; `fill label=value` and `click text` as the command line's `--fill` and `--click`, `name#2` for the second of several with one name",
+            "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"click Add\", \"click Create\"]`; `fill label=value` and `click text` as the command line's `--fill` and `--click`, `name#2` for the second of several with one name; `dialog accept`, `dialog dismiss` or `dialog accept=<text>` answers the next dialog the page opens (`[\"click Delete\", \"dialog accept\"]`), else it is dismissed",
         ),
     ],
     for_agents: true,
@@ -165,7 +175,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         ));
     }
     let user = parsed.value("--as");
-    let actions = actions(parsed)?;
+    let (actions, answers) = actions(parsed)?;
     let session = session_name(parsed)?;
     let window = Window::parse(parsed)?;
     let root = project::require(&context.cwd, "page")?;
@@ -287,7 +297,23 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             return Err(failure);
         }
     };
-    let found = wait_for_report(&root, &token, config.page_timeout + MARGIN);
+    let mut dialogs = Dialogs::new(answers, !actions.is_empty());
+    let waited = wait_for_report(
+        &root,
+        &token,
+        config.page_timeout + MARGIN,
+        &mut cdp,
+        &mut dialogs,
+    );
+    let found = match waited {
+        Ok(found) => found,
+        Err(failure) => {
+            drop(cdp);
+            close(&browser);
+            let _ = std::fs::remove_file(&asked);
+            return Err(failure);
+        }
+    };
     // The screenshot is of the page the report is of: taken before the tab is closed.
     let shot = match (&found, window.screenshot) {
         (Some(found), true) if get(found, "failed").is_none() => {
@@ -304,7 +330,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
             true => "the app never received the browser",
             false => "the page never reported: it did not load, or its scripts failed first",
         };
-        return Err(Failure::problem(
+        let mut failure = Failure::problem(
             DEV0027,
             &[
                 ("page", path),
@@ -315,7 +341,12 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
                 "fix",
                 "Read `balise logs`: the front end's dev server, or the app, says why the page did not load.",
             )],
-        ));
+        );
+        if !dialogs.seen.is_empty() {
+            let block = dialogs::block(&dialogs.seen);
+            failure.message = format!("{}\n\n{block}", failure.message);
+        }
+        return Err(failure);
     };
     // What the app said of the session `--as` opened, said with the page.
     if let (Value::Object(fields), Some(notes)) = (&mut found, session_notes(&root, &token)) {
@@ -324,7 +355,17 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
     if let Some(failed) = get(&found, "failed") {
         return Err(from_event(failed));
     }
+    let unused = dialogs.unused();
     if let Value::Object(fields) = &mut found {
+        let complete = fields.iter().all(|(key, value)| match key.as_str() {
+            "settled" => *value != Value::Bool(false),
+            "failed_action" => *value == Value::Null,
+            _ => true,
+        });
+        if unused > 0 && complete {
+            notes.push(dialogs::unused_note(unused));
+        }
+        fields.push(("dialogs".into(), Value::Array(dialogs.seen)));
         for note in notes.drain(..) {
             add_note(fields, note);
         }
@@ -619,6 +660,8 @@ impl Window {
                 Failure::problem(DEV0043, &[("cause", &cause)], &[])
             })?;
         }
+        // For the events of the page's dialogs, from its load on.
+        run(cdp, "Page.enable", Vec::new()).map_err(|e| fail("Page.enable", &e))?;
         run(cdp, "Page.navigate", vec![("url", text(enter))])
             .map_err(|e| fail("Page.navigate", &e))?;
         Ok(notes)
@@ -826,9 +869,11 @@ fn missed_selector(found: &Value, path: &str, user: Option<&str>) -> Option<Fail
 }
 
 /// The actions asked, in the order of the command line: `fill label=value`, `click text`.
-/// A `name#2` is left as written: the page reads it.
-fn actions(parsed: &Parsed) -> Result<Vec<String>, Failure> {
+/// A `name#2` is left as written: the page reads it. The answers to the dialogs, in their own
+/// order, are apart: the page's script, which a dialog blocks, cannot give them.
+fn actions(parsed: &Parsed) -> Result<(Vec<String>, VecDeque<Answer>), Failure> {
     let mut out = Vec::new();
+    let mut answers = VecDeque::new();
     for (name, value) in &parsed.values {
         match *name {
             "--fill" => {
@@ -862,10 +907,24 @@ fn actions(parsed: &Parsed) -> Result<Vec<String>, Failure> {
                 }
                 out.push(format!("click {value}"));
             }
+            "--dialog" => answers.push_back(Answer::parse(value).ok_or_else(|| {
+                Failure::usage(
+                    CLI0004,
+                    &[
+                        ("value", value),
+                        ("option", "--dialog"),
+                        (
+                            "expected",
+                            "`accept`, `dismiss`, or `accept=<text>` for a prompt",
+                        ),
+                    ],
+                    &[],
+                )
+            })?),
             _ => {}
         }
     }
-    Ok(out)
+    Ok((out, answers))
 }
 
 /// The name given to `--session`, when it is one.
@@ -1064,6 +1123,11 @@ fn show(found: &Value, path: &str, user: Option<&str>) -> String {
         .collect();
     if visited.len() > 1 {
         let _ = write!(out, "\n\nPages: {}", visited.join(" → "));
+    }
+    // Before the text: a dialog dismissed is often why it did not change.
+    let seen = list(found, "dialogs");
+    if !seen.is_empty() {
+        let _ = write!(out, "\n\n{}", dialogs::block(seen));
     }
     let (shown, cut) = page_text(found);
     out.push_str("\n\nText:\n");
@@ -1328,7 +1392,7 @@ fn call_line(call: &Value) -> String {
 
 /// The same lines once, in the order they first came, each with the `request_id` of its
 /// last time and how many times it came: React runs a page's effects twice in dev.
-fn grouped<'a>(
+pub(crate) fn grouped<'a>(
     lines: impl Iterator<Item = (String, Option<&'a str>)>,
 ) -> Vec<(String, Option<&'a str>, usize)> {
     let mut out: Vec<(String, Option<&str>, usize)> = Vec::new();
@@ -1344,7 +1408,7 @@ fn grouped<'a>(
     out
 }
 
-fn repeated(times: usize) -> String {
+pub(crate) fn repeated(times: usize) -> String {
     match times {
         1 => String::new(),
         times => format!(" ×{times}"),
@@ -1367,6 +1431,7 @@ fn data(found: &Value, path: &str, user: Option<&str>) -> Value {
         ),
         ("actions".into(), kept("actions")),
         ("visited".into(), kept("visited")),
+        ("dialogs".into(), kept("dialogs")),
         ("text".into(), Value::Text(shown)),
         (
             "text_cut".into(),
@@ -1432,21 +1497,48 @@ pub(crate) fn unexpected(cause: &str) -> Failure {
     Failure::problem(EXT0001, &[("cause", cause)], &[])
 }
 
-/// The journal's record of the rendering `token`, once the page sent it.
-fn wait_for_report(root: &Path, token: &str, timeout: Duration) -> Option<Value> {
+/// The journal's record of the rendering `token`, once the page sent it. Meanwhile the dialogs
+/// of the page are answered: each blocks its script until then.
+fn wait_for_report(
+    root: &Path,
+    token: &str,
+    timeout: Duration,
+    cdp: &mut Cdp,
+    dialogs: &mut Dialogs,
+) -> Result<Option<Value>, Failure> {
     let deadline = Instant::now() + timeout;
+    let mut connected = true;
+    // A lost connection leaves the report to wait for; a command refused does not.
+    let mut answer = |connected: &mut bool, wait: Duration| {
+        if !*connected {
+            std::thread::sleep(wait);
+            return Ok(());
+        }
+        match dialogs.answer(cdp, wait, deadline) {
+            Ok(()) => Ok(()),
+            Err(CdpError::Connection(_)) => {
+                *connected = false;
+                Ok(())
+            }
+            Err(error) => Err(refused_by_browser("Page.handleJavaScriptDialog", &error)),
+        }
+    };
     loop {
+        answer(&mut connected, Duration::from_millis(100))?;
         let found = journal::read(root)
             .unwrap_or_default()
             .into_iter()
             .find(|record| record.kind() == "page" && text(&record.value, "token") == Some(token));
         if let Some(record) = found {
-            return Some(record.value);
+            // One opened since the report would hold back the screenshot.
+            if connected {
+                answer(&mut connected, Duration::from_millis(10))?;
+            }
+            return Ok(Some(record.value));
         }
         if Instant::now() >= deadline {
-            return None;
+            return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -1616,6 +1708,63 @@ mod tests {
     }
 
     #[test]
+    fn the_dialogs_are_shown_before_the_text_when_the_page_opened_some() {
+        let page = found(
+            r#"{"text":"x","dialogs":[{"kind":"confirm","message":"Delete?","accepted":false,"answered":false}]}"#,
+        );
+        let shown = show(&page, "/", None);
+        assert!(
+            shown.starts_with("/, as a visitor\n\nDialogs (1):\n  confirm \"Delete?\" → dismissed (nothing answered it: `--dialog accept` accepts it)\n\nText:\n"),
+            "{shown}"
+        );
+        assert_eq!(
+            get(&data(&page, "/", None), "dialogs"),
+            get(&page, "dialogs")
+        );
+        let none = found(r#"{"text":"x","dialogs":[]}"#);
+        assert!(!show(&none, "/", None).contains("Dialogs"));
+        assert_eq!(
+            get(&data(&found("{}"), "/", None), "dialogs"),
+            Some(&Value::Array(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn the_answers_to_dialogs_are_read_apart_from_the_actions() {
+        let given = parsed(&[
+            "/",
+            "--click",
+            "Delete",
+            "--dialog",
+            "accept",
+            "--fill",
+            "Name=a",
+            "--dialog",
+            "dismiss",
+            "--dialog=accept=Villa = 2",
+            "--dialog",
+            "accept=",
+        ])
+        .unwrap();
+        let (out, answers) = actions(&given).unwrap();
+        assert_eq!(out, ["click Delete", "fill Name=a"]);
+        assert_eq!(
+            Vec::from(answers),
+            [
+                Answer::Accept(None),
+                Answer::Dismiss,
+                Answer::Accept(Some("Villa = 2".into())),
+                Answer::Accept(Some(String::new())),
+            ]
+        );
+        for wrong in ["", "yes", "Accept", "dismiss=a"] {
+            let given = parsed(&["/", "--dialog", wrong]).unwrap();
+            let failure = actions(&given).unwrap_err();
+            assert_eq!(failure.code.code(), "CLI0004", "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_long_text_is_cut_and_said() {
         let long = "a".repeat(MAX_TEXT + 5);
         let page = found(&format!(r#"{{"text":"{long}"}}"#));
@@ -1675,7 +1824,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            actions(&given).unwrap(),
+            actions(&given).unwrap().0,
             [
                 "fill Quantity=2",
                 "click Add",
@@ -1683,10 +1832,10 @@ mod tests {
                 "click Create"
             ]
         );
-        assert!(actions(&parsed(&["/"]).unwrap()).unwrap().is_empty());
+        assert!(actions(&parsed(&["/"]).unwrap()).unwrap().0.is_empty());
         let numbered = parsed(&["/", "--fill", "Quantity#2=3", "--click", "Add#2"]).unwrap();
         assert_eq!(
-            actions(&numbered).unwrap(),
+            actions(&numbered).unwrap().0,
             ["fill Quantity#2=3", "click Add#2"]
         );
         for bad in [["--fill", "no value"], ["--fill", "=2"], ["--click", " "]] {

@@ -787,7 +787,31 @@ mod tests {
                 "--click=Create"
             ]
         );
-        // An action that is neither is the command line's own refusal.
+        // The answers to dialogs are actions too.
+        let dialogs = vec![(
+            "actions".to_string(),
+            Value::Array(
+                [
+                    "click Delete",
+                    "dialog accept",
+                    "click Rename",
+                    "dialog accept=New name",
+                ]
+                .map(|action| Value::Text(action.into()))
+                .to_vec(),
+            ),
+        )];
+        assert_eq!(
+            command_line(command, args, &dialogs).unwrap(),
+            [
+                "page",
+                "--click=Delete",
+                "--dialog=accept",
+                "--click=Rename",
+                "--dialog=accept=New name"
+            ]
+        );
+        // An action that is none of these is the command line's own refusal.
         let wait = vec![(
             "actions".to_string(),
             Value::Array(vec![Value::Text("wait 3".into())]),

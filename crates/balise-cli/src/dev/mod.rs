@@ -5,6 +5,7 @@
 pub(crate) mod app;
 mod build;
 pub mod cdp;
+pub(crate) mod dialogs;
 pub mod docker;
 pub mod front;
 pub mod ready;
