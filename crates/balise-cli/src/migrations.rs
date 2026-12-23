@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use balise_core::error_codes::{DB0006, DB0009, DEV0010};
+use balise_core::error_codes::{DB0006, DB0009, DB0058, DEV0010};
 use balise_core::json::{self, Value};
 use balise_orm::diff::{Change, Decision, diff, is_internal};
 use balise_orm::migration;
@@ -36,6 +36,9 @@ pub struct Draft {
     /// The last frozen migration when it was written: the migration it starts from. Drafts
     /// written before it was recorded have none.
     pub base: Option<String>,
+    /// The SQL Balise wrote in `text`, outside the parts written by hand. Drafts written
+    /// before it was recorded have none.
+    pub generated: Option<Vec<String>>,
 }
 
 /// What `migrations/` holds.
@@ -77,24 +80,43 @@ impl Migrations {
     }
 }
 
-/// The text of a draft's `schema.json`: the models' schema, and the migration it starts from.
-fn draft_schema(snapshot: &Snapshot, base: Option<&str>) -> String {
+/// The text of a draft's `schema.json`: the models' schema, the migration it starts from,
+/// and the SQL Balise wrote in its `up.sql`.
+pub(crate) fn draft_schema(snapshot: &Snapshot, base: Option<&str>, up: &str) -> String {
+    let mut fields = String::new();
+    if let Some(base) = base {
+        fields.push_str("  \"base\": ");
+        json::write_string(&mut fields, base);
+        fields.push_str(",\n");
+    }
+    fields.push_str("  \"generated\": [");
+    for (index, line) in migration::generated_lines(up).iter().enumerate() {
+        fields.push_str(if index == 0 { "\n    " } else { ",\n    " });
+        json::write_string(&mut fields, line);
+    }
+    fields.push_str("\n  ],\n");
     let text = snapshot.to_json();
-    let Some(base) = base else { return text };
-    let mut field = String::new();
-    json::write_string(&mut field, base);
     match text.strip_prefix("{\n") {
-        Some(rest) => format!("{{\n  \"base\": {field},\n{rest}"),
+        Some(rest) => format!("{{\n{fields}{rest}"),
         None => text,
     }
 }
 
-/// The migration a draft's `schema.json` says it starts from, if it does.
-fn draft_base(text: &str) -> Option<String> {
-    let value = json::parse(text.as_bytes()).ok()?;
-    crate::value::get(&value, "base")
-        .and_then(crate::commands::routes::as_text)
-        .map(str::to_string)
+/// The migration a draft's `schema.json` says it starts from, and the SQL Balise wrote in
+/// its `up.sql`, if it says.
+fn draft_record(text: &str) -> (Option<String>, Option<Vec<String>>) {
+    let Ok(value) = json::parse(text.as_bytes()) else {
+        return (None, None);
+    };
+    let text = |value| crate::commands::routes::as_text(value).map(str::to_string);
+    let base = crate::value::get(&value, "base").and_then(text);
+    let generated = crate::value::get(&value, "generated").map(|_| {
+        crate::value::array(&value, "generated")
+            .iter()
+            .filter_map(text)
+            .collect()
+    });
+    (base, generated)
 }
 
 /// Reads `migrations/` of the project at `root`; none yet is no migration.
@@ -123,10 +145,12 @@ pub fn read(root: &Path) -> Result<Migrations, Failure> {
             ));
         }
         if name == DRAFT {
+            let (base, generated) = draft_record(&read_text(root, &name, SCHEMA_FILE)?);
             migrations.draft = Some(Draft {
                 snapshot: read_snapshot(root, &name)?,
                 text: read_text(root, &name, SQL_FILE)?,
-                base: draft_base(&read_text(root, &name, SCHEMA_FILE)?),
+                base,
+                generated,
             });
             continue;
         }
@@ -210,7 +234,8 @@ pub struct Rewrite {
     /// The text of `up.sql`; `None` when the models are those of the last migration, and
     /// nothing is written by hand.
     pub text: Option<String>,
-    /// Data steps no longer needed, whose SQL written by hand is not kept.
+    /// Steps of columns and tables gone from the models, whose SQL written by hand is not
+    /// kept.
     pub lost: Vec<String>,
     /// Decisions recorded in the draft that match no change anymore, and are left out.
     pub stale: Vec<Decision>,
@@ -219,7 +244,8 @@ pub struct Rewrite {
 }
 
 /// The draft from the last frozen migration to `models`, with the decisions recorded in the
-/// current draft and those `given` now; with `sql`, a part for SQL written by hand.
+/// current draft and those `given` now; with `sql`, a part for SQL written by hand. It fails
+/// (`DB0058`) when writing it would erase SQL written by hand.
 pub fn rewrite(
     migrations: &Migrations,
     models: Snapshot,
@@ -273,19 +299,76 @@ pub fn rewrite(
         .cloned()
         .collect();
     let steps = sql::steps(&diff.changes, &base, &models);
+    let lost = match &migrations.draft {
+        Some(draft) => not_kept(draft, &steps, &base, &models)?,
+        None => Vec::new(),
+    };
     if sql && kept.sql.is_none() {
         kept.sql = Some(migration::sql_part());
     }
     let text = (!diff.changes.is_empty() || kept.sql.is_some())
         .then(|| migration::render(migration::DRAFT_HEADER, &used, false, &steps, &kept));
     Ok(Rewrite {
-        lost: migration::dropped_steps(&steps, &kept),
+        lost,
         stale: diff.unused,
         changes: diff.changes,
         steps,
         text,
         snapshot: models,
     })
+}
+
+/// The steps written in `draft` for a column or a table that the models no longer have,
+/// which `steps` leave out. Any other SQL written by hand that they would leave out is
+/// refused (`DB0058`): in a generated part, or in a step for what still exists, or for a
+/// name that nothing knows.
+fn not_kept(
+    draft: &Draft,
+    steps: &[Step],
+    base: &Snapshot,
+    models: &Snapshot,
+) -> Result<Vec<String>, Failure> {
+    let has = |snapshot: &Snapshot, name: &str| match name.split_once('.') {
+        Some((table, column)) => snapshot
+            .table(table)
+            .is_some_and(|t| t.columns.iter().any(|c| c.name == column)),
+        None => snapshot.table(name).is_some(),
+    };
+    let mut lines = draft
+        .generated
+        .as_ref()
+        .map(|recorded| migration::unrecorded(&draft.text, recorded))
+        .unwrap_or_default();
+    let mut lost = Vec::new();
+    for orphan in migration::orphaned(&draft.text, steps) {
+        let name = &orphan.name;
+        // Gone from the models since the draft was written, or dropped since the last
+        // migration: its step means nothing anymore.
+        let gone = !has(models, name)
+            && match orphan.before_drop {
+                true => !has(base, name) && has(&draft.snapshot, name),
+                false => has(base, name) || has(&draft.snapshot, name),
+            };
+        match gone {
+            true => lost.push(orphan.name),
+            false => lines.extend(orphan.lines),
+        }
+    }
+    if lines.is_empty() {
+        return Ok(lost);
+    }
+    lines.sort_unstable();
+    let numbers: Vec<String> = lines.iter().map(usize::to_string).collect();
+    let lines = match numbers.len() {
+        1 => format!("line {}", numbers[0]),
+        _ => format!("lines {}", numbers.join(", ")),
+    };
+    let file = format!("{DIR}/{DRAFT}/{SQL_FILE}");
+    Err(Failure::problem(
+        DB0058,
+        &[("file", &file), ("lines", &lines)],
+        &[("file", &file)],
+    ))
 }
 
 /// Writes the draft of `rewrite`, or removes it when there is none. Whether `up.sql` changed.
@@ -306,7 +389,7 @@ pub fn write_draft(
         Some(text) => {
             // Written only when it changes: `balise dev` rebuilds the app when it does.
             let base = migrations.frozen.last().map(|frozen| frozen.name.as_str());
-            let schema = draft_schema(&rewrite.snapshot, base);
+            let schema = draft_schema(&rewrite.snapshot, base, text);
             let schema_path = dir.join(SCHEMA_FILE);
             let same_schema = std::fs::read_to_string(&schema_path).is_ok_and(|s| s == schema);
             if current == Some(text.as_str()) && same_schema {

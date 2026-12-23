@@ -128,17 +128,17 @@ A generated migration is a starting point. The developer can edit it to decide w
 When a change needs data to be filled in (for example, a new required column whose value depends on another column), Balise generates the migration in three steps and leaves the middle one to write:
 
 ```sql
--- 0008_add_category.sql
--- generated: add the column as nullable
+-- Draft migration: …
+-- generated
 ALTER TABLE products ADD COLUMN category TEXT;
 
--- data: written by hand
+-- data: products.category
 UPDATE products SET category = CASE
     WHEN kind = 'X' THEN 'tools'
     WHEN kind = 'Y' THEN 'garden'
 END;
 
--- generated: enforce the constraint
+-- generated
 ALTER TABLE products ALTER COLUMN category SET NOT NULL;
 ```
 
@@ -147,7 +147,8 @@ ALTER TABLE products ALTER COLUMN category SET NOT NULL;
 - Each column or table dropped has a step of its own before the drops, `-- before drop: orders.quantity`, optional: SQL that moves what it holds elsewhere first, such as an `INSERT INTO order_lines … SELECT … FROM orders`, kept like the data steps; left as it is, the data is dropped.
 - **A column that changes type** is converted in place with `ALTER COLUMN … TYPE … USING`: `column::type` where the types have a cast, and for `jsonb` to or from `geography` (a `Json<T>` field that becomes a `Point` or a `Polygon`, or back) a conversion that reads the column as GeoJSON (`ST_GeomFromGeoJSON`, `ST_AsGeoJSON`; a JSON `null` becomes `NULL`), with a comment line above it saying so. A row whose JSON is not GeoJSON fails with `DB0014`. A pair with no cast and no known conversion (a `uuid` and an integer, a `bool` and a `DateTime`, a `jsonb` and a date, a `geography` and anything but text) is refused by the diff with `DB0057`, so `balise check`, `balise dev` and `balise migrate` stop before any SQL runs. The way through is a new column: `#[field(column = "outline_geo")]` on the field, `balise migrate --drop properties.outline`, and the rows converted under `-- before drop: properties.outline` (`UPDATE properties SET outline_geo = …;`). SQLite rebuilds the table and has no such cast.
 - Generated steps handle each engine's limits (SQLite, for example, rebuilds the table to add a `NOT NULL` constraint).
-- `balise migrate --sql` adds a part to the draft for anything the models cannot express, written by hand and kept like the data steps.
+- `balise migrate --sql` adds a part to the draft, `-- sql: written by hand`, at its end, for anything no step asks for: what the models cannot express, or a backfill that no column change asks for (a row for each new variant of an enum, `INSERT INTO … SELECT`). It runs after the generated changes, and is kept, checked, rehearsed and frozen like the data steps.
+- **SQL written by hand is never erased.** The draft is written again from the models: SQL added to a generated part or to the header (a generated statement edited included), and a data step or a step before a drop that no change asks for while its column or table still exists (or whose marker names none), stop every command that writes the draft, with `DB0058` and its lines, before anything is written. The `schema.json` of the draft records the SQL Balise wrote (`generated`), to tell it apart; a draft written before it was recorded is only checked for its steps. A step whose column or table is gone from the models is left out, and said to be.
 
 ## Draft migrations
 

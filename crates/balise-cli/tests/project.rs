@@ -762,6 +762,102 @@ fn a_leftover_draft_is_named_and_cleared_by_migrate() {
     }
 }
 
+/// SQL written by hand where the draft would be written over it, such as a backfill that no
+/// column change asks for, is refused and left as it is; in the part for it, which the error
+/// leads to, it is kept, checked and frozen.
+#[test]
+fn a_hand_written_backfill_is_never_erased() {
+    let root = new_project("backfill", &["--no-example", "--db", "sqlite"]);
+    with_models(&root, "sqlite", "    pub name: String,\n");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    with_models(
+        &root,
+        "sqlite",
+        "    pub name: String,\n    pub note: Option<String>,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let draft = root.join("migrations/draft/up.sql");
+    let generated = std::fs::read_to_string(&draft).unwrap();
+    let backfill = "UPDATE shops SET note = name;";
+
+    // Appended to the generated part, or under a data step that no change asks for, with a
+    // marker that names a column, or nothing.
+    for (marker, line) in [
+        ("", 1),
+        ("\n-- data: shops.name\n", 3),
+        ("\n-- data: written by hand\n", 3),
+    ] {
+        let written = format!("{generated}{marker}{backfill}\n");
+        std::fs::write(&draft, &written).unwrap();
+        let line = generated.lines().count() + line;
+        for command in [
+            &["migrate"][..],
+            &["migrate", "--sql"],
+            &["migrate", "freeze"],
+            &["check"],
+        ] {
+            let (out, code) = balise(&root, command, false);
+            assert_eq!(code, 1, "{command:?}: {out}");
+            assert!(
+                out.contains("DB0058")
+                    && out.contains(&format!(
+                        "`migrations/draft/up.sql` holds SQL written by hand, at line {line},"
+                    ))
+                    && out.contains("under a line that is exactly `-- sql: written by hand`"),
+                "{command:?}: {out}"
+            );
+            assert_eq!(std::fs::read_to_string(&draft).unwrap(), written);
+        }
+    }
+
+    // What the fix says: the SQL moved to the end, under the line.
+    let moved = format!("{generated}\n-- sql: written by hand\n{backfill}\n");
+    std::fs::write(&draft, &moved).unwrap();
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&draft).unwrap(), moved);
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+    let (out, code) = balise(&root, &["migrate", "freeze"], false);
+    assert_eq!(code, 0, "{out}");
+    let frozen = std::fs::read_dir(root.join("migrations"))
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("0002_"))
+        .unwrap()
+        .path();
+    let frozen = std::fs::read_to_string(frozen.join("up.sql")).unwrap();
+    assert!(frozen.contains(backfill), "{frozen}");
+
+    // A data step written for a field removed during development is left out, and said.
+    with_models(
+        &root,
+        "sqlite",
+        "    pub name: String,\n    pub note: Option<String>,\n    pub city: String,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    let sql = std::fs::read_to_string(&draft).unwrap();
+    let write =
+        "-- write: an UPDATE that fills `shops.city` on the existing rows, then delete this line";
+    assert!(sql.contains(write), "{sql}");
+    std::fs::write(&draft, sql.replace(write, "UPDATE shops SET city = name;")).unwrap();
+    with_models(
+        &root,
+        "sqlite",
+        "    pub name: String,\n    pub note: Option<String>,\n",
+    );
+    let (out, code) = balise(&root, &["migrate"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Not kept: the data step written for `shops.city`"),
+        "{out}"
+    );
+    assert!(!draft.exists(), "{out}");
+}
+
 /// A draft is rehearsed on rows before it is frozen: a data step that leaves rows out fails
 /// there, not at the deploy.
 #[test]

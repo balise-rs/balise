@@ -4205,6 +4205,7 @@ session.lifetime = "30d"
 - `DB0055` A request cannot commit part of its writes
 - `DB0056` A transaction cannot commit in the middle
 - `DB0057` A column cannot change to that type in place
+- `DB0058` The draft holds SQL that rewriting it would erase
 - `DEP0001` A version too recent to install
 - `DEP0002` A version published with fewer guarantees
 - `DEP0003` Install script refused by pnpm
