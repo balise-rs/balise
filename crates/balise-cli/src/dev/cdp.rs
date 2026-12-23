@@ -1,13 +1,15 @@
 //! A minimal client of the browser's DevTools protocol (CDP), over a WebSocket (RFC 6455) on a
 //! `TcpStream`: what `balise page` needs that the page's own script cannot do (the size of the
-//! window, the colour scheme, the time zone, the safe area, a screenshot). It sends no `Origin`,
+//! window, the colour scheme, the time zone, the safe area, a screenshot, the answer to a
+//! dialog). It sends no `Origin`,
 //! so the browser accepts it without `--remote-allow-origins`; the peer is the browser's port on
 //! this machine, so the handshake's `Sec-WebSocket-Accept` is not checked.
 //!
 //! The overrides last while the connection is open: the caller keeps the [`Cdp`] until it is done.
 
+use std::collections::VecDeque;
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -44,6 +46,12 @@ pub struct Cdp {
     next_id: u64,
     /// Bytes read and not yet part of a frame.
     buffer: Vec<u8>,
+    /// The fragments read of a message that is not whole yet.
+    partial: Vec<u8>,
+    /// The events that came while a command waited for its answer, for [`Cdp::next_event`].
+    events: VecDeque<Value>,
+    /// How long one read of an answer waits.
+    timeout: Duration,
 }
 
 impl Cdp {
@@ -89,11 +97,15 @@ impl Cdp {
             stream,
             next_id: 1,
             buffer: Vec::new(),
+            partial: Vec::new(),
+            events: VecDeque::new(),
+            timeout,
         })
     }
 
-    /// Sends a command and waits for its answer, skipping the events that come before it.
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, CdpError> {
+    /// Sends a command without waiting for its answer, which is skipped when it comes: for one
+    /// that a dialog of the page can hold back.
+    pub fn send(&mut self, method: &str, params: Value) -> Result<u64, CdpError> {
         let id = self.next_id;
         self.next_id += 1;
         let mut body = String::new();
@@ -109,11 +121,26 @@ impl Cdp {
         self.stream
             .write_all(&encode(TEXT, body.as_bytes(), key))
             .map_err(|e| CdpError::Connection(format!("cannot write to the browser: {e}")))?;
+        Ok(id)
+    }
+
+    /// Sends a command and waits for its answer; the events that come before it are kept.
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, CdpError> {
+        let id = self.send(method, params)?;
+        self.wait_at_most(self.timeout)?;
         loop {
-            let message = self.read_message()?;
+            let Some(message) = self.read_message()? else {
+                return Err(CdpError::Connection(
+                    "the browser did not answer in time".into(),
+                ));
+            };
             let Ok(message) = json::parse(&message) else {
                 continue;
             };
+            if get(&message, "method").is_some() {
+                self.events.push_back(message);
+                continue;
+            }
             let answered = match get(&message, "id") {
                 Some(Value::Number(Number::Unsigned(n))) => *n == id,
                 Some(Value::Number(Number::Integer(n))) => *n == id as i64,
@@ -136,11 +163,38 @@ impl Cdp {
         }
     }
 
+    /// The next event of the browser (`method` and `params`), in the order they came; none
+    /// when nothing comes for `wait`. The browser sends those of a domain once it is enabled.
+    pub fn next_event(&mut self, wait: Duration) -> Result<Option<Value>, CdpError> {
+        if let Some(event) = self.events.pop_front() {
+            return Ok(Some(event));
+        }
+        self.wait_at_most(wait)?;
+        while let Some(message) = self.read_message()? {
+            match json::parse(&message) {
+                Ok(message) if get(&message, "method").is_some() => return Ok(Some(message)),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn wait_at_most(&mut self, wait: Duration) -> Result<(), CdpError> {
+        // A zero timeout is refused by the system.
+        self.stream
+            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
+            .map_err(|e| {
+                CdpError::Connection(format!("cannot set the timeout of the browser: {e}"))
+            })
+    }
+
     /// The next text message, its fragments joined; a ping is answered, a close is an error.
-    fn read_message(&mut self) -> Result<Vec<u8>, CdpError> {
-        let mut message = Vec::new();
+    /// None when a read times out: what was read of the message is kept for the next one.
+    fn read_message(&mut self) -> Result<Option<Vec<u8>>, CdpError> {
         loop {
-            let (fin, opcode, payload) = self.read_frame()?;
+            let Some((fin, opcode, payload)) = self.read_frame()? else {
+                return Ok(None);
+            };
             match opcode {
                 PING => {
                     let pong = encode(PONG, &payload, mask_key());
@@ -156,20 +210,20 @@ impl Cdp {
                 }
                 // Text, binary or continuation: the message's bytes.
                 _ => {
-                    message.extend_from_slice(&payload);
+                    self.partial.extend_from_slice(&payload);
                     if fin {
-                        return Ok(message);
+                        return Ok(Some(std::mem::take(&mut self.partial)));
                     }
                 }
             }
         }
     }
 
-    fn read_frame(&mut self) -> Result<Frame, CdpError> {
+    fn read_frame(&mut self) -> Result<Option<Frame>, CdpError> {
         loop {
             if let Some((frame, used)) = decode(&self.buffer) {
                 self.buffer.drain(..used);
-                return Ok(frame);
+                return Ok(Some(frame));
             }
             let mut chunk = [0u8; 16 * 1024];
             match self.stream.read(&mut chunk) {
@@ -179,6 +233,11 @@ impl Cdp {
                     ));
                 }
                 Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    return Ok(None);
+                }
                 Err(error) => {
                     return Err(CdpError::Connection(format!(
                         "the browser did not answer: {error}"
@@ -293,7 +352,7 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::TcpListener;
 
@@ -356,7 +415,7 @@ mod tests {
     }
 
     /// A browser that upgrades, then runs `serve` on the connection.
-    fn browser(serve: impl FnOnce(TcpStream) + Send + 'static) -> String {
+    pub(crate) fn browser(serve: impl FnOnce(TcpStream) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -385,25 +444,30 @@ mod tests {
 
     /// The command a client sent: `(id, method)`.
     fn read_command(stream: &mut TcpStream) -> (u64, String) {
+        let message = read_sent(stream);
+        let id = match get(&message, "id") {
+            Some(Value::Number(Number::Unsigned(n))) => *n,
+            Some(Value::Number(Number::Integer(n))) => *n as u64,
+            other => panic!("{other:?}"),
+        };
+        (id, text(&message, "method").unwrap().to_string())
+    }
+
+    /// The whole of the next command a client sent: one frame, read to its end and not past it.
+    pub(crate) fn read_sent(stream: &mut TcpStream) -> Value {
         let mut bytes = Vec::new();
+        let mut byte = [0u8; 1];
         loop {
             if let Some(((_, _, payload), _)) = decode(&bytes) {
-                let message = json::parse(&payload).unwrap();
-                let id = match get(&message, "id") {
-                    Some(Value::Number(Number::Unsigned(n))) => *n,
-                    Some(Value::Number(Number::Integer(n))) => *n as u64,
-                    other => panic!("{other:?}"),
-                };
-                return (id, text(&message, "method").unwrap().to_string());
+                return json::parse(&payload).unwrap();
             }
-            let mut chunk = [0u8; 4096];
-            let read = stream.read(&mut chunk).unwrap();
-            bytes.extend_from_slice(&chunk[..read]);
+            stream.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
         }
     }
 
     /// A frame of a server: unmasked.
-    fn server_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn server_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
         let mut out = vec![(if fin { 0x80 } else { 0 }) | opcode];
         match payload.len() {
             len if len < 126 => out.push(len as u8),
@@ -438,6 +502,63 @@ mod tests {
             .call("Page.captureScreenshot", Value::Object(Vec::new()))
             .unwrap();
         assert_eq!(text(&result, "data"), Some("AAEC"));
+    }
+
+    #[test]
+    fn the_events_that_came_during_a_call_are_read_after_it_in_order() {
+        let address = browser(|mut stream| {
+            let (id, _) = read_command(&mut stream);
+            let mut out = server_frame(true, TEXT, br#"{"method":"Page.one"}"#);
+            out.extend(server_frame(true, TEXT, br#"{"method":"Page.two"}"#));
+            let answer = format!(r#"{{"id":{id},"result":{{}}}}"#);
+            out.extend(server_frame(true, TEXT, answer.as_bytes()));
+            // The answer of a command sent without waiting is no event.
+            out.extend(server_frame(true, TEXT, br#"{"id":99,"result":{}}"#));
+            out.extend(server_frame(true, TEXT, br#"{"method":"Page.three"}"#));
+            stream.write_all(&out).unwrap();
+            let _ = stream.read(&mut [0u8; 1]);
+        });
+        let mut cdp = Cdp::connect(&address, "/devtools/page/T1", Duration::from_secs(5)).unwrap();
+        cdp.call("A.b", Value::Object(Vec::new())).unwrap();
+        for method in ["Page.one", "Page.two", "Page.three"] {
+            let event = cdp.next_event(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(text(&event, "method"), Some(method));
+        }
+        assert!(cdp.next_event(Duration::from_millis(20)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_wait_that_ends_inside_a_message_loses_nothing_of_it() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let address = browser(move |mut stream| {
+            let event = br#"{"method":"Page.loadEventFired"}"#;
+            let (one, two) = event.split_at(10);
+            // A first fragment, then half of the frame of the second.
+            let second = server_frame(true, 0, two);
+            let mut out = server_frame(false, TEXT, one);
+            out.extend_from_slice(&second[..5]);
+            stream.write_all(&out).unwrap();
+            wait.recv().unwrap();
+            stream.write_all(&second[5..]).unwrap();
+            stream.write_all(&server_frame(true, PING, b"")).unwrap();
+            let mut pong = [0u8; 6];
+            stream.read_exact(&mut pong).unwrap();
+            assert_eq!(pong[0], 0x80 | PONG);
+        });
+        let mut cdp = Cdp::connect(&address, "/devtools/page/T1", Duration::from_secs(5)).unwrap();
+        assert!(
+            cdp.next_event(Duration::from_millis(100))
+                .unwrap()
+                .is_none()
+        );
+        go.send(()).unwrap();
+        let event = cdp.next_event(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(text(&event, "method"), Some("Page.loadEventFired"));
+        // The ping is answered while waiting; then the browser is gone.
+        assert!(matches!(
+            cdp.next_event(Duration::from_secs(5)),
+            Err(CdpError::Connection(_))
+        ));
     }
 
     #[test]
