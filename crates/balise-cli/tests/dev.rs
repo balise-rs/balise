@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use balise_cli::{Context, Machine, run};
+use balise_core::json::Value;
 
 /// A machine with Docker as the test says, and no container running; `holder` is the folder
 /// of the project whose container holds a port.
@@ -155,6 +156,25 @@ fn balise(cwd: &Path, args: &[&str], machine: &Quiet) -> (String, u8) {
         machine,
     };
     run(&args, &mut context)
+}
+
+/// The last `GET /api/hello` request in the journal. The supervisor and the front end write
+/// their lines as they come, so it may not be the last event.
+fn last_hello(root: &Path, machine: &Quiet) -> Value {
+    let (out, _) = balise(root, &["logs", "--json", "--limit", "1000"], machine);
+    let report = Value::parse(&out).unwrap();
+    let is = |event: &Value, key: &str, expected: &str| {
+        event.get(key).and_then(Value::as_str) == Some(expected)
+    };
+    report["events"]
+        .as_array()
+        .and_then(|events| {
+            events
+                .iter()
+                .rfind(|event| is(event, "method", "GET") && is(event, "path", "/api/hello"))
+        })
+        .unwrap_or_else(|| panic!("{out}"))
+        .clone()
 }
 
 /// A new project without the example, in a fresh folder named after the test.
@@ -416,9 +436,9 @@ createServer((req, res) => {
         docker: None,
         holder: None,
     };
-    // Ready, the request that found the app answering, the page refused without pnpm, then
-    // the two requests.
-    let (out, _) = balise(&root, &["logs", "--limit", "5"], &quiet);
+    // The whole journal: the supervisor's, the front end's and the app's lines have no
+    // fixed order, and their number depends on pnpm.
+    let (out, _) = balise(&root, &["logs", "--limit", "1000"], &quiet);
     assert!(out.contains("Ready: http://localhost:"), "{out}");
     assert!(out.contains("GET /api/nope → request"), "{out}");
     assert!(
@@ -432,14 +452,8 @@ createServer((req, res) => {
         out.starts_with("No route matched this request: `balise why GET /api/nope` says why."),
         "{out}"
     );
-    let (out, _) = balise(&root, &["logs", "--json", "--limit", "1"], &quiet);
-    let hello_id = out
-        .split("\"request_id\":\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
+    let last = last_hello(&root, &quiet);
+    let hello_id = last["request_id"].as_str().unwrap();
     let (out, _) = balise(&root, &["trace", hello_id], &quiet);
     assert!(
         out.starts_with("GET /api/hello → hello::hello (src/hello.rs:"),
@@ -534,8 +548,8 @@ createServer((req, res) => {
                 "GET /api/hello HTTP/1.1\r\nHost: test\r\nX-Balise-Page: /orders\r\nConnection: close\r\n\r\n",
             )
             .unwrap();
-        let (out, _) = balise(&root, &["logs", "--json", "--limit", "1"], &quiet);
-        assert!(out.contains(r#""page":"/orders""#), "{out}");
+        let last = last_hello(&root, &quiet);
+        assert_eq!(last["page"].as_str(), Some("/orders"), "{last}");
     }
 
     std::fs::write(root.join("src/hello.rs"), hello("v2")).unwrap();
