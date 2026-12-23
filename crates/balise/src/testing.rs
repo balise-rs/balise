@@ -578,8 +578,9 @@ impl<'a> TestRequest<'a> {
         self.header("authorization", &format!("Bearer {token}"))
     }
 
-    /// The JSON body: an `Input`, `CreateOrder::fake()`, or `json!({ … })` for one the app
-    /// must refuse.
+    /// The JSON body: `CreateOrder::fake()` for a valid one, changed with
+    /// `.set(|order| order.quantity = 0)`; `json!({ … })` for one the app must refuse. A
+    /// `serde_json::Value` is not taken: write it with `json!`.
     pub fn body(mut self, body: impl SendJson) -> Self {
         let mut text = String::new();
         body.write_sent(&mut text);
@@ -1241,7 +1242,8 @@ impl TestError {
     }
 
     /// Each field in error with its code, in alphabetical order:
-    /// `[("quantity", "VAL0006")]`.
+    /// `[("quantity", "VAL0006")]`. One field: `res.error().field("quantity")`. To look up
+    /// a pair: `fields().iter().any(|(field, code)| *field == "quantity" && *code == "VAL0006")`.
     pub fn fields(&self) -> Vec<(&str, &str)> {
         self.fields
             .iter()
