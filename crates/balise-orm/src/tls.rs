@@ -63,6 +63,65 @@ pub fn of(url: &str) -> Result<Tls, String> {
     })
 }
 
+/// Whether every host the driver would connect to for `url` is this machine: `localhost`,
+/// `127.0.0.0/8`, `::1`, a socket's folder, or none. Otherwise the first that is not, or
+/// `None` when it cannot be read; never anything else of the URL. It splits the URL as the
+/// driver does, which a test compares, so that the CLI needs no driver.
+pub fn database_on_this_machine(url: &str) -> Result<(), Option<String>> {
+    let read = of(url).map_err(|_| None)?.url;
+    let rest = read
+        .strip_prefix("postgres://")
+        .or_else(|| read.strip_prefix("postgresql://"))
+        .ok_or(None)?;
+    // With more than one `@`, what stands for the host may be a part of the password.
+    let nameable = read.matches('@').count() <= 1;
+    let local = |host: &str| {
+        let address = host.parse::<std::net::IpAddr>();
+        if host.is_empty()
+            || host.starts_with('/')
+            || host.eq_ignore_ascii_case("localhost")
+            || address.is_ok_and(|address| address.is_loopback())
+        {
+            return Ok(());
+        }
+        let plain = |c: char| c.is_ascii_alphanumeric() || ".-_:".contains(c);
+        Err((nameable && host.chars().all(plain)).then(|| host.to_string()))
+    };
+    // The credentials end at the first `@`, the hosts at the first `/` or `?`.
+    let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
+    let (hosts, rest) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    if !hosts.is_empty() {
+        for host in hosts.split(',') {
+            let host = match host.strip_prefix('[') {
+                Some(bracketed) => bracketed.split_once(']').ok_or(None)?.0,
+                None => host.split_once(':').map_or(host, |(host, _)| host),
+            };
+            local(&decoded(host))?;
+        }
+    }
+    let mut query = rest.split_once('?').map_or("", |(_, query)| query);
+    while !query.is_empty() {
+        let (key, after) = query.split_once('=').ok_or(None)?;
+        let (value, next) = after.split_once('&').unwrap_or((after, ""));
+        query = next;
+        // A parameter without its `=`, which the driver refuses.
+        if key.contains('&') {
+            return Err(None);
+        }
+        let key = decoded(key);
+        if key == "host" || key == "hostaddr" {
+            for host in decoded(value).split(',') {
+                // An address is never empty nor a socket.
+                if key == "hostaddr" && host.parse::<std::net::IpAddr>().is_err() {
+                    return Err(None);
+                }
+                local(host)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A value of the URL's query, its `%XX` decoded: `%2Fetc%2Fca.pem`.
 fn decoded(value: &str) -> String {
     let bytes = value.as_bytes();
@@ -446,5 +505,101 @@ mod tests {
         let missing = "sslmode=verify-ca&sslrootcert=/nowhere/ca.pem";
         let error = encrypted(&with(missing)).await.unwrap_err();
         assert_eq!(error.code, Some(DB0046), "{}", error.message);
+    }
+}
+
+#[cfg(test)]
+mod this_machine {
+    use super::*;
+
+    const HERE: Result<(), Option<&str>> = Ok(());
+    const UNREADABLE: Result<(), Option<&str>> = Err(None);
+
+    #[test]
+    fn every_form_that_names_a_host_is_read() {
+        let away = |host| Err(Some(host));
+        for (url, expected) in [
+            ("postgres://localhost/app", HERE),
+            ("postgresql://u:p@LocalHost:5433/app", HERE),
+            ("postgres://127.0.0.1/app", HERE),
+            ("postgres://127.8.9.10:5432", HERE),
+            ("postgres://[::1]:5432/app", HERE),
+            ("postgres://%2Fvar%2Frun%2Fpostgresql/app", HERE),
+            ("postgres:///app?host=/var/run/postgresql", HERE),
+            ("postgres:///app?host=%2Ftmp", HERE),
+            ("postgres:///app", HERE),
+            ("postgres://u@:5432/app", HERE),
+            ("postgres://localhost,127.0.0.1/app", HERE),
+            ("postgres://localhost/app?hostaddr=127.0.0.1", HERE),
+            ("postgres://localhost/app?sslmode=require", HERE),
+            ("postgres://u:p@db.example.com/app", away("db.example.com")),
+            ("postgres://db:5432/app", away("db")),
+            ("postgres://10.0.0.5/app", away("10.0.0.5")),
+            ("postgres://[2001:db8::1]/app", away("2001:db8::1")),
+            (
+                "postgres://localhost.example.com/app",
+                away("localhost.example.com"),
+            ),
+            ("postgres://localhost,db2/app", away("db2")),
+            (
+                "postgres:///app?host=db.example.com",
+                away("db.example.com"),
+            ),
+            ("postgres://localhost/app?host=db2", away("db2")),
+            ("postgres://localhost/app?h%6Fst=db2", away("db2")),
+            ("postgres://localhost/app?host=localhost,db2", away("db2")),
+            (
+                "postgres://localhost/app?hostaddr=10.0.0.5",
+                away("10.0.0.5"),
+            ),
+            (
+                "postgres://localhost/app?hostaddr=127.0.0.1,10.0.0.5",
+                away("10.0.0.5"),
+            ),
+            ("postgres://db%2Eexample.com/app", away("db.example.com")),
+            // A password that is not encoded is never named.
+            ("postgres://u:p@ss@localhost/app", UNREADABLE),
+            ("postgres://localhost/app?hostaddr=nowhere", UNREADABLE),
+            ("postgres://localhost/app?hostaddr=", UNREADABLE),
+            ("postgres://[::1/app", UNREADABLE),
+            ("postgres://localhost/app?host", UNREADABLE),
+            ("postgres://localhost/app?sslmode=always", UNREADABLE),
+            ("sqlite://data.db", UNREADABLE),
+            ("host=localhost dbname=app", UNREADABLE),
+        ] {
+            let found = database_on_this_machine(url);
+            assert_eq!(
+                found.as_ref().map_err(|h| h.as_deref()),
+                expected.as_ref().map_err(|h| *h),
+                "{url}"
+            );
+            #[cfg(feature = "postgres")]
+            if found.is_ok() {
+                driver_agrees(url);
+            }
+        }
+    }
+
+    /// What the driver would connect to for an accepted URL is on this machine.
+    #[cfg(feature = "postgres")]
+    fn driver_agrees(url: &str) {
+        use tokio_postgres::config::Host;
+        let config: tokio_postgres::Config = of(url).unwrap().url.parse().expect(url);
+        for host in config.get_hosts() {
+            match host {
+                Host::Tcp(host) => assert!(
+                    host.is_empty()
+                        || host.eq_ignore_ascii_case("localhost")
+                        || host.parse::<std::net::IpAddr>().unwrap().is_loopback(),
+                    "{url}"
+                ),
+                #[cfg(unix)]
+                Host::Unix(_) => {}
+            }
+        }
+        assert!(
+            config.get_hostaddrs().iter().all(|a| a.is_loopback()),
+            "{url}"
+        );
     }
 }
