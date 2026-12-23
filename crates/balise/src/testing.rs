@@ -579,7 +579,7 @@ impl<'a> TestRequest<'a> {
     }
 
     /// The JSON body: `CreateOrder::fake()` for a valid one, changed with
-    /// `.set(|order| order.quantity = 0)`; `json!({ … })` for one the app must refuse. A
+    /// `.set(|order| order.quantity = 2)`; `json!({ … })` for one the app must refuse. A
     /// `serde_json::Value` is not taken: write it with `json!`.
     pub fn body(mut self, body: impl SendJson) -> Self {
         let mut text = String::new();
