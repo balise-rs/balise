@@ -1409,7 +1409,7 @@ Makes the call and reads the answer as `T`, an `Input`, a `Vec` of them, or a
 `JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
 `T` does not declare is ignored. An `Option` of one of them is `None` for an empty body
 or a `null`. An answer that is not a success is an error, see `HttpResponse::json`.
-For both the text and the JSON of one call, see `send`(Self::send).
+For both the text and the JSON of one call, see `HttpRequest::send`.
 
 ### HttpRequest::text
 
@@ -1417,7 +1417,7 @@ For both the text and the JSON of one call, see `send`(Self::send).
 
 Makes the call and gives the answer as text. An answer that is not a success is an
 error, see `HttpResponse::text`. For both the text and the JSON of one call, see
-`send`(Self::send).
+`HttpRequest::send`.
 
 ### HttpRequest::bytes
 

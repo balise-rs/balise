@@ -393,7 +393,7 @@ impl HttpRequest {
     /// `JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
     /// `T` does not declare is ignored. An `Option` of one of them is `None` for an empty body
     /// or a `null`. An answer that is not a success is an error, see [`HttpResponse::json`].
-    /// For both the text and the JSON of one call, see [`send`](Self::send).
+    /// For both the text and the JSON of one call, see [`HttpRequest::send`].
     // Not an `async fn`, which would not take the caller's line.
     #[track_caller]
     pub fn json<T: Upstream>(mut self) -> impl Future<Output = Result<T, Error>> {
@@ -410,7 +410,7 @@ impl HttpRequest {
 
     /// Makes the call and gives the answer as text. An answer that is not a success is an
     /// error, see [`HttpResponse::text`]. For both the text and the JSON of one call, see
-    /// [`send`](Self::send).
+    /// [`HttpRequest::send`].
     pub async fn text(self) -> Result<String, Error> {
         self.send().await?.text()
     }
