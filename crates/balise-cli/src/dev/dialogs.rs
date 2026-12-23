@@ -4,7 +4,6 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
 
 use balise_core::json::Value;
 
@@ -57,40 +56,32 @@ impl Dialogs {
         self.answers.len()
     }
 
-    /// Answers what the page opens, until nothing comes for `wait`, or `deadline` passes: a
-    /// page can open dialogs without end.
-    pub fn answer(
-        &mut self,
-        cdp: &mut Cdp,
-        wait: Duration,
-        deadline: Instant,
-    ) -> Result<(), CdpError> {
-        while let Some(event) = cdp.next_event(wait)? {
-            match text(&event, "method") {
-                Some("Page.javascriptDialogOpening") => {
-                    if let Some(params) = get(&event, "params") {
-                        self.close(cdp, params)?;
-                    }
+    /// Handles one browser event when it belongs to dialogs (`Page.javascriptDialogOpening`, or
+    /// `Page.loadEventFired` when acting). Returns `Ok(None)` when handled, or `Ok(Some(event))`
+    /// for events that belong elsewhere.
+    pub fn handle(&mut self, cdp: &mut Cdp, event: Value) -> Result<Option<Value>, CdpError> {
+        match text(&event, "method") {
+            Some("Page.javascriptDialogOpening") => {
+                if let Some(params) = get(&event, "params") {
+                    self.close(cdp, params)?;
                 }
-                // The browser asks `beforeunload` only of a page a person has used, which the
-                // page's own `click()` does not make it: each document acted on is said to be.
-                // Not waited for: a dialog the page opens now would hold the answer back.
-                Some("Page.loadEventFired") if self.acting => {
-                    cdp.send(
-                        "Runtime.evaluate",
-                        Value::Object(vec![
-                            ("expression".into(), Value::Text("0".into())),
-                            ("userGesture".into(), Value::Bool(true)),
-                        ]),
-                    )?;
-                }
-                _ => {}
+                Ok(None)
             }
-            if Instant::now() >= deadline {
-                break;
+            // The browser asks `beforeunload` only of a page a person has used, which the
+            // page's own `click()` does not make it: each document acted on is said to be.
+            // Not waited for: a dialog the page opens now would hold the answer back.
+            Some("Page.loadEventFired") if self.acting => {
+                cdp.send(
+                    "Runtime.evaluate",
+                    Value::Object(vec![
+                        ("expression".into(), Value::Text("0".into())),
+                        ("userGesture".into(), Value::Bool(true)),
+                    ]),
+                )?;
+                Ok(None)
             }
+            _ => Ok(Some(event)),
         }
-        Ok(())
     }
 
     /// Closes the dialog `opening` describes, with the next answer when it asks for one.
@@ -188,6 +179,7 @@ mod tests {
     use balise_core::json;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::time::{Duration, Instant};
 
     fn parsed(json: &str) -> Value {
         json::parse(json.as_bytes()).unwrap()
@@ -254,8 +246,10 @@ mod tests {
         let answers = answers.iter().map(|a| Answer::parse(a).unwrap()).collect();
         let mut seen = Dialogs::new(answers, false);
         let deadline = Instant::now() + Duration::from_secs(5);
-        seen.answer(&mut cdp, Duration::from_millis(200), deadline)
-            .unwrap();
+        cdp.wait_while(Duration::from_millis(200), deadline, |cdp, event| {
+            seen.handle(cdp, event)
+        })
+        .unwrap();
         assert_eq!(seen.unused(), 0);
         assert_eq!(
             block(&seen.seen),
@@ -276,9 +270,10 @@ mod tests {
         let mut cdp = Cdp::connect(&address, "/devtools/page/T1", Duration::from_secs(5)).unwrap();
         let mut dialogs = Dialogs::new(VecDeque::new(), true);
         let deadline = Instant::now() + Duration::from_secs(5);
-        dialogs
-            .answer(&mut cdp, Duration::from_millis(200), deadline)
-            .unwrap();
+        cdp.wait_while(Duration::from_millis(200), deadline, |cdp, event| {
+            dialogs.handle(cdp, event)
+        })
+        .unwrap();
     }
 
     #[test]

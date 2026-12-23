@@ -33,6 +33,8 @@ beforeEach(() => {
   sent.report = undefined;
   sent.calls = [];
   sessionStorage.clear();
+  delete (window as any).__baliseCdp;
+  delete (window as any).__baliseCdpDone;
   document.cookie = `balise_page=${TOKEN}.8000`;
   // happy-dom has no layout: everything is shown.
   (Element.prototype as any).getClientRects = () => [{}];
@@ -345,4 +347,217 @@ test("the matches are counted past the thirty listed", async () => {
   assert.equal(report.failed_action.total, 40);
   assert.equal(report.failed_action.candidates.length, 30);
   assert.equal(report.failed_action.about.length, 30);
+});
+
+test("`wait` pauses between actions and at the end so delayed searches and saves settle", async () => {
+  let timer: any;
+  const page = h(
+    "div",
+    null,
+    h(
+      "label",
+      null,
+      "Town",
+      h("input", {
+        name: "town",
+        onInput: (e: any) => {
+          const val = e.currentTarget.value;
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            const btn = document.getElementById("pick-town")!;
+            btn.textContent = `Pick ${val}`;
+            btn.hidden = false;
+          }, 250);
+        },
+      }),
+    ),
+    h(
+      "button",
+      {
+        id: "pick-town",
+        type: "button",
+        hidden: true,
+        onClick: () => {
+          setTimeout(() => {
+            void globalThis.fetch("/api/save", { method: "PUT", body: JSON.stringify({ town: "Lyon" }) });
+          }, 250);
+        },
+      },
+      "Pick",
+    ),
+  );
+  const report = await renderedPage(page, ["fill Town=Lyon", "wait 350ms", "click Pick Lyon", "wait 350ms"]);
+  assert.equal(report.failed_action, null);
+  assert.deepEqual(
+    report.actions.map((a: any) => `${a.kind} ${a.text}`),
+    ["fill Town=Lyon", "wait 350ms", "click Pick Lyon", "wait 350ms"],
+  );
+  assert.ok(
+    report.calls.some((c: any) => c.method === "PUT" && c.path === "/api/save"),
+    JSON.stringify(report.calls),
+  );
+});
+
+test("point clicks resolve accessible names, CSS selectors, `#N`, `@x,y`, and keep email-like names as text", async () => {
+  const cdpCalls: any[] = [];
+  const clicked: string[] = [];
+  const page = h(
+    "div",
+    null,
+    h("canvas", { id: "c1", className: "map", "aria-label": "Map" }),
+    h("canvas", { id: "c2" }),
+    h("button", { type: "button", onClick: () => clicked.push("ann") }, "ann@example.com"),
+    h("button", { type: "button", onClick: () => clicked.push("write") }, "Write to ann@example.com, Bob"),
+    h("button", { type: "button", onClick: () => clicked.push("ab") }, "canvas@a,b"),
+  );
+  const report = await renderedPage(
+    page,
+    [
+      "click Map@50%,50%",
+      "click .map@10,20",
+      "click canvas#2@50%,50%",
+      "click @100,50",
+      "click ann@example.com",
+      "click Write to ann@example.com, Bob",
+      "click canvas@a,b",
+    ],
+    () => {
+      const box = (id: string, left: number, top: number, width: number, height: number) => {
+        const el = document.getElementById(id)!;
+        el.getBoundingClientRect = () =>
+          ({
+            x: left,
+            y: top,
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+            width,
+            height,
+            toJSON: () => ({}),
+          }) as DOMRect;
+      };
+      box("c1", 20, 40, 200, 100);
+      box("c2", 300, 40, 100, 80);
+      (window as any).__baliseCdp = (raw: string) => {
+        const msg = JSON.parse(raw);
+        cdpCalls.push(msg);
+        setTimeout(() => (window as any).__baliseCdpDone?.(msg.id), 10);
+      };
+    },
+  );
+  assert.equal(report.failed_action, null);
+  assert.deepEqual(clicked, ["ann", "write", "ab"]);
+  assert.deepEqual(
+    cdpCalls.map(({ op, x, y }) => ({ op, x, y })),
+    [
+      { op: "click", x: 120, y: 90 },
+      { op: "click", x: 30, y: 60 },
+      { op: "click", x: 350, y: 80 },
+      { op: "click", x: 100, y: 50 },
+    ],
+  );
+});
+
+const mkBox = (left: number, top: number, width: number, height: number) =>
+  ({
+    x: left,
+    y: top,
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+    toJSON: () => ({}),
+  }) as DOMRect;
+
+test("an ambiguous camelCase selector preserves case in DEV0032 candidates", async () => {
+  const report = await renderedPage(
+    h("div", null, h("div", { className: "MyHandle" }), h("div", { className: "MyHandle" })),
+    ["click .MyHandle@50%,50%"],
+  );
+  assert.equal(report.failed_action.cause, "several");
+  assert.deepEqual(report.failed_action.candidates, [".MyHandle#1", ".MyHandle#2"]);
+});
+
+test("a point click on a collapsed canvas is DEV0033", async () => {
+  const report = await renderedPage(h("canvas", { id: "flat" }), ["click #flat@50%,50%"], () => {
+    document.getElementById("flat")!.getBoundingClientRect = () => mkBox(0, 0, 200, 0);
+  });
+  assert.equal(report.failed_action.cause, "unusable");
+  assert.match(report.failed_action.detail, /has no size/);
+});
+
+test("a point outside the element is DEV0033", async () => {
+  const report = await renderedPage(h("canvas", { id: "small" }), ["click #small@250,10"], () => {
+    document.getElementById("small")!.getBoundingClientRect = () => mkBox(0, 0, 200, 100);
+  });
+  assert.equal(report.failed_action.cause, "unusable");
+  assert.match(report.failed_action.detail, /outside/);
+});
+
+test("a bad coordinate point is refused as DEV0033", async () => {
+  const report = await renderedPage(h("canvas", { id: "ok" }), ["click #ok@120%,50%"]);
+  assert.equal(report.failed_action.cause, "unusable");
+  assert.match(report.failed_action.detail, /not a valid point/);
+});
+
+test("a missing selector for a point click is DEV0031", async () => {
+  const report = await renderedPage(h("canvas", { id: "ok" }), ["click .missing@50%,50%"]);
+  assert.equal(report.failed_action.cause, "none");
+  assert.ok(report.failed_action.candidates.includes("canvas#ok"), JSON.stringify(report.failed_action));
+});
+
+test("a pointer action without the browser binding is refused as DEV0033", async () => {
+  const report = await renderedPage(h("canvas", { id: "ok" }), ["click #ok@50%,50%"], () => {
+    document.getElementById("ok")!.getBoundingClientRect = () => mkBox(10, 20, 200, 100);
+  });
+  assert.equal(report.failed_action.cause, "unusable");
+  assert.match(report.failed_action.detail, /input binding/);
+});
+
+test("drag sends exact coordinates for selectors, points, accessible names, email-like names, and relative offsets", async () => {
+  const cdpCalls: any[] = [];
+  const page = h(
+    "div",
+    null,
+    h("canvas", { id: "map" }),
+    h("div", { id: "h1", className: "handle" }),
+    h("div", { id: "h2", "aria-label": "Radius handle" }),
+    h("div", { id: "h3", "aria-label": "Write to ann@example.com, Bob" }),
+  );
+  const report = await renderedPage(
+    page,
+    [
+      "drag .handle -> +100,0",
+      "drag #map@50%,50% -> #map@70%,50%",
+      "drag Radius handle -> +80,-20",
+      "drag Write to ann@example.com, Bob -> Radius handle",
+    ],
+    () => {
+      const box = (id: string, left: number, top: number, width: number, height: number) => {
+        document.getElementById(id)!.getBoundingClientRect = () => mkBox(left, top, width, height);
+      };
+      box("map", 10, 20, 200, 100);
+      box("h1", 50, 50, 20, 20);
+      box("h2", 200, 100, 20, 20);
+      box("h3", 300, 100, 40, 20);
+      (window as any).__baliseCdp = (raw: string) => {
+        const msg = JSON.parse(raw);
+        cdpCalls.push(msg);
+        setTimeout(() => (window as any).__baliseCdpDone?.(msg.id), 10);
+      };
+    },
+  );
+  assert.equal(report.failed_action, null);
+  assert.deepEqual(
+    cdpCalls.map(({ op, x1, y1, x2, y2 }) => ({ op, x1, y1, x2, y2 })),
+    [
+      { op: "drag", x1: 60, y1: 60, x2: 160, y2: 60 },
+      { op: "drag", x1: 110, y1: 70, x2: 150, y2: 70 },
+      { op: "drag", x1: 210, y1: 110, x2: 290, y2: 90 },
+      { op: "drag", x1: 320, y1: 110, x2: 210, y2: 110 },
+    ],
+  );
 });

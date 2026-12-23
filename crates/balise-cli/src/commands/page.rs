@@ -1,11 +1,12 @@
-//! `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--dialog accept]`:
+//! `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--drag "from -> to"] [--wait 1s] [--dialog accept]`:
 //! a page of the front end rendered in a headless browser, on the app `balise dev` runs, and
 //! what it showed: its text, its links, the values of its fields, its console errors, its calls
 //! to the API with their status, and the channels it listens to. The actions run in order once
-//! the page has settled, each by the page's own script, and the report is of the page they lead
-//! to. The dialogs the page opens are answered over the browser's protocol, since they block
-//! that script. The browser is the `browser` service of `compose.yaml`, started at the first
-//! use; the page's own script, added by `balise dev`, says once the page has settled.
+//! the page has settled, each by the page's own script (with point clicks and drags sent as real
+//! mouse input over the browser's protocol), and the report is of the page they lead to. The
+//! dialogs the page opens are answered over the browser's protocol, since they block that script.
+//! The browser is the `browser` service of `compose.yaml`, started at the first use; the page's
+//! own script, added by `balise dev`, says once the page has settled.
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -21,7 +22,7 @@ use balise_core::error_codes::{
 };
 use balise_core::json::{Number, Value};
 use balise_core::sessions::{self, Jar};
-use balise_core::text::format_duration;
+use balise_core::text::{format_duration, parse_duration};
 
 use crate::args::{Arg, Opt, Parsed};
 use crate::dev::cdp::{self, Cdp, CdpError};
@@ -32,7 +33,7 @@ use crate::{Command, Context, Failure, Report, journal, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "page",
-    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill` and `--click` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made. The dialogs of the page (`alert`, `confirm`, `prompt`, `beforeunload`) are reported under `Dialogs`; `--dialog` answers them, else they are dismissed. The whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.",
+    summary: "Render a page of the front end in a headless browser, on the app `balise dev` runs: its text, its links, the values of its fields, its console errors, its calls to the API with their status, and the channels it listens to. `--as` signs in as a user of the dev database. `--fill`, `--click` (by name or at `@x,y`), `--drag` and `--wait` act on the page as a person does, in order, once it has settled, and the report is of the page they lead to, with the calls they made. The dialogs of the page (`alert`, `confirm`, `prompt`, `beforeunload`) are reported under `Dialogs`; `--dialog` answers them, else they are dismissed. The whole rendering, actions included, has `page.timeout` (15 s): a longer flow raises it in `balise.toml`. The window is 1280×800, light, in this machine's time zone unless `--width`, `--height`, `--theme`, `--timezone`, `--safe-area` or `--phone` say otherwise; the first line of the report gives what the page measured. `--inspect` gives the box and computed style of elements, `--screenshot` a PNG of the window.",
     arguments: "<path>",
     options: &[
         Opt::value(
@@ -45,14 +46,28 @@ pub const COMMAND: Command = Command {
             "--fill",
             "label=value",
             &[],
-            "type into a field, as a person does; repeatable, run in order with `--click`. The field is found by its accessible name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name` (a list's lines: `lines.1.product`), else its placeholder, whole, ignoring case and extra spaces. `name#2=value` fills the second of the fields that name matches, counted from 1 in document order. A checkbox or a radio takes `checked` or `not checked`, a select an option's text or value. Several fields (DEV0032, which numbers them) or none (DEV0031) stop the run",
+            "type into a field, as a person does; repeatable, run in order with `--click`, `--drag` and `--wait`. The field is found by its accessible name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name` (a list's lines: `lines.1.product`), else its placeholder, whole, ignoring case and extra spaces. `name#2=value` fills the second of the fields that name matches, counted from 1 in document order. A checkbox or a radio takes `checked` or `not checked`, a select an option's text or value. Several fields (DEV0032, which numbers them) or none (DEV0031) stop the run. If typing triggers a search or a save that waits before calling the API, follow it with `--wait` (such as `--wait 1s`)",
         )
         .cli_only(),
         Opt::value(
             "--click",
-            "text",
+            "target",
             &[],
-            "press the button, link or control whose accessible name (visible text without hidden content, `aria-labelledby` or `aria-label`) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it. `text#2` presses the second of the controls with that name, counted from 1 in document order (DEV0032 lists them); repeatable, in order with `--fill`. The report is of the page it leads to",
+            "press the button, link or control whose accessible name (visible text without hidden content, `aria-labelledby` or `aria-label`) is this, whole, ignoring case and extra spaces; a checkbox's label clicks it, and `text#2` picks the second in document order (DEV0032 lists them). To click a point of an element or the window, write `<target>@x,y` or `@x,y` in CSS px or `0%`–`100%` (such as `canvas@50%,50%`, `canvas#2@10,20`, `@400,300`): the target tries accessible name first, else a CSS selector, and clicks as real mouse input. Repeatable, in order with `--fill`, `--drag` and `--wait`. The report is of the page it leads to",
+        )
+        .cli_only(),
+        Opt::value(
+            "--drag",
+            "from -> to",
+            &[],
+            "press at `<from>`, move to `<to>` and release, as real mouse input; repeatable, in order with `--fill`, `--click` and `--wait`. Each end is a target (accessible name, else CSS selector, with `#N` for the Nth) at its centre or at `<target>@x,y`, or a window point `@x,y`; `<to>` can also be a relative offset in CSS px (`+100,0`, `-50,+20`). Examples: `\"canvas@50%,50% -> canvas@70%,50%\"`, `\"Radius handle -> +100,0\"`",
+        )
+        .cli_only(),
+        Opt::value(
+            "--wait",
+            "duration",
+            &[],
+            "wait this long (`500ms`, `2s`), then until the page's calls have settled; repeatable, in order with `--fill`, `--click` and `--drag`, between two actions or at the end before the report and the screenshot (for a search or a save that waits after typing, or a map loading tiles)",
         )
         .cli_only(),
         Opt::value(
@@ -120,7 +135,7 @@ pub const COMMAND: Command = Command {
         ),
         Opt::tool_list(
             "--actions",
-            "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"click Add\", \"click Create\"]`; `fill label=value` and `click text` as the command line's `--fill` and `--click`, `name#2` for the second of several with one name; `dialog accept`, `dialog dismiss` or `dialog accept=<text>` answers the next dialog the page opens (`[\"click Delete\", \"dialog accept\"]`), else it is dismissed",
+            "what to do on the page, in order, once it has settled: `[\"fill Quantity=2\", \"wait 1s\", \"click canvas@50%,50%\", \"drag Radius handle -> +100,0\", \"click Create\"]`; `fill label=value`, `click text` (or `click <target>@x,y` / `click @x,y`), `drag <from> -> <to>` (with optional `+dx,+dy` end) and `wait <duration>` as the command line's `--fill`, `--click`, `--drag` and `--wait`, `name#2` for the second of several with one name (before `@`); `dialog accept`, `dialog dismiss` or `dialog accept=<text>` answers the next dialog the page opens (`[\"click Delete\", \"dialog accept\"]`), else it is dismissed",
         ),
     ],
     for_agents: true,
@@ -662,6 +677,14 @@ impl Window {
         }
         // For the events of the page's dialogs, from its load on.
         run(cdp, "Page.enable", Vec::new()).map_err(|e| fail("Page.enable", &e))?;
+        // For pointer actions (point clicks and drags) that `dev.js` asks the browser to dispatch.
+        run(cdp, "Runtime.enable", Vec::new()).map_err(|e| fail("Runtime.enable", &e))?;
+        run(
+            cdp,
+            "Runtime.addBinding",
+            vec![("name", text("__baliseCdp"))],
+        )
+        .map_err(|e| fail("Runtime.addBinding", &e))?;
         run(cdp, "Page.navigate", vec![("url", text(enter))])
             .map_err(|e| fail("Page.navigate", &e))?;
         Ok(notes)
@@ -868,9 +891,10 @@ fn missed_selector(found: &Value, path: &str, user: Option<&str>) -> Option<Fail
     Some(failure)
 }
 
-/// The actions asked, in the order of the command line: `fill label=value`, `click text`.
-/// A `name#2` is left as written: the page reads it. The answers to the dialogs, in their own
-/// order, are apart: the page's script, which a dialog blocks, cannot give them.
+/// The actions asked, in the order of the command line: `fill label=value`, `click target`,
+/// `drag from -> to`, `wait duration`. A `name#2` is left as written: the page reads it. The
+/// answers to the dialogs, in their own order, are apart: the page's script, which a dialog
+/// blocks, cannot give them.
 fn actions(parsed: &Parsed) -> Result<(Vec<String>, VecDeque<Answer>), Failure> {
     let mut out = Vec::new();
     let mut answers = VecDeque::new();
@@ -894,18 +918,29 @@ fn actions(parsed: &Parsed) -> Result<(Vec<String>, VecDeque<Answer>), Failure> 
                 out.push(format!("fill {value}"));
             }
             "--click" => {
-                if value.trim().is_empty() {
+                validate_click(value)?;
+                out.push(format!("click {value}"));
+            }
+            "--drag" => {
+                validate_drag(value)?;
+                out.push(format!("drag {value}"));
+            }
+            "--wait" => {
+                if parse_duration(value).filter(|d| !d.is_zero()).is_none() {
                     return Err(Failure::usage(
                         CLI0004,
                         &[
                             ("value", value),
-                            ("option", "--click"),
-                            ("expected", "the text of a button or a link, `\"Create\"`"),
+                            ("option", "--wait"),
+                            (
+                                "expected",
+                                "a positive duration with a unit, `500ms` or `2s`",
+                            ),
                         ],
                         &[],
                     ));
                 }
-                out.push(format!("click {value}"));
+                out.push(format!("wait {}", value.trim()));
             }
             "--dialog" => answers.push_back(Answer::parse(value).ok_or_else(|| {
                 Failure::usage(
@@ -925,6 +960,138 @@ fn actions(parsed: &Parsed) -> Result<(Vec<String>, VecDeque<Answer>), Failure> 
         }
     }
     Ok((out, answers))
+}
+
+/// Splits `<target>@<x>,<y>` when the text after the last `@` holds a comma and every part
+/// looks like a coordinate (digits, `.`, `%`, `+`, `-`, spaces, with at least one digit), so
+/// labels such as `ann@example.com`, `Write to ann@example.com, Bob` or `canvas@a,b` stay
+/// plain names while malformed points (`@-1,5`, `canvas@120%,50%`, `canvas@10,20,30`) are
+/// refused.
+fn point_suffix(target: &str) -> Option<(&str, &str)> {
+    let (before, after) = target.rsplit_once('@')?;
+    let looks_like_coords = after.contains(',')
+        && after.bytes().any(|b| b.is_ascii_digit())
+        && after
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'%' | b'+' | b'-' | b' ' | b','));
+    looks_like_coords.then_some((before, after))
+}
+
+fn valid_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.is_empty()
+        || text == "."
+        || !text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        || text.bytes().filter(|&b| b == b'.').count() > 1
+    {
+        return None;
+    }
+    text.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+fn valid_axis(text: &str) -> bool {
+    let text = text.trim();
+    match text.strip_suffix('%') {
+        Some(pct) => valid_number(pct).is_some_and(|n| (0.0..=100.0).contains(&n)),
+        None => valid_number(text).is_some_and(|n| n >= 0.0),
+    }
+}
+
+fn valid_point_coords(coords: &str) -> bool {
+    let mut parts = coords.split(',');
+    let (Some(x), Some(y), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    valid_axis(x) && valid_axis(y)
+}
+
+fn valid_signed_number(text: &str) -> bool {
+    let text = text.trim();
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    valid_number(unsigned).is_some()
+}
+
+fn looks_like_delta(to: &str) -> bool {
+    !to.contains('@')
+        && to.split_once(',').is_some_and(|(a, b)| {
+            a.trim().starts_with(['+', '-']) || b.trim().starts_with(['+', '-'])
+        })
+}
+
+fn valid_delta(to: &str) -> bool {
+    let mut parts = to.split(',');
+    let (Some(dx), Some(dy), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    (dx.trim().starts_with(['+', '-']) || dy.trim().starts_with(['+', '-']))
+        && valid_signed_number(dx)
+        && valid_signed_number(dy)
+}
+
+fn validate_click(value: &str) -> Result<(), Failure> {
+    let bad = |expected: &str| {
+        Failure::usage(
+            CLI0004,
+            &[
+                ("value", value),
+                ("option", "--click"),
+                ("expected", expected),
+            ],
+            &[],
+        )
+    };
+    if value.trim().is_empty() {
+        return Err(bad(
+            "the text of a button or a link, `\"Create\"`, or a point `\"canvas@50%,50%\"`",
+        ));
+    }
+    if let Some((_, coords)) = point_suffix(value)
+        && !valid_point_coords(coords)
+    {
+        return Err(bad(
+            "a point `<target>@x,y` or `@x,y` with non-negative CSS px or `0%`–`100%`, such as `\"canvas@50%,50%\"`",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_drag(value: &str) -> Result<(), Failure> {
+    let bad = || {
+        Failure::usage(
+            CLI0004,
+            &[
+                ("value", value),
+                ("option", "--drag"),
+                (
+                    "expected",
+                    "`<from> -> <to>` with targets, `@x,y` points, or a relative `+dx,+dy` end, such as `\"canvas@50%,50% -> canvas@70%,50%\"` or `\"Radius handle -> +100,0\"`",
+                ),
+            ],
+            &[],
+        )
+    };
+    let Some((from, to)) = value.split_once("->") else {
+        return Err(bad());
+    };
+    let (from, to) = (from.trim(), to.trim());
+    if from.is_empty() || to.is_empty() || to.contains("->") {
+        return Err(bad());
+    }
+    if let Some((_, coords)) = point_suffix(from)
+        && !valid_point_coords(coords)
+    {
+        return Err(bad());
+    }
+    if looks_like_delta(to) {
+        if !valid_delta(to) {
+            return Err(bad());
+        }
+    } else if let Some((_, coords)) = point_suffix(to)
+        && !valid_point_coords(coords)
+    {
+        return Err(bad());
+    }
+    Ok(())
 }
 
 /// The name given to `--session`, when it is one.
@@ -982,8 +1149,11 @@ fn refused_action(action: &Value, path: &str) -> Failure {
             .collect(),
         _ => Vec::new(),
     };
+    let is_point = kind == "click" && point_suffix(given).is_some();
     let what = match kind {
         "fill" => "fields",
+        "drag" => "elements",
+        _ if is_point => "elements",
         _ => "controls",
     };
     // How many match the name: then the candidates are these matches, `name#1`, `name#2`…
@@ -1016,6 +1186,12 @@ fn refused_action(action: &Value, path: &str) -> Failure {
                 "fill" => {
                     "Use one of these labels or names as written; if the field comes after another action (a click on Add, a page that loads it), put that action first."
                 }
+                "drag" => {
+                    "Use an element's accessible name, a CSS selector (`canvas`, `.handle`), or `@x,y` as written; if it appears after another action, put that action first."
+                }
+                _ if is_point => {
+                    "Use an element's accessible name, a CSS selector (`canvas@50%,50%`), or `@x,y` as written; if it appears after another action, put that action first."
+                }
                 _ => {
                     "Use the text of one of these controls as the page shows it, whole; if it appears after another action, put that action first."
                 }
@@ -1035,6 +1211,12 @@ fn refused_action(action: &Value, path: &str) -> Failure {
             let fix = match kind {
                 "fill" => {
                     "Give the number of the one meant, as listed: `--fill \"quantity#2=3\"`; a `name` that only one field has also names it."
+                }
+                "drag" => {
+                    "Give the number of the one meant, as listed: `--drag \".handle#2 -> +100,0\"`."
+                }
+                _ if is_point => {
+                    "Give the number of the one meant before `@`, as listed: `--click \"canvas#2@50%,50%\"`."
                 }
                 _ => "Give the number of the one meant, as listed: `--click \"delete#2\"`.",
             };
@@ -1065,7 +1247,7 @@ fn refused_action(action: &Value, path: &str) -> Failure {
                 ],
                 &[(
                     "fix",
-                    "Do what the page allows: a field or a control that is disabled waits for an earlier action (a field filled, a form sent), a file is not filled, a checkbox is `checked` or `not checked`, a select takes one of its options.",
+                    "Do what the page allows: a field or a control that is disabled waits for an earlier action (a field filled, a form sent), a file is not filled, a checkbox is `checked` or `not checked`, a select takes one of its options, and a point or drag needs a sized element inside the window.",
                 )],
             )
         }
@@ -1497,8 +1679,177 @@ pub(crate) fn unexpected(cause: &str) -> Failure {
     Failure::problem(EXT0001, &[("cause", cause)], &[])
 }
 
+/// A failure of one CDP command inside the page event loop, keeping the method name for DEV0042.
+struct DispatchError {
+    method: &'static str,
+    error: CdpError,
+}
+
+impl From<CdpError> for DispatchError {
+    fn from(error: CdpError) -> Self {
+        DispatchError {
+            method: "Input.dispatchMouseEvent",
+            error,
+        }
+    }
+}
+
+/// Sends one `Input.dispatchMouseEvent` and answers any dialog it opens before returning.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_mouse(
+    cdp: &mut Cdp,
+    dialogs: &mut Dialogs,
+    kind: &str,
+    x: f64,
+    y: f64,
+    button: Option<&str>,
+    buttons: Option<u64>,
+    click_count: Option<u64>,
+) -> Result<(), DispatchError> {
+    let mut params = vec![
+        ("type".into(), Value::Text(kind.into())),
+        ("x".into(), Value::Number(Number::Float(x))),
+        ("y".into(), Value::Number(Number::Float(y))),
+    ];
+    if let Some(button) = button {
+        params.push(("button".into(), Value::Text(button.into())));
+    }
+    if let Some(buttons) = buttons {
+        params.push(("buttons".into(), Value::Number(Number::Unsigned(buttons))));
+    }
+    if let Some(count) = click_count {
+        params.push(("clickCount".into(), Value::Number(Number::Unsigned(count))));
+    }
+    cdp.call_while(
+        "Input.dispatchMouseEvent",
+        Value::Object(params),
+        |cdp, event| {
+            dialogs.handle(cdp, event).map_err(|error| DispatchError {
+                method: "Page.handleJavaScriptDialog",
+                error,
+            })
+        },
+    )?;
+    Ok(())
+}
+
+/// Dispatches a point click or drag requested by `dev.js` through `window.__baliseCdp`, answering
+/// any dialogs opened along the way, then resumes `dev.js`.
+fn dispatch_pointer(
+    cdp: &mut Cdp,
+    params: &Value,
+    dialogs: &mut Dialogs,
+    deadline: Instant,
+) -> Result<(), DispatchError> {
+    let Some(raw) = text(params, "payload") else {
+        return Ok(());
+    };
+    let Ok(payload) = balise_core::json::parse(raw.as_bytes()) else {
+        return Ok(());
+    };
+    let id = get(&payload, "id").and_then(Value::as_u64);
+    let coord = |key: &str| {
+        get(&payload, key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+    };
+    match text(&payload, "op") {
+        Some("click") => {
+            if let (Some(x), Some(y)) = (coord("x"), coord("y")) {
+                dispatch_mouse(cdp, dialogs, "mouseMoved", x, y, None, None, None)?;
+                dispatch_mouse(
+                    cdp,
+                    dialogs,
+                    "mousePressed",
+                    x,
+                    y,
+                    Some("left"),
+                    Some(1),
+                    Some(1),
+                )?;
+                dispatch_mouse(
+                    cdp,
+                    dialogs,
+                    "mouseReleased",
+                    x,
+                    y,
+                    Some("left"),
+                    Some(0),
+                    Some(1),
+                )?;
+            }
+        }
+        Some("drag") => {
+            if let (Some(x1), Some(y1), Some(x2), Some(y2)) =
+                (coord("x1"), coord("y1"), coord("x2"), coord("y2"))
+            {
+                const STEPS: usize = 10;
+                dispatch_mouse(cdp, dialogs, "mouseMoved", x1, y1, None, None, None)?;
+                dispatch_mouse(
+                    cdp,
+                    dialogs,
+                    "mousePressed",
+                    x1,
+                    y1,
+                    Some("left"),
+                    Some(1),
+                    Some(1),
+                )?;
+                for step in 1..=STEPS {
+                    cdp.wait_while(Duration::from_millis(16), deadline, |cdp, event| {
+                        dialogs.handle(cdp, event).map_err(|error| DispatchError {
+                            method: "Page.handleJavaScriptDialog",
+                            error,
+                        })
+                    })?;
+                    let t = step as f64 / STEPS as f64;
+                    let x = x1 + (x2 - x1) * t;
+                    let y = y1 + (y2 - y1) * t;
+                    dispatch_mouse(
+                        cdp,
+                        dialogs,
+                        "mouseMoved",
+                        x,
+                        y,
+                        Some("left"),
+                        Some(1),
+                        None,
+                    )?;
+                }
+                dispatch_mouse(
+                    cdp,
+                    dialogs,
+                    "mouseReleased",
+                    x2,
+                    y2,
+                    Some("left"),
+                    Some(0),
+                    Some(1),
+                )?;
+            }
+        }
+        _ => {}
+    }
+    if let Some(id) = id {
+        // Not waited for: the click may have navigated away or opened a dialog.
+        cdp.send(
+            "Runtime.evaluate",
+            Value::Object(vec![(
+                "expression".into(),
+                Value::Text(format!("window.__baliseCdpDone?.({id})")),
+            )]),
+        )
+        .map_err(|error| DispatchError {
+            method: "Runtime.evaluate",
+            error,
+        })?;
+    }
+    Ok(())
+}
+
 /// The journal's record of the rendering `token`, once the page sent it. Meanwhile the dialogs
-/// of the page are answered: each blocks its script until then.
+/// of the page are answered and pointer actions (`--click` at `@x,y`, `--drag`) are dispatched
+/// over the same DevTools connection.
 fn wait_for_report(
     root: &Path,
     token: &str,
@@ -1509,22 +1860,41 @@ fn wait_for_report(
     let deadline = Instant::now() + timeout;
     let mut connected = true;
     // A lost connection leaves the report to wait for; a command refused does not.
-    let mut answer = |connected: &mut bool, wait: Duration| {
+    let mut pump = |connected: &mut bool, wait: Duration| -> Result<(), Failure> {
         if !*connected {
             std::thread::sleep(wait);
             return Ok(());
         }
-        match dialogs.answer(cdp, wait, deadline) {
+        let result = cdp.wait_while(wait, deadline, |cdp, event| {
+            let Some(event) = dialogs.handle(cdp, event).map_err(|error| DispatchError {
+                method: "Page.handleJavaScriptDialog",
+                error,
+            })?
+            else {
+                return Ok(None);
+            };
+            if text(&event, "method") == Some("Runtime.bindingCalled")
+                && let Some(params) = get(&event, "params")
+                && text(params, "name") == Some("__baliseCdp")
+            {
+                dispatch_pointer(cdp, params, dialogs, deadline)?;
+            }
+            Ok(None)
+        });
+        match result {
             Ok(()) => Ok(()),
-            Err(CdpError::Connection(_)) => {
+            Err(DispatchError {
+                error: CdpError::Connection(_),
+                ..
+            }) => {
                 *connected = false;
                 Ok(())
             }
-            Err(error) => Err(refused_by_browser("Page.handleJavaScriptDialog", &error)),
+            Err(DispatchError { method, error }) => Err(refused_by_browser(method, &error)),
         }
     };
     loop {
-        answer(&mut connected, Duration::from_millis(100))?;
+        pump(&mut connected, Duration::from_millis(50))?;
         let found = journal::read(root)
             .unwrap_or_default()
             .into_iter()
@@ -1532,7 +1902,7 @@ fn wait_for_report(
         if let Some(record) = found {
             // One opened since the report would hold back the screenshot.
             if connected {
-                answer(&mut connected, Duration::from_millis(10))?;
+                pump(&mut connected, Duration::from_millis(10))?;
             }
             return Ok(Some(record.value));
         }
@@ -1816,9 +2186,37 @@ mod tests {
             "/orders/new",
             "--fill",
             "Quantity=2",
+            "--wait",
+            "500ms",
             "--click",
             "Add",
+            "--click",
+            "ann@example.com",
+            "--click",
+            "Write to ann@example.com, Bob",
+            "--click",
+            "canvas@a,b",
+            "--click",
+            "canvas@50%,50%",
+            "--click",
+            "canvas#2@10,20",
+            "--click",
+            "@400,300",
+            "--drag",
+            "canvas@50%,50% -> canvas@70%,50%",
+            "--drag",
+            "Radius handle -> +100,0",
+            "--drag",
+            "Write to ann@example.com, Bob -> +50,0",
+            "--drag",
+            "Radius handle -> Write to ann@example.com, Bob",
+            "--drag",
+            ".handle#2 -> -50,+20",
+            "--drag",
+            ".handle -> 0,-40",
             "--fill=Note=a=b",
+            "--wait",
+            "2s",
             "--click",
             "Create",
         ])
@@ -1827,9 +2225,23 @@ mod tests {
             actions(&given).unwrap().0,
             [
                 "fill Quantity=2",
+                "wait 500ms",
                 "click Add",
+                "click ann@example.com",
+                "click Write to ann@example.com, Bob",
+                "click canvas@a,b",
+                "click canvas@50%,50%",
+                "click canvas#2@10,20",
+                "click @400,300",
+                "drag canvas@50%,50% -> canvas@70%,50%",
+                "drag Radius handle -> +100,0",
+                "drag Write to ann@example.com, Bob -> +50,0",
+                "drag Radius handle -> Write to ann@example.com, Bob",
+                "drag .handle#2 -> -50,+20",
+                "drag .handle -> 0,-40",
                 "fill Note=a=b",
-                "click Create"
+                "wait 2s",
+                "click Create",
             ]
         );
         assert!(actions(&parsed(&["/"]).unwrap()).unwrap().0.is_empty());
@@ -1838,9 +2250,30 @@ mod tests {
             actions(&numbered).unwrap().0,
             ["fill Quantity#2=3", "click Add#2"]
         );
-        for bad in [["--fill", "no value"], ["--fill", "=2"], ["--click", " "]] {
+        for bad in [
+            ["--fill", "no value"],
+            ["--fill", "=2"],
+            ["--click", " "],
+            ["--click", "canvas@120%,50%"],
+            ["--click", "@-1,5"],
+            ["--click", "canvas@10,20,30"],
+            ["--drag", "no arrow"],
+            ["--drag", "a -> "],
+            ["--drag", " -> b"],
+            ["--drag", "a -> b -> c"],
+            ["--drag", "a -> +100,abc"],
+            ["--drag", "canvas@120%,0 -> +10,0"],
+            ["--drag", "@-1,5 -> +10,0"],
+            ["--drag", "Radius handle -> canvas@120%,50%"],
+            ["--drag", "canvas@10,20,30 -> +10,0"],
+            ["--wait", "0s"],
+            ["--wait", "0ms"],
+            ["--wait", "3"],
+            ["--wait", "abc"],
+            ["--wait", "-1s"],
+        ] {
             let failure = actions(&parsed(&["/", bad[0], bad[1]]).unwrap()).unwrap_err();
-            assert_eq!(failure.code.code(), "CLI0004");
+            assert_eq!(failure.code.code(), "CLI0004", "{bad:?}");
         }
     }
 
@@ -1953,6 +2386,166 @@ mod tests {
             "{}",
             unusable.message
         );
+        let drag_none = refused(
+            r#"{"kind":"drag","text":".missing -> +100,0","cause":"none","candidates":["canvas",".handle"]}"#,
+        );
+        assert_eq!(drag_none.code.code(), "DEV0031");
+        assert!(
+            drag_none
+                .message
+                .contains("The page has these elements: `canvas`, `.handle`."),
+            "{}",
+            drag_none.message
+        );
+        assert!(drag_none.fix.contains("CSS selector"), "{}", drag_none.fix);
+        let drag_several = refused(
+            r#"{"kind":"drag","text":".handle -> +100,0","cause":"several","candidates":[".handle#1",".handle#2"],"total":2,"about":["div","div"]}"#,
+        );
+        assert_eq!(drag_several.code.code(), "DEV0032");
+        assert!(
+            drag_several.fix.contains("--drag \".handle#2 -> +100,0\""),
+            "{}",
+            drag_several.fix
+        );
+        let point_several = refused(
+            r#"{"kind":"click","text":"canvas@50%,50%","cause":"several","candidates":["canvas#1","canvas#2"],"total":2,"about":["canvas","canvas"]}"#,
+        );
+        assert_eq!(point_several.code.code(), "DEV0032");
+        assert!(
+            point_several.fix.contains("--click \"canvas#2@50%,50%\""),
+            "{}",
+            point_several.fix
+        );
+        let drag_unusable = refused(
+            r#"{"kind":"drag","text":"canvas@50%,50% -> +5000,0","cause":"unusable","detail":"`+5000,0` (5100, 100) is outside the window (1280×800 px)"}"#,
+        );
+        assert_eq!(drag_unusable.code.code(), "DEV0033");
+        assert!(
+            drag_unusable.fix.contains("sized element"),
+            "{}",
+            drag_unusable.fix
+        );
+    }
+
+    #[test]
+    fn show_lists_wait_point_click_and_drag_actions() {
+        let page = found(
+            r#"{"text":"Done","actions":[{"kind":"fill","text":"Search=Lyon"},{"kind":"wait","text":"500ms"},{"kind":"click","text":"canvas@50%,50%"},{"kind":"drag","text":"Radius handle -> +100,0"}]}"#,
+        );
+        let shown = show(&page, "/map", None);
+        assert!(
+            shown.contains("\nActions:\n  fill Search=Lyon\n  wait 500ms\n  click canvas@50%,50%\n  drag Radius handle -> +100,0\n"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn pointer_click_and_drag_dispatch_mouse_events_and_answer_dialogs() {
+        use crate::dev::cdp::tests::{browser, read_sent, server_frame};
+        let address = browser(|mut stream| {
+            let send = |stream: &mut TcpStream, message: &str| {
+                stream
+                    .write_all(&server_frame(true, 1, message.as_bytes()))
+                    .unwrap();
+            };
+            let reply_ok = |stream: &mut TcpStream, command: &Value| {
+                let mut id = String::new();
+                balise_core::json::write_value(&mut id, get(command, "id").unwrap());
+                send(stream, &format!(r#"{{"id":{id},"result":{{}}}}"#));
+            };
+
+            // 1. Point click: mouseMoved -> mousePressed -> mouseReleased (which opens a confirm!).
+            let moved = read_sent(&mut stream);
+            assert_eq!(text(&moved, "method"), Some("Input.dispatchMouseEvent"));
+            assert_eq!(
+                text(get(&moved, "params").unwrap(), "type"),
+                Some("mouseMoved")
+            );
+            reply_ok(&mut stream, &moved);
+
+            let pressed = read_sent(&mut stream);
+            assert_eq!(
+                text(get(&pressed, "params").unwrap(), "type"),
+                Some("mousePressed")
+            );
+            assert_eq!(
+                text(get(&pressed, "params").unwrap(), "button"),
+                Some("left")
+            );
+            reply_ok(&mut stream, &pressed);
+
+            let released = read_sent(&mut stream);
+            assert_eq!(
+                text(get(&released, "params").unwrap(), "type"),
+                Some("mouseReleased")
+            );
+            // Dialog opens while mouseReleased is in flight.
+            send(
+                &mut stream,
+                r#"{"method":"Page.javascriptDialogOpening","params":{"type":"confirm","message":"Pick parcel?","defaultPrompt":""}}"#,
+            );
+            let dialog = read_sent(&mut stream);
+            assert_eq!(text(&dialog, "method"), Some("Page.handleJavaScriptDialog"));
+            assert_eq!(
+                get(get(&dialog, "params").unwrap(), "accept"),
+                Some(&Value::Bool(true))
+            );
+            reply_ok(&mut stream, &dialog);
+            reply_ok(&mut stream, &released);
+
+            let done = read_sent(&mut stream);
+            assert_eq!(text(&done, "method"), Some("Runtime.evaluate"));
+            assert_eq!(
+                text(get(&done, "params").unwrap(), "expression"),
+                Some("window.__baliseCdpDone?.(1)")
+            );
+
+            // 2. Drag: mouseMoved + mousePressed + 10 intermediate mouseMoved + mouseReleased.
+            let mut types = Vec::new();
+            for _ in 0..13 {
+                let cmd = read_sent(&mut stream);
+                assert_eq!(text(&cmd, "method"), Some("Input.dispatchMouseEvent"));
+                types.push(
+                    text(get(&cmd, "params").unwrap(), "type")
+                        .unwrap()
+                        .to_string(),
+                );
+                reply_ok(&mut stream, &cmd);
+            }
+            assert_eq!(types[0], "mouseMoved");
+            assert_eq!(types[1], "mousePressed");
+            assert!(types[2..12].iter().all(|t| t == "mouseMoved"));
+            assert_eq!(types[12], "mouseReleased");
+
+            let done = read_sent(&mut stream);
+            assert_eq!(
+                text(get(&done, "params").unwrap(), "expression"),
+                Some("window.__baliseCdpDone?.(2)")
+            );
+            let _ = stream.read(&mut [0u8; 1]);
+        });
+
+        let mut cdp = Cdp::connect(&address, "/devtools/page/T1", Duration::from_secs(5)).unwrap();
+        let mut answers = VecDeque::new();
+        answers.push_back(Answer::Accept(None));
+        let mut dialogs = Dialogs::new(answers, true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        let click_params = found(
+            r#"{"name":"__baliseCdp","payload":"{\"id\":1,\"op\":\"click\",\"x\":150,\"y\":80}"}"#,
+        );
+        dispatch_pointer(&mut cdp, &click_params, &mut dialogs, deadline)
+            .map_err(|e| e.error)
+            .unwrap();
+        assert_eq!(dialogs.seen.len(), 1);
+        assert_eq!(dialogs.unused(), 0);
+
+        let drag_params = found(
+            r#"{"name":"__baliseCdp","payload":"{\"id\":2,\"op\":\"drag\",\"x1\":10,\"y1\":20,\"x2\":110,\"y2\":20}"}"#,
+        );
+        dispatch_pointer(&mut cdp, &drag_params, &mut dialogs, deadline)
+            .map_err(|e| e.error)
+            .unwrap();
     }
 
     fn window(args: &[&str]) -> Result<Window, Failure> {

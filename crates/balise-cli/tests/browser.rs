@@ -102,6 +102,14 @@ fn a_page_is_rendered_signed_in_or_not() {
         // A guard of unsaved changes: the browser asks only of a page a person has used.
         r#"<button type="button" onclick="window.addEventListener('beforeunload',(event)=>event.preventDefault());document.getElementById('said').textContent='Unsaved'">Edit</button>"#,
         r#"<a href="/orders">Leave</a>"#,
+        // Wait, point-click, drag, and WebGL2 fixtures (#74).
+        r#"<label>Town search<input name="town_search" oninput="clearTimeout(window.__t1);var v=this.value;window.__t1=setTimeout(function(){var b=document.getElementById('town-pick');b.textContent='Pick '+v;b.hidden=false;},300)" /></label>"#,
+        r#"<button id="town-pick" type="button" hidden onclick="document.getElementById('town-out').textContent='Picked '+this.textContent">Pick</button><p id="town-out"></p>"#,
+        r#"<label>Autosave status<input name="autosave_status" oninput="clearTimeout(window.__t2);var v=this.value;window.__t2=setTimeout(function(){fetch('/api/orders?status='+encodeURIComponent(v));},600)" /></label>"#,
+        r#"<canvas id="map-canvas" aria-label="Parcel map" width="200" height="100" style="display:block;width:200px;height:100px"></canvas>"#,
+        r#"<div id="radius-handle" aria-label="Radius handle" style="width:20px;height:20px;background:#333"></div>"#,
+        r#"<p id="map-out"></p><p id="webgl-out"></p>"#,
+        r#"<script>(function(){var c=document.getElementById('map-canvas'),out=document.getElementById('map-out'),gl=c.getContext('webgl2',{failIfMajorPerformanceCaveat:true});document.getElementById('webgl-out').textContent=gl?'WebGL2 ok':'WebGL2 missing';var dragStart=null,dragged=false;c.addEventListener('pointerdown',function(e){var r=c.getBoundingClientRect();dragged=false;dragStart={x:e.clientX-r.left,y:e.clientY-r.top,trusted:e.isTrusted};});c.addEventListener('pointerup',function(e){if(!dragStart)return;var r=c.getBoundingClientRect();var dx=Math.round((e.clientX-r.left)-dragStart.x),dy=Math.round((e.clientY-r.top)-dragStart.y);if(Math.abs(dx)>5||Math.abs(dy)>5){dragged=true;out.textContent='Panned '+(Math.abs(dx-120)<=1&&Math.abs(dy)<=1?'120,0':dx+','+dy)+' trusted='+(dragStart.trusted&&e.isTrusted);}dragStart=null;});c.addEventListener('click',function(e){if(dragged)return;var r=c.getBoundingClientRect();var cx=Math.round(e.clientX-r.left),cy=Math.round(e.clientY-r.top),ok=confirm('Select parcel?');out.textContent='Clicked '+(Math.abs(cx-100)<=1&&Math.abs(cy-50)<=1?'100,50':cx+','+cy)+' trusted='+e.isTrusted+' ok='+ok;});var h=document.getElementById('radius-handle'),hStart=null;h.addEventListener('pointerdown',function(e){h.setPointerCapture(e.pointerId);hStart={x:e.clientX,y:e.clientY,moves:0,captured:h.hasPointerCapture(e.pointerId)};});h.addEventListener('pointermove',function(e){if(hStart&&e.buttons===1)hStart.moves+=1;});h.addEventListener('pointerup',function(e){if(!hStart)return;var dx=Math.round(e.clientX-hStart.x),dy=Math.round(e.clientY-hStart.y);out.textContent='Handle '+(Math.abs(dx-100)<=1&&Math.abs(dy)<=1?'100,0':dx+','+dy)+' moves='+(hStart.moves>=5)+' captured='+hStart.captured+' trusted='+e.isTrusted;hStart=null;});})();</script>"#,
     );
     std::fs::write(
         &index,
@@ -283,6 +291,56 @@ fn a_page_is_rendered_signed_in_or_not() {
                     "page", "/", "--click", "Edit", "--click", "Leave", "--dialog", "accept",
                 ],
             ),
+            // Wait between actions (debounced search) and at the end (debounced autosave).
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/",
+                    "--fill",
+                    "Town search=Lyon",
+                    "--wait",
+                    "500ms",
+                    "--click",
+                    "Pick Lyon",
+                ],
+            ),
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/orders",
+                    "--as",
+                    "ann",
+                    "--fill",
+                    "Autosave status=pending",
+                    "--wait",
+                    "800ms",
+                ],
+            ),
+            // Point click on a canvas (real trusted mouse input, opening a confirm answered by --dialog).
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/",
+                    "--click",
+                    "#map-canvas@50%,50%",
+                    "--dialog",
+                    "accept",
+                ],
+            ),
+            // Dragging a handle with setPointerCapture, and panning a canvas between two points.
+            balise(&root, &["page", "/", "--drag", "Radius handle -> +100,0"]),
+            balise(
+                &root,
+                &[
+                    "page",
+                    "/",
+                    "--drag",
+                    "#map-canvas@20%,50% -> #map-canvas@80%,50%",
+                ],
+            ),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
@@ -313,6 +371,11 @@ fn a_page_is_rendered_signed_in_or_not() {
         (both, both_code),
         (stayed, stayed_code),
         (gone, gone_code),
+        (debounced_search, debounced_search_code),
+        (debounced_save, debounced_save_code),
+        (point_click, point_click_code),
+        (handle_drag, handle_drag_code),
+        (canvas_drag, canvas_drag_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
@@ -502,5 +565,47 @@ fn a_page_is_rendered_signed_in_or_not() {
     assert!(
         gone.contains("\nPages: / → /sign-in?next=%2Forders\n"),
         "{gone}"
+    );
+
+    // The pinned browser image draws WebGL2 in software.
+    assert!(signed_in.contains("  WebGL2 ok\n"), "{signed_in}");
+
+    assert_eq!(debounced_search_code, 0, "{debounced_search}");
+    assert!(
+        debounced_search
+            .contains("\nActions:\n  fill Town search=Lyon\n  wait 500ms\n  click Pick Lyon\n"),
+        "{debounced_search}"
+    );
+    assert!(
+        debounced_search.contains("  Picked Pick Lyon\n"),
+        "{debounced_search}"
+    );
+
+    assert_eq!(debounced_save_code, 0, "{debounced_save}");
+    assert!(
+        debounced_save.contains("GET /api/orders?status=pending → 200"),
+        "{debounced_save}"
+    );
+
+    assert_eq!(point_click_code, 0, "{point_click}");
+    assert!(
+        point_click.contains("\nDialogs (1):\n  confirm \"Select parcel?\" → accepted\n"),
+        "{point_click}"
+    );
+    assert!(
+        point_click.contains("  Clicked 100,50 trusted=true ok=true\n"),
+        "{point_click}"
+    );
+
+    assert_eq!(handle_drag_code, 0, "{handle_drag}");
+    assert!(
+        handle_drag.contains("  Handle 100,0 moves=true captured=true trusted=true\n"),
+        "{handle_drag}"
+    );
+
+    assert_eq!(canvas_drag_code, 0, "{canvas_drag}");
+    assert!(
+        canvas_drag.contains("  Panned 120,0 trusted=true\n"),
+        "{canvas_drag}"
     );
 }

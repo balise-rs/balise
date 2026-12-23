@@ -2,9 +2,10 @@
 // the page throws goes to the dev server's logs, and each call to the API says the page
 // that made it. Rendered by `balise page`, the page also sends, once it has settled, its
 // text, its links, the values of its fields, its console errors, its calls to the API and
-// the channels it listens to. With actions to run (`--fill`, `--click`), it runs them in
-// order once it has settled, each followed by a new wait, and reports the calls they made;
-// what remains to run, and what was seen, survives the page's navigations in `sessionStorage`.
+// the channels it listens to. With actions to run (`--fill`, `--click`, `--drag`, `--wait`),
+// it runs them in order once it has settled, each followed by a new wait, and reports the
+// calls they made; what remains to run, and what was seen, survives the page's navigations
+// in `sessionStorage`.
 (() => {
   const base = __BALISE_API_BASE__;
   const send = window.fetch.bind(window);
@@ -586,7 +587,7 @@
     }
   }
 
-  // ---- Actions: what `--fill` and `--click` do ----
+  // ---- Actions: what `--fill`, `--click`, `--drag` and `--wait` do ----
 
   const norm = (text) => collapse(text).toLowerCase();
   const fieldShown = (field, type) =>
@@ -687,8 +688,9 @@
 
   // The refusal of a name that has matches, none of them picked: each one as it is written
   // to be picked, what it is, and how many there are.
-  function unpicked(text, { found, name, nth }) {
-    const numbers = found.map((_, i) => `${norm(name)}#${i + 1}`);
+  function unpicked(text, { found, name, nth }, preserveCase = false) {
+    const label = preserveCase ? collapse(name) : norm(name);
+    const numbers = found.map((_, i) => `${label}#${i + 1}`);
     return {
       ...refuse(nth ? "none" : "several", text, numbers),
       total: found.length,
@@ -743,7 +745,193 @@
     return { ok: true, detail: describeField(field) };
   }
 
+  const pointerTargetSelector = `${clickable}, [role=slider], [draggable="true"], input:not([type=hidden]), select, textarea, [aria-label], [aria-labelledby]`;
+
+  function pointerNamed(text) {
+    const want = norm(text);
+    const found = new Set();
+    for (const el of document.querySelectorAll(pointerTargetSelector)) {
+      if (shown(el) && textOf(el) === want) found.add(el);
+    }
+    if (!found.size) {
+      for (const label of document.querySelectorAll("label")) {
+        const control = label.control;
+        if (
+          control &&
+          shown(label) &&
+          !isHidden(control) &&
+          ["checkbox", "radio"].includes(control.type) &&
+          norm(accessibleName(control)) === want
+        ) {
+          found.add(control);
+        }
+      }
+    }
+    return [...found];
+  }
+
+  function elementsBySelector(selector) {
+    try {
+      return [...document.querySelectorAll(selector)].filter(shown);
+    } catch {
+      return [];
+    }
+  }
+
+  function pointerCandidates() {
+    const names = new Set();
+    for (const el of document.querySelectorAll(pointerTargetSelector)) {
+      if (!shown(el)) continue;
+      const name = textOf(el);
+      if (name) names.add(name);
+      if (names.size >= 15) break;
+    }
+    for (const el of document.querySelectorAll("canvas, [id], [class]")) {
+      if (!shown(el)) continue;
+      names.add(el.tagName === "CANVAS" ? nameOf(el) : el.id ? `#${el.id}` : `.${[...el.classList][0]}`);
+      if (names.size >= 30) break;
+    }
+    return [...names];
+  }
+
+  function elementsForPointer(name) {
+    const byName = pick(name, pointerNamed);
+    if (byName.el) return { ok: true, el: byName.el };
+    if (byName.found.length) return unpicked(name, byName, false);
+    const bySel = pick(name, elementsBySelector);
+    if (bySel.el) return { ok: true, el: bySel.el };
+    if (bySel.found.length) return unpicked(name, bySel, true);
+    return refuse("none", name, pointerCandidates());
+  }
+
+  function parseAxis(text) {
+    const trimmed = String(text).trim();
+    const pct = trimmed.endsWith("%");
+    const raw = pct ? trimmed.slice(0, -1).trim() : trimmed;
+    if (!/^\d+(?:\.\d+)?$/.test(raw)) return null;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return null;
+    if (pct && (value < 0 || value > 100)) return null;
+    return { value, pct };
+  }
+
+  // Splits `<target>@<x>,<y>` or `@<x>,<y>` only when every part after the last `@` looks like
+  // a coordinate (digits, `.`, `%`, `+`, `-`, spaces), so labels such as `ann@example.com`,
+  // `Write to ann@example.com, Bob` or `canvas@a,b` stay plain names while bad coordinates
+  // (`@-1,5`, `canvas@120%,50%`, `canvas@10,20,30`) are refused.
+  function parsePoint(text) {
+    const at = text.lastIndexOf("@");
+    if (at < 0) return null;
+    const after = text.slice(at + 1);
+    if (!after.includes(",") || !/\d/.test(after) || !/^[\d.%+\- ,]+$/.test(after)) return null;
+    const parts = after.split(",");
+    if (parts.length !== 2) return { error: `\`${text}\` is not a valid point \`@x,y\`` };
+    const x = parseAxis(parts[0]);
+    const y = parseAxis(parts[1]);
+    if (!x || !y) return { error: `\`${text}\` is not a valid point \`@x,y\`` };
+    return { target: text.slice(0, at).trim(), x, y };
+  }
+
+  // Matches `<dx>,<dy>` where at least one axis starts with `+` or `-`, both finite numbers.
+  function parseDelta(text) {
+    if (text.includes("@")) return null;
+    const parts = text.split(",");
+    if (parts.length !== 2) return null;
+    const [a, b] = parts.map((p) => p.trim());
+    if (!/^[+-]/.test(a) && !/^[+-]/.test(b)) return null;
+    if (!/^[+-]?\d+(?:\.\d+)?$/.test(a) || !/^[+-]?\d+(?:\.\d+)?$/.test(b)) return null;
+    const dx = Number(a);
+    const dy = Number(b);
+    return Number.isFinite(dx) && Number.isFinite(dy) ? { dx, dy } : null;
+  }
+
+  function parseDurationMs(text) {
+    const match = /^\s*(\d+)\s*(ms|s|min|m|h|d)\s*$/.exec(String(text));
+    if (!match) return null;
+    const n = Number(match[1]);
+    const factor = { ms: 1, s: 1000, m: 60_000, min: 60_000, h: 3_600_000, d: 86_400_000 }[match[2]];
+    return n > 0 ? n * factor : null;
+  }
+
+  function inViewport(x, y) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    return !(vw > 0 && (x < 0 || x > vw)) && !(vh > 0 && (y < 0 || y > vh));
+  }
+
+  function pointOnElement(el, target, spec, point) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return refuse("unusable", `\`${target}\` has no size (${round(rect.width)}×${round(rect.height)} px)`, []);
+    }
+    let ox;
+    let oy;
+    if (point) {
+      ox = point.x.pct ? (rect.width * point.x.value) / 100 : point.x.value;
+      oy = point.y.pct ? (rect.height * point.y.value) / 100 : point.y.value;
+      if (ox < 0 || ox > rect.width || oy < 0 || oy > rect.height) {
+        return refuse(
+          "unusable",
+          `\`${spec}\` is outside \`${target}\` (${round(rect.width)}×${round(rect.height)} px)`,
+          [],
+        );
+      }
+    } else {
+      ox = rect.width / 2;
+      oy = rect.height / 2;
+    }
+    const x = rect.left + ox;
+    const y = rect.top + oy;
+    if (!inViewport(x, y)) {
+      return refuse(
+        "unusable",
+        `\`${spec}\` (${round(x)}, ${round(y)}) is outside the window (${window.innerWidth}×${window.innerHeight} px)`,
+        [],
+      );
+    }
+    return { ok: true, el, x, y, detail: `${target} (${round(x)}, ${round(y)})` };
+  }
+
+  function resolvePoint(spec, { allowCenter = false, scroll = true } = {}) {
+    const point = parsePoint(spec);
+    if (point?.error) return refuse("unusable", point.error, []);
+    if (point && !point.target) {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const x = point.x.pct ? (vw * point.x.value) / 100 : point.x.value;
+      const y = point.y.pct ? (vh * point.y.value) / 100 : point.y.value;
+      if (!inViewport(x, y)) {
+        return refuse("unusable", `\`${spec}\` (${round(x)}, ${round(y)}) is outside the window (${vw}×${vh} px)`, []);
+      }
+      return { ok: true, el: null, x, y, point, target: "", detail: `${round(x)}, ${round(y)}` };
+    }
+    const target = point ? point.target : spec.trim();
+    if (!point && !allowCenter) return null;
+    const picked = elementsForPointer(target);
+    if (!picked.ok) return picked;
+    const el = picked.el;
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") {
+      return refuse("unusable", `\`${target}\` is disabled`, []);
+    }
+    if (scroll && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    }
+    const resolved = pointOnElement(el, target, spec, point);
+    if (!resolved.ok) return resolved;
+    return { ...resolved, point, target };
+  }
+
   function click(text) {
+    const point = parsePoint(text);
+    if (point) {
+      const resolved = resolvePoint(text);
+      if (!resolved.ok) return resolved;
+      return {
+        ok: true,
+        cdp: { op: "click", x: resolved.x, y: resolved.y },
+        detail: resolved.detail,
+      };
+    }
     const picked = pick(text, controlsNamed);
     const el = picked.el;
     if (!el) {
@@ -753,6 +941,45 @@
     if (el.disabled || el.getAttribute("aria-disabled") === "true") return refuse("unusable", `\`${text}\` is disabled`, []);
     el.click();
     return { ok: true, detail: textOf(el) };
+  }
+
+  function drag(spec) {
+    const arrow = spec.indexOf("->");
+    if (arrow < 0) return refuse("unusable", "a drag is `<from> -> <to>`", []);
+    const fromSpec = spec.slice(0, arrow).trim();
+    const toSpec = spec.slice(arrow + 2).trim();
+    if (!fromSpec || !toSpec || toSpec.includes("->")) return refuse("unusable", "a drag is `<from> -> <to>`", []);
+    let start = resolvePoint(fromSpec, { allowCenter: true, scroll: true });
+    if (!start.ok) return start;
+    const delta = parseDelta(toSpec);
+    let end;
+    if (delta) {
+      const x = start.x + delta.dx;
+      const y = start.y + delta.dy;
+      if (!inViewport(x, y)) {
+        return refuse(
+          "unusable",
+          `\`${toSpec}\` (${round(x)}, ${round(y)}) is outside the window (${window.innerWidth}×${window.innerHeight} px)`,
+          [],
+        );
+      }
+      end = { ok: true, el: null, x, y };
+    } else {
+      end = resolvePoint(toSpec, { allowCenter: true, scroll: false });
+      if (!end.ok && end.cause === "unusable" && end.detail.includes("outside the window")) {
+        end = resolvePoint(toSpec, { allowCenter: true, scroll: true });
+        if (end.ok && start.el) {
+          start = pointOnElement(start.el, start.target, fromSpec, start.point);
+          if (!start.ok) return start;
+        }
+      }
+      if (!end.ok) return end;
+    }
+    return {
+      ok: true,
+      cdp: { op: "drag", x1: start.x, y1: start.y, x2: end.x, y2: end.y },
+      detail: `${round(start.x)}, ${round(start.y)} -> ${round(end.x)}, ${round(end.y)}`,
+    };
   }
 
   if (!render) return;
@@ -768,10 +995,14 @@
   let inspect = stored?.inspect ?? [];
   let styles = stored?.styles ?? [];
   let index = stored?.index ?? 0;
+  let waitUntil = stored?.waitUntil ?? 0;
   const done = stored?.done ?? [];
   const visited = stored?.visited ?? [];
   let failed = null;
   let finished = false;
+  let waitingCdp = false;
+  let cdpSeq = 0;
+  let cdpPendingId = null;
 
   const here = () => location.pathname + location.search;
   const save = () => {
@@ -779,9 +1010,17 @@
     try {
       sessionStorage.setItem(
         STORE,
-        JSON.stringify({ token: render.token, started, actions, inspect, styles, index, done, visited, errors, calls }),
+        JSON.stringify({ token: render.token, started, actions, inspect, styles, index, waitUntil, done, visited, errors, calls }),
       );
     } catch {}
+  };
+  window.__baliseCdpDone = (id) => {
+    if (id !== cdpPendingId) return;
+    cdpPendingId = null;
+    waitingCdp = false;
+    changed = Date.now();
+    if (visited[visited.length - 1] !== here()) visited.push(here());
+    save();
   };
   // A page that goes away answers no more: its calls in flight are the page's, cancelled.
   window.addEventListener("pagehide", () => {
@@ -793,6 +1032,7 @@
   const finish = (settled) => {
     finished = true;
     clearInterval(timer);
+    delete window.__baliseCdpDone;
     try {
       sessionStorage.removeItem(STORE);
     } catch {}
@@ -825,11 +1065,53 @@
   const act = () => {
     const [kind, ...rest] = String(actions[index]).split(" ");
     const text = rest.join(" ");
-    const result = kind === "fill" ? fill(text) : kind === "click" ? click(text) : refuse("unusable", `no action \`${kind}\``, []);
+    if (kind === "wait") {
+      const ms = parseDurationMs(text);
+      if (!ms) {
+        failed = { kind, text, cause: "unusable", detail: `\`${text}\` is not a positive duration`, candidates: [] };
+        finish(true);
+        return;
+      }
+      waitUntil = Date.now() + ms;
+      index += 1;
+      done.push({ kind, text, detail: text.trim() });
+      save();
+      return;
+    }
+    const result =
+      kind === "fill"
+        ? fill(text)
+        : kind === "click"
+          ? click(text)
+          : kind === "drag"
+            ? drag(text)
+            : refuse("unusable", `no action \`${kind}\``, []);
     if (!result.ok) {
       const { ok, ...refusal } = result;
       failed = { kind, text, ...refusal };
       finish(true);
+      return;
+    }
+    if (result.cdp) {
+      if (typeof window.__baliseCdp !== "function") {
+        failed = {
+          kind,
+          text,
+          cause: "unusable",
+          detail: "the headless browser's input binding is not available for pointer actions",
+          candidates: [],
+        };
+        finish(true);
+        return;
+      }
+      index += 1;
+      done.push({ kind, text, detail: result.detail });
+      cdpSeq += 1;
+      const id = cdpSeq;
+      cdpPendingId = id;
+      waitingCdp = true;
+      save();
+      window.__baliseCdp(JSON.stringify({ id, ...result.cdp }));
       return;
     }
     index += 1;
@@ -845,11 +1127,11 @@
 
   const timer = setInterval(() => {
     const now = Date.now();
-    if (actions === null) {
+    if (actions === null || waitingCdp) {
       if (now >= deadline) finish(false);
       return;
     }
-    if (document.readyState === "complete" && pending === 0 && now - changed >= 500) {
+    if (document.readyState === "complete" && pending === 0 && now >= waitUntil && now - changed >= 500) {
       if (visited[visited.length - 1] !== here()) visited.push(here());
       if (index < actions.length) act();
       else finish(true);

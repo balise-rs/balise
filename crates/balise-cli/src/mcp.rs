@@ -811,13 +811,37 @@ mod tests {
                 "--dialog=accept=New name"
             ]
         );
-        // An action that is none of these is the command line's own refusal.
-        let wait = vec![(
+        // Wait, point-click and drag actions pass through to their CLI flags in order.
+        let pointer = vec![(
             "actions".to_string(),
-            Value::Array(vec![Value::Text("wait 3".into())]),
+            Value::Array(
+                [
+                    "fill Search=Lyon",
+                    "wait 500ms",
+                    "click canvas@50%,50%",
+                    "drag Radius handle -> +100,0",
+                ]
+                .map(|action| Value::Text(action.into()))
+                .to_vec(),
+            ),
         )];
-        let argv = command_line(command, args, &wait).unwrap();
-        assert_eq!(argv, ["page", "--wait=3"]);
+        assert_eq!(
+            command_line(command, args, &pointer).unwrap(),
+            [
+                "page",
+                "--fill=Search=Lyon",
+                "--wait=500ms",
+                "--click=canvas@50%,50%",
+                "--drag=Radius handle -> +100,0",
+            ]
+        );
+        // An action that is none of these is the command line's own refusal.
+        let hover = vec![(
+            "actions".to_string(),
+            Value::Array(vec![Value::Text("hover Add".into())]),
+        )];
+        let argv = command_line(command, args, &hover).unwrap();
+        assert_eq!(argv, ["page", "--hover=Add"]);
         let tool = describe((command, args));
         let actions = get(
             get(get(&tool, "inputSchema").unwrap(), "properties").unwrap(),
