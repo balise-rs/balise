@@ -4,7 +4,7 @@ error[E0277]: CMP0064: `String` cannot be read from the answer of a service
 4 |     let name: String = http.get("https://api.example.com/name").json().await?;
   |                                                                 ^^^^ Balise cannot read this type from JSON
   |
-  = help: the trait `balise::__private::Input` is not implemented for `String`
+  = help: the trait `Input` is not implemented for `String`
   = note: fix: Read the answer as a struct that derives `Input`, as a `Vec` of them when it is a list, or as a `JsonValue` when its shape is not known, in an `Option` when the body may be empty or `null`.
   = note: more: balise explain CMP0064
 help: the following other types implement trait `balise_core::input::Upstream`

@@ -1104,4 +1104,24 @@ key to upsert on either: no argument says which rows it holds for. Insert, or re
 by its condition and update it.
 "#,
     }
+    CMP0066 {
+        title: "A type that does not derive `Input`",
+        message: "`{type}` does not derive `Input`",
+        fix: "Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.",
+        explanation: r#"
+Balise builds a value from JSON or a query string only for a struct that derives `Input`:
+what `Body<T>` and `Query<T>` read, and what a helper of yours bounded by `T: Input` takes.
+
+    #[derive(Input)]
+    struct Rates { base: String }
+
+    async fn read<T: Input>(http: Http, url: &str) -> Result<T> {
+        http.get(url).json::<T>().await
+    }
+
+A `String`, a number, a `Vec` or a `JsonValue` is not an `Input`: put it in a field of a
+struct that is one. A helper that must also read lists or any JSON calls
+`.json::<T>()` with the type itself, at each call.
+"#,
+    }
 }

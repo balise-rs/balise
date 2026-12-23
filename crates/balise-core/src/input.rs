@@ -13,12 +13,21 @@ use crate::file::{File, FileSpec};
 use crate::json::{self, Number, Value};
 
 /// A struct that derives `Input`: built from a JSON body, a query string, or a multipart
-/// body when it has `File` fields, with its rules.
+/// body when it has `File` fields, with its rules. Only the derive implements it; an app
+/// names it to bound a helper of its own, `fn get<T: Input>(…)`.
+#[diagnostic::on_unimplemented(
+    message = "CMP0066: `{Self}` does not derive `Input`",
+    label = "not an `Input`",
+    note = "fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.",
+    note = "more: balise explain CMP0066"
+)]
 pub trait Input: Sized {
     /// Its `File` fields: a body with files is read as multipart, and the route's limits
     /// follow them.
+    #[doc(hidden)]
     const FILES: &'static [FileSpec] = &[];
 
+    #[doc(hidden)]
     fn from_fields(fields: Fields) -> Result<Self, FieldErrors>;
 
     /// Where this input and the inputs it holds are linked to a model (`#[input(model = …)]`),

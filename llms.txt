@@ -424,6 +424,11 @@ JSON object). The JSON another service answers is read by `http.get(url).json::<
 without the rules; a root list is `json::<Vec<T>>()`, and JSON of any shape is
 `json::<JsonValue>()`.
 
+The trait of the same name, `Input`, bounds a helper of your own, such as one for many
+calls of the same shape, `async fn get<T: Input>(http: Http, url: &str) -> Result<T>`,
+which returns `http.get(url).json::<T>().await`. A type without the derive is
+`CMP0066`.
+
 Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(at_least_one)]`, `#[input(default)]`, `#[input(fake)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
 Methods it writes:
@@ -4114,6 +4119,7 @@ session.lifetime = "30d"
 - `CMP0063` A bound that does not fit its field's type
 - `CMP0064` Answer type not readable
 - `CMP0065` An upsert key no unique key of the model has
+- `CMP0066` A type that does not derive `Input`
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database
