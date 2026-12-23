@@ -68,7 +68,10 @@ dependencies = [
  "balise-realtime",
  "balise-settings",
  "getrandom 0.4.3",
+ "libc",
+ "linkme",
  "sha2",
+ "tokio",
  "uuid",
 ]
 

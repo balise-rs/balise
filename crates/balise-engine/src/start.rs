@@ -1,5 +1,7 @@
 //! What the application's binary does when it starts: serve, or run `config check`.
 
+use std::io::IsTerminal;
+
 use balise_core::command::{self, Arg, Args, Parsed};
 use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment, Kind, Requirement, settings};
@@ -63,7 +65,7 @@ pub fn start(files: Files, build: Environment) -> ! {
             // The first word only: what follows may be a password typed in the wrong place.
             let name = words[0].split('=').next().unwrap_or_default();
             let event = Event::coded(Level::Error, CFG0008, &[("command", name)]);
-            println!("{}", event.render_text(color()));
+            complain(&event);
             std::process::exit(2)
         }
     }
@@ -127,7 +129,7 @@ fn module_binary_command(
                 .iter()
                 .map(|c| format!("  ./app {}  {}", c.name, c.about))
                 .collect();
-            println!("{}", lines.join("\n"));
+            eprintln!("{}", lines.join("\n"));
             return 0;
         }
         let names: Vec<String> = group
@@ -135,18 +137,23 @@ fn module_binary_command(
             .map(|c| format!("`{}`", c.name.trim_start_matches(first).trim_start()))
             .collect();
         let problem = format!("it is followed by {}", names.join(" or "));
-        println!("{}", command::refused(first, &problem).render_text(color()));
+        complain(&command::refused(first, &problem));
         return 2;
     };
     let args = (command.args)();
     match command::parse(command.name, &args, given) {
         Ok(Parsed::Run(args)) => binary_command(files, build, variables, command, args),
         Ok(Parsed::Help) => {
-            println!("{}", command::usage(command.name, command.about, &args));
+            let usage = command::usage(command.name, command.about, &args);
+            // The stdout of a command for people holds its result only.
+            match command.for_people {
+                true => eprintln!("{usage}"),
+                false => println!("{usage}"),
+            }
             0
         }
         Err(event) => {
-            println!("{}", event.render_text(color()));
+            complain(&event);
             2
         }
     }
@@ -169,7 +176,7 @@ fn binary_command(
         }
         // For a person, the errors are written as text, not as the app's logs.
         for event in events {
-            println!("{}", event.render_text(color()));
+            complain(event);
         }
         std::process::exit(1)
     };
@@ -181,7 +188,16 @@ fn binary_command(
         Ok(loaded) => loaded.config,
         Err(errors) => stop(&errors, environment),
     };
-    log::install(Logger::stdout(config.log_format, config.log_level));
+    // The stdout of a command for people holds its result only.
+    let logger = Logger::stdout(config.log_format, config.log_level);
+    log::install(match command.for_people {
+        true => Logger {
+            sink: Sink::Stderr,
+            color: false,
+            ..logger
+        },
+        false => logger,
+    });
     registry::configure(&config);
     let ran = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -202,8 +218,8 @@ fn binary_command(
                 true => 2,
                 false => 1,
             };
-            match command.for_people {
-                true => println!("{}", event.render_text(color())),
+            match command.for_people || status == 2 {
+                true => complain(&event),
                 false => event.emit(),
             }
             status
@@ -241,7 +257,7 @@ fn check(files: Files, build: Environment, variables: &[(String, String)], args:
             return 0;
         }
         Err(event) => {
-            println!("{}", event.render_text(color()));
+            complain(&event);
             return 2;
         }
     };
@@ -488,6 +504,12 @@ fn report(files: Files, build: Environment, variables: &[(String, String)]) -> i
     balise_core::json::write_value(&mut out, &Value::Object(fields));
     println!("{out}");
     i32::from(failed)
+}
+
+/// Writes on stderr what a command refuses: its stdout is for its result.
+fn complain(event: &Event) {
+    let color = color() && std::io::stderr().is_terminal();
+    eprintln!("{}", event.render_text(color));
 }
 
 /// Colors for a person at a terminal, never with `NO_COLOR`.

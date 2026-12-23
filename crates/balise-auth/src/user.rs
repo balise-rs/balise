@@ -8,6 +8,7 @@ use balise_core::cookies;
 use balise_core::error::Error;
 use balise_core::error_codes::{AUTH0001, AUTH0002, AUTH0003};
 use balise_core::extract::FromParam;
+use balise_core::input::ModelRules;
 use balise_core::time::DateTime;
 use balise_orm::{Db, Id, Model, Row, row_column};
 
@@ -18,7 +19,7 @@ use crate::table::RowId;
 
 /// The app's user model, as `#[auth::user]` writes it: never implemented by hand.
 #[doc(hidden)]
-pub trait AuthUser: Model {
+pub trait AuthUser: Model + ModelRules {
     /// What users sign in with, in messages: `email` or `username`.
     const IDENTIFIER: &'static str;
     /// The user whose identifier this is, as sign-up wrote it.
@@ -32,6 +33,8 @@ pub trait AuthUser: Model {
         id: Id<Self>,
         hash: String,
     ) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Confirms the email of the account, now; nothing without an email to confirm.
+    fn confirm(db: Db, id: Id<Self>) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// An identifier as sign-up writes it and sign-in compares it: without the spaces around it,

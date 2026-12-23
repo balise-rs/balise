@@ -544,7 +544,8 @@ pub mod __private {
         #[cfg(feature = "dev")]
         pub use balise_auth::dev_sign_in;
         pub use balise_auth::{
-            AuthUser, authenticate, invalid_link, link, link_requirements, redeem,
+            __register_user_model, Answer, AuthUser, Delays, Terminal, USER_MODELS, UserModel,
+            authenticate, invalid_link, link, link_requirements, redeem,
         };
     }
 

@@ -4062,6 +4062,12 @@ session.lifetime = "30d"
 - `AUTH0005` A link that no longer works
 - `AUTH0006` No public URL for the links of mails
 - `AUTH0007` Production session requires HTTPS
+- `AUTH0008` A field that cannot be typed
+- `AUTH0009` A value is missing and cannot be asked
+- `AUTH0010` No account to change
+- `AUTH0011` A value given to a command of accounts is refused
+- `AUTH0012` No single user model for the commands of accounts
+- `AUTH0013` No password rule for the commands of accounts
 - `CFG0001` Unknown setting
 - `CFG0002` Invalid setting value
 - `CFG0003` Unknown environment

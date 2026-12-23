@@ -14,15 +14,24 @@
 //! before. By email, the links of its mails, which confirm an email or reset a password,
 //! hold a token that works once.
 
+mod accounts;
+mod commands;
 mod current;
 mod password;
 mod session;
 mod session_cache;
 mod settings;
 mod table;
+mod terminal;
 mod tokens;
 mod user;
 
+#[doc(hidden)]
+pub use accounts::Delays;
+#[doc(hidden)]
+pub use balise_core::registry::__linkme;
+#[doc(hidden)]
+pub use commands::{USER_MODELS, UserCommand, UserModel};
 pub use current::Current;
 pub use password::hash_password;
 pub use session::Sessions;
@@ -32,6 +41,8 @@ pub use session::dev_sign_in;
 #[doc(hidden)]
 pub use session::{SessionUser, test_session};
 pub use settings::password_at_sign_up;
+#[doc(hidden)]
+pub use terminal::{Answer, Terminal, Tty};
 pub use tokens::Purpose;
 #[doc(hidden)]
 pub use tokens::{invalid_link, link, link_requirements, redeem};
