@@ -233,7 +233,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
   call with `.pinned("sha256:<64 hex>")` (SPKI SHA-256, `https://` only; wrong key is `502`
   `UPS0011` before sending the request, malformed pin or `http://` is `500` `UPS0012`). A route that
-  answers on a status itself reads `.send().await?` and `response.status()`. A stream of
+  answers on a status itself reads `.send().await?` and `response.status()`; also to get both
+  `response.text()?` and `response.json::<T>()?` from one call. A stream of
   server-sent events is read one by one, in a `balise::spawn` task:
   `let mut events = http.get(url).events().await?;` then `while let Some(event) =
   events.next().await? { … }` (`event.name()`, `event.json::<T>()`); a cut is `UPS0013`, and the app

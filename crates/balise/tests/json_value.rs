@@ -80,6 +80,26 @@ async fn rows(port: Path<u16>, http: Http) -> Result<Buildings> {
     })
 }
 
+#[derive(Output)]
+struct RawAndTyped {
+    raw: String,
+    id: String,
+}
+
+#[get("/both/{port}")]
+async fn both(port: Path<u16>, http: Http) -> Result<RawAndTyped> {
+    let response = http
+        .get(&format!("http://127.0.0.1:{port}/both"))
+        .send()
+        .await?;
+    let raw = response.text()?;
+    let building = response.json::<Building>()?;
+    Ok(RawAndTyped {
+        raw,
+        id: building.id,
+    })
+}
+
 async fn service(body: &'static str) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -184,6 +204,18 @@ async fn a_root_list_of_inputs_is_read_tolerating_undeclared_fields_and_rules() 
     let port = service("[]").await;
     let response = get(format!("/rows/{port}")).await;
     assert_eq!(body(&response), r#"{"count":0,"ids":[]}"#);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_send_gives_both_the_text_and_the_typed_fields() {
+    // `extra` is not declared by `Building`, and the spacing and order are the service's.
+    let port = service(r#"{ "floors": 2, "extra": [1], "id": "b1" }"#).await;
+    let response = get(format!("/both/{port}")).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(
+        body(&response),
+        r#"{"raw":"{ \"floors\": 2, \"extra\": [1], \"id\": \"b1\" }","id":"b1"}"#
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
