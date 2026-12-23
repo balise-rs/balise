@@ -2,15 +2,13 @@
 
 A Rust web framework designed to be used by AI coding agents.
 
-Balise is a pre-release: its API can still change between versions.
+Balise is before 1.0: its API can still change between versions.
 
 ## Install
 
 The `balise` launcher is installed once per machine. It needs Rust and, to run a project, Docker:
 
-    cargo install balise --version '>=0.1.0-alpha'
-
-Without `--version`, cargo skips pre-releases and finds nothing to install.
+    cargo install balise
 
 ## Start a project
 

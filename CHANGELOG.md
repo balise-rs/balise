@@ -2,6 +2,57 @@
 
 What changed in each version of Balise, newest first, written for the people who build with it and for their agents. A section says what is new, what to change in a project, the new error codes and what is known not to work yet. Read the section of the version you move to; `balise explain <CODE>` explains any error code, and `balise explain api` prints the API of your project's version.
 
+## 0.2.0
+
+The first version without a pre-release suffix: `cargo install balise` installs the launcher, with no `--version`. Balise is still before 1.0: its API can change between versions, and each change is written here.
+
+### What's new
+
+**Commands of the app**
+- `#[balise::command]` declares work that a person or a script starts on the machine, such as an import, a repair or an export (#171): `async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`. Its arguments are a struct with `#[derive(CommandArgs)]`: `file: String` is `<file>`, `limit: Option<u32>` is `--limit 10`, `dry_run: bool` is `--dry-run`, `tag: Vec<String>` is `--tag a --tag b`. Its writes commit when it returns `Ok`. `console.line(…)` writes its result on stdout; `console.ask(…)` and `console.confirm(…)` ask a question, before the first write. Run it with `./app import-prices prices.csv` in production and `balise run import-prices prices.csv` in dev; `./app --help`, or `balise run` alone, lists them. In tests: `app.command(&["import-prices", "prices.csv"]).run().await`.
+- With the `auth` module, `./app user create` creates an account and `./app user password` changes a password and ends its sessions (#170), even when sign-up is closed. They ask for what is missing at a terminal; in a script, the password is read from stdin with `--password-stdin`, never from an argument. In dev: `balise run user create`.
+- `#[field(password_length(min = 8, max = 128))]` on `password_hash` declares the password's length once, on the user model (#170). The inputs with `#[input(model = User)]` inherit it on their `password`.
+
+**Cargo workspaces**
+- A project can be a member of a Cargo workspace (#173). Paths are given relative to the project, and the build and lockfile folders are the ones cargo says. `balise dev` rebuilds after a change in a crate the project depends on by a path, and `balise audit` counts those crates (#177); the crates of `[patch]` are not followed.
+- The dev container sees the project's folder only, so it cannot build a member that inherits from its workspace or depends on a crate outside its folder (`DEV0046`): use `balise dev --native`. On PostgreSQL, `test`, `audit`, `seed`, `jobs` and `run` then use this machine's cargo when `DATABASE_URL` is set (#177), and `seed` refuses a database that is not on this machine (`DEV0047`).
+
+**Routes, views and data**
+- `#[output(given)]` marks a field of a view that its row does not hold, such as an exact count (#101). The view then has no `From<Model>` and is built by `OrderRow::from(order, count)`, so no route can leave the value out.
+- A route can return `Created<Vec<T>>`, a `201` with a list (#109).
+- SQL written by hand in the draft migration is never erased (#126): where `balise migrate` would have dropped it, it stops with `DB0058`. Its place is the end of the draft, under `-- sql: written by hand`, which `balise migrate --sql` adds.
+- `owned_by(&owner)` with an `Owner` has its own error, `CMP0067`: an `Owner` is `Copy`, and one serves for several rows (#96).
+- The docs say how to read a row that may be gone, `.query().filter(|s| s.id.eq(id)).first(db)` (#135), how to have both the text and the JSON of a service's answer, `send()` (#63), and when to declare an `Input` or read a `JsonValue` for it (#176).
+
+**Front end**
+- `balise test` and `balise audit` run the front-end tests, the `test` script of `frontend/package.json` (#127). A new project has vitest. `balise test price` filters both sides, and `--only front` or `--only back` runs one.
+- `form.validate(["name", "address"])` checks some fields of a `useForm` only, for a form in steps, and sends nothing (#105).
+- `form.field("unitPriceCents", { format, parse })` shows a value in another form than the one it sends, such as euros for cents (#106).
+
+**Tests**
+- The value of `json!` can be changed (#62): `body["quantity"] = json!(0)`, `body.remove("contact")`. A helper returns it as a `JsonValue`.
+- `app.http()` gives the app's `Http`, to test a function that takes one without writing a route for it (#125).
+
+**CLI**
+- `balise page` does more of what a person does: `--drag "<from> -> <to>"`, `--wait 1s` and a click at a point, `--click "canvas@50%,50%"` (#74); `--dialog accept`, `dismiss` or `accept=<text>` for the dialogs of the page, all listed in the report (#73); `--click "Delete#2"` for the second of several controls of one name (#72).
+- `balise call` sends request headers, `--header 'Name: value'` (or `-H`) and `--bearer <token>` (#124).
+- The note that a command ran in the dev container for lack of Rust is only given when Rust is missing (#178).
+- The generated `.claude/settings.json` no longer has the `Write(…)` rules, which never matched: the `Edit(…)` ones protect the files (#121).
+
+### To change in a project
+
+- **A computed field that only holds a place no longer compiles** (`CMP0008`): `#[output(from = |_| 0)]`, `|_| None` and other empty values written out. Make it `#[output(given)]`, and build the view with `OrderRow::from(order, count)` instead of `order.into()`.
+- **A draft migration with SQL by hand outside its place** stops `balise migrate` and `balise dev` (`DB0058`). Move that SQL to the end of the draft, under a line that is exactly `-- sql: written by hand`.
+- **A `test` script already in `frontend/package.json`** is now run by `balise test` and `balise audit`, and its failure is theirs. Without one, add front-end tests with `"test": "vitest run --passWithNoTests"` and `balise add npm vitest --dev`.
+- **To use `user create` and `user password`**, declare the password's length on the user model, on `password_hash`; until then they stop (`AUTH0013`), and the app serves as before. Then put `#[input(model = User)]` on the inputs that take a new password and drop their own `length`.
+- `json!` now sorts the keys of its objects: a test that compares its text finds them in alphabetical order.
+
+No type or function was removed from the public API.
+
+### New error codes
+
+20 codes are new, none was removed or renamed: `AUTH` 6 (`AUTH0008`–`AUTH0013`), `CFG` 5 (`CFG0019`–`CFG0023`), `CMP` 4 (`CMP0067`–`CMP0070`), `DEV` 3 (`DEV0045`–`DEV0047`), `DB` 1 (`DB0058`), `RUN` 1 (`RUN0014`).
+
 ## 0.1.0-beta.4
 
 ### What's new
