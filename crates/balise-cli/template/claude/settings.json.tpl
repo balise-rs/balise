@@ -63,13 +63,9 @@
       "Bash(npm install:*)",
       "Bash(yarn add:*)",
       "Edit(frontend/src/balise/**)",
-      "Write(frontend/src/balise/**)",
 {{/if}}      "Edit(.balise/policy.toml)",
-      "Write(.balise/policy.toml)",
       "Edit(.balise/approvals.toml)",
-      "Write(.balise/approvals.toml)",
-      "Edit(perf-baseline.toml)",
-      "Write(perf-baseline.toml)"
+      "Edit(perf-baseline.toml)"
     ]
   }
 }
