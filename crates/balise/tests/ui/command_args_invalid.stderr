@@ -1,4 +1,4 @@
-error: CMP0069: These arguments cannot be read from the command line: its fields are named: `file: String`
+error: CMP0069: These arguments cannot be read from the command line: its fields have no names: name each one, `file: String`
          fix: Derive `CommandArgs` on a struct with named fields, or on a unit struct: `T`, `Option<T>` and `Vec<T>` of text, integers, floats, dates, times, enums and ids, and `bool` for a flag.
          more: balise explain CMP0069
  --> tests/ui/command_args_invalid.rs:4:13
@@ -6,7 +6,7 @@ error: CMP0069: These arguments cannot be read from the command line: its fields
 4 | struct Tuple(String);
   |             ^^^^^^^^
 
-error: CMP0069: These arguments cannot be read from the command line: a `bool` is a flag, given or not: remove the `Option`
+error: CMP0069: These arguments cannot be read from the command line: a field is an `Option<bool>`: a `bool` flag is already given or not, remove the `Option`
          fix: Derive `CommandArgs` on a struct with named fields, or on a unit struct: `T`, `Option<T>` and `Vec<T>` of text, integers, floats, dates, times, enums and ids, and `bool` for a flag.
          more: balise explain CMP0069
  --> tests/ui/command_args_invalid.rs:8:12
@@ -14,7 +14,7 @@ error: CMP0069: These arguments cannot be read from the command line: a `bool` i
 8 |     force: Option<bool>,
   |            ^^^^^^
 
-error: CMP0069: These arguments cannot be read from the command line: a field cannot be named `help`, which `--help` already is
+error: CMP0069: These arguments cannot be read from the command line: a field is named `help`, which `--help` already is: rename it
          fix: Derive `CommandArgs` on a struct with named fields, or on a unit struct: `T`, `Option<T>` and `Vec<T>` of text, integers, floats, dates, times, enums and ids, and `bool` for a flag.
          more: balise explain CMP0069
   --> tests/ui/command_args_invalid.rs:13:5

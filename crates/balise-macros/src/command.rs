@@ -11,26 +11,33 @@ use crate::error;
 
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     if !attr.is_empty() {
-        return Err(invalid(attr.span(), "the attribute takes no arguments"));
+        return Err(invalid(
+            attr.span(),
+            "the attribute is given arguments: write `#[balise::command]` alone",
+        ));
     }
-    let function: ItemFn =
-        syn::parse2(item.clone()).map_err(|_| invalid(item.span(), "it goes on an `async fn`"))?;
+    let function: ItemFn = syn::parse2(item.clone()).map_err(|_| {
+        invalid(
+            item.span(),
+            "it is not on a function: put it on an `async fn`",
+        )
+    })?;
     if function.sig.asyncness.is_none() {
         return Err(invalid(
             function.sig.fn_token.span(),
-            "it must be an `async fn`: `async fn import_prices(args: ImportPrices, db: Db) -> Result<()>`",
+            "it is not an `async fn`: write `async fn import_prices(args: ImportPrices, db: Db) -> Result<()>`",
         ));
     }
     if !function.sig.generics.params.is_empty() {
         return Err(invalid(
             function.sig.generics.span(),
-            "it cannot have generics",
+            "it has generics: give each parameter a concrete type",
         ));
     }
     if matches!(function.sig.output, ReturnType::Default) {
         return Err(invalid(
             function.sig.ident.span(),
-            "it must return a `Result<()>`, so that `?` works in it",
+            "it returns nothing: return a `Result<()>`, so that `?` works in it",
         ));
     }
     let mut types = Vec::new();
@@ -38,7 +45,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         match input {
             FnArg::Typed(typed) => types.push(typed.ty.as_ref()),
             FnArg::Receiver(receiver) => {
-                return Err(invalid(receiver.span(), "it is a function, not a method"));
+                return Err(invalid(
+                    receiver.span(),
+                    "it is a method: declare it as a function, outside the `impl`",
+                ));
             }
         }
     }
@@ -46,7 +56,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let Some((arguments, services)) = types.split_first() else {
         return Err(invalid(
             ident.span(),
-            "its first parameter is its arguments, a struct that derives `CommandArgs` (a unit struct when it takes none): `args: ImportPrices`",
+            "it does not take its arguments: its first parameter is a struct that derives `CommandArgs` (a unit struct when there is none), `args: ImportPrices`",
         ));
     };
     let text = ident.to_string();
@@ -64,7 +74,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     if about.is_empty() {
         return Err(invalid(
             ident.span(),
-            "it has a doc comment, which says what it does: `/// Imports the prices of a CSV file.`",
+            "it has no doc comment: say what it does, `/// Imports the prices of a CSV file.`",
         ));
     }
     let registration = format_ident!("__BALISE_COMMAND_{}", text.to_uppercase());

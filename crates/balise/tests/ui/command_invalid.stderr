@@ -1,4 +1,4 @@
-error: CMP0068: This command cannot be declared: it must be an `async fn`: `async fn import_prices(args: ImportPrices, db: Db) -> Result<()>`
+error: CMP0068: This command cannot be declared: it is not an `async fn`: write `async fn import_prices(args: ImportPrices, db: Db) -> Result<()>`
          fix: Write it as `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`, with a doc comment: its arguments first, a struct that derives `CommandArgs`, then the services it needs.
          more: balise explain CMP0068
  --> tests/ui/command_invalid.rs:8:1
@@ -6,7 +6,7 @@ error: CMP0068: This command cannot be declared: it must be an `async fn`: `asyn
 8 | fn sync(_: Nothing) -> Result<()> {
   | ^^
 
-error: CMP0068: This command cannot be declared: it has a doc comment, which says what it does: `/// Imports the prices of a CSV file.`
+error: CMP0068: This command cannot be declared: it has no doc comment: say what it does, `/// Imports the prices of a CSV file.`
          fix: Write it as `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`, with a doc comment: its arguments first, a struct that derives `CommandArgs`, then the services it needs.
          more: balise explain CMP0068
   --> tests/ui/command_invalid.rs:13:10
@@ -14,7 +14,7 @@ error: CMP0068: This command cannot be declared: it has a doc comment, which say
 13 | async fn without_a_doc(_: Nothing) -> Result<()> {
    |          ^^^^^^^^^^^^^
 
-error: CMP0068: This command cannot be declared: its first parameter is its arguments, a struct that derives `CommandArgs` (a unit struct when it takes none): `args: ImportPrices`
+error: CMP0068: This command cannot be declared: it does not take its arguments: its first parameter is a struct that derives `CommandArgs` (a unit struct when there is none), `args: ImportPrices`
          fix: Write it as `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`, with a doc comment: its arguments first, a struct that derives `CommandArgs`, then the services it needs.
          more: balise explain CMP0068
   --> tests/ui/command_invalid.rs:19:10

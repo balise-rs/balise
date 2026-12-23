@@ -14,13 +14,13 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() {
         return Err(invalid(
             input.generics.span(),
-            "it cannot have generics or lifetimes",
+            "it has generics or lifetimes: remove them, a field holds its own value (`String`, not `&str`)",
         ));
     }
     let Data::Struct(data) = &input.data else {
         return Err(invalid(
             name.span(),
-            "it derives on a struct with named fields",
+            "it is not a struct: derive it on a struct with named fields, or on a unit struct",
         ));
     };
     let named = match &data.fields {
@@ -29,7 +29,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         Fields::Unnamed(fields) => {
             return Err(invalid(
                 fields.span(),
-                "its fields are named: `file: String`",
+                "its fields have no names: name each one, `file: String`",
             ));
         }
     };
@@ -43,7 +43,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         if text == "help" {
             return Err(invalid(
                 ident.span(),
-                "a field cannot be named `help`, which `--help` already is",
+                "a field is named `help`, which `--help` already is: rename it",
             ));
         }
         let help = doc(&field.attrs).replace('\n', " ");
@@ -58,7 +58,7 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
             if is(inner, "bool") {
                 return Err(invalid(
                     ty.span(),
-                    "a `bool` is a flag, given or not: remove the `Option`",
+                    "a field is an `Option<bool>`: a `bool` flag is already given or not, remove the `Option`",
                 ));
             }
             let value_name = value_name(inner);
