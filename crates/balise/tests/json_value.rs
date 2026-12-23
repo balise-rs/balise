@@ -365,3 +365,38 @@ fn an_option_reads_an_empty_body_or_null_as_none_and_the_others_do_not() {
     assert!(read_upstream::<Option<Building>>(b"{}").is_err());
     assert!(read_upstream::<Option<JsonValue>>(b"<html>").is_err());
 }
+
+/// What a project's test writes: helpers that return and change the value of `json!`.
+mod test_helpers {
+    use balise::prelude::*;
+    use balise::test::*;
+
+    fn base() -> JsonValue {
+        json!({ "quantity": 1, "lines": [{ "sku": "a" }], "contact": "ann@example.com" })
+    }
+
+    fn with_quantity(body: &mut JsonValue, quantity: i64) {
+        body["quantity"] = json!(quantity);
+    }
+
+    #[test]
+    fn a_helper_returns_and_changes_the_value_of_json() {
+        let mut body = base();
+        with_quantity(&mut body, 0);
+        body["lines"][0]["sku"] = json!("b");
+        body["note"] = json!(null);
+        assert_eq!(body.remove("contact"), Some(json!("ann@example.com")));
+        assert_eq!(body.remove("contact"), None);
+        assert_eq!(
+            body.to_string(),
+            r#"{"lines":[{"sku":"b"}],"note":null,"quantity":0}"#
+        );
+    }
+
+    #[test]
+    fn json_sorts_keys_and_keeps_the_last_duplicate_as_parsing_does() {
+        let written = json!({ "b": 1, "a": { "d": 1, "c": [{ "f": 1, "e": 2 }] }, "b": 2 });
+        let text = r#"{"b":1,"a":{"d":1,"c":[{"f":1,"e":2}]},"b":2}"#;
+        assert_eq!(written, JsonValue::parse(text).unwrap());
+    }
+}

@@ -19,6 +19,12 @@ use std::fmt::Write as _;
 /// Reading never panics: `value["a"]["b"][0]` is `null` where a key, an index or a level is
 /// missing, and `get`, `at` and the `as_…` functions give `None`. Object keys are in
 /// alphabetical order: the order sent is not kept.
+///
+/// A value is changed by key and index, as a test does with a base body:
+/// `body["quantity"] = json!(0)`. A missing key is inserted, and `null` given a key becomes
+/// an object. Such a write panics on a key of anything else, on an index past the end of a
+/// list (nothing is appended) and on an index of anything but a list.
+/// [`remove`](Self::remove) takes a key out.
 #[doc(alias("serde_json", "any", "untyped", "dynamic", "raw", "geojson"))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -133,6 +139,20 @@ impl Value {
         }
     }
 
+    /// Takes `key` out of an object and gives its value; `None` for a value that is not an
+    /// object, or has no such key. Never panics. A test sends a body without a required
+    /// field with `body.remove("contact")`: `body["contact"] = json!(null)` sends the field,
+    /// as `null`.
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        match self {
+            Value::Object(entries) => {
+                let at = entries.iter().position(|(name, _)| name == key)?;
+                Some(entries.remove(at).1)
+            }
+            _ => None,
+        }
+    }
+
     /// The item at `index`; `None` for a value that is not a list, or is shorter.
     pub fn at(&self, index: usize) -> Option<&Value> {
         match self {
@@ -184,6 +204,68 @@ impl std::ops::Index<usize> for Value {
     /// `null` where the list is shorter or the value is not a list.
     fn index(&self, index: usize) -> &Value {
         self.at(index).unwrap_or(&NULL)
+    }
+}
+
+impl std::ops::IndexMut<&str> for Value {
+    /// The value of `key`, inserted as `null` where it is missing; `null` becomes an object
+    /// first.
+    ///
+    /// # Panics
+    ///
+    /// When the value is neither an object nor `null`.
+    #[track_caller]
+    fn index_mut(&mut self, key: &str) -> &mut Value {
+        if self.is_null() {
+            *self = Value::Object(Vec::new());
+        }
+        match self {
+            Value::Object(entries) => {
+                let at = match entries.iter().position(|(name, _)| name == key) {
+                    Some(at) => at,
+                    None => {
+                        let at = entries
+                            .iter()
+                            .position(|(name, _)| name.as_str() > key)
+                            .unwrap_or(entries.len());
+                        entries.insert(at, (key.to_string(), Value::Null));
+                        at
+                    }
+                };
+                &mut entries[at].1
+            }
+            other => panic!(
+                "cannot write the key \"{key}\" of {}: only an object or null takes a key",
+                other.kind()
+            ),
+        }
+    }
+}
+
+impl std::ops::IndexMut<usize> for Value {
+    /// The item at `index`.
+    ///
+    /// # Panics
+    ///
+    /// When the value is not a list, or the list is shorter: nothing is appended.
+    #[track_caller]
+    fn index_mut(&mut self, index: usize) -> &mut Value {
+        match self {
+            Value::Array(items) => {
+                let length = items.len();
+                match items.get_mut(index) {
+                    Some(item) => item,
+                    None => panic!(
+                        "cannot write the index {index} of a list of length {length}: an index \
+                         replaces an item and does not append one"
+                    ),
+                }
+            }
+            other => panic!(
+                "cannot write the index {index} of {}: only a list takes an index",
+                other.kind()
+            ),
+        }
     }
 }
 
@@ -400,6 +482,58 @@ mod tests {
         assert_eq!(value.get("nope"), None);
         assert_eq!(value["a"]["b"].at(7), None);
         assert_eq!(Value::from("x").get("k"), None);
+    }
+
+    #[test]
+    fn writes_by_key_and_index() {
+        let mut value = Value::parse(r#"{"b":[1,2],"d":true}"#).unwrap();
+        value["d"] = Value::from(false);
+        value["b"][1] = Value::from("two");
+        value["c"] = Value::from(3);
+        value["a"]["deeper"] = Value::from(4);
+        assert_eq!(
+            value.to_string(),
+            r#"{"a":{"deeper":4},"b":[1,"two"],"c":3,"d":false}"#
+        );
+        assert!(value["missing"]["deeper"][3].is_null());
+        assert_eq!(value.get("missing"), None);
+    }
+
+    #[test]
+    fn removes_a_key_without_panicking() {
+        let mut value = Value::parse(r#"{"a":1,"b":null,"c":3}"#).unwrap();
+        assert_eq!(value.remove("b"), Some(Value::Null));
+        assert_eq!(value.remove("b"), None);
+        assert_eq!(value.to_string(), r#"{"a":1,"c":3}"#);
+        for mut other in [Value::Null, Value::from("a"), Value::Array(Vec::new())] {
+            let before = other.clone();
+            assert_eq!(other.remove("a"), None);
+            assert_eq!(other, before);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the index 1 of a list of length 1")]
+    fn an_index_past_the_end_is_not_written() {
+        Value::array([Value::Null])[1] = Value::Null;
+    }
+
+    #[test]
+    #[should_panic(expected = "the key \"k\" of a string")]
+    fn a_string_takes_no_key() {
+        Value::from("private")["k"] = Value::Null;
+    }
+
+    #[test]
+    #[should_panic(expected = "the index 0 of an object")]
+    fn an_object_takes_no_index() {
+        Value::object([])[0] = Value::Null;
+    }
+
+    #[test]
+    #[should_panic(expected = "the index 0 of null")]
+    fn null_takes_no_index() {
+        Value::Null[0] = Value::Null;
     }
 
     #[test]

@@ -901,6 +901,12 @@ Reading never panics: `value["a"]["b"][0]` is `null` where a key, an index or a 
 missing, and `get`, `at` and the `as_…` functions give `None`. Object keys are in
 alphabetical order: the order sent is not kept.
 
+A value is changed by key and index, as a test does with a base body:
+`body["quantity"] = json!(0)`. A missing key is inserted, and `null` given a key becomes
+an object. Such a write panics on a key of anything else, on an index past the end of a
+list (nothing is appended) and on an index of anything but a list.
+`remove`(Self::remove) takes a key out.
+
 ### JsonValue::parse
 
 `pub fn parse(text: &str) -> Result<Value, crate::error::Error>` · method of `JsonValue`
@@ -960,6 +966,15 @@ Any number; whole numbers convert.
 `pub fn get(&self, key: &str) -> Option<&Value>` · method of `JsonValue`
 
 The value of `key`; `None` for a value that is not an object, or has no such key.
+
+### JsonValue::remove
+
+`pub fn remove(&mut self, key: &str) -> Option<Value>` · method of `JsonValue`
+
+Takes `key` out of an object and gives its value; `None` for a value that is not an
+object, or has no such key. Never panics. A test sends a body without a required
+field with `body.remove("contact")`: `body["contact"] = json!(null)` sends the field,
+as `null`.
 
 ### JsonValue::at
 
@@ -3117,7 +3132,9 @@ module, `balise::test::Fake`, `balise::test::json!`, `balise::test::TestMail`, `
 
 Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
-`Order::fake()`. Dev and test builds only; the tests themselves are `#[balise::test]`.
+`Order::fake()`. The value of `json!` is a `balise::JsonValue`: a helper returns it, and a
+test changes it with `body["key"] = json!(…)` or `body.remove("key")`.
+Dev and test builds only; the tests themselves are `#[balise::test]`.
 
 ### test::Fake::around
 

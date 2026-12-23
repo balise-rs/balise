@@ -153,7 +153,9 @@ pub mod query {
 
 /// Test tooling, for `use balise::test::*;`: the app a test calls, `TestApp`, what it
 /// answers, the files of a form, `TestFile`, and `json!` for a body the app must refuse; the factories of the models,
-/// `Order::fake()`. Dev and test builds only; the tests themselves are `#[balise::test]`.
+/// `Order::fake()`. The value of `json!` is a `balise::JsonValue`: a helper returns it, and a
+/// test changes it with `body["key"] = json!(…)` or `body.remove("key")`.
+/// Dev and test builds only; the tests themselves are `#[balise::test]`.
 #[cfg(any(feature = "dev", feature = "test"))]
 pub mod test {
     #[cfg(feature = "orm")]
@@ -182,6 +184,22 @@ pub mod test {
 /// A JSON value written as JSON: `json!({ "quantity": 0, "tags": ["a", "b"], "note": null })`.
 /// Keys are strings; a value is `null`, an object, a list, or an expression. For a body the
 /// app must refuse; a valid body is an `Input`, `CreateOrder::fake()`.
+///
+/// The value is a [`JsonValue`](crate::JsonValue), with its object keys in alphabetical order
+/// (a key given twice keeps the last value), so a helper returns one and a test changes it,
+/// by key and index, or takes a field out:
+///
+/// ```ignore
+/// fn base() -> JsonValue {
+///     json!({ "quantity": 1, "contact": "ann@example.com" })
+/// }
+///
+/// let mut wrong = base();
+/// wrong["quantity"] = json!(0);
+///
+/// let mut incomplete = base();
+/// incomplete.remove("contact");
+/// ```
 #[doc(hidden)]
 #[macro_export]
 #[cfg(feature = "test")]
@@ -193,7 +211,7 @@ macro_rules! __json {
         $crate::__private::Value::Array($crate::__json_items!([] $($items)*))
     };
     ({ $($fields:tt)* }) => {
-        $crate::__private::Value::Object($crate::__json_fields!([] $($fields)*))
+        $crate::__private::Value::object($crate::__json_fields!([] $($fields)*))
     };
     ($value:expr) => {
         $crate::__private::wire::to_value($value)
