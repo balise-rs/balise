@@ -91,7 +91,9 @@ are the ones listed in the documentation, and nothing else:
   `secret` and `rename = "…"`;
 - on an `Output`: `#[output(from = Order)]`;
 - on a field of an `Output` with `from`: `#[output(from = |order| order.photo.is_some())]`, a
-  value computed from the row;
+  value computed from the row, or `#[output(given)]`, a value the route gives: the view then has
+  no `From<Order>` and is built by `View::from(order, value)`, the values in declaration order.
+  A closure that only stands in for one, such as `|_| None` or `|_| 0`, is refused;
 - on a `Settings` struct: `#[settings(section = "cron")]`, and on a field `#[setting(default = …)]`,
   a literal of the field's type (`"30s"` for a `Duration`); a `Secret` and an `Option` have none.
 

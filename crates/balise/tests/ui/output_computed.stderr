@@ -6,7 +6,7 @@ error: CMP0008: Invalid `Output` declaration: a field computed with `from = …`
 5 |     #[output(from = |row| row.id.is_empty())]
   |                     ^
 
-error: CMP0008: Invalid `Output` declaration: unknown attribute `with`; expected one of `from = |row| …`, once, on a field
+error: CMP0008: Invalid `Output` declaration: unknown attribute `with`; expected one of `from = |row| …` or `given`
          fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
          more: balise explain CMP0008
   --> tests/ui/output_computed.rs:12:14

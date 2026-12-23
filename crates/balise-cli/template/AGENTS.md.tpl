@@ -298,8 +298,10 @@ also builds every extra service that has a `build:` section (named from its `ima
   A count or a sum over a `HasMany` is such a field,
   `#[output(from = |order| order.lines.loaded().len() as u64)] line_count: u64`, a display
   value: a relation loaded with `.limit(n)` stops at `n`. An exact one comes from the grouped
-  query below: the field takes a placeholder, `#[output(from = |_| 0)] line_count: u64`, and
-  `.map(…)` sets it from `lines.take(order.id).len()`. Never fill a plain `Output` field by field.
+  query below: the field is `#[output(given)] line_count: u64`, and
+  `.map(…)` builds `OrderRow::from(order, lines.take(order.id).len() as u64)`: given values in
+  declaration order, and no `order.into()`. A field only one route has goes in a view of its
+  own. Never fill a plain `Output` field by field.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
   `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and

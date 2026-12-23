@@ -200,7 +200,7 @@ struct OrderView {
 
 A field the model does not have is computed from the row, with a closure on the field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`. The closure reads the row before the other fields are copied; it reads a relation only when it is loaded. A new field of the view is then declared once, in the view. A field with `from = …` needs `#[output(from = Model)]` on the struct.
 
-A count or a sum over a `HasMany` is a computed field too. The closure reads the lines the query loaded, so it is a display value: a relation loaded with `.limit(n)` stops at `n` lines, and one not loaded panics (`DB0032`). An exact count comes from the grouped query for the page's ids, which a closure cannot see: the field takes a placeholder, `#[output(from = |_| 0)]`, and the handler sets it from `lines.take(order.id)`. That `.unbounded` is no decision for the user, the page bounds it; do not swap it for a `.with(…limit(n))` that truncates what you count.
+A count or a sum over a `HasMany` is a computed field too. The closure reads the lines the query loaded, so it is a display value: a relation loaded with `.limit(n)` stops at `n` lines, and one not loaded panics (`DB0032`). An exact count comes from the grouped query for the page's ids, which a closure cannot see: the handler gives it, from `lines.take(order.id)`. The field says so, `#[output(given)]`, and the view then has no `From<Order>`: it is built by `OrderRow::from(order, …)`, with the `given` values in the order the fields are declared, so no route can leave one out (`order.into()` does not compile, nor does another view that holds this one through a relation). A closure that only stands in for a value (`|_| 0`, `|_| None`…) is refused (`CMP0008`). A field that only one route has, such as the next visit of a property in the list, belongs to that route's own view, not to the view the other routes share. That `.unbounded` is no decision for the user, the page bounds it; do not swap it for a `.with(…limit(n))` that truncates what you count.
 
 ```rust
 // A display value: it counts the lines the query loaded, here the first 2 of each order.
@@ -220,15 +220,15 @@ async fn display_counts(db: Db, page: PageParams) -> Result<Page<OrderSummary>> 
     Ok(orders.page(db, page).await?.map(OrderSummary::from))
 }
 
-// Exact: the closures read nothing, the handler sets the fields from the grouped query.
+// Exact: the handler gives the `given` fields, from the grouped query.
 #[derive(Output)]
 #[output(from = Order)]
 struct OrderRow {
     id: OrderId,
     note: Option<String>,
-    #[output(from = |_| 0)]
+    #[output(given)]
     line_count: u64,
-    #[output(from = |_| 0)]
+    #[output(given)]
     total_quantity: u64,
 }
 
@@ -242,10 +242,8 @@ async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
         .group_by(|l| l.order.id());
     Ok(page.map(|order| {
         let lines = lines.take(order.id);
-        let mut row = OrderRow::from(order);
-        row.line_count = lines.len() as u64;
-        row.total_quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
-        row
+        let quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
+        OrderRow::from(order, lines.len() as u64, quantity)
     }))
 }
 ```

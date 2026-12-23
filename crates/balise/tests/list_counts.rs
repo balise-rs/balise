@@ -42,15 +42,15 @@ async fn display_counts(db: Db, page: PageParams) -> Result<Page<OrderSummary>> 
     Ok(orders.page(db, page).await?.map(OrderSummary::from))
 }
 
-// Exact: the closures read nothing, the handler sets the fields from the grouped query.
+// Exact: the handler gives the `given` fields, from the grouped query.
 #[derive(Output)]
 #[output(from = Order)]
 struct OrderRow {
     id: OrderId,
     note: Option<String>,
-    #[output(from = |_| 0)]
+    #[output(given)]
     line_count: u64,
-    #[output(from = |_| 0)]
+    #[output(given)]
     total_quantity: u64,
 }
 
@@ -64,10 +64,8 @@ async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
         .group_by(|l| l.order.id());
     Ok(page.map(|order| {
         let lines = lines.take(order.id);
-        let mut row = OrderRow::from(order);
-        row.line_count = lines.len() as u64;
-        row.total_quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
-        row
+        let quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
+        OrderRow::from(order, lines.len() as u64, quantity)
     }))
 }
 // docs: end

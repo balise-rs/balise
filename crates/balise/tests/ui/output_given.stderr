@@ -1,0 +1,23 @@
+error: CMP0008: Invalid `Output` declaration: a `given` field needs `#[output(from = Model)]` on the struct; without it the view is built as a struct literal, which names every field
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+ --> tests/ui/output_given.rs:5:14
+  |
+5 |     #[output(given)]
+  |              ^^^^^
+
+error: CMP0008: Invalid `Output` declaration: a field takes one `from = |row| …` or one `given`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/output_given.rs:12:43
+   |
+12 |     #[output(from = |row| row.id.clone(), given)]
+   |                                           ^^^^^
+
+error: CMP0008: Invalid `Output` declaration: this closure is a placeholder, sent by every route that does not overwrite it; write `#[output(given)]` on the field and give its value to `View::from(row, value)`
+         fix: Derive on a struct with named fields and no generics, and use only the attributes listed by `balise explain CMP0008`.
+         more: balise explain CMP0008
+  --> tests/ui/output_given.rs:19:21
+   |
+19 |     #[output(from = |_| None)]
+   |                     ^

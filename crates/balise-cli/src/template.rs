@@ -987,7 +987,7 @@ mod tests {
         let text = agents(false);
         for closure in [
             "#[output(from = |order| order.lines.loaded().len() as u64)]",
-            "#[output(from = |_| 0)]",
+            "#[output(given)]",
         ] {
             assert!(source.contains(closure), "list_counts.rs lacks {closure}");
             assert!(text.contains(closure), "AGENTS.md lacks {closure}");
