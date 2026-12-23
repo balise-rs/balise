@@ -363,6 +363,8 @@ fn deployed(
 pub fn import(root: &Path, path: &str, context: &mut Context) -> Result<Report, Failure> {
     let file = context.cwd.join(path);
     let bytes = std::fs::read(&file).map_err(|error| refused(path, &error.to_string()))?;
+    // The locations of a report built in this workspace, relative to the project.
+    let bytes = project::local(root, String::from_utf8_lossy(&bytes).into_owned()).into_bytes();
     let report = json::parse(&bytes).map_err(|error| refused(path, &error.to_string()))?;
     if get(&report, "app").is_none() || get(&report, "generated_at").is_none() {
         return Err(refused(

@@ -242,7 +242,8 @@ pub fn run_tests(
                 .map_err(|stderr| (String::new(), stderr))
         }
     };
-    let mut run = Run::read(&std::fs::read_to_string(root.join(&file)).unwrap_or_default());
+    let records = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
+    let mut run = Run::read(&project::local(root, records));
     let stdout = match &output {
         Ok(stdout) | Err((stdout, _)) => stdout,
     };

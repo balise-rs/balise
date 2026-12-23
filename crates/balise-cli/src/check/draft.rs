@@ -28,7 +28,8 @@ pub fn check(
     let marker = project::target_dir(root)
         .join("check")
         .join("draft-checked");
-    let fingerprint = fingerprint(&draft);
+    // With the project's folder: the members of a workspace share `target/`.
+    let fingerprint = fingerprint(&format!("{}\n{draft}", root.display()));
     if std::fs::read_to_string(&marker).is_ok_and(|seen| seen == fingerprint) {
         return Ok((Vec::new(), None));
     }
@@ -36,7 +37,8 @@ pub fn check(
     let answer = if !postgres || std::env::var_os("DATABASE_URL").is_some() {
         app::ask_here(root, "check", &["check-draft"])?
     } else {
-        let running = context.machine.installed("docker")
+        let running = project::builds_in_a_container(root).is_ok()
+            && context.machine.installed("docker")
             && crate::dev::docker::Compose::new(root, context.machine, false)
                 .and_then(|compose| compose.running(context.machine))
                 .unwrap_or(false);

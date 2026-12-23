@@ -33,6 +33,16 @@ src/
 - Add a new resource with `balise generate resource <name>`, its name in the plural: it creates the folder, with its routes, inputs and outputs, model and tests, declares its module in `main.rs`, and adds its rows to the dev dataset and its pages to the front end. It compiles and passes its tests as it is: fill it in.
 - Do not create `controllers/`, `services/` or `utils/` folders in `src/`. A helper about one model is a method on it, in `model.rs`; a helper for the handlers stays in `mod.rs`, below them.
 - Routes are collected automatically. There is no router file to update: `main.rs` declares modules, not routes. A resource folder missing from `main.rs` is reported by `balise check`, since its routes would silently not exist.
+
+### In a Cargo workspace
+
+A project may be a member of a workspace, to share a crate of types with other programs: add its folder to `members`, move `Cargo.lock` and the `[profile]` sections to the workspace's root, and declare `balise` in the member's own `Cargo.toml`, with its features. The commands that run with this machine's cargo (`check`, `dev --native`, `migrate`, `routes`, `why`, `generate`, `add`…) work as in a project alone: they build where cargo says, and give files relative to the project (`src/orders/mod.rs`). What the app prints itself (the production logs, the terminal of `balise dev`, the body of an error answered in dev) keeps the path cargo gives, from the workspace's root. What does not work:
+
+- `balise dev` and `balise build` with Docker, which see the project's folder only, when the project inherits from the workspace (`workspace = true`) or depends on a crate outside its folder (`DEV0046`). Use `balise dev --native`.
+- On PostgreSQL, `test`, `audit`, `seed` and `jobs` run in the dev container: the same limit applies.
+- A shared crate is not watched: after a change there, restart `balise dev`, and run `balise audit` again. It holds no routes and no models.
+- `balise new` inside a workspace.
+
 ## Starting the app
  
 ```rust

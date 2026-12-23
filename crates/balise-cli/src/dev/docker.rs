@@ -238,6 +238,7 @@ impl Compose {
     /// until Ctrl-C stops them, or in the background. `quiet` hides compose's progress:
     /// nobody watches it, and an agent would pay for every line.
     pub fn up(&self, machine: &dyn Machine, detach: bool, quiet: bool) -> Result<(), Failure> {
+        project::builds_in_a_container(&self.root)?;
         // A container of this project already holds the port: compose attaches to it.
         if !self.running(machine)? && TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)).is_err() {
             let other = self.port.saturating_add(1).to_string();
@@ -369,6 +370,7 @@ impl Compose {
         script: &str,
         args: &[&str],
     ) -> Result<(&'static str, Command), Failure> {
+        project::builds_in_a_container(&self.root)?;
         let (name, how): (&str, &[&str]) = match running {
             true => ("exec", &["exec", "-T", SERVICE]),
             false => ("run", &["run", "--rm", "--no-deps", "-T", SERVICE]),

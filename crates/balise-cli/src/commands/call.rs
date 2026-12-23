@@ -294,7 +294,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         None => (jar.header(), Vec::new()),
     };
     let headers = request_headers(cookie.as_deref(), body.is_some(), &given);
-    let reply = send(
+    let mut reply = send(
         address,
         &method,
         path,
@@ -306,6 +306,15 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         Fault::TimedOut => timed_out("the app did not answer in time"),
         Fault::Closed(cause) => timed_out(&cause),
     })?;
+    // An error of the dev app says where it was raised.
+    if reply.status >= 400 {
+        let prefix = project::prefix(&root);
+        if let Ok(body) = std::str::from_utf8(&reply.body)
+            && let std::borrow::Cow::Owned(local) = project::without_prefix(&prefix, body)
+        {
+            reply.body = local.into_bytes();
+        }
+    }
     // What the app set, kept for the next command.
     // Who the session is, when `--as` did not say.
     let user = user.or(session_user.as_deref());

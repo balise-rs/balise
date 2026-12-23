@@ -353,7 +353,7 @@ struct Added {
 struct Kept(Vec<(PathBuf, Option<Vec<u8>>)>);
 
 impl Kept {
-    fn of(root: &Path, files: &[&str]) -> Kept {
+    fn of(root: &Path, files: &[&Path]) -> Kept {
         Kept(
             files
                 .iter()
@@ -385,7 +385,7 @@ fn add_npm(
     dev: bool,
 ) -> Result<Added, Failure> {
     const LOCK: &str = "frontend/pnpm-lock.yaml";
-    let kept = Kept::of(root, &["frontend/package.json", LOCK]);
+    let kept = Kept::of(root, &[Path::new("frontend/package.json"), Path::new(LOCK)]);
     let before = npm_locked(root);
     let spec = format!("{name}@{version}");
     let mut args = vec!["add", "--save-exact"];
@@ -435,7 +435,9 @@ fn add_crate(
     version: &str,
     dev: bool,
 ) -> Result<Added, Failure> {
-    let kept = Kept::of(root, &["Cargo.toml", "Cargo.lock"]);
+    // In a workspace, the lockfile is at its root.
+    let lock = crate::project::workspace_root(root).join("Cargo.lock");
+    let kept = Kept::of(root, &[Path::new("Cargo.toml"), &lock]);
     let before = cargo_locked(root);
     let spec = format!("{name}@{version}");
     let mut args = vec!["add", spec.as_str()];
@@ -579,7 +581,8 @@ fn npm_locked(root: &Path) -> Vec<(String, String)> {
 
 /// `(name, version)` of each crate of `Cargo.lock` from a registry.
 fn cargo_locked(root: &Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(root.join("Cargo.lock")) else {
+    let lock = crate::project::workspace_root(root).join("Cargo.lock");
+    let Ok(text) = std::fs::read_to_string(lock) else {
         return Vec::new();
     };
     let field = |block: &str, key: &str| {
