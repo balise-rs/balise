@@ -1,5 +1,5 @@
 12:03:40  GET /api/orders/ord_01JB8XQ5 → request req_9b21e0 (orders::get returned 404 in 3 ms with 1 query)
           DB0042  No Order with id ord_01JB8XQ5 for usr_01JB7K2M: it belongs to another user
           at src/orders/mod.rs:26 in orders::get
-          fix: Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`.
+          fix: Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`: by id, `Shop::query().filter(|s| s.id.eq(id)).first(db)`.
           more: balise explain DB0042

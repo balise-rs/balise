@@ -264,7 +264,9 @@ also builds every extra service that has a `build:` section (named from its `ima
   an `Output` never holds it{{/if}}{{#if orm_front}}, a page shows it with
   `<img src={shops.logo.url({ params: { id } })} />`{{/if}}{{#if orm}}. Replacing or clearing it with an update trashes the old file after the commit: no `old.delete()` needed.
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
-  `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
+  `404`). A row that may be gone: `Shop::query().filter(|s| s.id.eq(id)).first(db)`, an
+  `Option`; never `let Ok(..)` or `.ok()` on `get`, which drops every other error too.
+  Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
   `.order_by(|s| s.created_at.desc())` (by a value of another table, never in Rust after reading
   the rows: `.order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc())`,
   a `HasMany` of the model, `.owned_by(owner)` first when its rows have owners; the rows without

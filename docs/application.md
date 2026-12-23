@@ -66,6 +66,8 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
     Ok(OrderView::from(order))
 }
 ```
+
+When a missing row is a normal case, read it with `.query().filter(|o| o.id.eq(id)).first(db)`, which gives `None` for it and keeps every other error; `let Ok(..)` or `.ok()` on `get` drops them all ([data.md](data.md#model-pattern-explicit-active-record)).
  
 - Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`. Every `#[get]` route answers `HEAD` too, with the same status and headers (including `Content-Length`) and no body; a `StoredFile` route reads only its metadata on `HEAD`.
 - Path parameters are written `{name}` and read with `Path<T>`, in the order they appear.
