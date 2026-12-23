@@ -3339,6 +3339,17 @@ says; a fake without `.method(…)` replaces those of any method. A call no fake
 answers fails the test: `UPS0008`, with the names of the parameters it sent and those
 the fakes ask for; one that comes after its `.once()` fakes are used up is `UPS0010`.
 
+### test::TestApp::http
+
+`pub fn http(&self) -> Http` · method of `test::TestApp`
+
+The app's `Http`, to call a function without a route: `&app.http()` where it takes
+`&Http`, `app.http()` where it takes `Http`. `fake_http` answers its calls.
+
+```
+import(db, &app.http(), listing).await?;
+```
+
 ### test::TestApp::http_calls
 
 `pub fn http_calls(&self) -> Vec<HttpCall>` · method of `test::TestApp`

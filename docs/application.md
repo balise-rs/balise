@@ -448,6 +448,7 @@ async fn rates(http: Http) -> Result<RatesView> {
   ```
 
 - A task spawned by a request answers from the same fakes, and its calls are in `app.http_calls()`.
+- A function that calls a service, such as the body of a task, is tested without a route: `app.http()` is the app's `Http`, `import(db, &app.http(), listing).await?` for a function that takes `&Http`, `app.http()` without `&` for one that takes it by value. The code of a test that takes `app: TestApp`, and the tasks it spawns, answer from the same fakes. `#[balise::test]` has no `http: Http` parameter (`CMP0044`).
 - To test a write that lands while a request waits for a service, `.during_call(url, async || { … })` on a test request holds its first call to `url` (any method and query), runs the closure, then lets the fake answer:
 
   ```rust

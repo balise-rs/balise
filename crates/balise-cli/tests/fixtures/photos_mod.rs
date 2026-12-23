@@ -24,17 +24,20 @@ fn kept() -> Shared<Vec<StoredFile>> {
     Shared::new(Vec::new())
 }
 
-#[get("/photos/now")]
-async fn now(http: Http) -> Result<StoredFile> {
+async fn download(http: &Http) -> Result<StoredFile> {
     let bytes = http.get(PHOTO).max_size(1024).bytes().await?;
     StoredFile::from_bytes("photos", &bytes, TYPES).await
+}
+
+#[get("/photos/now")]
+async fn now(http: Http) -> Result<StoredFile> {
+    download(&http).await
 }
 
 #[post("/photos/later")]
 async fn later() -> NoContent {
     balise::spawn(async move |http: Http, kept: State<Shared<Vec<StoredFile>>>| {
-        let bytes = http.get(PHOTO).max_size(1024).bytes().await?;
-        let photo = StoredFile::from_bytes("photos", &bytes, TYPES).await?;
+        let photo = download(&http).await?;
         kept.write().await.push(photo);
         Ok(())
     });

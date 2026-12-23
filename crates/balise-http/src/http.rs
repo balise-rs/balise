@@ -70,6 +70,10 @@ pub struct Http {
 }
 
 impl Http {
+    pub(crate) fn new() -> Http {
+        Http { _private: () }
+    }
+
     /// A `GET` of `url`: `https://api.example.com/v1/rates`. Redirects are followed only with
     /// `http.max_redirects`, 0 by default.
     pub fn get(&self, url: &str) -> HttpRequest {
@@ -99,13 +103,13 @@ impl Http {
 
 impl FromRequest for Http {
     async fn from_request(_request: &mut Request) -> Result<Http, Error> {
-        Ok(Http { _private: () })
+        Ok(Http::new())
     }
 }
 
 impl FromTask for Http {
     async fn from_task() -> Result<Http, Error> {
-        Ok(Http { _private: () })
+        Ok(Http::new())
     }
 }
 
