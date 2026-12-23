@@ -45,6 +45,13 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                 app = true;
                 arguments.push(quote!(__balise_context.app()));
             }
+            // What calls another service belongs to the app, which fakes it.
+            _ if is_http(&typed.ty) => {
+                return Err(invalid(
+                    typed.ty.span(),
+                    "take `app: TestApp` and pass `&app.http()` to what takes `&Http` (`app.http()` for `Http` by value)",
+                ));
+            }
             _ => {
                 return Err(invalid(
                     typed.ty.span(),
@@ -89,6 +96,15 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             #run
         }
     })
+}
+
+/// `Http` or `&Http`.
+fn is_http(ty: &syn::Type) -> bool {
+    match ty {
+        syn::Type::Reference(reference) => is_http(&reference.elem),
+        syn::Type::Path(path) => path.path.segments.last().is_some_and(|s| s.ident == "Http"),
+        _ => false,
+    }
 }
 
 /// `#[balise::seed]`: registers the function as the dataset of its name.

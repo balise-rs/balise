@@ -244,7 +244,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   `.query("codePostal", "75001")` to answer by parameter, `.once()` to answer one call, in order,
   and `app.http_calls()` (`call.query("name")`); a stream is faked with
   `.events().event(FakeEvent::json(json!({ … }))).end()` (or `.cut()`, `.silent()`); a call with no fake fails with `UPS0008`, one
-  after its `.once()` fakes `UPS0010`. To write while a request waits for a service,
+  after its `.once()` fakes `UPS0010`. A test calls a function that takes `&Http`, such as the body
+  of a task, with `&app.http()` (`app.http()` when it takes `Http` by value): no route is needed. To write while a request waits for a service,
   `.during_call(url, async || { … })` on it, before `.send()` (`UPS0016` if it never calls it). An `AppError` may
   be a `502`, `503` or `504` for a service the route depends on.
   JSON kept as text is read by `from_json_text(&text)?` on any `Input`.

@@ -2135,6 +2135,9 @@ fn a_test_serves_the_photos_a_task_downloads() {
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
+    // Clippy accepts the call a test makes with `&app.http()`.
+    let (out, code) = balise(&root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
 }
 
 /// A task spawned by a request that writes starts once the request has committed, and only

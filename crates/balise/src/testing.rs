@@ -15,7 +15,10 @@ use balise_core::json::{Number, Value};
 use balise_core::wire::{ReadJson, SendJson};
 use balise_engine::{Call, CallBody, Server};
 #[cfg(feature = "http")]
-use balise_http::testing::{FakeHttp, HttpCall};
+use balise_http::{
+    Http,
+    testing::{FakeHttp, HttpCall},
+};
 use balise_realtime::{Frame, Frames, Session};
 
 /// What a test returns: nothing, or a `Result`, whose error fails it.
@@ -101,12 +104,26 @@ pub fn run_with<Fut>(
             ),
             false => None,
         };
+        // The body calls the app's fakes too, for a function it calls with `app.http()`;
+        // the tasks it spawns inherit them.
+        #[cfg(feature = "http")]
+        let fakes = app.as_ref().map(|app| app.http.clone());
         let context = TestContext {
             #[cfg(feature = "orm")]
             db,
             app,
         };
-        let result = Catch(Box::pin(async { body(context).await.check() })).await;
+        // Boxed before it is wrapped: a test's future is large, and each layer that held it
+        // by value would copy it on the stack.
+        let body = Box::pin(async { body(context).await.check() });
+        #[cfg(feature = "http")]
+        let body = async {
+            match fakes {
+                Some(fakes) => balise_http::testing::scoped(fakes, body).await,
+                None => body.await,
+            }
+        };
+        let result = Catch(Box::pin(body)).await;
         // Before its database goes: a source may read it.
         balise_realtime::stop_sources().await;
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -431,6 +448,17 @@ impl TestApp {
     #[doc(alias("mock", "stub", "wiremock", "nock", "fake_service", "mock_http"))]
     pub fn fake_http(&self, url: &str) -> FakeHttp {
         FakeHttp::new(self.http.clone(), url)
+    }
+
+    /// The app's `Http`, to call a function without a route: `&app.http()` where it takes
+    /// `&Http`, `app.http()` where it takes `Http`. `fake_http` answers its calls.
+    ///
+    /// ```ignore
+    /// import(db, &app.http(), listing).await?;
+    /// ```
+    #[cfg(feature = "http")]
+    pub fn http(&self) -> Http {
+        balise_http::testing::client()
     }
 
     /// The calls the app made to other services so far, in order: their method, URL, headers
