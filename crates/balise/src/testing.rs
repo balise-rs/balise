@@ -427,7 +427,9 @@ impl TestApp {
     /// Runs `work` as a request of this app would run: its states, mails, fake services and
     /// database.
     async fn within<T>(&self, work: impl Future<Output = T>) -> T {
-        let work = balise_engine::settled(work);
+        // On the heap: a future held by each layer and each branch here overflows the stack
+        // of a test's thread.
+        let work = balise_engine::settled(Box::pin(work));
         let work = balise_core::state::with_store(self.states(), work);
         #[cfg(feature = "mail")]
         let work = balise_mail::testing::capturing(self.mails.clone(), work);
