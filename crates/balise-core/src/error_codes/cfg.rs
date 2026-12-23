@@ -84,7 +84,8 @@ Balise cannot know which one is meant to win.
         message: "Unknown command `{command}`",
         fix: "`./app --help` lists the commands: those the app declares with `#[balise::command]`, and Balise's, `config check`, `report`, `migrate` (`orm` module), `user create` and `user password` (`auth` module). Without arguments, the app serves.",
         explanation: r#"
-The app's binary serves without arguments. Its command is `config check`, which reads the
+The app's binary serves without arguments. `--help` lists its commands: those the app
+declares with `#[balise::command]`, and Balise's. Among these, `config check` reads the
 configuration of an environment with the strictest rules and exits: `0` when it is valid,
 `1` otherwise. Run it in CI with `--env prod` before deploying. `report` writes, as JSON on
 stdout, what an agent needs of production: the versions, the configuration without its

@@ -574,6 +574,50 @@ async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
 - A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
 - In dev, `balise call POST /api/cron/run --bearer <token>` calls the route of the running app, and `--header 'X-Api-Key: k'` sends any other header.
 
+## Commands
+
+Work that a person or a script starts on the machine (import a file once, repair rows after a bug, recompute totals, export data) is a command of the app: a function in the folder of the resource it works on, run by the app's binary with the app's configuration and database, while it serves.
+
+```rust
+use balise::{Console, prelude::*};
+
+#[derive(CommandArgs)]
+pub struct ImportPrices {
+    /// The CSV file to read.
+    file: String,
+    /// Stop after this many rows.
+    limit: Option<u32>,
+    /// Check the file, write nothing.
+    dry_run: bool,
+}
+
+/// Imports the prices of a CSV file.
+#[balise::command]
+async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()> {
+    // …
+    console.line(format!("{count} prices imported"));
+    Ok(())
+}
+```
+
+- **Declaring.** The first parameter is the arguments, a struct that derives `CommandArgs` (a unit struct when there is none); the others are services, as a task's (`Db`, `State<T>`, `Mailer`, `Jobs`, `Http`, settings), and `Console`. There is no `CurrentUser`. The name is the function's in kebab-case, and the doc comment, required, is its description. A name Balise takes (`migrate`, `user`, `seed`…) is `CMP0070`, and two commands of one name stop the app (`RUN0014`).
+- **Arguments.** Each field is written one way, which its type says; its doc comment is its help.
+
+| Field | Written |
+|---|---|
+| `file: T` | `<file>`, by itself, in the order declared |
+| `limit: Option<T>` | `--limit 10` or `--limit=10` |
+| `dry_run: bool` | `--dry-run` |
+| `tag: Vec<T>` | `--tag a --tag b`, possibly none |
+
+  `T` is text, an integer, a float, a date, a time, an enum or `Id<Model>`. After `--` every word is a value, and a negative number is one anyway. A wrong or missing argument is `CFG0019`, with the usage, and nothing runs. Arguments show in the machine's process list and in its shell history: never take a password, a token or a key as one.
+- **Running.** In production, `./app import-prices prices.csv`, in a container `docker exec <container> /app/<name> import-prices /data/prices.csv`. In dev, `balise run import-prices prices.csv`: the app is built and run from the project's root, in the dev container on PostgreSQL, and everything after the name is the command's. It works on the dev database as `balise dev` or `balise seed` left it: a command applies no migration. `./app --help`, or `balise run` alone, lists the commands; `./app import-prices --help` shows one; `balise introspect` shows each with its usage and its location.
+- **Output.** `console.line(…)` writes the result on stdout. Logs, questions and errors go to stderr, so `./app export-prices > prices.csv` holds the result only. The exit code is `0` for `Ok`, `1` for an error or a panic, `2` for arguments refused or an unknown command.
+- **Writes** commit together when the command returns `Ok`, and are rolled back when it fails. A long one commits a batch at a time with `db.commit()`, which also lets others write on SQLite, whose writers wait 5 s. A command has no time limit.
+- **Questions.** `console.ask(question)` gives the line typed, and `console.confirm(question)` asks `[y/N]`. Both refuse when there is no terminal (`CFG0020`), when the input ends (`CFG0022`), and once the command holds a write (`CFG0021`), since the others who write would wait for someone typing: ask first, or `db.commit()`. For a script, give the command a flag such as `--yes`. What is typed shows: a password is never asked.
+- **Beside the app.** A command is another process than the server, and runs no startup function. The jobs it queues and the mails of its outbox are sent by the app running, at its next look (`jobs.poll`, `mail.poll`). What it publishes on a channel reaches no subscriber, as between instances. The tasks it spawns run before it exits.
+- **Testing.** `app.command(&["import-prices", "tests/prices.csv"]).run().await` runs it on the test's database, states, mails and fake services, and returns once its spawned tasks and due jobs are done: `run.assert_code(0)`, `run.stdout()`, `run.stderr()`. `.answer("y")` before `.run()` answers a question; without any answer the command has no terminal.
+
 ## Accounts from the command line
 
 With the `auth` module, the app's binary creates an account and changes a password, in every build, with the app's own configuration and database, while it runs: the way in when sign-up is closed, or when a password is lost and no mail can reset it. Whoever can run the binary is trusted.
@@ -618,7 +662,7 @@ printf '%s\n' "$PASSWORD" | ./app user create ann --display-name Ann --password-
 ```
 
 - Questions, errors and logs go to stderr; stdout holds the line that says what was done, or the help asked with `--help`. The exit code is `0`, `1` for an error, `2` for arguments the command does not take (`CFG0019`).
-- A command applies no migration: with one pending, it stops (`DB0043`). In dev, on a project on SQLite, run it with this machine's cargo: `cargo run --features dev -- user create`.
+- A command applies no migration: with one pending, it stops (`DB0043`). In dev, run it with `balise run user create`.
 
 ## Settings
 

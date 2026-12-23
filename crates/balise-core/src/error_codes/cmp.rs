@@ -356,6 +356,9 @@ carries the request it belongs to. `println!`, `eprintln!` and `dbg!` write arou
 lines have no level, no request, and break the JSON.
 
     balise::log::info!("Order paid", order_id = order.id);
+
+In a command of the app, `#[balise::command]`, its output is not a log: write it with
+`console.line(…)`, from a `console: Console` parameter.
 "#,
     }
     CMP0026 {

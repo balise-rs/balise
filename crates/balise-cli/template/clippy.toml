@@ -5,8 +5,8 @@ disallowed-types = [
     { path = "std::cell::RefCell", reason = "shared mutable state goes through `#[balise::state]`: balise explain CMP0024" },
 ]
 disallowed-macros = [
-    { path = "std::println", reason = "use `balise::log::info!`: balise explain CMP0025" },
-    { path = "std::print", reason = "use `balise::log::info!`: balise explain CMP0025" },
+    { path = "std::println", reason = "use `balise::log::info!`, or `console.line` in a command: balise explain CMP0025" },
+    { path = "std::print", reason = "use `balise::log::info!`, or `console.line` in a command: balise explain CMP0025" },
     { path = "std::eprintln", reason = "use `balise::log::warn!`: balise explain CMP0025" },
     { path = "std::eprint", reason = "use `balise::log::warn!`: balise explain CMP0025" },
     { path = "std::dbg", reason = "use `balise::log::debug!`: balise explain CMP0025" },
