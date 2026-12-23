@@ -2,6 +2,8 @@
 //! they ask, what they refuse, and what they change in the database. On SQLite, and on
 //! PostgreSQL when `TEST_BALISE_POSTGRES` holds the URL of a database the tests may empty.
 
+#![allow(clippy::result_large_err)] // tests: the size of an `Event` costs nothing
+
 mod common;
 
 use std::sync::Arc;

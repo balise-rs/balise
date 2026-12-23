@@ -1,6 +1,9 @@
 //! `./app user create` and `./app user password`, in the production binary: what they take, and
 //! what they open before they run for the app's user model, which `#[auth::user]` registers.
 
+// A command runs once: the size of an `Event` costs nothing there.
+#![allow(clippy::result_large_err)]
+
 use std::future::Future;
 use std::pin::Pin;
 
@@ -62,7 +65,6 @@ macro_rules! __register_user_model {
 }
 
 /// The one user model the commands are for: `AUTH0012` with none, or several.
-#[allow(clippy::result_large_err)] // once per run: the size costs nothing
 fn user_model() -> Result<&'static UserModel, Event> {
     match &*USER_MODELS {
         [model] => Ok(model),

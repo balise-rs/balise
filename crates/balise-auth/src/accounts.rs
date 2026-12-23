@@ -4,6 +4,9 @@
 //! Questions are asked outside any transaction: each read and the write run as a task of
 //! their own, so that the app, running meanwhile, never waits for someone typing.
 
+// A command runs once: the size of an `Event` costs nothing there.
+#![allow(clippy::result_large_err)]
+
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,7 +64,6 @@ const ENDED: &str = "the input ended before it was given";
 
 /// The rule of the password the user model declares, `password_length`: the commands set no
 /// password without one.
-#[allow(clippy::result_large_err)] // once per run: the size costs nothing
 fn password_rule<U: AuthUser>(command: &str) -> Result<&'static [Rule], Event> {
     let rules = balise_core::input::inherited(U::RULES, "password");
     match rules.is_empty() {
@@ -145,7 +147,6 @@ fn label(identifier: &str) -> String {
 }
 
 /// `--password-stdin` reads a pipe or a file: typed at a terminal, the password would show.
-#[allow(clippy::result_large_err)]
 fn read_from_stdin(command: &str, args: &Args, terminal: &dyn Terminal) -> Result<bool, Event> {
     let stdin = args.flag("password-stdin");
     if stdin && terminal.stdin_is_terminal() {

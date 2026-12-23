@@ -191,6 +191,7 @@ mod tests {
         ]
     }
 
+    #[allow(clippy::result_large_err)]
     fn read(given: &[&str]) -> Result<Parsed, Event> {
         let given: Vec<String> = given.iter().map(|a| a.to_string()).collect();
         parse("user create", &declared(), &given)
