@@ -403,6 +403,62 @@ pub fn binary_commands() -> &'static [BinaryCommand] {
     &BINARY_COMMANDS
 }
 
+/// A command of the app, `#[balise::command] async fn import_prices(args: ImportPrices, …)`:
+/// run by its binary, `./app import-prices`.
+pub struct Command {
+    /// The function's name in kebab-case.
+    pub name: &'static str,
+    /// Its doc comment.
+    pub about: &'static str,
+    pub args: fn() -> Vec<crate::command::Arg>,
+    /// Reads its arguments and gives the future that runs it, or why they cannot be read.
+    pub run: fn(&crate::command::Args) -> Result<TaskFuture, String>,
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static COMMANDS: [Command];
+
+/// The commands of the app, by name.
+pub fn commands() -> Vec<&'static Command> {
+    let mut all: Vec<&'static Command> = COMMANDS.iter().collect();
+    all.sort_by_key(|command| (command.name, command.file, command.line));
+    all
+}
+
+/// Two commands of the app with one name: `RUN0014`.
+#[allow(clippy::result_large_err)] // at startup only: the size costs nothing
+pub fn check_commands() -> Result<(), Event> {
+    check_names(&commands())
+}
+
+#[allow(clippy::result_large_err)]
+fn check_names(sorted: &[&Command]) -> Result<(), Event> {
+    let Some(pair) = sorted.windows(2).find(|pair| pair[0].name == pair[1].name) else {
+        return Ok(());
+    };
+    let at = |command: &Command| format!("{}:{}", command.file, command.line);
+    let mut event = Event::coded(
+        crate::event::Level::Error,
+        crate::error_codes::RUN0014,
+        &[("name", pair[0].name), ("first", &at(pair[0]))],
+    );
+    event.location = Some(at(pair[1]));
+    Err(event)
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_command {
+    ($name:ident, $command:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::COMMANDS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Command = $command;
+    };
+}
+
 /// What `balise page --as` opens in a dev build: a session of the user whose identifier this
 /// is, or, without one, the end of the browser's session. The `auth` module registers it
 /// for the app's user model. It gives the `Set-Cookie` value that carries it.
@@ -764,6 +820,27 @@ mod tests {
             file: "src/orders/api.rs",
             line: 7,
         }
+    }
+
+    #[test]
+    fn two_commands_of_one_name_are_refused() {
+        let command = |name, line| Command {
+            name,
+            about: "Does.",
+            args: Vec::new,
+            run: |_| Err(String::new()),
+            file: "src/a.rs",
+            line,
+        };
+        let (import, export, again) = (
+            command("import", 1),
+            command("export", 5),
+            command("import", 9),
+        );
+        assert!(check_names(&[&export, &import]).is_ok());
+        let event = check_names(&[&export, &import, &again]).unwrap_err();
+        assert_eq!(event.code, Some(crate::error_codes::RUN0014));
+        assert_eq!(event.location.as_deref(), Some("src/a.rs:9"));
     }
 
     #[test]

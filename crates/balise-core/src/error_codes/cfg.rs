@@ -247,8 +247,8 @@ the test's. Code run without the app has none.
         fix: "`./app {command} --help` lists what it takes. A password is never an argument.",
         explanation: r#"
 A command of the app's binary was given an argument it does not take: an unknown option, an
-option without its value, a word too many, or `user` without `create` or `password`. The
-message names the command or the option, never a value: what was typed where it does not
+option without its value, a word too many, or `user` without `create` or `password`; or one
+it needs is missing, or cannot be read as what it is (`--limit ten`). The message names the command or the option, never a value: what was typed where it does not
 belong may be a password, and these messages end up in the output of a deploy.
 
 The command exits with `2`, and nothing was done. `--help` shows what it takes.
