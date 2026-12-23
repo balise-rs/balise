@@ -12,6 +12,7 @@ use balise_core::text::{format_duration, format_size};
 use super::escapes::Escape;
 use super::{InputRules, Request, RouteRules, Run, TestRun};
 use crate::fix::Edit;
+use crate::front_tests;
 use crate::style::Painter;
 use crate::value::{array, get, number, text};
 
@@ -131,6 +132,14 @@ pub struct ChangedRules {
     pub inputs: Vec<(String, Vec<String>)>,
 }
 
+/// What the front-end tests did, for a project with a `test` script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Front {
+    Ran(front_tests::Run),
+    /// Why they could not run, with its code.
+    NotRun(String),
+}
+
 /// The report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Audit {
@@ -154,6 +163,8 @@ pub struct Audit {
     pub sources: String,
     /// The keys of the findings the last audit already had.
     pub recurring: Vec<String>,
+    /// The front-end tests, which run once, whatever the scale.
+    pub front: Option<Front>,
 }
 
 /// What goes into the report besides the run of the tests.
@@ -230,6 +241,7 @@ pub fn build(run: &Run, inputs: Inputs) -> Audit {
         seen: inputs.seen,
         escapes: inputs.escapes,
         changes: None,
+        front: None,
         sources: inputs.sources,
         recurring: inputs
             .last
@@ -709,7 +721,17 @@ impl Audit {
 
     /// Whether the audit fails: a test that fails, a budget gone past.
     pub fn failed(&self) -> bool {
-        !self.failures.is_empty() || self.count(Severity::Error) > 0
+        !self.failures.is_empty()
+            || !self.front_failures().is_empty()
+            || self.count(Severity::Error) > 0
+    }
+
+    /// The front-end tests that fail, with why.
+    fn front_failures(&self) -> &[(String, Vec<String>)] {
+        match &self.front {
+            Some(Front::Ran(run)) => &run.failed,
+            _ => &[],
+        }
     }
 
     /// The tests that fail for another reason than a budget, which its finding says.
@@ -902,6 +924,30 @@ impl Audit {
                 ]),
             ));
         }
+        match &self.front {
+            Some(Front::Ran(run)) => {
+                let failures = run
+                    .failed
+                    .iter()
+                    .map(|(name, why)| {
+                        Value::Object(vec![
+                            ("test".into(), text(name)),
+                            ("failure".into(), text(&why.join("\n"))),
+                        ])
+                    })
+                    .collect();
+                let mut front = vec![("failures".into(), Value::Array(failures))];
+                if run.counted {
+                    front.push(("passed".into(), count(run.passed as u64)));
+                }
+                fields.push(("front".into(), Value::Object(front)));
+            }
+            Some(Front::NotRun(why)) => fields.push((
+                "front".into(),
+                Value::Object(vec![("not_tested".into(), text(why))]),
+            )),
+            None => {}
+        }
         Value::Object(fields)
     }
 
@@ -920,6 +966,13 @@ impl Audit {
                 ));
             }
             parts.push(lines.join("\n"));
+        }
+        match &self.front {
+            Some(Front::Ran(run)) if !run.failed.is_empty() => parts.push(run.said(p)),
+            Some(Front::NotRun(why)) => {
+                parts.push(format!("{} {why}", p.warn("Front end not tested:")))
+            }
+            _ => {}
         }
         if !self.items.is_empty() {
             let mut lines = vec![p.bold("Findings, errors first, then the most frequent:")];
@@ -1127,6 +1180,20 @@ impl Audit {
                 plural(n, "test")
             ),
         };
+        let tests = match &self.front {
+            None => tests,
+            Some(Front::NotRun(_)) => format!("{tests} · front end not tested"),
+            Some(Front::Ran(run)) => {
+                let front = match (run.failed.len(), run.counted) {
+                    (0, true) if run.passed == 1 => "1 front-end test passes".to_string(),
+                    (0, true) => format!("{} front-end tests pass", run.passed),
+                    (0, false) => "front-end tests pass".to_string(),
+                    (n, true) => format!("{n} of {} front-end tests fail", run.passed + n),
+                    (_, false) => "front-end tests fail".to_string(),
+                };
+                format!("{tests} · {front}")
+            }
+        };
         let mut counts = format!(
             "{tests} · {} · {} · {}",
             plural(self.count(Severity::Error), "error"),
@@ -1200,6 +1267,12 @@ impl Audit {
                 "test {} fails: {}\n",
                 test.name,
                 test.failure.as_deref().unwrap_or("it panicked")
+            ));
+        }
+        for (name, why) in self.front_failures() {
+            lines.push(format!(
+                "front-end test {name} fails: {}\n",
+                why.join("\n  ")
             ));
         }
         for item in self.items.iter().filter(|i| i.severity != Severity::Info) {
@@ -1362,6 +1435,52 @@ mod tests {
                 ..inputs()
             },
         )
+    }
+
+    #[test]
+    fn the_front_end_tests_are_part_of_the_audit() {
+        let mut audit = build(&Run::default(), inputs());
+        audit.front = Some(Front::Ran(front_tests::Run {
+            passed: 4,
+            counted: true,
+            ..Default::default()
+        }));
+        assert!(!audit.failed());
+        assert_eq!(audit.hook(10), None);
+        let said = audit.summary(Painter(false));
+        assert!(
+            said.contains("0 tests pass · 4 front-end tests pass"),
+            "{said}"
+        );
+        audit.front = Some(Front::Ran(front_tests::Run {
+            passed: 3,
+            counted: true,
+            failed: vec![(
+                "frontend/src/a.test.ts > rounds".into(),
+                vec!["expected 1 to be 2".into()],
+            )],
+            ..Default::default()
+        }));
+        assert!(audit.failed());
+        let hook = audit.hook(10).expect("blocks");
+        assert!(
+            hook.contains("front-end test frontend/src/a.test.ts > rounds fails: expected 1"),
+            "{hook}"
+        );
+        let report = audit.render(Painter(false));
+        assert!(
+            report.contains("✗ 1 of 4 front-end tests fail:"),
+            "{report}"
+        );
+        audit.front = Some(Front::NotRun("no pnpm (DEV0045)".into()));
+        assert!(!audit.failed());
+        assert_eq!(audit.hook(10), None);
+        let report = audit.render(Painter(false));
+        assert!(
+            report.contains("Front end not tested: no pnpm (DEV0045)"),
+            "{report}"
+        );
+        assert!(report.contains("· front end not tested ·"), "{report}");
     }
 
     #[test]

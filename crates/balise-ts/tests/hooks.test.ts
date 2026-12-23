@@ -775,3 +775,457 @@ test("what the API refused in a list goes when the list is written, and a remove
   act(() => result.current.setValue("lines", [{ sku: "c", quantity: 7 }]));
   assert.equal(result.current.field("lines.0.quantity").value, "7");
 });
+
+test("validate shows the errors of the fields given alone, sends nothing, and checks them as they change", () => {
+  const sent = serve(() => [204]);
+  const { result } = renderHook(() => useForm(orders.create), { wrapper });
+  let ok: boolean | undefined;
+  act(() => void (ok = result.current.validate(["quantity", "contact"])));
+  // `quantity` may be left out; `unitPriceCents`, required, is of no step yet.
+  assert.equal(ok, false);
+  assert.deepEqual(Object.keys(result.current.errors), ["contact"]);
+  act(() => result.current.field("quantity").onChange(typed("0")));
+  assert.equal(result.current.errors.quantity?.message, "must be at least 1");
+  act(() => result.current.field("quantity").onChange(typed("2")));
+  act(() => result.current.field("contact").onChange(typed("a@b.fr")));
+  assert.deepEqual(result.current.errors, {});
+  act(() => void (ok = result.current.validate(["quantity", "contact"])));
+  assert.equal(ok, true);
+  assert.equal(sent.length, 0);
+});
+
+test("a path given to validate covers what it holds, a line added afterwards included", () => {
+  serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  act(() => result.current.setValue("address", {}));
+  act(() => result.current.setValue("lines", [{ sku: "a", quantity: 1 }]));
+  act(() => void result.current.validate(["address", "lines"]));
+  assert.deepEqual(Object.keys(result.current.errors), ["address.street"]);
+  act(() => result.current.setValue("lines.1", { sku: "b" }));
+  assert.deepEqual(Object.keys(result.current.errors), ["address.street", "lines.1.quantity"]);
+});
+
+test("validate of one line leaves the lines whose index starts as its own", () => {
+  serve(() => [204]);
+  const lines = Array.from({ length: 11 }, () => ({ sku: "a" }));
+  const { result } = renderHook(() => useForm(shops.create, { values: { lines: lines as never } }), { wrapper });
+  act(() => void result.current.validate(["lines.1"]));
+  assert.deepEqual(Object.keys(result.current.errors), ["lines.1.quantity"]);
+});
+
+test("a form in steps keeps the errors of its steps, submit shows them all, and reset silences them", () => {
+  const sent = serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  act(() => void result.current.validate(["displayName"]));
+  act(() => void result.current.validate(["size"]));
+  assert.deepEqual(Object.keys(result.current.errors), ["displayName", "size"]);
+  act(() => result.current.submit());
+  assert.deepEqual(Object.keys(result.current.errors), ["displayName", "size", "address", "lines"]);
+  act(() => result.current.reset());
+  assert.deepEqual(result.current.errors, {});
+  act(() => result.current.field("displayName").onChange(typed("C")));
+  assert.deepEqual(result.current.errors, {});
+  assert.equal(sent.length, 0);
+});
+
+test("validate refuses a field inside a required input that is absent", () => {
+  serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  let ok: boolean | undefined;
+  act(() => void (ok = result.current.validate(["address.zipCode"])));
+  assert.equal(ok, false);
+  assert.equal(result.current.errors.address?.code, "VAL0004");
+  // The input is there now: its other fields are of no step.
+  act(() => result.current.field("address.zipCode").onChange(typed("75001")));
+  assert.deepEqual(result.current.errors, {});
+});
+
+test("validate refuses a field the API refused, until it changes", async () => {
+  serve(() => [
+    422,
+    { error: { code: "VAL0001", message: "Invalid fields: contact", fields: { contact: { code: "DB0027", message: "is already taken" } } } },
+  ]);
+  const { result } = renderHook(() => useForm(orders.create, { values: { unitPriceCents: 450, contact: "a@b.fr" } }), { wrapper });
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.errors.contact?.message, "is already taken"));
+  let ok: boolean | undefined;
+  act(() => void (ok = result.current.validate(["contact"])));
+  assert.equal(ok, false);
+  act(() => void (ok = result.current.validate(["quantity"])));
+  assert.equal(ok, true);
+  // In one handler, before the next render.
+  act(() => {
+    result.current.setValue("contact", "c@d.fr");
+    ok = result.current.validate(["contact"]);
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(result.current.errors, {});
+});
+
+const euros = {
+  format: (cents: number) => (cents / 100).toFixed(2),
+  parse: (text: string) => {
+    const value = Number(text.replace(",", "."));
+    return Number.isFinite(value) ? Math.round(value * 100) : undefined;
+  },
+};
+
+const utcDay = {
+  format: (iso: string) => iso.slice(0, 10),
+  parse: (day: string) => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? `${day}T00:00:00Z` : undefined),
+};
+
+const localDay = {
+  format: (iso: string) => {
+    const d = new Date(iso);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  },
+  parse: (text: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    if (match === null) return undefined;
+    const [, y, m, d] = match;
+    return new Date(Number(y), Number(m) - 1, Number(d)).toISOString();
+  },
+};
+
+test("a formatted field shows euros while sending integer cents, keeping intermediate text", async () => {
+  let sentBody: unknown;
+  configure({
+    origin: "http://app.test",
+    fetch: (async (_url: string, init: RequestInit) => {
+      sentBody = JSON.parse(String(init.body));
+      return new Response(JSON.stringify(order(1)), { status: 201, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  let formatCalls = 0;
+  const trackedEuros = {
+    format: (cents: number) => {
+      formatCalls += 1;
+      return euros.format(cents);
+    },
+    parse: euros.parse,
+  };
+
+  // Empty initial value renders "" without calling `format`.
+  const empty = renderHook(() => useForm(orders.create), { wrapper });
+  assert.equal(empty.result.current.field("unitPriceCents", trackedEuros).value, "");
+  assert.equal(formatCalls, 0);
+
+  const { result } = renderHook(
+    () => useForm(orders.create, { values: { unitPriceCents: 1250, contact: "a@b.fr" } }),
+    { wrapper },
+  );
+  assert.equal(result.current.field("unitPriceCents", euros).value, "12.50");
+
+  // Intermediate text stays as typed while `values` holds parsed cents.
+  act(() => result.current.field("unitPriceCents", euros).onChange(typed("12.")));
+  assert.equal(result.current.field("unitPriceCents", euros).value, "12.");
+  assert.equal(result.current.values.unitPriceCents, 1200);
+
+  act(() => result.current.field("unitPriceCents", euros).onChange(typed("12,5")));
+  assert.equal(result.current.field("unitPriceCents", euros).value, "12,5");
+  assert.equal(result.current.values.unitPriceCents, 1250);
+
+  // Validation rules (`min: 1`) run on the parsed cents.
+  act(() => result.current.field("unitPriceCents", euros).onChange(typed("0")));
+  act(() => result.current.submit());
+  assert.equal(result.current.errors.unitPriceCents?.code, "VAL0006");
+  assert.equal(result.current.errors.unitPriceCents?.message, "must be at least 1");
+  assert.equal(sentBody, undefined);
+
+  act(() => result.current.field("unitPriceCents", euros).onChange(typed("12,5")));
+  assert.equal(result.current.errors.unitPriceCents, undefined);
+  act(() => result.current.submit());
+  await waitFor(() => assert.notEqual(sentBody, undefined));
+  assert.deepEqual(sentBody, { unit_price_cents: 1250, contact: "a@b.fr" });
+});
+
+test("a formatted date field converts between YYYY-MM-DD and an ISO instant and clears nullable PATCH fields", async () => {
+  const bodies: unknown[] = [];
+  configure({
+    origin: "http://app.test",
+    fetch: (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(order(1)), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+
+  // UTC midnight round-trip.
+  const utc = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { note: "2026-10-24T00:00:00Z", updatedAt: READ_AT } }),
+    { wrapper },
+  );
+  assert.equal(utc.result.current.field("updatedAt", utcDay).value, "2026-10-24");
+  assert.equal(utc.result.current.field("note", utcDay).value, "2026-10-24");
+  act(() => utc.result.current.field("updatedAt", utcDay).onChange(typed("2026-11-05")));
+  assert.equal(utc.result.current.values.updatedAt, "2026-11-05T00:00:00Z");
+
+  // Clearing a clearable PATCH field sends `null`.
+  act(() => utc.result.current.field("note", utcDay).onChange(typed("")));
+  assert.equal(utc.result.current.field("note", utcDay).value, "");
+  act(() => utc.result.current.submit());
+  await waitFor(() => assert.equal(bodies.length, 1));
+  assert.deepEqual(bodies[0], { note: null, updated_at: "2026-11-05T00:00:00Z" });
+
+  // Local midnight round-trip preserves the same calendar day.
+  const local = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { updatedAt: READ_AT } }),
+    { wrapper },
+  );
+  act(() => local.result.current.field("note", localDay).onChange(typed("2026-03-15")));
+  const iso = local.result.current.values.note;
+  assert.equal(typeof iso, "string");
+  assert.equal(localDay.format(iso as string), "2026-03-15");
+});
+
+test("unparseable text stays silent until validate or submit, shows localized VAL0005, and blocks sending", () => {
+  const sent = serve(() => [201, order(1)]);
+  const strictEuros = {
+    format: euros.format,
+    parse: (text: string) => (/^\d+(?:[.,]\d{1,2})?$/.test(text) ? Math.round(Number(text.replace(",", ".")) * 100) : undefined),
+  };
+  const { result } = renderHook(
+    () => useForm(orders.create, { values: { contact: "a@b.fr" } }),
+    { wrapper },
+  );
+
+  // Silent while typing unparseable text; input keeps what was typed.
+  act(() => result.current.field("unitPriceCents", strictEuros).onChange(typed("12.")));
+  assert.equal(result.current.field("unitPriceCents", strictEuros).value, "12.");
+  assert.equal(result.current.values.unitPriceCents, undefined);
+  assert.deepEqual(result.current.errors, {});
+
+  // `validate` shows VAL0005 (`rule: "type"`), overriding VAL0004 (`required`).
+  let ok: boolean | undefined;
+  act(() => void (ok = result.current.validate(["unitPriceCents"])));
+  assert.equal(ok, false);
+  assert.equal(result.current.errors.unitPriceCents?.code, "VAL0005");
+  assert.equal(result.current.errors.unitPriceCents?.rule, "type");
+  assert.deepEqual(result.current.errors.unitPriceCents?.params, { expected: "number", found: "text" });
+  assert.equal(result.current.errors.unitPriceCents?.message, "must be a number, not text");
+
+  // `submit` sends no request while unparseable text remains.
+  act(() => result.current.submit());
+  assert.equal(sent.length, 0);
+
+  // Non-finite numbers returned by `parse` (NaN / Infinity) are also rejected as VAL0005.
+  const naive = { format: String, parse: (text: string) => Number(text) };
+  act(() => result.current.field("unitPriceCents", naive).onChange(typed("abc")));
+  assert.equal(result.current.errors.unitPriceCents?.code, "VAL0005");
+
+  // Synchronous onChange + validate in one handler sees the updated parse state.
+  act(() => {
+    result.current.field("unitPriceCents", strictEuros).onChange(typed("12.50"));
+    ok = result.current.validate(["unitPriceCents"]);
+  });
+  assert.equal(ok, true);
+  assert.equal(result.current.errors.unitPriceCents, undefined);
+
+  act(() => {
+    result.current.field("unitPriceCents", strictEuros).onChange(typed("nope"));
+    ok = result.current.validate(["unitPriceCents"]);
+  });
+  assert.equal(ok, false);
+  assert.equal(result.current.errors.unitPriceCents?.code, "VAL0005");
+
+  // Clearing to "" switches a required field back to VAL0004.
+  act(() => result.current.field("unitPriceCents", strictEuros).onChange(typed("")));
+  assert.equal(result.current.errors.unitPriceCents?.code, "VAL0004");
+
+  // Fixing to a value that fails a rule runs the rule.
+  act(() => result.current.field("unitPriceCents", strictEuros).onChange(typed("0")));
+  assert.equal(result.current.errors.unitPriceCents?.code, "VAL0006");
+
+  // `configure({ messages })` localizes client-side VAL0005.
+  configure({ messages: (e) => (e.rule === "type" ? `invalide (${e.params.expected})` : undefined) });
+  try {
+    act(() => result.current.field("unitPriceCents", strictEuros).onChange(typed("xyz")));
+    assert.equal(result.current.errors.unitPriceCents?.code, "VAL0005");
+    assert.equal(result.current.errors.unitPriceCents?.message, "invalide (number)");
+  } finally {
+    configure({ messages: undefined });
+  }
+});
+
+test("unparseable text blocks a clearable PATCH field instead of sending null, and plain number fields check VAL0005 on the client", () => {
+  const sent = serve(() => [200, order(1)]);
+
+  // Clearable PATCH field with unparseable text: VAL0005 (`expected: "value"`), no request sent.
+  const patch = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { note: "2026-10-24T00:00:00Z", updatedAt: READ_AT } }),
+    { wrapper },
+  );
+  act(() => patch.result.current.field("note", utcDay).onChange(typed("not-a-date")));
+  act(() => patch.result.current.submit());
+  assert.equal(sent.length, 0);
+  assert.equal(patch.result.current.errors.note?.code, "VAL0005");
+  assert.equal(patch.result.current.errors.note?.rule, "type");
+  assert.deepEqual(patch.result.current.errors.note?.params, { expected: "value", found: "text" });
+  assert.equal(patch.result.current.errors.note?.message, "must be a valid value, not text");
+  assert.equal(patch.result.current.field("note", utcDay).value, "not-a-date");
+
+  // Plain number field: unparseable text and Infinity fail client-side with VAL0005.
+  const plain = renderHook(
+    () => useForm(orders.create, { values: { unitPriceCents: 450, contact: "a@b.fr" } }),
+    { wrapper },
+  );
+  act(() => plain.result.current.field("quantity").onChange(typed("abc")));
+  assert.equal(plain.result.current.field("quantity").value, "abc");
+  assert.equal(plain.result.current.values.quantity, undefined);
+  assert.deepEqual(plain.result.current.errors, {});
+  let ok: boolean | undefined;
+  act(() => void (ok = plain.result.current.validate(["quantity"])));
+  assert.equal(ok, false);
+  assert.equal(plain.result.current.errors.quantity?.code, "VAL0005");
+  assert.deepEqual(plain.result.current.errors.quantity?.params, { expected: "number", found: "text" });
+  act(() => plain.result.current.submit());
+  assert.equal(sent.length, 0);
+
+  act(() => plain.result.current.field("quantity").onChange(typed("1e309")));
+  assert.equal(plain.result.current.errors.quantity?.code, "VAL0005");
+  // Clearing an optional number field clears the error.
+  act(() => plain.result.current.field("quantity").onChange(typed("")));
+  assert.equal(plain.result.current.errors.quantity, undefined);
+});
+
+test("whitespace-only text is treated as absent without calling parse", () => {
+  serve(() => [201, order(1)]);
+  let parseCalls = 0;
+  const fmt = {
+    format: euros.format,
+    parse: (text: string) => {
+      parseCalls += 1;
+      return euros.parse(text);
+    },
+  };
+  const { result } = renderHook(() => useForm(orders.create), { wrapper });
+  act(() => result.current.field("unitPriceCents", fmt).onChange(typed("   ")));
+  assert.equal(parseCalls, 0);
+  assert.equal(result.current.field("unitPriceCents", fmt).value, "   ");
+  assert.equal(result.current.values.unitPriceCents, undefined);
+  act(() => result.current.submit());
+  assert.equal(result.current.errors.unitPriceCents?.code, "VAL0004");
+});
+
+test("a formatted field reformats after a PATCH save, reset, takeCurrent and external setValue, and keeps typed text on keepMine", async () => {
+  let patchCount = 0;
+  const NOW = "2026-10-24T11:00:00Z";
+  serve((method) => {
+    if (method === "PATCH") {
+      patchCount += 1;
+      if (patchCount === 1) return [200, order(2)];
+      return [409, { error: { code: "DB0049", message: "This order changed since it was read" } }];
+    }
+    return [200, { ...order(9), updated_at: NOW }];
+  });
+  const qtyFormat = {
+    format: (n: number) => n.toFixed(2),
+    parse: (text: string) => {
+      const value = Number(text.replace(",", "."));
+      return Number.isFinite(value) ? Math.round(value) : undefined;
+    },
+  };
+  const { result } = renderHook(
+    () => useForm(orders.update, { params: { id }, values: { quantity: 1, updatedAt: READ_AT }, read: orders.get }),
+    { wrapper },
+  );
+  assert.equal(result.current.field("quantity", qtyFormat).value, "1.00");
+
+  // Typing "2,0" keeps "2,0"; saving re-formats to "2.00" from the returned row (same value 2).
+  act(() => result.current.field("quantity", qtyFormat).onChange(typed("2,0")));
+  assert.equal(result.current.field("quantity", qtyFormat).value, "2,0");
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.field("quantity", qtyFormat).value, "2.00"));
+
+  // `reset` clears parse errors and reverts to the last saved row formatted.
+  act(() => result.current.field("quantity", qtyFormat).onChange(typed("bad")));
+  act(() => void result.current.validate(["quantity"]));
+  assert.equal(result.current.errors.quantity?.code, "VAL0005");
+  act(() => result.current.reset());
+  assert.equal(result.current.errors.quantity, undefined);
+  assert.equal(result.current.field("quantity", qtyFormat).value, "2.00");
+
+  // External `setValue` drops typed text and parse errors and shows `format(newValue)`.
+  act(() => result.current.field("quantity", qtyFormat).onChange(typed("bad")));
+  act(() => void result.current.validate(["quantity"]));
+  act(() => result.current.setValue("quantity", 5));
+  assert.equal(result.current.errors.quantity, undefined);
+  assert.equal(result.current.field("quantity", qtyFormat).value, "5.00");
+
+  // Conflict: `keepMine` keeps edited typed text while adopting unchanged server fields; `takeCurrent` reformats from server.
+  act(() => result.current.field("quantity", qtyFormat).onChange(typed("3,0")));
+  act(() => result.current.submit());
+  await waitFor(() => assert.notEqual(result.current.conflict, null));
+  act(() => result.current.keepMine());
+  assert.equal(result.current.field("quantity", qtyFormat).value, "3,0");
+  assert.equal(result.current.values.updatedAt, NOW);
+
+  // Second conflict: `takeCurrent` drops typed text and reformats from the server row.
+  act(() => result.current.submit());
+  await waitFor(() => assert.notEqual(result.current.conflict, null));
+  act(() => result.current.takeCurrent());
+  assert.equal(result.current.field("quantity", qtyFormat).value, "9.00");
+  assert.equal(result.current.values.quantity, 9);
+});
+
+test("formatted list fields shift and drop typed text and parse errors when items are removed or replaced", async () => {
+  const sent = serve(() => [201, { display_name: "Corner", address: { street: "1 rue", zip_code: null }, tags: [], rating: null, location: { type: "Point", coordinates: [0, 0] }, zone: null, prices: {} }]);
+  const qtyFormat = {
+    format: (n: number) => n.toFixed(2),
+    parse: (text: string) => {
+      const value = Number(text.replace(",", "."));
+      return Number.isFinite(value) ? Math.round(value) : undefined;
+    },
+  };
+  const { result } = renderHook(
+    () =>
+      useForm(shops.create, {
+        values: {
+          displayName: "Corner",
+          size: "small",
+          address: ADDRESS,
+          lines: [
+            { sku: "a", quantity: 1 },
+            { sku: "b", quantity: 1 },
+            { sku: "c", quantity: 2 },
+          ],
+        },
+      }),
+    { wrapper },
+  );
+
+  // Removing line 0 drops its typed text even when line 1 has the same value, and shifts line 2's parse error down.
+  act(() => result.current.field("lines.0.quantity", qtyFormat).onChange(typed("1,0")));
+  act(() => result.current.field("lines.2.quantity", qtyFormat).onChange(typed("bad")));
+  act(() => void result.current.validate(["lines"]));
+  assert.equal(result.current.field("lines.0.quantity", qtyFormat).value, "1,0");
+  assert.equal(result.current.errors["lines.2.quantity"]?.code, "VAL0005");
+
+  act(() => result.current.setValue("lines.0", undefined));
+  // Line 1 (untouched, value 1) is now at index 0 and shows formatted "1.00", not line 0's "1,0".
+  assert.equal(result.current.field("lines.0.quantity", qtyFormat).value, "1.00");
+  // Line 2 (with "bad") shifted to index 1, keeping its text and VAL0005 error.
+  assert.equal(result.current.field("lines.1.quantity", qtyFormat).value, "bad");
+  assert.equal(result.current.errors["lines.1.quantity"]?.code, "VAL0005");
+  assert.equal(result.current.errors["lines.2.quantity"], undefined);
+
+  // Removing the line that holds the parse error leaves no ghost error blocking `submit`.
+  act(() => result.current.setValue("lines.1", undefined));
+  assert.equal(result.current.errors["lines.1.quantity"], undefined);
+  assert.deepEqual(result.current.errors, {});
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(sent.length, 1));
+
+  // Replacing the whole list drops every `lines.*` typed text and parse error.
+  act(() => result.current.field("lines.0.quantity", qtyFormat).onChange(typed("bad")));
+  act(() => void result.current.validate(["lines"]));
+  assert.equal(result.current.errors["lines.0.quantity"]?.code, "VAL0005");
+  act(() => result.current.setValue("lines", [{ sku: "d", quantity: 4 }]));
+  assert.equal(result.current.errors["lines.0.quantity"], undefined);
+  assert.equal(result.current.field("lines.0.quantity", qtyFormat).value, "4.00");
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(sent.length, 2));
+});

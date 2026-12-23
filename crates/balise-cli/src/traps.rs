@@ -116,6 +116,7 @@ const LOGS: &str = "Log with `balise::log::info!(order_id = id, \"Order {id} pai
 const CONFIG: &str = "Balise reads `balise.toml` and the `BALISE_…` variables itself: `balise explain config` lists every setting.";
 const MODELS: &str = "A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.";
 const QUERIES: &str = "Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.";
+const MAYBE_MISSING: &str = "A row that may be gone is read with `Shop::query().filter(|s| s.id.eq(id)).first(db)`, an `Option`; other errors stay errors.";
 const WRITES: &str = "Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.";
 const MIGRATIONS: &str = "Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.";
 const IDS: &str = "A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.";
@@ -230,6 +231,7 @@ pub const TRAPS: &[Trap] = &[
     trap("filter_by", &[Method], "SQLAlchemy", QUERIES),
     trap("objects", &[Method, Field], "Django", QUERIES),
     trap("load", &[Method], "Diesel", QUERIES),
+    trap("optional", &[Method], "Diesel", MAYBE_MISSING),
     trap("save", &[Method], "Rails, Django and SeaORM", WRITES),
     trap("save_changes", &[Method], "Diesel", WRITES),
     trap("create", &[Macro], "Rails", WRITES),

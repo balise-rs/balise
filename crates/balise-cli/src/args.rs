@@ -21,6 +21,11 @@ pub struct Opt {
     /// Only a parameter of the MCP tool, an array of strings, each one the command line's own
     /// words (`fill Quantity=2`) for the repeated options it stands for: not an option.
     pub tool_list: bool,
+    /// May be given several times, each value kept in order: an array in the MCP tool. An
+    /// error never says its value, which may be a secret.
+    pub repeated: bool,
+    /// A short form of the name, `-H`: only where another tool made typing it a habit.
+    pub short: Option<&'static str>,
 }
 
 impl Opt {
@@ -32,6 +37,8 @@ impl Opt {
             help,
             cli_only: false,
             tool_list: false,
+            repeated: false,
+            short: None,
         }
     }
 
@@ -48,6 +55,8 @@ impl Opt {
             help,
             cli_only: false,
             tool_list: false,
+            repeated: false,
+            short: None,
         }
     }
 
@@ -61,6 +70,8 @@ impl Opt {
             help,
             cli_only: false,
             tool_list: true,
+            repeated: false,
+            short: None,
         }
     }
 
@@ -68,6 +79,22 @@ impl Opt {
     pub const fn cli_only(self) -> Opt {
         Opt {
             cli_only: true,
+            ..self
+        }
+    }
+
+    /// The same option, which may be given several times.
+    pub const fn repeated(self) -> Opt {
+        Opt {
+            repeated: true,
+            ..self
+        }
+    }
+
+    /// The same option, also written `short`.
+    pub const fn short(self, short: &'static str) -> Opt {
+        Opt {
+            short: Some(short),
             ..self
         }
     }
@@ -157,6 +184,14 @@ impl Parsed {
             .map(|(_, v)| v.as_str())
     }
 
+    /// Every value of a repeated option, in order.
+    pub fn values_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.values
+            .iter()
+            .filter(move |(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
     /// Whether the option was given, with or without a value.
     pub fn given(&self, name: &str) -> bool {
         self.has(name) || self.value(name).is_some()
@@ -182,15 +217,17 @@ pub fn parse(
             parsed.positionals.extend(args[i - 1..].iter().cloned());
             break;
         }
-        if !arg.starts_with("--") {
+        let short = all().find(|opt| opt.short == Some(arg.as_str()));
+        if short.is_none() && !arg.starts_with("--") {
             parsed.positionals.push(arg.clone());
             continue;
         }
         let (name, inline) = match arg.split_once('=') {
+            _ if short.is_some() => (arg.as_str(), None),
             Some((name, value)) => (name, Some(value.to_string())),
             None => (arg.as_str(), None),
         };
-        let Some(opt) = all().find(|opt| opt.name == name) else {
+        let Some(opt) = short.or_else(|| all().find(|opt| opt.name == name)) else {
             let names: Vec<&str> = all().map(|opt| opt.name).collect();
             let suggestion = closest(name, &names)
                 .map(|name| format!("; did you mean `{name}`?"))
@@ -215,7 +252,7 @@ pub fn parse(
                         args[i - 1].clone()
                     }
                     None => {
-                        let missing = format!("a value after `{}`", opt.name);
+                        let missing = format!("a value after `{name}`");
                         let example = format!("balise {command} {} <{placeholder}>", opt.name);
                         return Err(Failure::usage(
                             CLI0003,
@@ -258,11 +295,15 @@ pub fn parse(
     Ok(parsed)
 }
 
-/// `--front <framework>` as help shows it.
+/// `--front <framework>` as help shows it, followed by its short form.
 pub fn usage(opt: &Opt) -> String {
-    match opt.value {
+    let long = match opt.value {
         Some(value) => format!("{} <{value}>", opt.name),
         None => opt.name.to_string(),
+    };
+    match opt.short {
+        Some(short) => format!("{long}, {short}"),
+        None => long,
     }
 }
 
@@ -274,6 +315,9 @@ mod tests {
         Opt::value("--front", "framework", &["react", "vue"], "the front end"),
         Opt::flag("--no-front", "no front end"),
         Opt::flag("--no-example", "no example"),
+        Opt::value("--tag", "tag", &[], "a tag")
+            .repeated()
+            .short("-T"),
     ];
 
     fn run(args: &[&str]) -> Result<Parsed, String> {
@@ -289,6 +333,17 @@ mod tests {
         assert_eq!(parsed.value("--front"), Some("react"));
         assert!(parsed.has("--no-example"));
         assert_eq!(run(&["--front=vue"]).unwrap().value("--front"), Some("vue"));
+    }
+
+    #[test]
+    fn a_repeated_option_keeps_its_values_in_order() {
+        let parsed = run(&["--tag", "b", "-T", "a: x=1", "--tag=c", "-X"]).unwrap();
+        let tags: Vec<&str> = parsed.values_of("--tag").collect();
+        assert_eq!(tags, ["b", "a: x=1", "c"]);
+        // Only a declared short form is an option.
+        assert_eq!(parsed.positionals, ["-X"]);
+        let missing = run(&["-T"]).unwrap_err();
+        assert!(missing.contains("a value after `-T`"), "{missing}");
     }
 
     #[test]

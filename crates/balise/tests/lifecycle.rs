@@ -112,12 +112,11 @@ async fn panics_health_and_shutdown() {
     );
 
     request(address, "/api/later").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        logged().contains("RUN0006  A task started by `lifecycle::later` panicked: task failed"),
-        "{}",
-        logged()
-    );
+    common::wait_for_log(
+        &lines,
+        &["RUN0006  A task started by `lifecycle::later` panicked: task failed"],
+    )
+    .await;
 
     // Health checks answer, outside the API base, without a line in the logs.
     assert!(

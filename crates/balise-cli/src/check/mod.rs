@@ -28,8 +28,9 @@ use balise_core::json::{self, Number, Value};
 use crate::baseline::Source;
 use crate::{Failure, client, project};
 
+pub use crate::node::Runner;
 pub use diagnostic::{Diagnostic, Severity, is_rustc_code};
-pub use front::{Runner, is_typescript_code};
+pub use front::is_typescript_code;
 
 /// What a check found, and what it did: the client it wrote.
 pub struct Checked {

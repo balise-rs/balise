@@ -11,17 +11,17 @@ use balise_core::error_codes::CLI0004;
 use balise_core::json;
 
 use crate::args::{Opt, Parsed};
-use crate::audit::report::{self, Audit, Inputs, Item, Severity};
+use crate::audit::report::{self, Audit, Front, Inputs, Item, Severity};
 use crate::audit::{self, escapes};
 use crate::baseline::{self, Source};
 use crate::commands::check;
 use crate::prod::{self, Moment};
 use crate::style::Painter;
-use crate::{Command, Context, Failure, Report, journal, missing, project};
+use crate::{Command, Context, Failure, Report, front_tests, journal, missing, project};
 
 pub const COMMAND: Command = Command {
     name: "audit",
-    summary: "Run the tests with the instrumentation of dev and report what their requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.",
+    summary: "Run the tests with the instrumentation of dev, and the front-end tests, and report what the requests did: the tests that fail, the findings ranked by impact with their fix, each route's queries and time, the problems seen in dev since the last audit, the escape hatches, and what changed since the last audit. With `--from-prod report.json`, import a production report instead.",
     arguments: "",
     options: &[
         Opt::flag(
@@ -171,6 +171,11 @@ pub(crate) fn audited(
         }
         None => None,
     };
+    let front =
+        front_tests::wanted(root).map(|_| match front_tests::run(root, context, &[], false) {
+            Ok(run) => Front::Ran(run),
+            Err(failure) => Front::NotRun(format!("{} ({})", failure.message, failure.code.code())),
+        });
     let routes = match routes {
         true => audit::routes(root, context),
         false => None,
@@ -191,7 +196,7 @@ pub(crate) fn audited(
         .filter(|known| known.source == Source::Audit)
         .map(|known| known.key)
         .collect();
-    let audit = report::build(
+    let mut audit = report::build(
         &run,
         Inputs {
             scaled: scaled.as_ref().map(|(rows, run)| (*rows, run)),
@@ -205,6 +210,7 @@ pub(crate) fn audited(
             sources: audit::sources_digest(root),
         },
     );
+    audit.front = front;
     // A known finding fixed leaves the baseline; one not reproduced stays: nothing changed.
     let warnings: Vec<String> = audit
         .items
@@ -258,6 +264,10 @@ fn hook(context: &mut Context) -> Result<Report, Failure> {
             balise = balise_note(&root, &mut audit);
             let timing = settle_timing(&root, context, &mut audit);
             let said = audit.hook(HOOK_SHOWN);
+            let timing = match (timing, front_note(&root, &audit)) {
+                (Some(timing), Some(front)) => Some(format!("{timing}\n{front}")),
+                (timing, front) => timing.or(front),
+            };
             match (said, timing) {
                 (said, None) => said,
                 (None, Some(note)) => Some(format!("balise audit: {note}\n")),
@@ -271,6 +281,22 @@ fn hook(context: &mut Context) -> Result<Report, Failure> {
     let _ = write!(context.output, "{text}");
     let _ = context.output.flush();
     Ok(check::silent(exit))
+}
+
+/// What the hook says once of front-end tests that could not run: said again only after
+/// they ran once.
+fn front_note(root: &Path, audit: &Audit) -> Option<String> {
+    let path = root.join(".balise/dev/front-tests-said");
+    let Some(Front::NotRun(why)) = &audit.front else {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    };
+    if path.exists() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(root.join(".balise/dev"));
+    let _ = std::fs::write(&path, "");
+    Some(format!("the front end was not tested: {why}"))
 }
 
 /// What the hook writes and its exit code, `2` to block; `None` when it has nothing to say.
@@ -476,6 +502,21 @@ mod tests {
         let first = report::build(&run, inputs(None));
         let last = report::last(&first, 1);
         report::build(&run, inputs(Some(&last)))
+    }
+
+    #[test]
+    fn front_end_tests_that_cannot_run_are_said_once() {
+        let root = std::env::temp_dir().join(format!("balise-hook-front-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut audit = audit_of(&[]);
+        audit.front = Some(Front::NotRun("no pnpm (DEV0045)".into()));
+        let note = front_note(&root, &audit).expect("said");
+        assert!(note.contains("not tested: no pnpm (DEV0045)"), "{note}");
+        assert_eq!(front_note(&root, &audit), None);
+        // Once they ran, a next time they cannot is said again.
+        assert_eq!(front_note(&root, &audit_of(&[])), None);
+        assert!(front_note(&root, &audit).is_some());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

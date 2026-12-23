@@ -694,13 +694,15 @@ such a table it goes through `db.raw_unscoped("reason")`, where the reason says 
     DB0042 {
         title: "Row not found",
         message: "No {model} {which}",
-        fix: "Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`.",
+        fix: "Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`: by id, `Shop::query().filter(|s| s.id.eq(id)).first(db)`.",
         explanation: r#"
 `Shop::get(db, id)`, and `.one(db)` on a query, read a row that must exist: none is a
 `404`, answered with this code. When a missing row is expected, `.first(db)` returns an
-`Option` instead:
+`Option` instead, by id too, and every other error stays an error. `let Ok(..)` or `.ok()`
+on `get` would drop them all:
 
     let shop = Shop::get(db, id).await?;                                 // 404 if missing
+    let kept = Shop::query().filter(|s| s.id.eq(id)).first(db).await?;   // Option
     let last = Shop::query().order_by(|s| s.created_at.desc()).first(db).await?;  // Option
 
 On a model owned by its users, a row of another user is missing too: its existence is not
@@ -999,6 +1001,32 @@ that was `Option<Json<Outline>>` and is now `Option<Polygon>`:
 A change from `jsonb` to a `Point` or a `Polygon` (and back) does not need this: Balise
 converts it as GeoJSON itself. The step above is for the pairs it cannot convert, with an
 expression that fits your data.
+"#,
+    }
+    DB0058 {
+        title: "The draft holds SQL that rewriting it would erase",
+        message: "`{file}` holds SQL written by hand, at {lines}, that rewriting the draft would erase: nothing was changed",
+        fix: "In `{file}`, move that SQL to the end of the file, under a line that is exactly `-- sql: written by hand`, or delete it; then run the command again. It is kept there, and runs after the generated changes.",
+        explanation: r#"
+`balise migrate`, `balise dev` and the other commands that write the draft migration write
+`migrations/draft/up.sql` again from the models. They keep what is written in a data step
+(`-- data:`), in a step before a drop (`-- before drop:`) and in the part for SQL written by
+hand. SQL anywhere else would be lost, so they stop before writing anything:
+
+- SQL added to a part marked `-- generated`, or above the first marker. A generated
+  statement that was edited counts too: delete it, and it is written again.
+- A step that no change of the models asks for, such as `-- data: documents.kind` when
+  `documents.kind` is not a column to fill.
+
+A backfill that no change of a column asks for, such as a row for each new variant of an
+enum, goes at the end of the file, in the part for SQL written by hand:
+
+    -- sql: written by hand
+    INSERT INTO document_checks (document_id, document)
+    SELECT id, 'energy_audit' FROM properties;
+
+`balise migrate --sql` adds this part to a draft that has no SQL to move. A step whose
+column or table is gone from the models is left out, and the commands say so.
 "#,
     }
 }

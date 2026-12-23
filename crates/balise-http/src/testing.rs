@@ -17,6 +17,7 @@ use balise_core::task::TaskFuture;
 use balise_core::wire::SendJson;
 
 use crate::client::{Call, Failure, Reply};
+use crate::http::Http;
 use crate::pin;
 use crate::settings::Settings;
 use crate::url;
@@ -200,6 +201,12 @@ balise_core::__register_scope!(
 /// Runs `future`, the calls it makes answered by the fakes of `shared`.
 pub async fn scoped<T>(shared: Shared, future: impl Future<Output = T>) -> T {
     CURRENT.scope(shared, future).await
+}
+
+/// The `Http` a test calls a function with: its calls find the fakes of what runs them,
+/// as those of a handler do.
+pub fn client() -> Http {
+    Http::new()
 }
 
 /// A call the app made in a test: `app.http_calls().await`.

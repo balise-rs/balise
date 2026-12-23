@@ -1,6 +1,9 @@
-//! `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a request to a route of
-//! the app `balise dev` runs, signed in as a user of the dev database as `balise page --as`
-//! is, answered with its status, its body and its `request_id`.
+//! `balise call <METHOD> <path> [--as <user>] [--body '<json>'] [--header 'Name: value']
+//! [--bearer <token>]`: a request to a route of the app `balise dev` runs, signed in as a
+//! user of the dev database as `balise page --as` is, answered with its status, its body and
+//! its `request_id`.
+//!
+//! A header's value may be a secret: no error of this command says one.
 //!
 //! The sign-in is the one of `balise page`: the CLI leaves a token file in
 //! `.balise/dev/pages/` and asks the app's `/__balise/page/enter` for it, which opens the
@@ -15,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use balise_core::error_codes::{CLI0004, DEV0023, DEV0028, DEV0029, DEV0030};
+use balise_core::error_codes::{CLI0002, CLI0004, CLI0005, DEV0023, DEV0028, DEV0029, DEV0030};
 use balise_core::json::{self, Number, Value};
 use balise_core::text::format_duration;
 
@@ -29,7 +32,7 @@ use balise_core::sessions::Jar;
 
 pub const COMMAND: Command = Command {
     name: "call",
-    summary: "Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's.",
+    summary: "Call a route of the app `balise dev` runs, and read its status, its body and its `request_id`. `--as` signs in as a user of the dev database, as `balise page --as` does; `--body` sends JSON with POST, PUT, PATCH or DELETE, with the API's field names (snake_case), not the TypeScript client's. `--header` sends a request header, and `--bearer` a bearer token, to a route whose guard reads them.",
     arguments: "<METHOD> <path>",
     options: &[
         Opt::value(
@@ -43,6 +46,20 @@ pub const COMMAND: Command = Command {
             "json",
             &[],
             "the JSON body to send, with POST, PUT, PATCH or DELETE",
+        ),
+        Opt::value(
+            "--header",
+            "name: value",
+            &[],
+            "a request header to send, `Name: value`, once for each header; `Accept`, `Content-Type` and `Host` replace the ones sent by default",
+        )
+        .repeated()
+        .short("-H"),
+        Opt::value(
+            "--bearer",
+            "token",
+            &[],
+            "send `Authorization: Bearer <token>`",
         ),
         Opt::value(
             "--session",
@@ -72,7 +89,116 @@ const MAX_SHOWN: usize = 8000;
 /// What is read of an answer, at most: a route that sends more is cut.
 const MAX_READ: usize = 1024 * 1024;
 
+/// The headers to send that `--header` and `--bearer` give.
+fn given_headers(parsed: &Parsed) -> Result<Vec<(String, String)>, Failure> {
+    // Only the start of the word: what is attached to it may be a secret (`-HName:value`).
+    if let Some(word) = parsed.positionals.iter().find(|w| w.starts_with('-')) {
+        let option: String = word.chars().take(2).collect();
+        return Err(Failure::usage(
+            CLI0002,
+            &[
+                ("option", &option),
+                ("command", "call"),
+                ("suggestion", "; a header is `--header 'Name: value'`"),
+            ],
+            &[("command", "call")],
+        ));
+    }
+    let mut headers = Vec::new();
+    for header in parsed.values_of("--header") {
+        let expected = "`Name: value`, such as `X-Api-Key: dev-key`";
+        let Some((name, value)) = header.split_once(':') else {
+            return Err(invalid("…", "--header", expected));
+        };
+        // What is not a name may be a value written in its place.
+        if name.is_empty() || !name.bytes().all(is_token) {
+            return Err(invalid("…", "--header", expected));
+        }
+        let shown = format!("{name}: …");
+        let value = value.trim_matches([' ', '\t']);
+        if !value.bytes().all(|b| matches!(b, b' '..=b'~' | b'\t')) {
+            return Err(invalid(
+                &shown,
+                "--header",
+                "a value in visible ASCII, spaces and tabs, on one line",
+            ));
+        }
+        if ["content-length", "transfer-encoding", "connection"]
+            .iter()
+            .any(|framing| name.eq_ignore_ascii_case(framing))
+        {
+            return Err(invalid(
+                &shown,
+                "--header",
+                "another header: `balise call` frames the request itself",
+            ));
+        }
+        headers.push((name.to_string(), value.to_string()));
+    }
+    if let Some(token) = parsed.value("--bearer") {
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid(
+                "…",
+                "--bearer",
+                "a token in visible ASCII, without spaces, and not empty",
+            ));
+        }
+        if has(&headers, "authorization") {
+            return Err(conflict("--bearer", "--header Authorization"));
+        }
+        headers.push(("Authorization".to_string(), format!("Bearer {token}")));
+    }
+    if has(&headers, "cookie")
+        && let Some(other) = ["--as", "--session"].iter().find(|o| parsed.given(o))
+    {
+        return Err(conflict("--header Cookie", other));
+    }
+    Ok(headers)
+}
+
+/// A byte of an HTTP token, which a header's name is.
+fn is_token(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+}
+
+fn has(headers: &[(String, String)], name: &str) -> bool {
+    headers
+        .iter()
+        .any(|(given, _)| given.eq_ignore_ascii_case(name))
+}
+
+fn conflict(first: &str, second: &str) -> Failure {
+    Failure::usage(CLI0005, &[("first", first), ("second", second)], &[])
+}
+
+/// The headers of the request: what the command sends by itself, unless one of the same name
+/// is given, then the given ones.
+fn request_headers<'a>(
+    cookie: Option<&str>,
+    body: bool,
+    given: &'a [(String, String)],
+) -> Vec<(&'a str, String)> {
+    let mut headers = Vec::new();
+    if !has(given, "accept") {
+        headers.push(("Accept", "application/json, text/plain, */*".to_string()));
+    }
+    if let Some(cookie) = cookie {
+        headers.push(("Cookie", cookie.to_string()));
+    }
+    if body && !has(given, "content-type") {
+        headers.push(("Content-Type", "application/json".to_string()));
+    }
+    headers.extend(
+        given
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.clone())),
+    );
+    headers
+}
+
 fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
+    // Before the positional arguments: an unknown short option is one of them.
+    let given = given_headers(parsed)?;
     let (Some(method), Some(path)) = (parsed.positionals.first(), parsed.positionals.get(1)) else {
         return Err(missing(
             "call",
@@ -167,13 +293,7 @@ fn run(parsed: &Parsed, context: &mut Context) -> Result<Report, Failure> {
         }
         None => (jar.header(), Vec::new()),
     };
-    let mut headers = vec![("Accept", "application/json, text/plain, */*".to_string())];
-    if let Some(cookie) = &cookie {
-        headers.push(("Cookie", cookie.clone()));
-    }
-    if body.is_some() {
-        headers.push(("Content-Type", "application/json".to_string()));
-    }
+    let headers = request_headers(cookie.as_deref(), body.is_some(), &given);
     let reply = send(
         address,
         &method,
@@ -386,7 +506,13 @@ fn send(
         _ => Fault::Closed(format!("the connection failed: {error}")),
     };
     let mut stream = TcpStream::connect_timeout(&address, remaining(deadline)?).map_err(closed)?;
-    let mut head = format!("{method} {path} HTTP/1.0\r\nHost: {address}\r\n");
+    let mut head = format!("{method} {path} HTTP/1.0\r\n");
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
+        let _ = write!(head, "Host: {address}\r\n");
+    }
     for (name, value) in headers {
         let _ = write!(head, "{name}: {value}\r\n");
     }
@@ -774,6 +900,96 @@ mod tests {
             Some(&json::parse(b"{\"id\":\"order_1\"}").unwrap())
         );
         assert_eq!(text(&data, "request_id"), Some("req_1"));
+    }
+
+    fn headers_of(args: &[&str]) -> Result<Vec<(String, String)>, String> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        crate::args::parse("call", &args, COMMAND.options, COMMAND.exclusive)
+            .and_then(|parsed| given_headers(&parsed))
+            .map_err(|failure| failure.report())
+    }
+
+    fn pair(name: &str, value: &str) -> (String, String) {
+        (name.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn headers_are_read_from_header_its_short_form_and_bearer() {
+        assert_eq!(
+            headers_of(&[
+                "--header",
+                "X-Api-Key:  a b:c ",
+                "-H",
+                "x-empty:",
+                "--bearer",
+                "dev-secret",
+            ]),
+            Ok(vec![
+                pair("X-Api-Key", "a b:c"),
+                pair("x-empty", ""),
+                pair("Authorization", "Bearer dev-secret"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_wrong_header_is_refused_without_saying_its_value() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["--header", "s3cret"], "CLI0004"),
+            (&["--header", ": s3cret"], "CLI0004"),
+            (&["--header", "Bearer s3cret: x"], "CLI0004"),
+            (&["--header", "X-Key: s3cret\r\nX-Other: 1"], "CLI0004"),
+            (&["--header", "X-Key: s3cret\n"], "CLI0004"),
+            (&["-H", "X-Key: s3cr\u{e9}t"], "CLI0004"),
+            (&["--header", "Content-Length: 3"], "CLI0004"),
+            (&["--header", "transfer-encoding: s3cret"], "CLI0004"),
+            (&["--header", "Connection: s3cret"], "CLI0004"),
+            (&["--bearer", "s3cret s3cret"], "CLI0004"),
+            (&["--bearer", ""], "CLI0004"),
+            (
+                &["--bearer", "s3cret", "-H", "authorization: s3cret"],
+                "CLI0005",
+            ),
+            (&["-H", "Cookie: a=s3cret", "--as", "ann"], "CLI0005"),
+            (
+                &["--header", "cookie: a=s3cret", "--session", "s"],
+                "CLI0005",
+            ),
+            (&["-HAuthorization: Bearer s3cret"], "CLI0002"),
+            (&["-X", "POST"], "CLI0002"),
+        ];
+        for (args, code) in cases {
+            let error = headers_of(args).unwrap_err();
+            assert!(error.starts_with(code), "{args:?}: {error}");
+            assert!(!error.contains("s3cr"), "{args:?}: {error}");
+        }
+        assert!(headers_of(&["-X"]).unwrap_err().contains("`-X` is not"));
+    }
+
+    #[test]
+    fn a_given_header_is_sent_once_and_replaces_the_default() {
+        let (address, request) = serve(b"HTTP/1.0 200 OK\r\n\r\n");
+        let given = [
+            pair("accept", "text/csv"),
+            pair("Content-Type", "text/plain"),
+            pair("HOST", "shop.test"),
+            pair("Authorization", "Bearer dev-secret"),
+        ];
+        let headers = request_headers(None, true, &given);
+        send(address, "POST", "/", &headers, Some(b"{}"), later())
+            .ok()
+            .unwrap();
+        let request = request.join().unwrap().to_ascii_lowercase();
+        for line in [
+            "accept: text/csv",
+            "content-type: text/plain",
+            "host: shop.test",
+            "authorization: bearer dev-secret",
+        ] {
+            let name = line.split_once(' ').unwrap().0;
+            let lines: Vec<&str> = request.lines().filter(|l| l.starts_with(name)).collect();
+            assert_eq!(lines, [line], "{request}");
+        }
     }
 
     #[test]

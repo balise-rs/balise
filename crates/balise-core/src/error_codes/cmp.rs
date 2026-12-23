@@ -71,7 +71,7 @@ A plain type such as `u32` or `CreateOrder` is wrapped: `Path<u32>`, `Body<Creat
         fix: "Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`, `Redirect` or a `StoredFile`, or a `Result` of one of these.",
         explanation: r#"
 A handler's return type decides the response: an `Output` or a `Vec` of them is a `200`
-with JSON, `Created<T>` a `201`, `NoContent` a `204`, `Redirect` a `303`, a `StoredFile` a
+with JSON, `Created<T>` or `Created<Vec<T>>` a `201`, `NoContent` a `204`, `Redirect` a `303`, a `StoredFile` a
 `200` with the file and the type it was stored as. A handler that can
 fail returns `Result<T>`, and its errors become the single error body. A model is never
 returned: convert it to its view with `.into()`.
@@ -91,7 +91,9 @@ are the ones listed in the documentation, and nothing else:
   `secret` and `rename = "…"`;
 - on an `Output`: `#[output(from = Order)]`;
 - on a field of an `Output` with `from`: `#[output(from = |order| order.photo.is_some())]`, a
-  value computed from the row;
+  value computed from the row, or `#[output(given)]`, a value the route gives: the view then has
+  no `From<Order>` and is built by `View::from(order, value)`, the values in declaration order.
+  A closure that only stands in for one, such as `|_| None` or `|_| 0`, is refused;
 - on a `Settings` struct: `#[settings(section = "cron")]`, and on a field `#[setting(default = …)]`,
   a literal of the field's type (`"30s"` for a `Duration`); a `Secret` and an `Option` have none.
 
@@ -1122,6 +1124,21 @@ what `Body<T>` and `Query<T>` read, and what a helper of yours bounded by `T: In
 A `String`, a number, a `Vec` or a `JsonValue` is not an `Input`: put it in a field of a
 struct that is one. A helper that must also read lists or any JSON calls
 `.json::<T>()` with the type itself, at each call.
+"#,
+    }
+    CMP0067 {
+        title: "A reference to an `Owner`",
+        message: "`owned_by` takes an `Owner` by value, not a reference to it",
+        fix: "Pass the owner without the `&`, `owned_by(owner)`: `Owner` is `Copy`, so the same one serves as many times as needed. From a `&Owner`, write `*owner`.",
+        explanation: r#"
+`Owner`, the owner of rows, is `Copy`: passing it to `owned_by` does not give it away, so no
+reference is needed.
+
+    let owner = Owner::trusted(ann.id, "the user of the dev dataset");
+    let orders = Order::owned_by(owner).query().page(db, page).await?;
+    let order = Order::owned_by(owner).get(db, id).await?;
+
+A handler's `CurrentUser` is another type, passed as `Order::owned_by(&user)`.
 "#,
     }
 }

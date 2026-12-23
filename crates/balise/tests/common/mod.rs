@@ -1,8 +1,8 @@
 //! Shared setup of the integration tests.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Points the storage of files at a directory of this test process, and returns it.
 ///
@@ -31,6 +31,28 @@ pub fn use_temp_storage(name: &str) -> PathBuf {
 pub fn temp_sqlite(name: &str) -> PathBuf {
     clean_stale_once();
     std::env::temp_dir().join(format!("balise-{name}-{}.sqlite3", std::process::id()))
+}
+
+/// Waits, for 10 s at most, until the captured log holds every text of `expected`, and returns
+/// it. For what a task logs on its own schedule, after the response of its route.
+#[allow(dead_code)]
+pub async fn wait_for_log(lines: &Mutex<Vec<String>>, expected: &[&str]) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let logged = lines.lock().unwrap().join("\n");
+        let missing: Vec<&&str> = expected
+            .iter()
+            .filter(|text| !logged.contains(**text))
+            .collect();
+        if missing.is_empty() {
+            return logged;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not logged after 10 s: {missing:?}\nin:\n{logged}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// How old the leftovers of another process must be to be removed: a run at the same time is

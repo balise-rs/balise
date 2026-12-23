@@ -242,6 +242,45 @@ fn a_field_of_a_view_is_computed_from_its_row() {
     );
 }
 
+mod given {
+    use balise::prelude::*;
+
+    pub struct Visit {
+        pub id: String,
+        pub note: Option<String>,
+    }
+
+    #[derive(Output)]
+    #[output(from = Visit)]
+    pub struct VisitRow {
+        #[output(given)]
+        r#type: String,
+        id: String,
+        #[output(from = |visit| visit.note.is_some())]
+        has_note: bool,
+        #[output(given)]
+        next_visit: Option<u64>,
+        note: Option<String>,
+        #[output(from = |_| "visit".to_string())]
+        kind: String,
+    }
+}
+
+#[test]
+fn the_given_fields_of_a_view_are_arguments_in_declaration_order() {
+    let visit = given::Visit {
+        id: "v_1".into(),
+        note: Some("call first".into()),
+    };
+    let view = given::VisitRow::from(visit, "planned".into(), None);
+    let mut json = String::new();
+    view.write_json(&mut json);
+    assert_eq!(
+        json,
+        r#"{"type":"planned","id":"v_1","has_note":true,"next_visit":null,"note":"call first","kind":"visit"}"#
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 enum Delivery {
     Standard,

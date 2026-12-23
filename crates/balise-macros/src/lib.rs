@@ -257,8 +257,11 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
 /// the fields of the same name. A field that is not one of the model's is computed from the
 /// row: `#[output(from = |product| product.photo.is_some())] has_photo: bool`. A count over a
 /// `HasMany` is one too, `#[output(from = |order| order.lines.loaded().len() as u64)]`: a
-/// display value, cut by the `.limit(n)` that loaded the relation; the exact one is set by
-/// the handler from the grouped query (AGENTS.md, Relations).
+/// display value, cut by the `.limit(n)` that loaded the relation.
+///
+/// A value the row does not hold, such as the exact count from a grouped query, is
+/// `#[output(given)]`: no `From`, the view is built by `View::from(row, value)`, the values in
+/// declaration order. A field only one route has goes in a view of its own.
 ///
 /// A relation the query loaded becomes its view: `shop: ShopView` from `BelongsTo<Shop>`,
 /// `lines: Vec<LineView>` from `HasMany<Line>`, `Option<ShopView>` from `Option<BelongsTo<Shop>>`,
@@ -295,6 +298,8 @@ pub fn derive_input(item: TokenStream) -> TokenStream {
     "has_many_count",
     "line_count",
     "total_quantity",
+    "given",
+    "placeholder",
     "hasmany_view",
     "list_of_views",
     "nested_output"

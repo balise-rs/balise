@@ -80,6 +80,27 @@ async fn rows(port: Path<u16>, http: Http) -> Result<Buildings> {
     })
 }
 
+#[derive(Output)]
+struct RawAndTyped {
+    raw: String,
+    id: String,
+}
+
+#[get("/both/{port}")]
+async fn both(port: Path<u16>, http: Http) -> Result<RawAndTyped> {
+    let response = http
+        .get(&format!("http://127.0.0.1:{port}/both"))
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    let raw = response.text()?;
+    let building = response.json::<Building>()?;
+    Ok(RawAndTyped {
+        raw,
+        id: building.id,
+    })
+}
+
 async fn service(body: &'static str) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -184,6 +205,18 @@ async fn a_root_list_of_inputs_is_read_tolerating_undeclared_fields_and_rules() 
     let port = service("[]").await;
     let response = get(format!("/rows/{port}")).await;
     assert_eq!(body(&response), r#"{"count":0,"ids":[]}"#);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_send_gives_both_the_text_and_the_typed_fields() {
+    // `extra` is not declared by `Building`, and the spacing and order are the service's.
+    let port = service(r#"{ "floors": 2, "extra": [1], "id": "b1" }"#).await;
+    let response = get(format!("/both/{port}")).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(
+        body(&response),
+        r#"{"raw":"{ \"floors\": 2, \"extra\": [1], \"id\": \"b1\" }","id":"b1"}"#
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -331,4 +364,39 @@ fn an_option_reads_an_empty_body_or_null_as_none_and_the_others_do_not() {
     assert_eq!(list.map(|l| l.len()), Some(0));
     assert!(read_upstream::<Option<Building>>(b"{}").is_err());
     assert!(read_upstream::<Option<JsonValue>>(b"<html>").is_err());
+}
+
+/// What a project's test writes: helpers that return and change the value of `json!`.
+mod test_helpers {
+    use balise::prelude::*;
+    use balise::test::*;
+
+    fn base() -> JsonValue {
+        json!({ "quantity": 1, "lines": [{ "sku": "a" }], "contact": "ann@example.com" })
+    }
+
+    fn with_quantity(body: &mut JsonValue, quantity: i64) {
+        body["quantity"] = json!(quantity);
+    }
+
+    #[test]
+    fn a_helper_returns_and_changes_the_value_of_json() {
+        let mut body = base();
+        with_quantity(&mut body, 0);
+        body["lines"][0]["sku"] = json!("b");
+        body["note"] = json!(null);
+        assert_eq!(body.remove("contact"), Some(json!("ann@example.com")));
+        assert_eq!(body.remove("contact"), None);
+        assert_eq!(
+            body.to_string(),
+            r#"{"lines":[{"sku":"b"}],"note":null,"quantity":0}"#
+        );
+    }
+
+    #[test]
+    fn json_sorts_keys_and_keeps_the_last_duplicate_as_parsing_does() {
+        let written = json!({ "b": 1, "a": { "d": 1, "c": [{ "f": 1, "e": 2 }] }, "b": 2 });
+        let text = r#"{"b":1,"a":{"d":1,"c":[{"f":1,"e":2}]},"b":2}"#;
+        assert_eq!(written, JsonValue::parse(text).unwrap());
+    }
 }

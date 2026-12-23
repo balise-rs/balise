@@ -1,15 +1,17 @@
 //! A minimal client of the browser's DevTools protocol (CDP), over a WebSocket (RFC 6455) on a
 //! `TcpStream`: what `balise page` needs that the page's own script cannot do (the size of the
-//! window, the colour scheme, the time zone, the safe area, a screenshot). It sends no `Origin`,
+//! window, the colour scheme, the time zone, the safe area, a screenshot, the answer to a
+//! dialog, real mouse input for point clicks and drags). It sends no `Origin`,
 //! so the browser accepts it without `--remote-allow-origins`; the peer is the browser's port on
 //! this machine, so the handshake's `Sec-WebSocket-Accept` is not checked.
 //!
 //! The overrides last while the connection is open: the caller keeps the [`Cdp`] until it is done.
 
+use std::collections::VecDeque;
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use balise_core::json::{self, Number, Value};
 
@@ -44,6 +46,17 @@ pub struct Cdp {
     next_id: u64,
     /// Bytes read and not yet part of a frame.
     buffer: Vec<u8>,
+    /// The fragments read of a message that is not whole yet.
+    partial: Vec<u8>,
+    /// The events that came while a command waited for its answer, for [`Cdp::wait_while`].
+    events: VecDeque<Value>,
+    /// Ids of commands currently waiting for their answer, so a nested call never drops an outer
+    /// command's reply if the browser answers out of order.
+    waiting: Vec<u64>,
+    /// Answers for outer awaited commands that arrived during a nested call.
+    answers: Vec<(u64, Value)>,
+    /// How long one read of an answer waits.
+    timeout: Duration,
 }
 
 impl Cdp {
@@ -89,11 +102,17 @@ impl Cdp {
             stream,
             next_id: 1,
             buffer: Vec::new(),
+            partial: Vec::new(),
+            events: VecDeque::new(),
+            waiting: Vec::new(),
+            answers: Vec::new(),
+            timeout,
         })
     }
 
-    /// Sends a command and waits for its answer, skipping the events that come before it.
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, CdpError> {
+    /// Sends a command without waiting for its answer, which is skipped when it comes: for one
+    /// that a dialog of the page can hold back.
+    pub fn send(&mut self, method: &str, params: Value) -> Result<u64, CdpError> {
         let id = self.next_id;
         self.next_id += 1;
         let mut body = String::new();
@@ -109,38 +128,148 @@ impl Cdp {
         self.stream
             .write_all(&encode(TEXT, body.as_bytes(), key))
             .map_err(|e| CdpError::Connection(format!("cannot write to the browser: {e}")))?;
+        Ok(id)
+    }
+
+    /// Sends a command and waits for its answer; the events that come before it are kept.
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, CdpError> {
+        self.call_while(method, params, |_, event| Ok::<_, CdpError>(Some(event)))
+    }
+
+    /// Sends a command and waits for its answer while `on_event` inspects each event that arrives
+    /// first (such as a dialog opened by the command, which holds the answer back until answered).
+    /// `on_event` returns `Ok(None)` when it handled the event, or `Ok(Some(event))` to keep it
+    /// queued for [`Cdp::wait_while`].
+    pub fn call_while<E, F>(
+        &mut self,
+        method: &str,
+        params: Value,
+        mut on_event: F,
+    ) -> Result<Value, E>
+    where
+        E: From<CdpError>,
+        F: FnMut(&mut Cdp, Value) -> Result<Option<Value>, E>,
+    {
+        let id = self.send(method, params)?;
+        self.waiting.push(id);
+        let result = self.await_answer(id, &mut on_event);
+        if let Some(pos) = self.waiting.iter().rposition(|&w| w == id) {
+            self.waiting.remove(pos);
+        }
+        result
+    }
+
+    fn await_answer<E, F>(&mut self, id: u64, on_event: &mut F) -> Result<Value, E>
+    where
+        E: From<CdpError>,
+        F: FnMut(&mut Cdp, Value) -> Result<Option<Value>, E>,
+    {
         loop {
-            let message = self.read_message()?;
+            if let Some(pos) = self.answers.iter().position(|(k, _)| *k == id) {
+                let (_, message) = self.answers.remove(pos);
+                return parse_result(message).map_err(E::from);
+            }
+            self.drain_events(on_event)?;
+            if let Some(pos) = self.answers.iter().position(|(k, _)| *k == id) {
+                let (_, message) = self.answers.remove(pos);
+                return parse_result(message).map_err(E::from);
+            }
+            self.wait_at_most(self.timeout)?;
+            let Some(message) = self.read_message()? else {
+                return Err(E::from(CdpError::Connection(
+                    "the browser did not answer in time".into(),
+                )));
+            };
             let Ok(message) = json::parse(&message) else {
                 continue;
             };
-            let answered = match get(&message, "id") {
-                Some(Value::Number(Number::Unsigned(n))) => *n == id,
-                Some(Value::Number(Number::Integer(n))) => *n == id as i64,
-                _ => false,
-            };
-            if !answered {
+            if get(&message, "method").is_some() {
+                self.events.push_back(message);
                 continue;
             }
-            if let Some(error) = get(&message, "error") {
-                let code = match get(error, "code") {
-                    Some(Value::Number(Number::Integer(n))) => *n,
-                    _ => 0,
-                };
-                return Err(CdpError::Refused {
-                    code,
-                    message: text(error, "message").unwrap_or_default().to_string(),
-                });
+            let Some(answered) = message_id(&message) else {
+                continue;
+            };
+            if answered == id {
+                return parse_result(message).map_err(E::from);
             }
-            return Ok(get(&message, "result").cloned().unwrap_or(Value::Null));
+            if self.waiting.contains(&answered) {
+                self.answers.push((answered, message));
+            }
         }
     }
 
-    /// The next text message, its fragments joined; a ping is answered, a close is an error.
-    fn read_message(&mut self) -> Result<Vec<u8>, CdpError> {
-        let mut message = Vec::new();
+    /// Waits up to `duration` (bounded by `deadline`), passing each queued or arriving event to
+    /// `on_event`. Unhandled events (`Ok(Some(event))`) are kept queued in order.
+    pub fn wait_while<E, F>(
+        &mut self,
+        duration: Duration,
+        deadline: Instant,
+        mut on_event: F,
+    ) -> Result<(), E>
+    where
+        E: From<CdpError>,
+        F: FnMut(&mut Cdp, Value) -> Result<Option<Value>, E>,
+    {
+        let until = (Instant::now() + duration).min(deadline);
         loop {
-            let (fin, opcode, payload) = self.read_frame()?;
+            self.drain_events(&mut on_event)?;
+            let Some(remaining) = until.checked_duration_since(Instant::now()) else {
+                return Ok(());
+            };
+            self.wait_at_most(remaining)?;
+            let Some(message) = self.read_message()? else {
+                return Ok(());
+            };
+            let Ok(message) = json::parse(&message) else {
+                continue;
+            };
+            if get(&message, "method").is_some() {
+                self.events.push_back(message);
+            } else if let Some(answered) = message_id(&message)
+                && self.waiting.contains(&answered)
+            {
+                self.answers.push((answered, message));
+            }
+        }
+    }
+
+    fn drain_events<E, F>(&mut self, on_event: &mut F) -> Result<(), E>
+    where
+        F: FnMut(&mut Cdp, Value) -> Result<Option<Value>, E>,
+    {
+        let mut kept = VecDeque::new();
+        while let Some(event) = self.events.pop_front() {
+            match on_event(self, event) {
+                Ok(None) => {}
+                Ok(Some(event)) => kept.push_back(event),
+                Err(error) => {
+                    kept.extend(self.events.drain(..));
+                    self.events = kept;
+                    return Err(error);
+                }
+            }
+        }
+        self.events = kept;
+        Ok(())
+    }
+
+    fn wait_at_most(&mut self, wait: Duration) -> Result<(), CdpError> {
+        // A zero timeout is refused by the system.
+        self.stream
+            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
+            .map_err(|e| {
+                CdpError::Connection(format!("cannot set the timeout of the browser: {e}"))
+            })
+    }
+
+    /// The next text message, its fragments joined; a ping is answered, a close is an error.
+    /// None when a read times out: what was read of the message is kept for the next one.
+    fn read_message(&mut self) -> Result<Option<Vec<u8>>, CdpError> {
+        loop {
+            let Some((fin, opcode, payload)) = self.read_frame()? else {
+                return Ok(None);
+            };
             match opcode {
                 PING => {
                     let pong = encode(PONG, &payload, mask_key());
@@ -156,20 +285,20 @@ impl Cdp {
                 }
                 // Text, binary or continuation: the message's bytes.
                 _ => {
-                    message.extend_from_slice(&payload);
+                    self.partial.extend_from_slice(&payload);
                     if fin {
-                        return Ok(message);
+                        return Ok(Some(std::mem::take(&mut self.partial)));
                     }
                 }
             }
         }
     }
 
-    fn read_frame(&mut self) -> Result<Frame, CdpError> {
+    fn read_frame(&mut self) -> Result<Option<Frame>, CdpError> {
         loop {
             if let Some((frame, used)) = decode(&self.buffer) {
                 self.buffer.drain(..used);
-                return Ok(frame);
+                return Ok(Some(frame));
             }
             let mut chunk = [0u8; 16 * 1024];
             match self.stream.read(&mut chunk) {
@@ -179,6 +308,11 @@ impl Cdp {
                     ));
                 }
                 Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    return Ok(None);
+                }
                 Err(error) => {
                     return Err(CdpError::Connection(format!(
                         "the browser did not answer: {error}"
@@ -191,6 +325,28 @@ impl Cdp {
 
 /// A frame read: `(final, opcode, unmasked payload)`.
 type Frame = (bool, u8, Vec<u8>);
+
+fn message_id(message: &Value) -> Option<u64> {
+    match get(message, "id") {
+        Some(Value::Number(Number::Unsigned(n))) => Some(*n),
+        Some(Value::Number(Number::Integer(n))) if *n >= 0 => Some(*n as u64),
+        _ => None,
+    }
+}
+
+fn parse_result(message: Value) -> Result<Value, CdpError> {
+    if let Some(error) = get(&message, "error") {
+        let code = match get(error, "code") {
+            Some(Value::Number(Number::Integer(n))) => *n,
+            _ => 0,
+        };
+        return Err(CdpError::Refused {
+            code,
+            message: text(error, "message").unwrap_or_default().to_string(),
+        });
+    }
+    Ok(get(&message, "result").cloned().unwrap_or(Value::Null))
+}
 
 /// A client frame: final, masked with `key`.
 fn encode(opcode: u8, payload: &[u8], key: [u8; 4]) -> Vec<u8> {
@@ -293,7 +449,7 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::TcpListener;
 
@@ -356,7 +512,7 @@ mod tests {
     }
 
     /// A browser that upgrades, then runs `serve` on the connection.
-    fn browser(serve: impl FnOnce(TcpStream) + Send + 'static) -> String {
+    pub(crate) fn browser(serve: impl FnOnce(TcpStream) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
@@ -385,25 +541,30 @@ mod tests {
 
     /// The command a client sent: `(id, method)`.
     fn read_command(stream: &mut TcpStream) -> (u64, String) {
+        let message = read_sent(stream);
+        let id = match get(&message, "id") {
+            Some(Value::Number(Number::Unsigned(n))) => *n,
+            Some(Value::Number(Number::Integer(n))) => *n as u64,
+            other => panic!("{other:?}"),
+        };
+        (id, text(&message, "method").unwrap().to_string())
+    }
+
+    /// The whole of the next command a client sent: one frame, read to its end and not past it.
+    pub(crate) fn read_sent(stream: &mut TcpStream) -> Value {
         let mut bytes = Vec::new();
+        let mut byte = [0u8; 1];
         loop {
             if let Some(((_, _, payload), _)) = decode(&bytes) {
-                let message = json::parse(&payload).unwrap();
-                let id = match get(&message, "id") {
-                    Some(Value::Number(Number::Unsigned(n))) => *n,
-                    Some(Value::Number(Number::Integer(n))) => *n as u64,
-                    other => panic!("{other:?}"),
-                };
-                return (id, text(&message, "method").unwrap().to_string());
+                return json::parse(&payload).unwrap();
             }
-            let mut chunk = [0u8; 4096];
-            let read = stream.read(&mut chunk).unwrap();
-            bytes.extend_from_slice(&chunk[..read]);
+            stream.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
         }
     }
 
     /// A frame of a server: unmasked.
-    fn server_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn server_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
         let mut out = vec![(if fin { 0x80 } else { 0 }) | opcode];
         match payload.len() {
             len if len < 126 => out.push(len as u8),
@@ -438,6 +599,130 @@ mod tests {
             .call("Page.captureScreenshot", Value::Object(Vec::new()))
             .unwrap();
         assert_eq!(text(&result, "data"), Some("AAEC"));
+    }
+
+    #[test]
+    fn the_events_that_came_during_a_call_are_read_after_it_in_order() {
+        let address = browser(|mut stream| {
+            let (id, _) = read_command(&mut stream);
+            let mut out = server_frame(true, TEXT, br#"{"method":"Page.one"}"#);
+            out.extend(server_frame(true, TEXT, br#"{"method":"Page.two"}"#));
+            let answer = format!(r#"{{"id":{id},"result":{{}}}}"#);
+            out.extend(server_frame(true, TEXT, answer.as_bytes()));
+            // The answer of a command sent without waiting is no event.
+            out.extend(server_frame(true, TEXT, br#"{"id":99,"result":{}}"#));
+            out.extend(server_frame(true, TEXT, br#"{"method":"Page.three"}"#));
+            stream.write_all(&out).unwrap();
+            let _ = stream.read(&mut [0u8; 1]);
+        });
+        let mut cdp = Cdp::connect(&address, "/devtools/page/T1", Duration::from_secs(5)).unwrap();
+        cdp.call("A.b", Value::Object(Vec::new())).unwrap();
+        let mut methods = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        cdp.wait_while(Duration::from_millis(100), deadline, |_, event| {
+            if let Some(method) = text(&event, "method") {
+                methods.push(method.to_string());
+            }
+            Ok::<_, CdpError>(None)
+        })
+        .unwrap();
+        assert_eq!(methods, ["Page.one", "Page.two", "Page.three"]);
+    }
+
+    #[test]
+    fn a_wait_that_ends_inside_a_message_loses_nothing_of_it() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let address = browser(move |mut stream| {
+            let event = br#"{"method":"Page.loadEventFired"}"#;
+            let (one, two) = event.split_at(10);
+            // A first fragment, then half of the frame of the second.
+            let second = server_frame(true, 0, two);
+            let mut out = server_frame(false, TEXT, one);
+            out.extend_from_slice(&second[..5]);
+            stream.write_all(&out).unwrap();
+            wait.recv().unwrap();
+            stream.write_all(&second[5..]).unwrap();
+            stream.write_all(&server_frame(true, PING, b"")).unwrap();
+            let mut pong = [0u8; 6];
+            stream.read_exact(&mut pong).unwrap();
+            assert_eq!(pong[0], 0x80 | PONG);
+        });
+        let mut cdp = Cdp::connect(&address, "/devtools/page/T1", Duration::from_secs(5)).unwrap();
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        cdp.wait_while(Duration::from_millis(100), deadline, |_, event| {
+            seen.push(event);
+            Ok::<_, CdpError>(None)
+        })
+        .unwrap();
+        assert!(seen.is_empty());
+        go.send(()).unwrap();
+        // Reads the reassembled event, answers the ping, then sees the browser close.
+        let result = cdp.wait_while(Duration::from_secs(5), deadline, |_, event| {
+            seen.push(event);
+            Ok::<_, CdpError>(None)
+        });
+        assert_eq!(seen.len(), 1);
+        assert_eq!(text(&seen[0], "method"), Some("Page.loadEventFired"));
+        assert!(matches!(result, Err(CdpError::Connection(_))));
+    }
+
+    #[test]
+    fn call_while_handles_events_and_keeps_out_of_order_answers() {
+        let address = browser(|mut stream| {
+            let (outer_id, method) = read_command(&mut stream);
+            assert_eq!(method, "Input.dispatchMouseEvent");
+            // An unrelated event, then a dialog event that blocks the mouse event.
+            let mut out = server_frame(true, TEXT, br#"{"method":"Page.unrelated"}"#);
+            out.extend(server_frame(
+                true,
+                TEXT,
+                br#"{"method":"Page.javascriptDialogOpening"}"#,
+            ));
+            stream.write_all(&out).unwrap();
+            let (inner_id, inner_method) = read_command(&mut stream);
+            assert_eq!(inner_method, "Page.handleJavaScriptDialog");
+            // Reply to outer BEFORE inner to prove the outer answer is preserved.
+            let mut replies = server_frame(
+                true,
+                TEXT,
+                format!(r#"{{"id":{outer_id},"result":{{"ok":true}}}}"#).as_bytes(),
+            );
+            replies.extend(server_frame(
+                true,
+                TEXT,
+                format!(r#"{{"id":{inner_id},"result":{{}}}}"#).as_bytes(),
+            ));
+            stream.write_all(&replies).unwrap();
+            let _ = stream.read(&mut [0u8; 1]);
+        });
+        let mut cdp = Cdp::connect(&address, "/devtools/page/T1", Duration::from_secs(5)).unwrap();
+        let mut handled = 0;
+        let result = cdp
+            .call_while(
+                "Input.dispatchMouseEvent",
+                Value::Object(Vec::new()),
+                |cdp, event| {
+                    if text(&event, "method") == Some("Page.javascriptDialogOpening") {
+                        handled += 1;
+                        cdp.call("Page.handleJavaScriptDialog", Value::Object(Vec::new()))?;
+                        return Ok::<_, CdpError>(None);
+                    }
+                    Ok(Some(event))
+                },
+            )
+            .unwrap();
+        assert_eq!(handled, 1);
+        assert_eq!(get(&result, "ok"), Some(&Value::Bool(true)));
+        let mut kept = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        cdp.wait_while(Duration::from_millis(50), deadline, |_, event| {
+            kept.push(event);
+            Ok::<_, CdpError>(None)
+        })
+        .unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(text(&kept[0], "method"), Some("Page.unrelated"));
     }
 
     #[test]

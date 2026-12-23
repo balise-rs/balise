@@ -179,6 +179,40 @@ fn an_owner_is_a_reference_to_its_user() {
     assert_eq!(reference.id(), id);
 }
 
+/// A helper shared by routes and datasets: the owner is `Copy`, so it serves every row.
+async fn add_orders(db: Db, owner: Owner<User>, product: ProductId) -> Result<()> {
+    for quantity in [1, 2] {
+        let order = NewOrder {
+            user: owner,
+            product: product.into(),
+            quantity,
+        };
+        Order::create(db, order).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_is_reused_for_several_rows() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("owner-reused") {
+        let db = test_database(engine, &url).await.unwrap();
+        let user = User::create(db, NewUser { name: "Ann".into() })
+            .await
+            .unwrap();
+        let tea = Product::create(db, new_product("Tea", 3)).await.unwrap();
+
+        let ann = owner(user.id);
+        add_orders(db, ann, tea.id).await.unwrap();
+
+        let hers = Order::owned_by(ann).query().count(db).await.unwrap();
+        assert_eq!(hers, 2, "{engine:?}");
+        let other = owner(UserId::new());
+        let none = Order::owned_by(other).query().count(db).await.unwrap();
+        assert_eq!(none, 0, "{engine:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_are_created_updated_and_deleted() {
     let _one = ONE.lock().await;
@@ -256,6 +290,72 @@ async fn rows_are_created_updated_and_deleted() {
             .await
             .unwrap();
         assert!(none.is_none());
+    }
+}
+
+/// A row that may be gone, read by id: `None` when it is, and any other failure an error,
+/// which `let Ok(..) else` on `get` would drop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_that_may_be_gone_is_told_from_an_error() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("maybe-gone") {
+        let db = test_database(engine, &url).await.unwrap();
+        let user = User::create(db, NewUser { name: "Ann".into() })
+            .await
+            .unwrap();
+        let tea = Product::create(db, new_product("Tea", 3)).await.unwrap();
+        let ann = owner(user.id);
+        let order = NewOrder {
+            user: ann,
+            product: tea.id.into(),
+            quantity: 1,
+        };
+        let order = Order::create(db, order).await.unwrap().id;
+        let (tea, gone) = (tea.id, ProductId::new());
+
+        let read = db
+            .transaction(async move |db| {
+                let kept = Product::query()
+                    .filter(|p| p.id.eq(tea))
+                    .first(db)
+                    .for_update()
+                    .await?;
+                let missing = Product::query()
+                    .filter(|p| p.id.eq(gone))
+                    .first(db)
+                    .for_update()
+                    .await?;
+                let hers = Order::owned_by(ann)
+                    .query()
+                    .filter(|o| o.id.eq(order))
+                    .first(db)
+                    .for_update()
+                    .await?;
+                let theirs = Order::owned_by(owner(UserId::new()))
+                    .query()
+                    .filter(|o| o.id.eq(order))
+                    .first(db)
+                    .for_update()
+                    .await?;
+                Ok([
+                    kept.is_some(),
+                    missing.is_some(),
+                    hers.is_some(),
+                    theirs.is_some(),
+                ])
+            })
+            .await
+            .unwrap();
+        assert_eq!(read, [true, false, true, false], "{engine:?}");
+
+        // Without a transaction, as in a test that forgot it: an error, not a missing row.
+        let error = Product::query()
+            .filter(|p| p.id.eq(tea))
+            .first(db)
+            .for_update()
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "DB0023", "{engine:?}");
     }
 }
 

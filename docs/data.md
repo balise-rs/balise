@@ -74,7 +74,7 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
 | `Order::create_many(db, new_orders)` | insert many rows, in one query per 500 rows, yielding to the runtime between statements so that a batch of any size never holds the event loop |
 
 - Models are singular (`Order`); tables are plural (`orders`).
-- One row is read two ways, each with its behavior: `get` by id and `.one()` on a query answer `404` when it is missing; `.first()` on a query returns an `Option`, when a missing row is a normal case. There is no `find`, whose meaning differs from one ORM to another, and no `Model::list`: a list is `Order::owned_by(&user).query().page(db, page)`.
+- One row is read two ways, each with its behavior: `get` by id and `.one()` on a query answer `404` when it is missing; `.first()` on a query returns an `Option`, when a missing row is a normal case. By id too: `Order::owned_by(owner).query().filter(|o| o.id.eq(id)).first(db).for_update()` is `None` for a row that is gone, or someone else's, and any other error stays an error, where `let Ok(..)` or `.ok()` on `get` would drop it. There is no `find`, whose meaning differs from one ORM to another, and no `Model::list`: a list is `Order::owned_by(&user).query().page(db, page)`.
 - **`create` takes a `NewOrder`**, a struct generated with the model, with every field but those Balise fills in (`id`, `created_at`, `updated_at`), all public, and returns the row as written. A missing field is rustc's own error (E0063). The handler copies the fields it accepts from the `Input` one by one: an `Input` never reaches the database as a whole.
 - **Fields with a default** (`#[field(default = OrderStatus::Pending)]`) are not in `NewOrder`. To set one, chain `.with_status(OrderStatus::Paid)` on the `NewOrder`; it returns an `OrderInsert` that accepts more `.with_*`, and `create` takes either form. Writing the field in `NewOrder { … }` is rustc's E0560, which `balise check` rewrites as `CMP0037` with this fix. Fields managed by Balise (`id`, `created_at`, `updated_at`) have no `with_`.
 - **`update` takes a closure** over `&mut Order`, with plain assignments. Balise compares before and after and writes only what changed. A patch input applies itself: `order.update(db, |o| input.apply_to(o))`.
@@ -128,17 +128,17 @@ A generated migration is a starting point. The developer can edit it to decide w
 When a change needs data to be filled in (for example, a new required column whose value depends on another column), Balise generates the migration in three steps and leaves the middle one to write:
 
 ```sql
--- 0008_add_category.sql
--- generated: add the column as nullable
+-- Draft migration: …
+-- generated
 ALTER TABLE products ADD COLUMN category TEXT;
 
--- data: written by hand
+-- data: products.category
 UPDATE products SET category = CASE
     WHEN kind = 'X' THEN 'tools'
     WHEN kind = 'Y' THEN 'garden'
 END;
 
--- generated: enforce the constraint
+-- generated
 ALTER TABLE products ALTER COLUMN category SET NOT NULL;
 ```
 
@@ -147,7 +147,8 @@ ALTER TABLE products ALTER COLUMN category SET NOT NULL;
 - Each column or table dropped has a step of its own before the drops, `-- before drop: orders.quantity`, optional: SQL that moves what it holds elsewhere first, such as an `INSERT INTO order_lines … SELECT … FROM orders`, kept like the data steps; left as it is, the data is dropped.
 - **A column that changes type** is converted in place with `ALTER COLUMN … TYPE … USING`: `column::type` where the types have a cast, and for `jsonb` to or from `geography` (a `Json<T>` field that becomes a `Point` or a `Polygon`, or back) a conversion that reads the column as GeoJSON (`ST_GeomFromGeoJSON`, `ST_AsGeoJSON`; a JSON `null` becomes `NULL`), with a comment line above it saying so. A row whose JSON is not GeoJSON fails with `DB0014`. A pair with no cast and no known conversion (a `uuid` and an integer, a `bool` and a `DateTime`, a `jsonb` and a date, a `geography` and anything but text) is refused by the diff with `DB0057`, so `balise check`, `balise dev` and `balise migrate` stop before any SQL runs. The way through is a new column: `#[field(column = "outline_geo")]` on the field, `balise migrate --drop properties.outline`, and the rows converted under `-- before drop: properties.outline` (`UPDATE properties SET outline_geo = …;`). SQLite rebuilds the table and has no such cast.
 - Generated steps handle each engine's limits (SQLite, for example, rebuilds the table to add a `NOT NULL` constraint).
-- `balise migrate --sql` adds a part to the draft for anything the models cannot express, written by hand and kept like the data steps.
+- `balise migrate --sql` adds a part to the draft, `-- sql: written by hand`, at its end, for anything no step asks for: what the models cannot express, or a backfill that no column change asks for (a row for each new variant of an enum, `INSERT INTO … SELECT`). It runs after the generated changes, and is kept, checked, rehearsed and frozen like the data steps.
+- **SQL written by hand is never erased.** The draft is written again from the models: SQL added to a generated part or to the header (a generated statement edited included), and a data step or a step before a drop that no change asks for while its column or table still exists (or whose marker names none), stop every command that writes the draft, with `DB0058` and its lines, before anything is written. The `schema.json` of the draft records the SQL Balise wrote (`generated`), to tell it apart; a draft written before it was recorded is only checked for its steps. A step whose column or table is gone from the models is left out, and said to be.
 
 ## Draft migrations
 
@@ -496,8 +497,22 @@ struct OrderLine { id: OrderLineId, order: BelongsTo<Order>, … }
 - **Everyone reads, the owner writes** (`#[model(public, owned_by = User)]`, with a field `user: BelongsTo<User>`): the rows are read directly, `Post::get(db, id)`, `Post::query()`, and changed through their owner, `Post::owned_by(&user).get(db, id).for_update()`: another user's row is a `404` there, so no route checks the owner by hand. `balise generate resource posts --public --owner` writes it.
 - **The owner field is checked by the compiler.** `owned_by = User` requires a `BelongsTo<User>` field; `owned_through = order` requires an `order: BelongsTo<Order>` field to a model that is itself owned. `owned_by = User` on a model without a `User` field fails with a message that suggests `owned_through`.
 - **Creating** an owned row: the owner field of `NewOrder` has the type `Owner<User>`, built only from an owner: `user: user.owner()`, from the handler's `CurrentUser`. No `Input` can carry it, and `user: input.user_id.into()` does not compile: mass assignment of the owner is impossible.
-- **`owned_by` takes `&user`** (a `CurrentUser`), as many times as needed: `Order::owned_by(&user)` is the documented form. It also accepts an `Owner`, a `Copy` marked id obtained from `Owner::trusted(id, reason)` for an in-house authentication, and until the `auth` module exists. Never an id read from an `Input`.
+- **`owned_by` takes `&user`** (a `CurrentUser`), as many times as needed: `Order::owned_by(&user)` is the documented form. It also accepts an `Owner`, a marked id obtained from `user.owner()`, or from `Owner::trusted(id, reason)` for an in-house authentication. An `Owner` is `Copy`: it is passed by value, `Order::owned_by(owner)`, as many times as needed (`&owner` is `CMP0067`). Never an id read from an `Input`.
 - **The same API in every build.** A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`, and calls the routes, which take the owner from `CurrentUser`. Factories and seeds, which exist only in dev and test, take an owner as they like: `Order::fake().owned_by(Owner::trusted(ann.id, "the user of the dev dataset"))`.
+- **Owned rows created outside a handler** go through a helper that takes `owner: Owner<User>`, which a route and a seed both call:
+
+  ```rust
+  async fn add_checklist(db: Db, owner: Owner<User>) -> Result<()> {
+      for title in ["Lease", "Inventory"] {
+          Document::create(db, NewDocument { user: owner, title: title.into() }).await?;
+      }
+      Ok(())
+  }
+
+  add_checklist(db, user.owner()).await?; // in a route
+  let owner = Owner::trusted(ann.id, "the user of the dev dataset"); // in a seed, once
+  add_checklist(db, owner).await?;
+  ```
 - **A row of another owner is logged as such**: the response is the `404` `DB0042` of a missing row, and its detail, in the logs only, says `No Order with id ord_… for user_…: it belongs to another user`, or `there is none`. It costs one query more, on the way of a `404` only.
 - **Factories are exempt**: `Order::fake()` creates a parent owner when none is given, which is how tests simulate other users' data. `Order::fake().owned_by(&user)` picks the owner.
 - **`Order::all_owners(reason)`** is for admin screens and jobs. Like `.unbounded()`, the reason is required, every use is listed in the audit, and adding one is a [sensitive decision](agent-experience.md#sensitive-decisions).

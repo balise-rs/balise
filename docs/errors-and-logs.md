@@ -19,7 +19,7 @@ Everything Balise reports, at compile time or at runtime, follows one format tha
 | Title | `Query returned no row` |
 | Message | `No Order with id ord_01JB8XQ5` |
 | Location | `src/orders/mod.rs:27`, in `orders::get` |
-| Fix | `Check the id the client sent. When a missing row is a normal case, read it with .first(db) on a query, which returns an Option.` |
+| Fix | `Check the id the client sent. When a missing row is a normal case, read it with .first(db) on a query, which returns an Option: by id, Shop::query().filter(\|s\| s.id.eq(id)).first(db).` |
 | Doc | `balise explain DB0042` |
 | Request ID | `req_7f3a2c` (runtime errors only) |
 | Cause | the original error, kept in full |

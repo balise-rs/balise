@@ -180,6 +180,39 @@ async fn moved(app: &TestApp, id: &str) {
         .assert_status(204);
 }
 
+#[test]
+fn a_test_calls_a_function_with_the_http_of_its_app() {
+    run(
+        "a_test_calls_a_function_with_the_http_of_its_app",
+        async |app, db| {
+            geocoder(&app);
+            let id = property(db).await.unwrap().id;
+            assert!(source(db, &app.http(), id).await.unwrap());
+            let property = Property::get(db, id).await.unwrap();
+            assert_eq!(property.source.as_deref(), Some("the old place"));
+            assert_eq!(app.http_calls().len(), 1);
+        },
+    );
+}
+
+#[test]
+fn a_task_spawned_by_the_test_calls_the_fakes() {
+    run(
+        "a_task_spawned_by_the_test_calls_the_fakes",
+        async |app, _db| {
+            geocoder(&app);
+            let (answered, answer) = tokio::sync::oneshot::channel();
+            balise::spawn(async move |http: Http| {
+                let found: Found = http.get(GEOCODER).json().await?;
+                let _ = answered.send(found.place);
+                Ok(())
+            });
+            assert_eq!(answer.await.unwrap(), "the old place");
+            assert_eq!(app.http_calls().len(), 1);
+        },
+    );
+}
+
 /// The answer for the old address must not be kept once the property moved.
 async fn pauses(app: TestApp, db: Db, path: &str, status: u16) -> Result<()> {
     geocoder(&app);

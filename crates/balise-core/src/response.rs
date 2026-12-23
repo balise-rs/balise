@@ -5,7 +5,8 @@ use crate::file::StoredFile;
 use crate::handler::{Answers, IntoResponse, Request, Response};
 use crate::output::{Output, OutputValue};
 
-/// `201 Created`, with the created resource: `Ok(Created(order.into()))`.
+/// `201 Created`, with the created resource: `Ok(Created(order.into()))`, or with the list of
+/// them when the request creates several: `Ok(Created(photos))`, a `Vec` of views.
 #[doc(alias("201", "status"))]
 pub struct Created<T>(pub T);
 
@@ -35,6 +36,14 @@ fn json<T: OutputValue + ?Sized>(status: u16, value: &T) -> Response {
 }
 
 impl<T: Output> IntoResponse for Created<T> {
+    fn into_response(self, _: &Request) -> Response {
+        json(201, &self.0)
+    }
+}
+
+impl<T: Output> IntoResponse for Created<Vec<T>> {
+    const ANSWERS: Answers = Answers::List;
+
     fn into_response(self, _: &Request) -> Response {
         json(201, &self.0)
     }

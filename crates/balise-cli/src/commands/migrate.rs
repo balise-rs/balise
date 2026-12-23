@@ -30,7 +30,7 @@ pub const COMMAND: Command = Command {
         ),
         Opt::flag(
             "--sql",
-            "add a part to the draft for SQL the models cannot express",
+            "add a part to the draft for SQL written by hand: a backfill of rows, what the models cannot express",
         ),
         Opt::flag(
             "--breaking",

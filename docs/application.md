@@ -66,6 +66,8 @@ async fn get(id: Path<OrderId>, user: CurrentUser, db: Db) -> Result<OrderView> 
     Ok(OrderView::from(order))
 }
 ```
+
+When a missing row is a normal case, read it with `.query().filter(|o| o.id.eq(id)).first(db)`, which gives `None` for it and keeps every other error; `let Ok(..)` or `.ok()` on `get` drops them all ([data.md](data.md#model-pattern-explicit-active-record)).
  
 - Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`. Every `#[get]` route answers `HEAD` too, with the same status and headers (including `Content-Length`) and no body; a `StoredFile` route reads only its metadata on `HEAD`.
 - Path parameters are written `{name}` and read with `Path<T>`, in the order they appear.
@@ -85,7 +87,7 @@ Declare what the handler needs as parameters. Balise provides them.
 | `PageParams` | The page a client asks for (`per_page`, `cursor`, `page`), within the route's limits; `offset()` gives the items before a numbered page, for a list in memory: `.skip(page.offset()).take(page.per_page())` |
 | `Db` | The app's database, passed to every query and write: `Order::owned_by(&user).get(db, id)`. The request's writes form one transaction, committed when the handler returns `Ok` (with the `orm` module) |
 | `State<T>` | Shared state, created at startup by a `#[balise::state]` function |
-| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`), the session of a sign-in, which by email only a confirmed account gets (`403` `AUTH0002`; `app.sign_in_as` skips it); `Order::owned_by(&user)` reads their rows, `user.owner()` owns a new one; written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
+| `CurrentUser` | The signed-in user's id, `user.id`, or a `401` (`AUTH0004`), the session of a sign-in, which by email only a confirmed account gets (`403` `AUTH0002`; `app.sign_in_as` skips it); `Order::owned_by(&user)` reads their rows, `user.owner()` owns a new one, and is what a helper shared with a seed takes, `owner: Owner<User>`; written next to the user model by `#[auth::user]`: `use crate::users::model::CurrentUser;` (requires the `auth` feature) |
 | `Mailer` | Sends mails: `mailer.send(Mail { to, subject, text, html: None }).await?`, once the request succeeds; captured in dev and tests, never sent (requires the `mail` feature) |
 | `Http` | Calls another service: `http.get(url).query("base", "EUR").bearer(&key).json::<Rates>().await?`, see [Calling another service](#calling-another-service); faked in tests, never reaching the network (requires the `http` feature, which `balise new` adds) |
 | `Sessions` | Starts and ends sessions: `sessions.sign_in(&user.id)`, `sessions.sign_out()`, `sessions.revoke_all(&user.id)`; the cookie goes with the response once the request succeeds; in production the cookie is `Secure` (`__Host-balise_session`), so the app must be served over HTTPS (requires the `auth` feature) |
@@ -153,7 +155,7 @@ A field the `Input` does not declare is rejected, with the closest declared name
 
 Fields hold text (`String`), numbers, `bool`, dates, times, enums and lists of them (`Vec<T>`), another `Input` for an object (`address: Address`, `lines: Vec<OrderLine>`), `Map<T>` for an object whose keys are not known (`rates: Map<f64>` reads `{"USD": 1.08}`; its keys are text, in alphabetical order, read with `rates.get("USD")`, `.iter()`, `.keys()`; an `Output` writes it the same, and the generated client types it `Record<string, number>`), `JsonValue` for JSON of a shape the struct does not declare ([Any JSON](#any-json)), and with the `orm` module a model's id (`OrderId`). The errors of an object's fields are named from the field that holds it: `address.city`, `lines.0.sku`. A database error on the row an object makes (`409` `DB0027`, `422` `DB0028` and `DB0030`) is named the same way, `listing.url`, and uses the wire name when a field is renamed (`listing.listingUrl`, or `listingUrl` at the root), when the input is linked to the model with `#[input(model = Listing)]` and declares the field: the handler writes nothing, `Listing::create(db, …).await?` is enough. It keeps the model's name (`url`) for the items of a list (the item is not known), for an object whose input has no `#[input(model = …)]`, and when two inputs of the same model sit at the same depth. An input of the model at the top level of the request is not prefixed. On an `Option<T>` or `Patch<T>` field, rules apply to the value when there is one. A rule on a type it does not apply to is a compile error (`CMP0009`), and so is a field type Balise cannot read (`CMP0010`) or an unknown attribute (`CMP0008`).
 
-JSON kept as text, a webhook's payload or a value stored as text, is read with the same rules as a body by `CreateOrder::from_json_text(&text)?`, a function every `Input` has: text that is not a JSON object is `422` `VAL0008`, and a field that does not pass `422` `VAL0001`, so `?` answers both. The JSON another service answers is read by [`Http`](#calling-another-service), without the rules.
+JSON kept as text, a webhook's payload or a value stored as text, is read with the same rules as a body by `CreateOrder::from_json_text(&text)?`, a function every `Input` has: text that is not a JSON object is `422` `VAL0008`, and a field that does not pass `422` `VAL0001`, so `?` answers both. The JSON another service answers is read by [`Http`](#calling-another-service), without the rules; to keep that answer as text and also read it typed, `send()` the call and read both from the response.
 
 `Input` is also the trait the derive implements, in the prelude: a helper of your own can take any input, `async fn get<T: Input>(http: Http, url: &str) -> Result<T> { http.get(url).json::<T>().await }`, then `let rates: Rates = get(http, url).await?`. A type without the derive is `CMP0066`. No API of Balise asks you to declare a generic.
 
@@ -198,7 +200,7 @@ struct OrderView {
 
 A field the model does not have is computed from the row, with a closure on the field: `#[output(from = |order| order.photo.is_some())] has_photo: bool`. The closure reads the row before the other fields are copied; it reads a relation only when it is loaded. A new field of the view is then declared once, in the view. A field with `from = …` needs `#[output(from = Model)]` on the struct.
 
-A count or a sum over a `HasMany` is a computed field too. The closure reads the lines the query loaded, so it is a display value: a relation loaded with `.limit(n)` stops at `n` lines, and one not loaded panics (`DB0032`). An exact count comes from the grouped query for the page's ids, which a closure cannot see: the field takes a placeholder, `#[output(from = |_| 0)]`, and the handler sets it from `lines.take(order.id)`. That `.unbounded` is no decision for the user, the page bounds it; do not swap it for a `.with(…limit(n))` that truncates what you count.
+A count or a sum over a `HasMany` is a computed field too. The closure reads the lines the query loaded, so it is a display value: a relation loaded with `.limit(n)` stops at `n` lines, and one not loaded panics (`DB0032`). An exact count comes from the grouped query for the page's ids, which a closure cannot see: the handler gives it, from `lines.take(order.id)`. The field says so, `#[output(given)]`, and the view then has no `From<Order>`: it is built by `OrderRow::from(order, …)`, with the `given` values in the order the fields are declared, so no route can leave one out (`order.into()` does not compile, nor does another view that holds this one through a relation). A closure that only stands in for a value (`|_| 0`, `|_| None`…) is refused (`CMP0008`). A field that only one route has, such as the next visit of a property in the list, belongs to that route's own view, not to the view the other routes share. That `.unbounded` is no decision for the user, the page bounds it; do not swap it for a `.with(…limit(n))` that truncates what you count.
 
 ```rust
 // A display value: it counts the lines the query loaded, here the first 2 of each order.
@@ -218,15 +220,15 @@ async fn display_counts(db: Db, page: PageParams) -> Result<Page<OrderSummary>> 
     Ok(orders.page(db, page).await?.map(OrderSummary::from))
 }
 
-// Exact: the closures read nothing, the handler sets the fields from the grouped query.
+// Exact: the handler gives the `given` fields, from the grouped query.
 #[derive(Output)]
 #[output(from = Order)]
 struct OrderRow {
     id: OrderId,
     note: Option<String>,
-    #[output(from = |_| 0)]
+    #[output(given)]
     line_count: u64,
-    #[output(from = |_| 0)]
+    #[output(given)]
     total_quantity: u64,
 }
 
@@ -240,10 +242,8 @@ async fn exact_counts(db: Db, page: PageParams) -> Result<Page<OrderRow>> {
         .group_by(|l| l.order.id());
     Ok(page.map(|order| {
         let lines = lines.take(order.id);
-        let mut row = OrderRow::from(order);
-        row.line_count = lines.len() as u64;
-        row.total_quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
-        row
+        let quantity = lines.iter().map(|l| u64::from(l.quantity)).sum();
+        OrderRow::from(order, lines.len() as u64, quantity)
     }))
 }
 ```
@@ -259,6 +259,7 @@ A field of the model that is a relation becomes the view of what it loaded: `Sho
 | `Page<T>` | `200` with a page of a list, by cursor |
 | `NumberedPage<T>` | `200` with a numbered page of a list, and its total |
 | `Created<T>` | `201` with JSON |
+| `Created<Vec<T>>` | `201` with a JSON array |
 | `NoContent` | `204` |
 | `Result<T>` | the status of `T`, or the error's |
 | `Redirect` | `303` |
@@ -352,7 +353,7 @@ SourceAnswer::create(db, NewSourceAnswer { raw, fetched_at: DateTime::now() }).a
 
 `Point` and `Polygon` already read the standard GeoJSON geometries (a `Polygon` reads a `Polygon` and a `MultiPolygon`) and check them (`VAL0009`): use them for a place or an area the app stores or queries. `JsonValue` is for any other shape, or for a geometry the app only passes along.
 
-Reading never panics: `value["a"]["b"][0]` is `null` where a key, an index or a level is missing, and `get(key)`, `at(index)`, `as_str()`, `as_bool()`, `as_i64()`, `as_u64()`, `as_f64()` (whole numbers convert), `as_array()` and `is_null()` give an `Option` or a `bool`. Building one: `JsonValue::object([("a".to_string(), 1.into())])` (keys in alphabetical order, as when read), `JsonValue::array([…])`, and `From` for `bool`, `&str`, `String`, `i32`, `i64`, `u32`, `u64`, `f64`, `Vec<JsonValue>` and `Option<JsonValue>`. `JsonValue::parse(&text)?` reads JSON text of any root (`VAL0010` when it is not JSON; `from_json_text` is for an `Input`, `VAL0008`), and `to_string()` writes it compactly. The variants are public (`JsonValue::Object(…)`), so `match` works; a number is `JsonValue::Number`, read with the `as_` functions. In a test, `json!({ … })` builds the same type, and `fake_http(url).json(raw)` and `res.json::<JsonValue>()` take and give it.
+Reading never panics: `value["a"]["b"][0]` is `null` where a key, an index or a level is missing, and `get(key)`, `at(index)`, `as_str()`, `as_bool()`, `as_i64()`, `as_u64()`, `as_f64()` (whole numbers convert), `as_array()` and `is_null()` give an `Option` or a `bool`. Building one: `JsonValue::object([("a".to_string(), 1.into())])` (keys in alphabetical order, as when read), `JsonValue::array([…])`, and `From` for `bool`, `&str`, `String`, `i32`, `i64`, `u32`, `u64`, `f64`, `Vec<JsonValue>` and `Option<JsonValue>`. `JsonValue::parse(&text)?` reads JSON text of any root (`VAL0010` when it is not JSON; `from_json_text` is for an `Input`, `VAL0008`), and `to_string()` writes it compactly. The variants are public (`JsonValue::Object(…)`), so `match` works; a number is `JsonValue::Number`, read with the `as_` functions. A value is changed by key and index: `value["a"]["b"] = 1.into()` replaces or inserts a key (in its alphabetical place; `null` given a key becomes an object), `value["lines"][0] = …` replaces an item. As with `serde_json`, such a write panics on a key of anything but an object or `null`, on an index past the end (nothing is appended) and on an index of anything but a list. `value.remove("key")` takes a key out and gives its value, `None` where there is none or the value is not an object; it never panics. In a test, `json!({ … })` builds the same type, its keys in alphabetical order and a key given twice keeping the last value, and `fake_http(url).json(raw)` and `res.json::<JsonValue>()` take and give it.
 
 ### Errors
  
@@ -414,7 +415,7 @@ async fn rates(http: Http) -> Result<RatesView> {
 - `http.get`, `post`, `put`, `patch` and `delete` give a request. `.query(name, value)` is encoded for you; `.header("X-Api-Key", key)` and `.bearer(token)` send a key, which is never written in the code (it comes from the environment, read once in a `#[balise::state]`) and never logged; `.body(&value)` sends an `Output` as JSON; `.timeout(Duration::from_secs(30))` replaces the setting for this call; `.pinned("sha256:<64 hex>")` trusts an `https://` service by the SHA-256 fingerprint of its leaf public key (SPKI, `openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256`) instead of public CAs (certificate name, dates and issuer are ignored, so IP addresses and renewed certs with the same key work; a redirect to another host or port never inherits the pin). To tell a key change (`UPS0011`) from an unreachable service (`UPS0001`), branch on `err.code()` and map each to an `AppError` of your own: `.await.map_err(|err| match err.code() { "UPS0011" => AgentError::KeyChanged.into(), "UPS0001" => AgentError::Unreachable.into(), _ => err })?`.
 - `.json::<T>()` reads the answer as the `Input` `T`: its types are checked, but not its rules, and a field `T` does not declare is ignored, since the service's contract is not yours to enforce. A field that is sometimes absent is an `Option<T>`. An answer whose root is a list (PostgREST, for one: `[{ … }, { … }]`) is read as `Vec<T>`, `let rows: Vec<Building> = http.get(url).json().await?`, each item as an `Input` with the same tolerance; the cause names the item that does not fit, `item 3: `price` must be a number`, and an object where a list is expected is `UPS0004` too. An answer of a shape the app does not know, or that varies, is a `JsonValue` ([Any JSON](#any-json)), whatever its root. A service that answers an empty body or `null` when it has nothing (outside the area it covers, say) is read as an `Option`, `let risks: Option<Risks> = http.get(url).json().await?`: `None` for an empty body (no byte, or only whitespace, a `204` included) or a JSON `null`, `Some` otherwise. It is the only way: a `T`, a `Vec<T>` and a `JsonValue` fail on an empty body with `UPS0004`. The same holds for `response.json()` and `event.json()`, and a status that is not a success stays an error. `.text()` gives the answer as a `String`.
 - `.bytes()` gives the answer as it is, a `Vec<u8>`, for what is not text: an image, a PDF; `response.bytes()` and `response.content_type()` (the type the service claims, in lower case) do the same on the `HttpResponse`. `.max_size(bytes)` replaces `http.max_response` for that call, larger or smaller, as `.timeout()` replaces `http.timeout`: a photo of a few MB, `http.get(url).max_size(8 * 1024 * 1024).bytes().await?`, while the other calls keep the setting; a larger answer is `UPS0006`. To keep it, `StoredFile::from_bytes(folder, &bytes, types)` ([files](#files)): a listing's photos are downloaded in a `balise::spawn` task, each `http.get(url).max_size(…).bytes()` then `from_bytes`, so that they stay after the listing goes offline.
-- `.json()` and `.text()` turn any status that is not a success into an error; `.send()` gives the `HttpResponse` whatever its status, to answer a `404` yourself: `let response = http.get(url).send().await?; if response.status() == 404 { … } else { response.json::<Rates>()? }`. `response.header("retry-after")` reads a header.
+- `.json()` and `.text()` turn any status that is not a success into an error; `.send()` gives the `HttpResponse` whatever its status, to answer a `404` yourself: `let response = http.get(url).send().await?; if response.status() == 404 { … } else { response.json::<Rates>()? }`. `response.header("retry-after")` reads a header. To have both the raw answer and its typed fields, `send()` once, then read both from the response: `let response = http.get(url).send().await?; let raw = response.text()?; let rates = response.json::<Rates>()?;`. A field `Rates` does not declare is still ignored, and a status that is not a success is an error for both. `.json()` asks for JSON with `Accept: application/json` and `send()` does not: add `.header("Accept", "application/json")` for a service that chooses its format by it. Do not use `.text()` then `Rates::from_json_text`, which applies the rules and refuses the fields `Rates` does not declare (`VAL0001`).
 - A service that fails is an error with its code, which `?` answers: `UPS0001` unreachable (`502`), `UPS0002` an error status (`502`), `UPS0009` a `3xx` that is not followed (`502`, see `http.max_redirects`), `UPS0005` credentials refused, `401` or `403` (`502`, never the `401` that would sign the user out), `UPS0004` an answer `T` cannot read (`502`), `UPS0006` an answer over `http.max_response` (`502`), `UPS0011` service showed another key than `.pinned(…)` (`502`, connection closed during TLS before any request byte is sent), `UPS0003` too slow (`504`), `UPS0007` a URL that cannot be called (`500`), `UPS0012` an invalid `.pinned(…)` fingerprint or `http://` URL (`500`); an event stream adds `UPS0013`, `UPS0014` and `UPS0015` (below). In production the body of a `5xx` is the generic `HTTP0500` with that status, and the logs hold the code, the service's host and the cause; messages hold the host only, never the URL, whose query may hold a key. To answer with a code and a message of the app's own, map the error: `.await.map_err(|_| RatesError::Unavailable)?`, `RatesError` an `AppError` with `status = 503`.
 - Settings, the `[http]` table of `balise.toml` or `BALISE_HTTP_…`: `http.timeout` (`10s`, a whole call), `http.connect_timeout` (`5s`), `http.max_response` (`5MB`, an answer is read into memory), `http.idle_timeout` (`60s`, the longest silence of an event stream), `http.max_event` (`1MB`, the data of one of its events), `http.max_redirects` (`0`, the default: no redirect is followed, and the `3xx` is `UPS0009`; a redirect with a `Location` is followed up to it, a `300` or `304` or a `3xx` without `Location` never, and once a redirect leaves for another host, or falls from `https` to `http`, every header but `Accept` and `Content-Type` is dropped, so no key follows). A route is also bound by `limits.timeout`. A call opens a connection, with TLS by rustls and the roots of Mozilla, and no retry is made: a call that may be repeated is repeated by the route.
 - A stream of server-sent events is read with `.events()`, on any request (a `POST` with a `.body(…)` too), one event at a time as the service sends them:
@@ -445,6 +446,7 @@ async fn rates(http: Http) -> Result<RatesView> {
   ```
 
 - A task spawned by a request answers from the same fakes, and its calls are in `app.http_calls()`.
+- A function that calls a service, such as the body of a task, is tested without a route: `app.http()` is the app's `Http`, `import(db, &app.http(), listing).await?` for a function that takes `&Http`, `app.http()` without `&` for one that takes it by value. The code of a test that takes `app: TestApp`, and the tasks it spawns, answer from the same fakes. `#[balise::test]` has no `http: Http` parameter (`CMP0044`).
 - To test a write that lands while a request waits for a service, `.during_call(url, async || { … })` on a test request holds its first call to `url` (any method and query), runs the closure, then lets the fake answer:
 
   ```rust
@@ -560,6 +562,7 @@ async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
 
 - `Cron` is a struct of settings, a service like `CurrentUser`: see [Settings](#settings). A test gives it the token with `app.setting("cron.token", "token")`.
 - A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
+- In dev, `balise call POST /api/cron/run --bearer <token>` calls the route of the running app, and `--header 'X-Api-Key: k'` sends any other header.
 
 ## Settings
 
@@ -803,7 +806,7 @@ async fn a_new_order_is_pending(db: Db) -> Result<()> {
 - Factories build valid rows of fake values, realistic for each field's name (`email`, `name`, `city`, `unit_price_cents`), within the field's rules: a test only sets what it checks. `Order::fake().create(db)` creates the rows the order refers to; `.set(|o| o.quantity = 3)` sets fields, `.set(|o| o.shop = shop.id.into())` gives a parent, `.owned_by(&user)` an owner, `.create_many(db, 20)` several rows. An optional field is filled; an optional reference or file is left empty, `StoredFile::sample("logo.png")` gives a file. Emails and URLs use the reserved domains `example.com`, `example.org` or `example.net`, so a fake value never lands on a real domain. A rule that accepts only other domains, such as a company address, is set with `#[field(fake = …)]`.
 - An input has one too: `CreateOrder::fake()` is a valid value, `.set(|i| …)` changes it, and `#[input(fake = …)]` sets a field's fake value once on the struct (for an optional field that must stay `None`, or a field with an app-side check).
 - Fake values come from a seed. A failing test prints it: `BALISE_SEED=… cargo test orders::tests::name` draws the same values again.
-- `balise test` starts the test database, then runs `cargo test` with its arguments; `cargo test` works as is on SQLite.
+- `balise test` starts the test database, then runs `cargo test` with its arguments; `cargo test` works as is on SQLite. With a front end, it then runs the front-end tests ([web.md](web.md#front-end-tests)).
 - Factories exist in dev and test builds only, never in production.
  
 ### Calling routes
@@ -831,7 +834,7 @@ async fn a_quantity_of_zero_is_refused(app: TestApp) {
  
 - With `app: TestApp`, a test calls the app's routes in the process, as the server runs them: limits, transactions and errors included. Its requests use the test's database, which `db: Db` reads too, and states of its own. It keeps the cookies its responses set and sends them with the next requests, as a browser does: a test signed in stays signed in until it signs out.
 - Paths are written without the API prefix, as in route attributes: the test client adds it (`app.get`, `app.head`, `app.post`, `app.put`, `app.patch`, `app.delete`). `.query("status=paid")` adds to the query string, `.header(name, value)` a header.
-- Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation.
+- Request bodies are typed: an `Input` value or `CreateOrder::fake()`. `json!` (from `balise::test`) is only for invalid bodies, to test validation. A helper builds a base body (`fn base() -> JsonValue { json!({ "quantity": 1, "contact": "ann@example.com" }) }`), and each test changes what it needs: `let mut body = base(); body["quantity"] = json!(0);` for a wrong value, `body.remove("contact");` for a body without a required field (`json!(null)` sends the field, as `null`).
 - A route whose input holds files is sent a form: `.field("caption", "New")` for each other field, `.file("logo", TestFile::sample("logo.png"))` for each file, given again for a `Vec<File>`. `TestFile::sample` writes the least content of the type its extension names, since the route checks a file's content; `.size(3 * 1024 * 1024)` makes it that long, for a route's limits; `TestFile::new("a.txt", "some text")` sends a given content.
 - Check a response with its type first: `let order: OrderView = res.json(); assert_eq!(order.quantity, 2);`. A renamed field then breaks at compile time. For a partial check, `res.assert_json_includes(json!({ "quantity": 2 }))` ignores absent keys and compares the others. An error is read with `res.error()`: its `code()`, `message()`, `param("max")` for an argument of the message, and `fields()`; `res.error().field("quantity")` gives one field with its `code()`, `rule()`, `param("min")` and `message()`.
 - A channel is subscribed to as a page does: `let mut live = app.subscribe("/shops/shop_1/orders").await;`, then `live.next().await` gives the next event published on it, read with `.json::<OrderEvent>()`, or `None` when none comes within a second; `live.assert_status(403)` checks a refusal ([web.md](web.md#realtime)). For a channel with a source, `app.sources()` lists those running, `live.close().await` unsubscribes and stops a source nobody is left to watch, and `live.error().await` gives why it was closed: `.code()`, `.status()`.

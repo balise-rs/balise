@@ -4,7 +4,7 @@
     "message": "No Order with id ord_01JB8XQ5",
     "params": { "model": "Order", "which": "with id ord_01JB8XQ5" },
     "location": "src/orders/mod.rs:26",
-    "fix": "Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`.",
+    "fix": "Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`: by id, `Shop::query().filter(|s| s.id.eq(id)).first(db)`.",
     "request_id": "req_9b21e0"
   }
 }

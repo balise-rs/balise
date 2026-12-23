@@ -45,7 +45,7 @@ under the same names: use the tools when you have them.
    `balise dev stop` stops them all. `balise test` and `balise dev` leave their containers running; before deleting a project folder or a worktree, run `balise dev stop --volumes`, which removes its containers, network and volumes.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
    a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
-   the test database first.
+   the test database first{{#if front}}, and runs the front-end tests after{{/if}}.
 5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
    what their requests did, the most frequent first, each with its line and its fix: a
    budget gone past, a query in a loop, a full scan; the routes no test calls, with those whose input has other rules since the last audit, said once (write the test that calls them); the errors
@@ -84,7 +84,7 @@ src/
 {{#if auth}}  users/          the `User` model: who signs in
   auth/           sign-up, sign-in and sign-out routes, the app's to adapt
 {{/if}}{{#if orm}}  seeds/          the datasets of the dev database: `dev.rs` is loaded in a new one
-migrations/       written by Balise from the models: never by hand, except data steps
+migrations/       written by Balise from the models: never by hand, except data steps and `-- sql: written by hand`
 build.rs          builds the app again when a migration changes
 {{/if}}{{#if front}}frontend/
   src/balise/     the client of the API, generated: never edited by hand
@@ -141,7 +141,7 @@ also builds every extra service that has a `build:` section (named from its `ima
 - A value that changes between deployments or environments (a service's address, a token, a switch such as "sign-up open") is a setting, never a constant, and never `std::env::var`:
   `#[derive(Settings)] #[settings(section = "cron")] pub struct Cron { pub token: Secret, pub render_url: String, #[setting(default = "30s")] pub render_timeout: Duration, pub notify: Option<String> }`.
   It is a parameter of a handler, a guard, a task or a startup function: `cron: Cron`; `cron.token.expose()` is the secret's text (its `Debug` is `***`). A field without a default that is not an `Option` is required (`CFG0014`); a `Secret` is required in production only, and is never written in `balise.toml`. Values: `[cron] render_url = "…"` in `balise.toml`, `[env.prod.cron]` for one environment (`[env.test.cron]` for tests), or the variable `BALISE_CRON_RENDER_URL` (`BALISE_CRON_TOKEN`, or `BALISE_CRON_TOKEN_FILE`, for a secret). The derive writes `Clone` and `Debug`: do not derive them. `balise config check` lists them with where each is declared. In dev, set a variable in the shell or in `.env`, then run `balise dev start`: it passes the variables the app declares to its container. A test sets one for itself, never with `std::env::set_var`: `app.setting("cron.token", "s3cret")`.
-- Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`,
+- Return a struct that derives `Output`, a `Vec` of them, `Created<T>` (or `Created<Vec<T>>`), `NoContent`,
   `Redirect` or a `StoredFile`, or `Result<…>` of one of these: the status comes from the type. Errors are an
   enum that derives `AppError`, each variant with
   `#[error(status = 404, code = "ORD0001", message = "…", fix = "…")]`.
@@ -233,7 +233,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
   call with `.pinned("sha256:<64 hex>")` (SPKI SHA-256, `https://` only; wrong key is `502`
   `UPS0011` before sending the request, malformed pin or `http://` is `500` `UPS0012`). A route that
-  answers on a status itself reads `.send().await?` and `response.status()`. A stream of
+  answers on a status itself reads `.send().await?` and `response.status()`; also to get both
+  `response.text()?` and `response.json::<T>()?` from one call. A stream of
   server-sent events is read one by one, in a `balise::spawn` task:
   `let mut events = http.get(url).events().await?;` then `while let Some(event) =
   events.next().await? { … }` (`event.name()`, `event.json::<T>()`); a cut is `UPS0013`, and the app
@@ -243,7 +244,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   `.query("codePostal", "75001")` to answer by parameter, `.once()` to answer one call, in order,
   and `app.http_calls()` (`call.query("name")`); a stream is faked with
   `.events().event(FakeEvent::json(json!({ … }))).end()` (or `.cut()`, `.silent()`); a call with no fake fails with `UPS0008`, one
-  after its `.once()` fakes `UPS0010`. To write while a request waits for a service,
+  after its `.once()` fakes `UPS0010`. A test calls a function that takes `&Http`, such as the body
+  of a task, with `&app.http()` (`app.http()` when it takes `Http` by value): no route is needed. To write while a request waits for a service,
   `.during_call(url, async || { … })` on it, before `.send()` (`UPS0016` if it never calls it). An `AppError` may
   be a `502`, `503` or `504` for a service the route depends on.
   JSON kept as text is read by `from_json_text(&text)?` on any `Input`.
@@ -263,7 +265,9 @@ also builds every extra service that has a `build:` section (named from its `ima
   an `Output` never holds it{{/if}}{{#if orm_front}}, a page shows it with
   `<img src={shops.logo.url({ params: { id } })} />`{{/if}}{{#if orm}}. Replacing or clearing it with an update trashes the old file after the commit: no `old.delete()` needed.
 - A handler that reads the database takes `db: Db`. By id: `Shop::get(db, id).await?` (none:
-  `404`). Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
+  `404`). A row that may be gone: `Shop::query().filter(|s| s.id.eq(id)).first(db)`, an
+  `Option`; never `let Ok(..)` or `.ok()` on `get`, which drops every other error too.
+  Otherwise `Shop::query()`, with `.filter(|s| s.name.eq(name))` and
   `.order_by(|s| s.created_at.desc())` (by a value of another table, never in Rust after reading
   the rows: `.order_by(|p| p.visits.filter(|v| v.starts_at.gte(now)).min(|v| v.starts_at).asc())`,
   a `HasMany` of the model, `.owned_by(owner)` first when its rows have owners; the rows without
@@ -294,8 +298,10 @@ also builds every extra service that has a `build:` section (named from its `ima
   A count or a sum over a `HasMany` is such a field,
   `#[output(from = |order| order.lines.loaded().len() as u64)] line_count: u64`, a display
   value: a relation loaded with `.limit(n)` stops at `n`. An exact one comes from the grouped
-  query below: the field takes a placeholder, `#[output(from = |_| 0)] line_count: u64`, and
-  `.map(…)` sets it from `lines.take(order.id).len()`. Never fill a plain `Output` field by field.
+  query below: the field is `#[output(given)] line_count: u64`, and
+  `.map(…)` builds `OrderRow::from(order, lines.take(order.id).len() as u64)`: given values in
+  declaration order, and no `order.into()`. A field only one route has goes in a view of its
+  own. Never fill a plain `Output` field by field.
 - What goes with a page and is not a relation: read it in one query with
   `.filter(|o| o.user.is_in(users.ids())).unbounded("at most 100 users of 20 orders")`,
   `.all(db)`, then `.group_by(|o| o.user.id())` (or `.index_by(…)` for one each), and
@@ -369,6 +375,10 @@ also builds every extra service that has a `build:` section (named from its `ima
   moves under its `-- before drop:` line, before the drops: an `INSERT … SELECT` into the
   table that replaces it. `balise check` runs what you write
   against a database of the migrations, and points at the line that fails.
+- SQL that no such line asks for, such as a backfill that gives each existing row the row of
+  a new enum variant: `balise migrate --sql`, then write it under `-- sql: written by hand`,
+  at the end of the draft. It runs after the generated changes, and is kept and frozen with
+  them. Written anywhere else, it is refused (`DB0058`) rather than erased.
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
   edited afterwards. It first runs the draft on rows: a data step that leaves some out is
   refused (`DB0047`). A breaking change (`DB0008`) is the user's decision: tell them.
@@ -404,7 +414,8 @@ also builds every extra service that has a `build:` section (named from its `ima
 - Rows of each user: `#[model(owned_by = User)]` with `user: BelongsTo<User>`, as
   `src/orders/` does. Read them with `Order::owned_by(&user)`, then `.get(db, id)` or
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
-  id from an input.
+  id from an input. A helper that creates or reads a user's rows takes `owner: Owner<User>`
+  (`Copy`): `user.owner()` in a route, `Owner::trusted(ann.id, "…")` once in a seed.
 - A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`; the
   next requests of its `app` carry the session; it skips sign-in, so no email
   confirmation. The routes of `src/auth/` have their own tests.
@@ -449,10 +460,20 @@ also builds every extra service that has a `build:` section (named from its `ima
   canvas or video that has no size is listed under `No size`: read it before saying a
   screen works. Run it after a change of a page, before saying it works; a detail page is
   opened by a link of the list.
-  To type and press as a person does, add `--fill "Quantity=2"` and `--click "Create"`,
-  as many as needed, run in order once the page has settled: the report is of the page
-  they lead to, with the calls they made and the errors the page shows under its fields
-  (a label or a text must match whole, a list's lines by `name`: `lines.1.product`). One
+  To type and press as a person does, add `--fill "Quantity=2"`, `--click "Create"`,
+  `--drag "Radius handle -> +100,0"` and `--wait 1s`, as many as needed, run in order once
+  the page has settled: the report is of the page they lead to, with the calls they made
+  and the errors the page shows under its fields (a label or a text must match whole, a
+  list's lines by `name`: `lines.1.product`; of several with one name, `"Delete#2"` is the
+  second, and DEV0032 lists them). Use `--wait <duration>` after `--fill` (or at the end
+  before the report) when a search or save waits on a timer before calling the API. For a
+  canvas or map, click a point with `--click "canvas@50%,50%"` or `--click "@400,300"`
+  (CSS px or `%`, `#N` before `@`; points and drags fall back to CSS selectors when no
+  accessible name matches) and drag with `--drag "<from> -> <to>"` (target, `@x,y`, or a
+  relative `+100,0` end). A
+  `confirm`, `prompt` or `beforeunload` the page opens is dismissed unless `--dialog
+  accept`, `--dialog dismiss` or `--dialog "accept=<text>"` answers it, one each, in
+  order; every dialog is listed under `Dialogs` with what it got. One
   budget, `page.timeout`, covers the whole run. The window is 1280×800, light, in the
   machine's time zone; the first line says what the page measured. Check the layouts people
   use: `--phone` (390×844, safe area 47 top and 34 bottom), `--theme dark`, `--width`,
@@ -476,10 +497,17 @@ also builds every extra service that has a `build:` section (named from its `ima
   - a form: `const form = useForm(orders.update, { params: { id }, values, onSuccess })`,
     `<form noValidate onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
     `form.errors.quantity?.message` under it, `form.error` for one of no field,
-    `form.isPending`. `noValidate` is needed: without it the browser checks `type="url"`,
+    `form.isPending`. When an input shows another form than the one sent (euros for cents, a
+    date for an ISO `DateTime`), pass `{ format, parse }` as `form.field("unitPriceCents",
+    { format, parse })` (`parse` returns `undefined` when text does not parse, which shows
+    `VAL0005` under the field and blocks `validate` and `submit`; use Rust `Date` for a
+    zoneless calendar day, and pick UTC or local midnight explicitly for a `DateTime`).
+    `noValidate` is needed: without it the browser checks `type="url"`,
     `type="email"`, `required`, `min`… first and refuses to submit, so `submit` never runs
     and no message shows. It checks the API's rules before sending, and puts the API's
-    refusals under their fields: write no validation of your own. A save refused as a
+    refusals under their fields: write no validation of your own. In a form in steps, "Next"
+    goes on only if `form.validate(["name", "address"])`, the fields of the step, is `true`:
+    it shows their errors and sends nothing. A save refused as a
     concurrent edit (`DB0049`) keeps what was typed; with `read: orders.get` in its options
     `form.conflict` is `{ current, mine }`, then `form.keepMine()` or `form.takeCurrent()`:
     write no recovery of your own;
@@ -513,6 +541,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   `.send().await`. Check the response by its type: `res.assert_status(201)`, then
   `let order: OrderView = res.json();`; an error with `res.error().code()` and
   `res.error().fields()`. A body the app must refuse is written with `json!({ … })`.
+  A helper returns it as a `JsonValue`; a test then changes it with `body["key"] = json!(…)`,
+  or drops a required field with `body.remove("key")`.
 - A route whose input holds files is sent a form: `.field("caption", "New")`, and
   `.file("logo", TestFile::sample("logo.png"))` for each file, whose content is of the type
   its extension names; `.size(3 * 1024 * 1024)` for a route's limits.
@@ -542,6 +572,11 @@ also builds every extra service that has a `build:` section (named from its `ima
 - `balise seed dev` empties the dev database and loads the `dev` dataset again:
   `#[balise::seed] async fn dev(db: Db) -> Result<()>` in `src/seeds/dev.rs`, written with
   the factories. Keep it up to date when you add a model, so that each screen shows data.
+{{/if}}{{#if front}}- The front end's logic (`frontend/src/lib/price.ts`) is tested beside it, in
+  `price.test.ts`, with `import { expect, test } from "vitest"`; `@/` imports work.
+  `balise test` runs both sides, `balise test price` filters both (a front-end test by its
+  file's path), and `--only front` or `--only back` runs one. No DOM library is installed:
+  `balise page` checks what a page does.
 {{/if}}
 ## Rules
 
@@ -601,11 +636,13 @@ Investigate through Balise, never inside its dependencies:
   links to follow (it waits for one just queued, up to `call.settle`){{/if}}{{#if mail_front}}; a link of the app
   comes with `balise page '<path>'` to open it and press its button{{/if}}{{#if mail}};
 <!-- /balise:module mail -->
-{{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--session <name>] [--phone] [--theme dark] [--inspect <selector>] [--screenshot]`:
+{{/if}}{{#if front}}- `balise page <path> [--as <user>] [--fill "label=value"] [--click "text"] [--dialog accept] [--session <name>] [--phone] [--theme dark] [--inspect <selector>] [--screenshot]`:
   a page of the front end rendered in a headless browser, signed in as a user of the dev
   database or as a visitor: its text, links, fields, console errors, calls to the API, each
   failed one with its `request_id`, and channels. `--fill` and `--click` act on it in order
-  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`); `--phone`,
+  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`; `Delete#2` is the
+  second control or field of that name); `--dialog accept|dismiss|accept=<text>`
+  (`"dialog accept"` in `actions`) answers the dialogs the page opens; `--phone`,
   `--width`, `--height`, `--theme`, `--timezone` and `--safe-area` set the window, the
   colour scheme, the time zone and the safe area, `--inspect` and `--style` read the box
   and computed style of elements, `--screenshot` writes a PNG{{/if}}{{#if mail_front}}, and a mail's
@@ -613,11 +650,14 @@ Investigate through Balise, never inside its dependencies:
   A session lasts across commands only when asked: `--session <name>` on `balise page` and
   `balise call` keeps the sign-in of `--as` and the cookies the app sets (a confirmation
   page opens one), and says so in a `session:` line;
-{{/if}}- `balise call <METHOD> <path> [--as <user>] [--body '<json>']`: a route of the app
+{{/if}}- `balise call <METHOD> <path> [--as <user>] [--body '<json>'] [--header 'Name: value']
+  [--bearer <token>]`: a route of the app
   `balise dev` runs, called as a user of the dev database without signing in (`--as` left
   out: a visitor; a `note:` says when a real sign-in would refuse that account): the
   status, the body and the `request_id`, even for a 4xx or a 5xx. The path is the full one
-  (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. Use it, not `curl`
+  (`/api/orders`), `--body` is JSON for POST, PUT, PATCH and DELETE. `--header`, once for
+  each, sends a request header, and `--bearer` the token of a route whose guard reads
+  `Headers`. Use it, not `curl`
   with a cookie file and a sign-in first, to check a route after a change.{{#if mail}} The mails the
   request sent are shown under the body, with their links: no `balise mails` after it.{{/if}}
   `--session <name>` sends the session kept under that name and keeps what the app sets;

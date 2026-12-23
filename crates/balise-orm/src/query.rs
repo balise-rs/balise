@@ -1051,6 +1051,11 @@ pub trait HasOwners: Owned {}
 /// every model, written by no one: `use balise::prelude::*` brings it.
 pub trait Read: Model {
     /// The row with this id: a `404` (`DB0042`) when there is none.
+    ///
+    /// When the row may be gone and that is a normal case, read it with a query, which gives
+    /// an `Option` and leaves every other error an error:
+    /// `Shop::query().filter(|s| s.id.eq(id)).first(db)`. `let Ok(shop) = … else` or `.ok()`
+    /// on `get` also drops those errors: a lock outside a transaction, a database down.
     #[doc(alias("find", "find_by_id", "fetch", "load", "by_id"))]
     #[track_caller]
     fn get(db: Db, id: Id<Self>) -> Get<Self>
@@ -1178,6 +1183,11 @@ impl<M: Model> Rows<M> {
     }
 
     /// The row with this id among them: a `404` (`DB0042`) when there is none.
+    ///
+    /// When the row may be gone and that is a normal case, read it with a query, which gives
+    /// an `Option` and leaves every other error an error:
+    /// `Order::owned_by(owner).query().filter(|o| o.id.eq(id)).first(db)`, `None` for another
+    /// owner's row too. `let Ok(order) = … else` or `.ok()` on `get` also drops those errors.
     #[track_caller]
     pub fn get(self, db: Db, id: Id<M>) -> Get<M> {
         let owner = self.owner.clone();

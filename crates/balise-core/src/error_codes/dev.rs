@@ -345,8 +345,11 @@ sees it.
         fix: "{fix}",
         explanation: r#"
 `balise page` waits until the page is loaded and its calls are answered, with no call for
-half a second: the page has settled, and its text is read. It did not within
-`page.timeout` (15 s by default, in `balise.toml`).
+half a second: the page has settled, and its text is read. It does not wait for the page's
+own timers (such as a search or a save that waits after typing): put `--wait 1s` after
+`--fill` or at the end, before the report, when an action triggers a delayed call. The whole
+rendering, actions and `--wait` included, has `page.timeout` (15 s by default, in
+`balise.toml`).
 
 A call still waiting is named, with what the page showed meanwhile: a route that never
 answers, or a page that calls again and again (a hook whose key changes at each render).
@@ -408,12 +411,15 @@ route that is slow on this machine, and not wrong, gets a longer `call.timeout`.
 compared without case and without extra spaces, and the whole of it: a field by its accessible
 name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name`,
 else its placeholder; a button, a link or another control by its accessible name; the name of a
-checkbox or a radio is its label's.
+checkbox or a radio is its label's. A point click (`--click "canvas@50%,50%"`) and a drag
+(`--drag "Radius handle -> +100,0"`) try the accessible name first, then a CSS selector.
+`name#2` is the second of several with that name, counted from 1 in document order (written
+before `@` on a point): past the last one, nothing matches, and the matches there are listed.
 
 Nothing matched. The page may not show it yet (an earlier action leads to it: put that one
-first), a text may be written differently (`Add line` is not `Add`), or the page is another
-than the one meant: the action stopped the run, with the page as it was and what it has.
-`balise page` reports what a page has in `Fields` and `Links`.
+first, or `--wait` if it waits on a timer), a text may be written differently (`Add line` is
+not `Add`), or the page is another than the one meant: the action stopped the run, with the
+page as it was and what it has. `balise page` reports what a page has in `Fields` and `Links`.
 "#,
     }
     DEV0032 {
@@ -421,13 +427,16 @@ than the one meant: the action stopped the run, with the page as it was and what
         message: "`balise page {page}`: `--{action} {text}` matches {count} on the page: {have}",
         fix: "{fix}",
         explanation: r#"
-An action must find one field or one control. Several match: two lines of a list share a
-label (`Product`), or a button and a link share a text.
+An action must find one field, control or element. Several match: two lines of a list share a
+label (`Product`), a button and a link share a text, or two canvases match `canvas`.
 
-A field is told apart by its `name`, which a form's hooks give each field, a list's by its
-index: `--fill "lines.1.product=pear"`. A control has no name: give the text the page shows
-for one, or change the page so that two controls do not say the same thing. The action
-stopped the run, with the page as it was.
+Each match is listed as it is written to pick it, `name#2`, with its tag, a field's `name`
+and the heading it is under: `--click "Delete#2"`, `--fill "Quantity#2=3"`,
+`--click "canvas#2@50%,50%"`, `--drag ".handle#2 -> +100,0"`. The number counts from 1 in
+document order, so an item added before moves it. A field can also be named by a `name` that
+only it has, which a form's hooks give each field, a list's by its index:
+`--fill "lines.1.product=pear"`. A text that holds `#2` itself is found whole first. The
+action stopped the run, with the page as it was.
 "#,
     }
     DEV0033 {
@@ -435,10 +444,11 @@ stopped the run, with the page as it was.
         message: "`balise page {page}`: `--{action} {text}`: {cause}",
         fix: "{fix}",
         explanation: r#"
-The action found its field or control, and cannot do it: the field is disabled or read-only,
-is a file field (`--fill` does not fill files), is a checkbox or a radio (its value is
-`checked` or `not checked`), a select without that option, or the control is disabled, as a
-Create button is while a form is being sent.
+The action found its field, control or element, and cannot do it: the field is disabled or
+read-only, is a file field (`--fill` does not fill files), is a checkbox or a radio (its value
+is `checked` or `not checked`), a select without that option, the control is disabled (as a
+Create button is while a form is being sent), or a point click or drag targets an element with
+no size or a point outside the element or the window.
 
 The action stopped the run, with the page as it was.
 "#,
@@ -563,9 +573,10 @@ the page is said to have settled; an element a click reveals needs the click fir
         fix: "Run `balise dev stop`, then the command again: the browser starts again. If it keeps failing, the image of the `browser` service in `compose.yaml` is too old or too new for this version of Balise: use the one `balise new` writes.",
         explanation: r#"
 `balise page` drives the headless browser through its DevTools protocol, over a WebSocket,
-to give the page a size, a colour scheme, a time zone and safe-area insets, and to take a
-screenshot. This error means that the connection could not be opened, that the browser closed
-it, or that the browser answered a command with an error, which the cause quotes.
+to give the page a size, a colour scheme, a time zone and safe-area insets, to dispatch real
+mouse input for point clicks and drags, to answer its dialogs, and to take a screenshot. This
+error means that the connection could not be opened, that the browser closed it, or that the
+browser answered a command with an error, which the cause quotes.
 
 The browser of the `browser` service may have crashed, or be of a version that does not know
 a command. `balise dev stop` removes it, and the next `balise page` starts it again.
@@ -600,6 +611,23 @@ should give the `db` service of its `compose.yaml` `stop_grace_period: 60s`, and
 
 `docker inspect <project>-db-1 --format '{{.State.Health.Status}}'` shows the state of the
 container, and `docker compose logs db` the progress of the recovery.
+"#,
+    }
+    DEV0045 {
+        title: "The front-end tests could not run",
+        message: "The front-end tests could not run: {cause}",
+        fix: "Fix what the cause says, then run the command again. With Docker, `balise dev start` installs the packages in the dev container; without it, run `pnpm install` in `frontend/`.",
+        explanation: r#"
+`balise test` and `balise audit` run the `test` script of `frontend/package.json` with pnpm:
+in the dev container when it runs, with the pnpm of this machine when the packages are
+installed there, or in a temporary container of the dev image, which installs them first.
+Balise never installs packages on this machine. This error means that no test ran: there is
+no `test` script, nothing can run pnpm, the packages did not install (their lockfile does not
+match `package.json`, for instance), or the script's command was not found. A `vitest` script
+with no test file in `frontend/` is not run, and raises it with `--only front` only.
+
+A project created before the template had front-end tests gives its `package.json` the script
+`"test": "vitest run --passWithNoTests"`, and vitest with `balise add npm vitest --dev`.
 "#,
     }
 }

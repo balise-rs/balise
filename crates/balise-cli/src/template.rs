@@ -274,11 +274,12 @@ fn draft(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         &steps,
         &Default::default(),
     );
+    let schema = crate::migrations::draft_schema(&models, None, &up);
     vec![
         ("migrations/draft/up.sql".to_string(), up.into_bytes()),
         (
             "migrations/draft/schema.json".to_string(),
-            models.to_json().into_bytes(),
+            schema.into_bytes(),
         ),
     ]
 }
@@ -676,6 +677,35 @@ mod tests {
         assert!(!file(&none, "src/main.rs").unwrap().contains("mod users;"));
     }
 
+    /// The front-end tests' runner is for development only: the production image keeps the
+    /// binary alone.
+    #[test]
+    fn the_front_end_has_a_test_runner_for_development() {
+        let files = render(&Choices {
+            name: "shop",
+            dependency: "\"=0.1.0\"",
+            test_dependency: "\"=0.1.0\"",
+            checkout: None,
+            example: false,
+            database: None,
+            postgis: false,
+            front: Some("react"),
+            auth: None,
+            mail: false,
+        });
+        let (_, content) = files
+            .iter()
+            .find(|(path, _)| path == "frontend/package.json")
+            .expect("a React project has its package.json");
+        let package = balise_core::json::parse(content).unwrap();
+        let get = |list: &str, name: &str| {
+            crate::value::get(&package, list).and_then(|l| crate::value::text(l, name))
+        };
+        assert_eq!(get("scripts", "test"), Some("vitest run --passWithNoTests"));
+        assert!(get("devDependencies", "vitest").is_some());
+        assert_eq!(get("dependencies", "vitest"), None);
+    }
+
     #[test]
     fn the_front_end_follows_its_framework() {
         let files = |front, example| {
@@ -957,7 +987,7 @@ mod tests {
         let text = agents(false);
         for closure in [
             "#[output(from = |order| order.lines.loaded().len() as u64)]",
-            "#[output(from = |_| 0)]",
+            "#[output(given)]",
         ] {
             assert!(source.contains(closure), "list_counts.rs lacks {closure}");
             assert!(text.contains(closure), "AGENTS.md lacks {closure}");
@@ -992,6 +1022,23 @@ mod tests {
         };
         assert!(settings(Some("react"), false).contains("\"Edit(frontend/src/balise/**)\","));
         assert!(!settings(None, false).contains("frontend"));
+        // Claude Code matches file rules under `Edit()`, never `Write()`: a `Write()` deny rule
+        // matches nothing, so every protected file is denied through its `Edit()` rule only.
+        for front in [Some("react"), None] {
+            let text = settings(front, false);
+            assert!(
+                !text.contains("\"Write("),
+                "a Write() rule never matches: {text}"
+            );
+            for protected in [
+                ".balise/policy.toml",
+                ".balise/approvals.toml",
+                "perf-baseline.toml",
+            ] {
+                let rule = format!("\"Edit({protected})\"");
+                assert!(text.contains(&rule), "the settings lack {rule}");
+            }
+        }
         let all = settings(Some("react"), true);
         for command in crate::COMMANDS
             .iter()

@@ -3,32 +3,15 @@
 //! dependencies lowered (`DEP0004`).
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::time::SystemTime;
+use std::process::{Output, Stdio};
 
 use balise_core::error_codes::{DEP0004, DEV0034, DEV0035, DEV0036, ErrorCode, WEB0001, WEB0003};
 use balise_ts::{Call, Declaration};
 
 use super::diagnostic::{Diagnostic, Line, Severity};
-use crate::dev::docker::Compose;
+use crate::node::{NOT_INSTALLED, Runner, not_installed};
 use crate::tools::Machine;
 use crate::{frontend, pnpm};
-
-/// Where TypeScript runs: in the dev container when it runs, whose pnpm installed the
-/// packages; in a temporary one of its image, which installs them first; or with the pnpm of
-/// this machine; or nowhere, without one.
-pub enum Runner {
-    Here,
-    /// On this machine, with the packages installed and the same system as the container's;
-    /// where it does not start, in a temporary container.
-    HereOrTemporary(Box<Compose>),
-    Container(Box<Compose>),
-    Temporary(Box<Compose>),
-    Nowhere,
-}
-
-/// The exit status of a temporary container whose install failed, its output after.
-const NOT_INSTALLED: i32 = 97;
 
 impl Runner {
     /// Where TypeScript runs for the project at `root`. Docker is asked only for a front
@@ -37,80 +20,18 @@ impl Runner {
         if !depends_on_typescript(&root.join("frontend")) {
             return Runner::Nowhere;
         }
-        if machine.installed("docker")
-            && let Ok(compose) = Compose::new(root, machine, false)
-        {
-            if compose.running(machine).unwrap_or(false) {
-                return Runner::Container(Box::new(compose));
-            }
-            if compose.built(machine) {
-                // A Linux host runs what the container's Linux installed, in a tenth of the
-                // time of a container (0.2 s, against 4 s). Elsewhere the packages are not
-                // those of this machine.
-                if machine.os().contains("Linux")
-                    && machine.installed("pnpm")
-                    && not_installed(&root.join("frontend")).is_none()
-                {
-                    return Runner::HereOrTemporary(Box::new(compose.assume_built()));
-                }
-                return Runner::Temporary(Box::new(compose.assume_built()));
-            }
-        }
-        match machine.installed("pnpm") {
-            true => Runner::Here,
-            false => Runner::Nowhere,
-        }
+        Runner::select(root, machine)
     }
 
     fn tsc(&self, dir: &Path) -> Option<std::io::Result<Output>> {
         const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
-        match self {
-            Runner::HereOrTemporary(compose) => {
-                let here = Runner::Here.tsc(dir);
-                match here {
-                    Some(Ok(_)) => here,
-                    _ => Some(in_temporary(compose)),
-                }
+        self.execute(dir, &ARGS, false, |mut command, in_container| {
+            if in_container {
+                command.stderr(Stdio::inherit());
             }
-            Runner::Here => Some(
-                Command::new("pnpm")
-                    .args(ARGS)
-                    .current_dir(dir)
-                    .stdin(Stdio::null())
-                    .output(),
-            ),
-            Runner::Container(compose) => {
-                let script = r#"cd frontend && exec pnpm "$@""#;
-                Some(
-                    compose
-                        .run_in(true, script, &ARGS)
-                        .map(|(_, output)| output)
-                        .map_err(|failure| std::io::Error::other(failure.message)),
-                )
-            }
-            Runner::Temporary(compose) => Some(in_temporary(compose)),
-            Runner::Nowhere => None,
-        }
+            command.stdin(Stdio::null()).output()
+        })
     }
-}
-
-/// The shell version of `frontend::adopt_store`, run in `frontend/` before the install: the
-/// CLI cannot be called here (it is the container's, and this script has to work with any
-/// `balise-cli` the image has). It rewrites the `storeDir` entry of `node_modules/.modules.yaml`
-/// when it names another path's `node_modules/.pnpm-store`, and keeps the file's mtime.
-const ADOPT_STORE: &str = r#"if [ -f node_modules/.modules.yaml ]; then ref=$(mktemp) && cp -p node_modules/.modules.yaml "$ref" && sed -i -E 's|("?storeDir"?: *"?)/[^"]*/node_modules/\.pnpm-store/|\1'"$PWD"'/node_modules/.pnpm-store/|' node_modules/.modules.yaml && touch -r "$ref" node_modules/.modules.yaml; rm -f "$ref"; fi"#;
-
-/// `tsc` in a temporary container, the packages installed first, in the container as `balise
-/// dev` installs them; up to date, it takes a second.
-fn in_temporary(compose: &Compose) -> std::io::Result<Output> {
-    const ARGS: [&str; 5] = ["exec", "tsc", "--noEmit", "--pretty", "false"];
-    let script = format!(
-        r#"cd frontend && {ADOPT_STORE}; if ! said=$(pnpm install --frozen-lockfile 2>&1); then printf '%s\n' "$said"; exit 97; fi; exec pnpm "$@""#
-    );
-    compose
-        .run_in(false, &script, &ARGS)
-        .map(|(_, output)| output)
-        .map_err(|failure| std::io::Error::other(failure.message))
 }
 
 /// TypeScript's errors in the front end, with the packages `balise dev` installed; or,
@@ -249,56 +170,6 @@ fn depends_on_typescript(dir: &Path) -> bool {
         crate::value::get(&package, list)
             .is_some_and(|d| crate::value::get(d, "typescript").is_some())
     })
-}
-
-/// Why the packages of a front end are not installed as its files say.
-struct NotInstalled {
-    why: &'static str,
-    /// The packages `package.json` names that `node_modules` lacks, if any.
-    missing: Vec<String>,
-}
-
-impl std::fmt::Display for NotInstalled {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(self.why)?;
-        if !self.missing.is_empty() {
-            let shown: Vec<String> = self
-                .missing
-                .iter()
-                .take(SHOWN)
-                .map(|p| format!("`{p}`"))
-                .collect();
-            write!(f, " (not linked in `node_modules`: {}", shown.join(", "))?;
-            if self.missing.len() > SHOWN {
-                write!(f, " and {} more", self.missing.len() - SHOWN)?;
-            }
-            f.write_str(")")?;
-        }
-        Ok(())
-    }
-}
-
-/// The packages named at most in a message: the rest are counted.
-const SHOWN: usize = 5;
-
-/// Why the packages of `dir` are not installed as its files say, or `None` when they are:
-/// installed since `package.json` and the lockfile last changed, and each package they name
-/// linked in `node_modules`.
-fn not_installed(dir: &Path) -> Option<NotInstalled> {
-    let modified = |name: &str| -> Option<SystemTime> {
-        std::fs::metadata(dir.join(name)).ok()?.modified().ok()
-    };
-    let packages = modified("package.json").max(modified("pnpm-lock.yaml"));
-    let missing = frontend::missing_packages(dir);
-    let why = match modified("node_modules/.modules.yaml") {
-        None => "its packages are not installed yet",
-        Some(installed) if Some(installed) < packages => {
-            "its packages are not installed since `package.json` or the lockfile changed"
-        }
-        Some(_) if !missing.is_empty() => "its packages are installed but not all linked",
-        Some(_) => return None,
-    };
-    Some(NotInstalled { why, missing })
 }
 
 /// The errors `tsc --pretty false` writes: `src/a.ts(3,21): error TS2339: …`, the lines
@@ -631,6 +502,8 @@ fn how(call: &Call, hooks: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node::ADOPT_STORE;
+    use std::process::Command;
 
     #[test]
     fn a_package_not_linked_is_named() {

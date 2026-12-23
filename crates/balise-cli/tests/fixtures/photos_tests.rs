@@ -25,6 +25,15 @@ async fn a_photo_downloaded_by_a_task_is_there_when_the_request_returns(app: Tes
 }
 
 #[balise::test]
+async fn a_function_is_tested_with_the_http_of_the_app(app: TestApp) -> Result<()> {
+    app.fake_http(PHOTO).bytes("image/jpeg", JPEG);
+    let photo = super::download(&app.http()).await?;
+    assert!(app.file_exists(&photo));
+    assert_eq!(app.http_calls().len(), 1);
+    Ok(())
+}
+
+#[balise::test]
 async fn a_download_that_fails_says_why(app: TestApp) -> Result<()> {
     app.fake_http(PHOTO).bytes("image/jpeg", &[0u8; 2048]);
     let res = app.get("/photos/now").send().await;

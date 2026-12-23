@@ -513,3 +513,53 @@ fn a_json_value_is_a_json_value_in_the_client() {
     );
     assert!(file("index.ts").contains("JsonValue"));
 }
+
+/// A route that creates several rows answers `201` with their list, typed as a list.
+#[test]
+fn a_created_list_is_typed_as_a_list() {
+    let description = json::parse(
+        br#"{
+            "base": "/api",
+            "types": [
+                {
+                    "path": "demo::api::ItemView",
+                    "name": "ItemView",
+                    "location": "src/api.rs:1",
+                    "output": {
+                        "from": null,
+                        "fields": [{ "name": "file_name", "type": { "kind": "text" } }]
+                    }
+                }
+            ],
+            "routes": [
+                {
+                    "method": "POST",
+                    "path": "/api/items",
+                    "handler": "api::create",
+                    "location": "src/api.rs:10",
+                    "params": [],
+                    "responses": [
+                        {
+                            "status": 201,
+                            "type": {
+                                "kind": "list",
+                                "of": { "kind": "named", "path": "demo::api::ItemView" }
+                            }
+                        }
+                    ],
+                    "errors": [],
+                    "body_size": 1048576,
+                    "timeout_ms": 30000
+                }
+            ]
+        }"#,
+    )
+    .unwrap();
+    let files = generate(&description, None).unwrap();
+    let routes = &files.iter().find(|f| f.name == "routes.ts").unwrap().text;
+    assert!(routes.contains(", ItemView[], "), "{routes}");
+    assert!(
+        routes.contains("response: { status: 201, shape: \"ItemView\", page: null }"),
+        "{routes}"
+    );
+}

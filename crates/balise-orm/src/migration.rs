@@ -23,6 +23,8 @@
 //!
 //! The draft is rewritten from the models; what is written by hand (data steps, the steps
 //! before a drop, the SQL part) is read back and kept. A step before a drop is optional. A `-- write:` line marks what is left to write.
+//! SQL written anywhere else would be erased by the next rewrite: [`unrecorded`] and
+//! [`orphaned`] find it, so that the CLI refuses instead.
 
 use crate::diff::Decision;
 use crate::sql::Step;
@@ -39,7 +41,7 @@ const BREAKING: &str = "-- breaking: ";
 /// The draft's header: what it is, and what can be edited.
 pub const DRAFT_HEADER: &[&str] = &[
     "Draft migration, rewritten from the models by `balise dev` and `balise migrate`.",
-    "Only the data steps and the SQL written by hand are edited; `balise migrate freeze` makes it a migration.",
+    "Edit only the data steps and, at the end, the part under `-- sql: written by hand`; `balise migrate freeze` makes it a migration.",
 ];
 
 /// A migration's `up.sql`, read.
@@ -58,6 +60,7 @@ pub struct Parsed {
 }
 
 /// What a part of `up.sql` is.
+#[derive(Clone)]
 enum Part {
     Header,
     Generated,
@@ -73,27 +76,19 @@ pub fn parse(text: &str) -> Parsed {
     let close = |part: &Part, lines: &mut Vec<&str>, parsed: &mut Parsed| {
         let body = lines.join("\n").trim().to_string();
         lines.clear();
+        // A marker written twice, as by hand, names one part.
         match part {
-            Part::Data(column) => parsed.data.push((column.clone(), body)),
-            Part::Moved(name) => parsed.moved.push((name.clone(), body)),
-            Part::Sql => parsed.sql = Some(body),
+            Part::Data(column) => add(&mut parsed.data, column, body),
+            Part::Moved(name) => add(&mut parsed.moved, name, body),
+            Part::Sql => match &mut parsed.sql {
+                Some(sql) => append(sql, &body),
+                None => parsed.sql = Some(body),
+            },
             Part::Header | Part::Generated => {}
         }
     };
     for line in text.lines() {
-        let next = if line == GENERATED {
-            Some(Part::Generated)
-        } else if line == SQL {
-            Some(Part::Sql)
-        } else {
-            line.strip_prefix(DATA)
-                .map(|column| Part::Data(column.trim().to_string()))
-                .or_else(|| {
-                    line.strip_prefix(MOVED)
-                        .map(|name| Part::Moved(name.trim().to_string()))
-                })
-        };
-        if let Some(next) = next {
+        if let Some(next) = marker(line) {
             close(&part, &mut lines, &mut parsed);
             part = next;
             continue;
@@ -115,6 +110,123 @@ pub fn parse(text: &str) -> Parsed {
     }
     close(&part, &mut lines, &mut parsed);
     parsed
+}
+
+/// The part that `line` starts, when it is a marker.
+fn marker(line: &str) -> Option<Part> {
+    if line == GENERATED {
+        Some(Part::Generated)
+    } else if line == SQL {
+        Some(Part::Sql)
+    } else {
+        line.strip_prefix(DATA)
+            .map(|column| Part::Data(column.trim().to_string()))
+            .or_else(|| {
+                line.strip_prefix(MOVED)
+                    .map(|name| Part::Moved(name.trim().to_string()))
+            })
+    }
+}
+
+fn add(parts: &mut Vec<(String, String)>, name: &str, body: String) {
+    match parts.iter_mut().find(|(n, _)| n == name) {
+        Some((_, first)) => append(first, &body),
+        None => parts.push((name.to_string(), body)),
+    }
+}
+
+fn append(body: &mut String, more: &str) {
+    if !body.is_empty() && !more.is_empty() {
+        body.push('\n');
+    }
+    body.push_str(more);
+}
+
+/// Whether a line holds SQL: neither empty nor a comment.
+fn is_sql(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && !line.starts_with("--")
+}
+
+/// The lines of SQL of `text`, each with its number and its part.
+fn sql_lines(text: &str) -> impl Iterator<Item = (usize, Part, &str)> {
+    let mut part = Part::Header;
+    text.lines().enumerate().filter_map(move |(index, line)| {
+        if let Some(next) = marker(line) {
+            part = next;
+            return None;
+        }
+        is_sql(line).then(|| (index + 1, part.clone(), line.trim()))
+    })
+}
+
+/// The SQL that Balise wrote in `text`, the header and the generated parts of a draft as it
+/// is rendered: recorded with the draft, for [`unrecorded`].
+pub fn generated_lines(text: &str) -> Vec<String> {
+    sql_lines(text)
+        .filter(|(_, part, _)| matches!(part, Part::Header | Part::Generated))
+        .map(|(_, _, line)| line.to_string())
+        .collect()
+}
+
+/// The numbers of the lines of SQL in the header and the generated parts of `text` that are
+/// not those `recorded`: written by hand where the next rewrite erases them.
+pub fn unrecorded(text: &str, recorded: &[String]) -> Vec<usize> {
+    let mut left: Vec<&str> = recorded.iter().map(String::as_str).collect();
+    sql_lines(text)
+        .filter(|(_, part, _)| matches!(part, Part::Header | Part::Generated))
+        .filter(|(_, _, line)| match left.iter().position(|l| l == line) {
+            Some(found) => {
+                left.swap_remove(found);
+                false
+            }
+            None => true,
+        })
+        .map(|(number, _, _)| number)
+        .collect()
+}
+
+/// A data step, or a step before a drop, with SQL written for it that no step asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Orphan {
+    /// The column or table its marker names: `orders.quantity`.
+    pub name: String,
+    /// Whether it is a step before a drop.
+    pub before_drop: bool,
+    /// The numbers of its lines of SQL.
+    pub lines: Vec<usize>,
+}
+
+/// The parts of `text` written by hand that `steps` no longer have.
+pub fn orphaned(text: &str, steps: &[Step]) -> Vec<Orphan> {
+    let mut orphans: Vec<Orphan> = Vec::new();
+    for (number, part, _) in sql_lines(text) {
+        let (name, before_drop) = match part {
+            Part::Data(name) => (name, false),
+            Part::Moved(name) => (name, true),
+            Part::Header | Part::Generated | Part::Sql => continue,
+        };
+        let asked = steps.iter().any(|step| match step {
+            Step::Data(column) => !before_drop && *column == name,
+            Step::Moved(moved) => before_drop && *moved == name,
+            Step::Generated(_) => false,
+        });
+        if asked {
+            continue;
+        }
+        match orphans
+            .iter_mut()
+            .find(|o| o.name == name && o.before_drop == before_drop)
+        {
+            Some(orphan) => orphan.lines.push(number),
+            None => orphans.push(Orphan {
+                name,
+                before_drop,
+                lines: vec![number],
+            }),
+        }
+    }
+    orphans
 }
 
 /// What is left to write: the data steps and the SQL part that still have a `-- write:`
@@ -213,21 +325,6 @@ pub fn sql_part() -> String {
     format!("{WRITE}SQL the models cannot express, then delete this line")
 }
 
-/// The data steps of `kept` that `steps` no longer have: what was written for them is lost.
-pub fn dropped_steps(steps: &[Step], kept: &Parsed) -> Vec<String> {
-    kept.data
-        .iter()
-        .filter(|(column, body)| {
-            !has_write(body)
-                && !body.is_empty()
-                && !steps
-                    .iter()
-                    .any(|step| matches!(step, Step::Data(c) if c == column))
-        })
-        .map(|(column, _)| column.clone())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,8 +370,23 @@ mod tests {
         );
         assert_eq!(again, written);
 
-        // The data step is no longer needed: what was written for it is said to be lost.
-        assert_eq!(dropped_steps(&steps[..1], &parsed), ["products.category"]);
+        // The data step is no longer needed: what was written for it has no step.
+        assert_eq!(orphaned(&written, &steps), Vec::<Orphan>::new());
+        let line = written
+            .lines()
+            .position(|l| l.starts_with("UPDATE"))
+            .unwrap()
+            + 1;
+        assert_eq!(
+            orphaned(&written, &steps[..1]),
+            [Orphan {
+                name: "products.category".into(),
+                before_drop: false,
+                lines: vec![line],
+            }]
+        );
+        // Nothing was written for it: nothing is lost.
+        assert_eq!(orphaned(&first, &steps[..1]), Vec::<Orphan>::new());
     }
 
     #[test]
@@ -323,5 +435,50 @@ mod tests {
         let text = render(&["Draft migration."], &[], false, &[], &kept);
         assert_eq!(unwritten(&text), ["the SQL written by hand"]);
         assert_eq!(parse(&text).sql, kept.sql);
+    }
+
+    #[test]
+    fn sql_written_outside_a_kept_part_is_found() {
+        let steps = vec![Step::Generated(vec![
+            "CREATE TABLE a (".into(),
+            "  id uuid".into(),
+            ");".into(),
+        ])];
+        let text = render(DRAFT_HEADER, &[], false, &steps, &Parsed::default());
+        let recorded = generated_lines(&text);
+        assert_eq!(recorded, ["CREATE TABLE a (", "id uuid", ");"]);
+        assert_eq!(unrecorded(&text, &recorded), Vec::<usize>::new());
+
+        // Comments, the optional parts and the SQL part are not found.
+        let kept = format!("{text}-- a note\n\n{SQL}\nINSERT INTO a SELECT 1;\n");
+        assert_eq!(unrecorded(&kept, &recorded), Vec::<usize>::new());
+        assert_eq!(orphaned(&kept, &steps), Vec::<Orphan>::new());
+        let optional = format!("{text}\n-- before drop: a.b\n-- optional: SQL\n");
+        assert_eq!(unrecorded(&optional, &recorded), Vec::<usize>::new());
+        assert_eq!(orphaned(&optional, &steps), Vec::<Orphan>::new());
+
+        // Appended, or in the header, or repeating a generated line.
+        let lines = text.lines().count();
+        let appended = format!("{text}INSERT INTO a SELECT 1;\n);\n");
+        assert_eq!(unrecorded(&appended, &recorded), [lines + 1, lines + 2]);
+        let header = format!("DELETE FROM a;\n{text}");
+        assert_eq!(unrecorded(&header, &recorded), [1]);
+
+        // A step before a drop that nothing asks for.
+        let moved = format!("{text}\n-- before drop: a.b\nUPDATE a SET id = b;\n");
+        assert_eq!(unrecorded(&moved, &recorded), Vec::<usize>::new());
+        assert_eq!(orphaned(&moved, &steps)[0].name, "a.b");
+    }
+
+    #[test]
+    fn a_marker_written_twice_keeps_both_parts() {
+        let parsed = parse(&format!(
+            "{SQL}\nSELECT 1;\n\n{SQL}\nSELECT 2;\n{DATA}a.b\nSELECT 3;\n{DATA}a.b\nSELECT 4;\n"
+        ));
+        assert_eq!(parsed.sql.as_deref(), Some("SELECT 1;\nSELECT 2;"));
+        assert_eq!(
+            parsed.data,
+            [("a.b".to_string(), "SELECT 3;\nSELECT 4;".to_string())]
+        );
     }
 }
