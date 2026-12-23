@@ -371,7 +371,9 @@ impl HttpRequest {
     /// To have both the raw answer and its typed fields, `send()` once, then
     /// `response.text()?` and `response.json::<Rates>()?`: both borrow the response. A field
     /// `Rates` does not declare is still ignored, and a status that is not a success is an
-    /// error for both.
+    /// error for both. [`json`](Self::json) asks for JSON with `Accept: application/json` and
+    /// `send()` does not: add `.header("Accept", "application/json")` for a service that
+    /// chooses its format by it.
     pub async fn send(self) -> Result<HttpResponse, Error> {
         let settings = settings();
         let call = self.into_call(settings);

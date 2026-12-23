@@ -90,6 +90,7 @@ struct RawAndTyped {
 async fn both(port: Path<u16>, http: Http) -> Result<RawAndTyped> {
     let response = http
         .get(&format!("http://127.0.0.1:{port}/both"))
+        .header("Accept", "application/json")
         .send()
         .await?;
     let raw = response.text()?;
