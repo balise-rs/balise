@@ -270,7 +270,7 @@ function localize<E extends Localizable>(error: E): E {
 }
 
 /** A field error, in the app's language. */
-function fieldError(code: string, rule: Rule, params: Record<string, Param>, message: string): FieldError {
+export function fieldError(code: string, rule: Rule, params: Record<string, Param>, message: string): FieldError {
   return localize({ code, rule, params, message });
 }
 

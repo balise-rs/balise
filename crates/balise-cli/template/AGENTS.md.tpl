@@ -488,7 +488,12 @@ also builds every extra service that has a `build:` section (named from its `ima
   - a form: `const form = useForm(orders.update, { params: { id }, values, onSuccess })`,
     `<form noValidate onSubmit={form.submit}>`, `<input {...form.field("quantity")} />`, its error
     `form.errors.quantity?.message` under it, `form.error` for one of no field,
-    `form.isPending`. `noValidate` is needed: without it the browser checks `type="url"`,
+    `form.isPending`. When an input shows another form than the one sent (euros for cents, a
+    date for an ISO `DateTime`), pass `{ format, parse }` as `form.field("unitPriceCents",
+    { format, parse })` (`parse` returns `undefined` when text does not parse, which shows
+    `VAL0005` under the field and blocks `validate` and `submit`; use Rust `Date` for a
+    zoneless calendar day, and pick UTC or local midnight explicitly for a `DateTime`).
+    `noValidate` is needed: without it the browser checks `type="url"`,
     `type="email"`, `required`, `min`… first and refuses to submit, so `submit` never runs
     and no message shows. It checks the API's rules before sending, and puts the API's
     refusals under their fields: write no validation of your own. In a form in steps, "Next"
