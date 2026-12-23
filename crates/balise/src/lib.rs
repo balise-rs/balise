@@ -18,7 +18,7 @@ pub mod prelude {
     pub use balise_core::file::{File, StoredFile};
     pub use balise_core::geo::{Point, Polygon};
     pub use balise_core::index::IndexBy as _;
-    pub use balise_core::input::Patch;
+    pub use balise_core::input::{Input, Patch};
     pub use balise_core::json::Value as JsonValue;
     pub use balise_core::map::Map;
     pub use balise_core::page::{NumberedPage, Page, PageParams};
@@ -58,7 +58,7 @@ pub mod prelude {
 pub use balise_core::document::Json;
 pub use balise_core::error::{Error, Result};
 pub use balise_core::extract::{Body, Headers, Path, Query, RequestId};
-pub use balise_core::input::Patch;
+pub use balise_core::input::{Input, Patch};
 pub use balise_core::map::Map;
 pub use balise_core::page::{NumberedPage, Page, PageParams};
 pub use balise_core::response::{Created, NoContent, Redirect};
