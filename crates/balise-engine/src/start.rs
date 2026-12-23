@@ -5,69 +5,241 @@ use std::io::IsTerminal;
 use balise_core::command::{self, Arg, Args, Parsed};
 use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment, Kind, Requirement, settings};
-use balise_core::error_codes::{CFG0008, CFG0019};
+use balise_core::console::Console;
+use balise_core::error_codes::CFG0019;
 use balise_core::event::{Event, Level};
 use balise_core::json::Value;
 use balise_core::limits::RouteLimits;
 use balise_core::log::{self, Format, Logger, Sink};
 use balise_core::registry::{self, BinaryCommand};
+use balise_core::state;
+use balise_core::terminal::Tty;
+
+use crate::commands::{self, Invocation};
 
 /// Starts the application. `build` is the environment the binary was built for.
 ///
-/// Without arguments, it loads the configuration and serves. `config check [--env NAME]`
-/// checks the configuration with the strictest rules and exits. `report` writes what an
-/// agent needs of production. The optional modules add their commands, in every build:
-/// `migrate`, `user create` and `user password`. A dev build also answers
+/// Without arguments, it loads the configuration and serves. `--help` lists its commands:
+/// those the app declares with `#[balise::command]`, and Balise's. `config check
+/// [--env NAME]` checks the configuration with the strictest rules and exits. `report` writes
+/// what an agent needs of production. The optional modules add their commands, in every
+/// build: `migrate`, `user create` and `user password`. A dev build also answers
 /// `routes`, `why <METHOD> <path>`, `describe`, `seed <name>` and the commands of its
 /// optional modules (`schema`), for the CLI.
 pub fn start(files: Files, build: Environment) -> ! {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let variables: Vec<(String, String)> = std::env::vars().collect();
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let status = match words.as_slice() {
         [] => serve(files, build, &variables),
-        ["config", "check", rest @ ..] => std::process::exit(check(files, build, &variables, rest)),
-        ["report"] => std::process::exit(report(files, build, &variables)),
-        [first, ..]
-            if registry::binary_commands()
-                .iter()
-                .any(|c| group(c) == *first) =>
-        {
-            std::process::exit(module_binary_command(files, build, &variables, &args))
+        ["--help"] => help(),
+        _ => match own(&words) {
+            Some(Own::Check(rest)) => check(files, build, &variables, rest),
+            Some(Own::Report) => report(files, build, &variables),
+            Some(Own::Help(name, about)) => {
+                println!("{}", command::usage(name, about, &[]));
+                0
+            }
+            Some(Own::Module) => module_binary_command(files, build, &variables, &args),
+            #[cfg(feature = "dev")]
+            Some(Own::Routes) => crate::introspect::routes(files, build, &variables),
+            #[cfg(feature = "dev")]
+            Some(Own::Describe) => crate::introspect::description(files, build, &variables),
+            #[cfg(feature = "dev")]
+            Some(Own::Why(method, path)) => {
+                crate::introspect::why(files, build, &variables, method, path)
+            }
+            #[cfg(feature = "dev")]
+            Some(Own::Seed(name)) => crate::seeds::command(files, build, &variables, name),
+            #[cfg(feature = "dev")]
+            Some(Own::Schema(name)) => {
+                crate::introspect::module_command(files, build, &variables, name, &args[1..])
+            }
+            None => app_command(files, build, &variables, &args),
+        },
+    };
+    std::process::exit(status)
+}
+
+/// A command of Balise or of one of its modules.
+enum Own<'a> {
+    Check(&'a [&'a str]),
+    Report,
+    /// `--help` of a command that takes nothing.
+    Help(&'static str, &'static str),
+    Module,
+    #[cfg(feature = "dev")]
+    Routes,
+    #[cfg(feature = "dev")]
+    Describe,
+    #[cfg(feature = "dev")]
+    Why(&'a str, &'a str),
+    #[cfg(feature = "dev")]
+    Seed(&'a str),
+    #[cfg(feature = "dev")]
+    Schema(&'a str),
+}
+
+const CHECK: &str = "Checks the configuration with the strictest rules, then exits.";
+const REPORT: &str = "Writes what an agent needs of production, as JSON.";
+
+/// The command of Balise `words` asks for. Only a name of [`command::RESERVED`] can be one, so
+/// that the app's commands never meet them.
+fn own<'a>(words: &'a [&'a str]) -> Option<Own<'a>> {
+    let first = *words.first()?;
+    if !command::RESERVED.contains(&first) {
+        return None;
+    }
+    let module = registry::binary_commands()
+        .iter()
+        .any(|c| group(c) == first);
+    Some(match words {
+        ["config", "--help"] => Own::Check(&words[1..]),
+        ["config", "check", rest @ ..] => Own::Check(rest),
+        ["report"] => Own::Report,
+        ["report", "--help"] => Own::Help("report", REPORT),
+        _ if module => Own::Module,
+        #[cfg(feature = "dev")]
+        ["routes"] => Own::Routes,
+        #[cfg(feature = "dev")]
+        ["describe"] => Own::Describe,
+        #[cfg(feature = "dev")]
+        ["why", method, path] => Own::Why(method, path),
+        #[cfg(feature = "dev")]
+        ["seed", name] => Own::Seed(name),
+        #[cfg(feature = "dev")]
+        [name, ..] if registry::app_commands().iter().any(|c| c.name == *name) => Own::Schema(name),
+        _ => return None,
+    })
+}
+
+/// Whether the binary of this build answers `words` itself: for the test that keeps
+/// [`command::RESERVED`] equal to the names it takes.
+#[doc(hidden)]
+pub fn balise_command(words: &[&str]) -> bool {
+    own(words).is_some()
+}
+
+/// `--help`: the commands of the app and of Balise, without loading anything.
+fn help() -> i32 {
+    #[allow(clippy::result_large_err)]
+    if let Err(event) = registry::check_commands() {
+        complain(&event);
+        return 1;
+    }
+    let app: Vec<(&str, &str)> = registry::commands()
+        .into_iter()
+        .map(|c| (c.name, c.about.lines().next().unwrap_or_default()))
+        .collect();
+    let mut balise = vec![("config check", CHECK), ("report", REPORT)];
+    balise.extend(
+        registry::binary_commands()
+            .iter()
+            .map(|c| (c.name, c.about)),
+    );
+    balise.sort_unstable();
+    let width = app
+        .iter()
+        .chain(&balise)
+        .map(|(name, _)| name.len())
+        .max()
+        .unwrap_or(0);
+    let list = |title: &str, commands: &[(&str, &str)]| {
+        if commands.is_empty() {
+            return;
         }
-        #[cfg(feature = "dev")]
-        ["routes"] => std::process::exit(crate::introspect::routes(files, build, &variables)),
-        #[cfg(feature = "dev")]
-        ["describe"] => {
-            std::process::exit(crate::introspect::description(files, build, &variables))
+        println!("\n{title}:");
+        for (name, about) in commands {
+            println!("  {name:<width$}  {about}");
         }
-        #[cfg(feature = "dev")]
-        ["why", method, path] => std::process::exit(crate::introspect::why(
-            files, build, &variables, method, path,
-        )),
-        #[cfg(feature = "dev")]
-        ["seed", name] => std::process::exit(crate::seeds::command(files, build, &variables, name)),
-        #[cfg(feature = "dev")]
-        [name, ..] if registry::app_commands().iter().any(|c| c.name == *name) => {
-            std::process::exit(crate::introspect::module_command(
-                files,
-                build,
-                &variables,
-                name,
-                &args[1..],
-            ))
+    };
+    println!("./app                   serves the app");
+    println!("./app <command> --help  what a command takes");
+    list("Commands of the app", &app);
+    list("Commands of Balise", &balise);
+    0
+}
+
+/// A command the app declares, or `CFG0008` for a word that is none. Returns the exit code:
+/// `2` for arguments refused (`CFG0019`) or an unknown command, `1` for any failure.
+#[allow(clippy::result_large_err)] // once per run: the size costs nothing
+fn app_command(
+    files: Files,
+    build: Environment,
+    variables: &[(String, String)],
+    words: &[String],
+) -> i32 {
+    let (command, work) = match commands::read_command(words) {
+        Ok(Invocation::Run(command, work)) => (command, work),
+        Ok(Invocation::Help(usage)) => {
+            println!("{usage}");
+            return 0;
         }
-        words => {
-            // The first word only: what follows may be a password typed in the wrong place.
-            let name = words[0].split('=').next().unwrap_or_default();
-            let event = Event::coded(Level::Error, CFG0008, &[("command", name)]);
+        Ok(Invocation::Refused { event, usage }) => {
             complain(&event);
-            std::process::exit(2)
+            if let Some(usage) = usage {
+                eprintln!("{usage}");
+            }
+            return 2;
         }
+        Err(event) => {
+            complain(&event);
+            return 1;
+        }
+    };
+    let stop = |events: &[Event]| -> i32 {
+        for event in events {
+            complain(event);
+        }
+        1
+    };
+    let environment = match load::environment(build, variables) {
+        Ok(environment) => environment,
+        Err(event) => return stop(&[*event]),
+    };
+    let config = match load::load(&files, environment, build, variables, Mode::Start) {
+        Ok(loaded) => loaded.config,
+        Err(errors) => return stop(&errors),
+    };
+    // The stdout of a command holds its result only.
+    log::install(Logger {
+        sink: Sink::Stderr,
+        color: false,
+        ..Logger::stdout(config.log_format, config.log_level)
+    });
+    balise_core::file::set_storage(&config.storage_dir);
+    balise_core::panic::install(files.crate_name, files.root);
+    registry::configure(&config);
+    if let Err(event) = crate::checks(&config) {
+        return stop(&[event]);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let event = Event::new(Level::Error, "The runtime cannot start").with_cause(error);
+            return stop(&[event]);
+        }
+    };
+    let ran = runtime.block_on(async {
+        commands::exit_on_signals()?;
+        for task in registry::command_tasks() {
+            task(&config, &files).await?;
+        }
+        state::create(&state::STATES, registry::routes(), &config).await?;
+        let terminal = Tty;
+        let console = Console::new(std::io::stdout(), terminal);
+        let ran = commands::run_command(command, work, console).await;
+        // What it spawned, and what was detached from it, before the process ends.
+        crate::tasks::tasks_done().await;
+        balise_core::after::detached_done().await;
+        ran.map_err(|error| error.event())
+    });
+    match ran {
+        Ok(()) => 0,
+        Err(event) => stop(&[event]),
     }
 }
 

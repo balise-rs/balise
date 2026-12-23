@@ -184,6 +184,17 @@ pub fn startup_tasks() -> &'static [StartupTask] {
     &STARTUP_TASKS
 }
 
+/// What an optional module prepares before a command of the app runs, without the work of a
+/// startup: the ORM connects to the database, and applies no migration.
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static COMMAND_TASKS: [StartupTask];
+
+/// The preparations of the optional modules built in.
+pub fn command_tasks() -> &'static [StartupTask] {
+    &COMMAND_TASKS
+}
+
 /// The requirements of an optional module for `config`, empty when it has all of them.
 #[doc(hidden)]
 pub type ConfigCheck = fn(&Config) -> Vec<Requirement>;
@@ -705,6 +716,16 @@ macro_rules! __register_config_check {
 macro_rules! __register_startup_task {
     ($name:ident, $task:expr) => {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::STARTUP_TASKS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::StartupTask = $task;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_command_task {
+    ($name:ident, $task:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::COMMAND_TASKS)]
         #[linkme(crate = $crate::registry::__linkme)]
         static $name: $crate::registry::StartupTask = $task;
     };

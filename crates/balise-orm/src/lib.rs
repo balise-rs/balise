@@ -169,6 +169,9 @@ balise_core::__register_config_check!(DATABASE_CONFIG, requirements);
 balise_core::__register_startup_task!(MIGRATIONS_TASK, |config, files| Box::pin(start(
     config, files
 )));
+balise_core::__register_command_task!(COMMAND_DATABASE, |config, files| Box::pin(open_applied(
+    config, files
+)));
 balise_core::__register_binary_command!(
     MIGRATE_COMMAND,
     balise_core::registry::BinaryCommand {

@@ -20,7 +20,7 @@ use balise_core::error_codes::{PERF0002, PERF0012};
 use balise_core::event::{Event, Level};
 use balise_core::panic::{self, Catch};
 use balise_core::registry;
-use balise_core::task::Task;
+use balise_core::task::{Task, TaskFuture};
 #[cfg(feature = "dev")]
 use balise_core::watch::{BaliseWork, Probe, held, in_application, poll_with};
 use tokio::sync::{Notify, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -151,10 +151,7 @@ pub fn spawn<Params>(task: impl Task<Params>) {
     let context = REQUEST.try_with(Clone::clone).ok();
     let running = TASKS.enter();
     // What it publishes goes once it returns `Ok`.
-    let scoped = registry::task_scoped(task.into_future());
-    let scoped = balise_realtime::deferred(scoped, Result::is_ok);
-    let scoped = balise_core::after::scoped(scoped, Result::is_ok);
-    let future = Catch(watch(scoped, "a task"));
+    let future = Catch(watch(as_task(task.into_future()), "a task"));
     let run = async move {
         let _running = running;
         let outcome = match future.await {
@@ -210,6 +207,21 @@ pub fn spawn<Params>(task: impl Task<Params>) {
     });
 }
 
+/// `work` as a task runs it: inside the scopes of the modules, so that its transaction
+/// commits when it returns `Ok`, and with what it spawned, published and put off to after
+/// the commit done then, or dropped when it fails.
+#[doc(hidden)]
+pub fn as_task(work: TaskFuture) -> impl Future<Output = Result<(), Error>> + Send {
+    let scoped = registry::task_scoped(work);
+    let scoped = balise_realtime::deferred(scoped, Result::is_ok);
+    balise_core::after::scoped(scoped, Result::is_ok)
+}
+
+/// Returns once the tasks spawned so far are done.
+pub(crate) async fn tasks_done() {
+    TASKS.idle().await;
+}
+
 /// Runs one attempt of a durable job as `spawn` runs a task: inside the scopes of the
 /// modules, so that its transaction commits when the job returns `Ok`, together with what it
 /// spawned, published and enqueued. An error or a panic rolls all of it back and is
@@ -218,10 +230,7 @@ pub fn spawn<Params>(task: impl Task<Params>) {
 #[doc(hidden)]
 pub async fn run_job(job: balise_core::task::TaskFuture, name: &str) -> Result<(), Error> {
     let _running = TASKS.enter();
-    let scoped = registry::task_scoped(job);
-    let scoped = balise_realtime::deferred(scoped, Result::is_ok);
-    let scoped = balise_core::after::scoped(scoped, Result::is_ok);
-    match Catch(watch(scoped, "a task")).await {
+    match Catch(watch(as_task(job), "a task")).await {
         Ok(result) => result,
         Err(report) => Err(Error::panicked(&format!("The job `{name}`"), report)),
     }

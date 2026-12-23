@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::error::Error;
 use crate::task::FromTask;
+use crate::terminal::Terminal;
 
 /// The output of a command of the app, `console: Console`: `console.line(…)` writes a line of
 /// its result on stdout. Logs and errors go to stderr, so that `./app export > prices.csv`
@@ -27,6 +28,9 @@ use crate::task::FromTask;
 pub struct Console(Arc<Streams>);
 
 struct Streams {
+    /// Where its questions go, and are answered.
+    #[allow(dead_code)]
+    terminal: tokio::sync::Mutex<Box<dyn Terminal>>,
     stdout: Mutex<Box<dyn Write + Send>>,
     /// Why a line could not be written, the first time one could not.
     failed: Mutex<Option<String>>,
@@ -37,10 +41,11 @@ tokio::task_local! {
 }
 
 impl Console {
-    /// Writing its result to `stdout`.
+    /// Writing its result to `stdout`, and asking its questions at `terminal`.
     #[doc(hidden)]
-    pub fn new(stdout: impl Write + Send + 'static) -> Console {
+    pub fn new(stdout: impl Write + Send + 'static, terminal: impl Terminal + 'static) -> Console {
         Console(Arc::new(Streams {
+            terminal: tokio::sync::Mutex::new(Box::new(terminal)),
             stdout: Mutex::new(Box::new(stdout)),
             failed: Mutex::new(None),
         }))

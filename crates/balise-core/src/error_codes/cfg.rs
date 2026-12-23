@@ -82,7 +82,7 @@ Balise cannot know which one is meant to win.
     CFG0008 {
         title: "Unknown command of the app's binary",
         message: "Unknown command `{command}`",
-        fix: "Run the app without arguments to serve, with `config check [--env dev|test|prod]` to check its configuration, with `report` for what an agent needs of production, with `migrate` to apply its migrations (`orm` module), and with `user create` or `user password` for an account (`auth` module).",
+        fix: "`./app --help` lists the commands: those the app declares with `#[balise::command]`, and Balise's, `config check`, `report`, `migrate` (`orm` module), `user create` and `user password` (`auth` module). Without arguments, the app serves.",
         explanation: r#"
 The app's binary serves without arguments. Its command is `config check`, which reads the
 configuration of an environment with the strictest rules and exits: `0` when it is valid,
@@ -252,6 +252,21 @@ it needs is missing, or cannot be read as what it is (`--limit ten`). The messag
 belong may be a password, and these messages end up in the output of a deploy.
 
 The command exits with `2`, and nothing was done. `--help` shows what it takes.
+"#,
+    }
+    CFG0023 {
+        title: "A command cannot write its output",
+        message: "The output of the command cannot be written: {cause}",
+        fix: "Check what reads it: a pipe closed early, such as `| head`, or a full disk. The writes the command had not committed are rolled back.",
+        explanation: r#"
+A line given to `console.line` could not be written on stdout: whatever read it stopped, or
+the disk it goes to is full. A result cut short is not the result, so the command fails, and
+what it had not committed is rolled back.
+
+    ./app export-prices | head -3      # `head` leaves after three lines
+
+To read the first lines of a long result, write it to a file first:
+`./app export-prices > prices.csv`.
 "#,
     }
 }

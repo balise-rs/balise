@@ -45,6 +45,39 @@ pub fn on_success(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// What runs apart from whoever asked for it, and is counted: without the `orm` module, a
+/// mail sent from memory, a file removed.
+static DETACHED: std::sync::LazyLock<tokio::sync::watch::Sender<usize>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+/// Counts one more detached, until dropped.
+struct Detached;
+
+impl Drop for Detached {
+    fn drop(&mut self) {
+        DETACHED.send_modify(|running| *running -= 1);
+    }
+}
+
+/// Runs `work` in a task of its own, which [`detached_done`] waits for: a command of the
+/// app's binary would otherwise exit before it has run.
+pub fn detach(work: impl Future<Output = ()> + Send + 'static) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    DETACHED.send_modify(|running| *running += 1);
+    let counted = Detached;
+    runtime.spawn(async move {
+        let _counted = counted;
+        work.await;
+    });
+}
+
+/// Returns once everything [`detach`]ed is done.
+pub async fn detached_done() {
+    let _ = DETACHED.subscribe().wait_for(|running| *running == 0).await;
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
