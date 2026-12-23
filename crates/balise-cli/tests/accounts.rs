@@ -338,11 +338,16 @@ fn accounts_from_the_command_line(app: &App) {
         assert!(!said.contains("s3cret"), "{args:?}: {said}");
         assert!(refused.stdout.is_empty(), "{refused:?}");
     }
-    for args in [&["user", "--help"][..], &["user", "create", "--help"]] {
+    // Help that is asked for is read through a pipe.
+    for (args, usage) in [
+        (&["user", "--help"][..], "./app user create"),
+        (&["user", "create", "--help"], "./app user create"),
+        (&["user", "password", "--help"], "./app user password"),
+    ] {
         let help = app.piped(args, "");
         assert!(help.status.success(), "{help:?}");
-        assert!(help.stdout.is_empty(), "{help:?}");
-        assert!(text(&help.stderr).contains("./app user create"), "{help:?}");
+        assert!(help.stderr.is_empty(), "{help:?}");
+        assert!(text(&help.stdout).contains(usage), "{help:?}");
     }
 }
 

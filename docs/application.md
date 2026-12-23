@@ -617,7 +617,7 @@ pub struct SignUp {
 printf '%s\n' "$PASSWORD" | ./app user create ann --display-name Ann --password-stdin
 ```
 
-- Questions, errors and logs go to stderr; stdout holds the line that says what was done. The exit code is `0`, `1` for an error, `2` for arguments the command does not take (`CFG0019`).
+- Questions, errors and logs go to stderr; stdout holds the line that says what was done, or the help asked with `--help`. The exit code is `0`, `1` for an error, `2` for arguments the command does not take (`CFG0019`).
 - A command applies no migration: with one pending, it stops (`DB0043`). In dev, on a project on SQLite, run it with this machine's cargo: `cargo run --features dev -- user create`.
 
 ## Settings

@@ -129,7 +129,7 @@ fn module_binary_command(
                 .iter()
                 .map(|c| format!("  ./app {}  {}", c.name, c.about))
                 .collect();
-            eprintln!("{}", lines.join("\n"));
+            println!("{}", lines.join("\n"));
             return 0;
         }
         let names: Vec<String> = group
@@ -144,12 +144,7 @@ fn module_binary_command(
     match command::parse(command.name, &args, given) {
         Ok(Parsed::Run(args)) => binary_command(files, build, variables, command, args),
         Ok(Parsed::Help) => {
-            let usage = command::usage(command.name, command.about, &args);
-            // The stdout of a command for people holds its result only.
-            match command.for_people {
-                true => eprintln!("{usage}"),
-                false => println!("{usage}"),
-            }
+            println!("{}", command::usage(command.name, command.about, &args));
             0
         }
         Err(event) => {
