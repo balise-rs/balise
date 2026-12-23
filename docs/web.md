@@ -115,6 +115,25 @@ const form = useForm(orders.create, { values: { quantity: 1 }, onSuccess: (order
 ```
 
 - `field(path)` gives `name`, `value` (`checked` for a checkbox) and `onChange`, to spread on an input, a `select` or a `textarea`; nested fields are paths, `field("address.zipCode")`, typed. The value is read as its field holds it: a number, a boolean, a file, files; an empty input is absent, so that a required field is `VAL0004`, as in the API. On a `PATCH`, a field declared `Patch<Option<T>>` that had a value in `values` and is emptied is sent as `null`, which clears it (absent would leave it unchanged); one that was already empty stays absent, and so does a field that cannot be cleared. It holds through nested inputs and lists of inputs. A list of objects is reached through its index: `` field(`lines.${index}.product`) ``, `errors["lines.0.quantity"]`, `` setValue(`lines.${index}`, item) ``, typed like any other path (five levels in at most). A path of a list stays a list: an item is added with `setValue("lines.2", item)` or `setValue("lines", [...])`, removed with `setValue("lines.0", undefined)` or `setValue("lines", lines.filter(…))`, and what the API refused in a list is dropped when the list or an item is written. Write the path as a template literal: one made with `+` is a `string`, which `balise check` refuses as `TS2345`. A list of text, numbers or files is one field, set with `setValue("tags", …)`.
+- When the input shows another form than the one the API takes — euros typed as text and sent in integer cents, or a date input sent as an ISO `DateTime` — pass `{ format, parse }` to `field(path, format)`: `format` turns a non-empty value into the text to show, and `parse` turns non-empty text into the value to send, or `undefined` when it does not parse. What is typed (`12.`, `12,5`) stays in the input while editing, and reformats on `reset()`, `takeCurrent()`, `setValue()`, or after a `PATCH`/`PUT` save. Blank text is treated as absent without calling `parse` (and clears a `Patch<Option<T>>` field). Text that does not parse (or returns `undefined`, `null` or a non-finite number) keeps what was typed, stays silent until `validate` or `submit`, then shows `VAL0005` (`rule: "type"`, localized via `configure({ messages })`) under the field and blocks `validate` and `submit`; plain number fields (`field("quantity")`) check the same way on the client. For a calendar day without a time zone, declare the Rust field as `Date`, which binds to `<input type="date">` without conversion; for a `DateTime`, pick UTC midnight or browser local midnight explicitly in both `format` and `parse`, and do not mix `new Date("YYYY-MM-DD")` (parsed as UTC) with local getters (`getDate()`) or `toISOString()` (UTC):
+
+  ```tsx
+  const euros = {
+    format: (cents: number) => (cents / 100).toFixed(2),
+    parse: (text: string) => {
+      const value = Number(text.replace(",", "."));
+      return Number.isFinite(value) ? Math.round(value * 100) : undefined;
+    },
+  };
+  const utcDay = {
+    format: (iso: string) => iso.slice(0, 10),
+    parse: (day: string) => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? `${day}T00:00:00Z` : undefined),
+  };
+
+  <input inputMode="decimal" {...form.field("unitPriceCents", euros)} />
+  <input type="date" {...form.field("startsAt", utcDay)} />
+  ```
+
 - The `<form>` takes `noValidate`: without it the browser checks `type="url"`, `type="email"`, `required`, `min`… before `onSubmit`, and refuses the submit with no call and no message: `balise page --click` then reports `API calls: none` and no console error.
 - `submit` checks every value, with the rules and the file limits; nothing is said before. Once tried, a field is checked again as it changes, and an error of the API leaves its field once the field changes.
 - A form in steps checks one step with `validate(paths)`, typed like `field`'s, which sends nothing: `false` if one of those fields breaks a rule or a file limit, or is still refused by the API. Their errors are in `errors`, and are checked again as they change; the other fields say nothing until `submit`, or `reset()` silences them all. A path covers what it holds (`address`, `lines`, a line added later included), and a field inside a required `address` or list still empty is refused under that name, `errors.address`:

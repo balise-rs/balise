@@ -14,7 +14,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-import { fileErrors, subscribe } from "./client.ts";
+import { fieldError, fileErrors, subscribe } from "./client.ts";
 import type {
   ApiError,
   Channel,
@@ -337,6 +337,34 @@ export type FieldPath<T, Depth extends unknown[] = []> = Depth["length"] extends
       }[keyof T & string]
     : never;
 
+/** The non-empty value type at `P` in `T`, through nested objects, maps and indexed lists. */
+type FieldValue<T, P extends string> =
+  string extends keyof T
+    ? P extends `${infer Head}.${infer Rest}`
+      ? FieldValue<NonNullable<T[Head & keyof T]>, Rest>
+      : NonNullable<T[P & keyof T]>
+    : P extends keyof T
+      ? NonNullable<T[P]>
+      : P extends `${infer Head}.${infer Rest}`
+        ? Head extends keyof T
+          ? NonNullable<T[Head]> extends readonly (infer Item)[]
+            ? Rest extends `${number}.${infer Tail}`
+              ? FieldValue<NonNullable<Item>, Tail>
+              : Rest extends `${number}`
+                ? NonNullable<Item>
+                : never
+            : FieldValue<NonNullable<T[Head]>, Rest>
+          : never
+        : never;
+
+/** How a form field shows a value in another form than the one it sends. */
+export interface FieldFormat<V> {
+  /** How a non-empty value of the form is shown in the input. */
+  format: (value: V) => string;
+  /** How non-empty text typed in the input becomes the value sent; `undefined` when it does not parse. */
+  parse: (text: string) => V | undefined;
+}
+
 /** What to spread on an `<input>`, a `<select>` or a `<textarea>`. */
 export interface FieldProps {
   name: string;
@@ -359,8 +387,8 @@ export type FormOptions<R extends AnyRoute, Q extends AnyRoute = never> = {
 
 /** A form, by field: its values, its errors, and how it is sent. */
 export interface FormResult<R extends AnyRoute, Q extends AnyRoute = never> {
-  /** The props of the field at `path`, to spread on its input. */
-  field: (path: FieldPath<BodyOf<R>>) => FieldProps;
+  /** The props of the field at `path`, to spread on its input; optional `format` shows another form than the one sent. */
+  field: <P extends FieldPath<BodyOf<R>>>(path: P, format?: FieldFormat<FieldValue<BodyOf<R>, P>>) => FieldProps;
   /** Checks the values with the API's rules, then sends them: the form's `onSubmit`. */
   submit: (event?: FormEvent) => void;
   /**
@@ -394,9 +422,10 @@ type WithBody<R> = R & (NonNullable<ArgsOf<R>> extends { body: unknown } ? unkno
 
 /**
  * A form that sends a route's body, `useForm(orders.create, { onSuccess })`: each field with
- * `form.field("quantity")`, its errors in `form.errors.quantity`. It checks the values with
- * the API's rules before sending, and places the API's refusals under their fields; in a
- * form in steps, `form.validate(["name"])` checks the fields of one step. Once
+ * `form.field("quantity")`, or `form.field("unitPriceCents", { format, parse })` when the input
+ * shows another form than the one sent, and its errors in `form.errors.quantity`. It checks the
+ * values with the API's rules before sending, and places the API's refusals under their fields;
+ * in a form in steps, `form.validate(["name"])` checks the fields of one step. Once
  * sent, the reads of its resource are stale, as after `useMutation`. `values` is read once;
  * after a save by a `PATCH` or `PUT` route, the form holds the row the route returned, its
  * fields the body shares: its `updated_at`, which the next save sends back, with them.
@@ -415,8 +444,14 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
   const [values, setValues] = useState<Record<string, unknown>>(first);
   // The values as last set, for two changes before the next render.
   const latest = useRef(values);
-  // What is typed in a number field, as typed: `1.` is no number yet.
-  const [typed, setTyped] = useState<Record<string, string>>({});
+  // What is typed in a formatted or number field, as typed: `12.` or text that does not parse yet.
+  const [typed, setTyped] = useState<Record<string, Typed>>({});
+  // The typed text as last written, for `validate` or `submit` right after `onChange`.
+  const latestTyped = useRef(typed);
+  const writeTyped = (next: Record<string, Typed>) => {
+    latestTyped.current = next;
+    setTyped(next);
+  };
   // The fields checked as they change: those given to `validate`, all of them once submitted.
   // A ref, as `latest`: `setValue` may follow `validate` or `submit` before the next render.
   const watched = useRef<true | readonly string[]>([]);
@@ -435,18 +470,22 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     const row = data as Record<string, unknown> | null | undefined;
     if (route.body === null || typeof row !== "object" || row === null) return;
     const saved = { ...latest.current };
+    let nextTyped = latestTyped.current;
     for (const name of Object.keys(route.body.rules)) {
       if (!(name in row) || !take(name)) continue;
       // An empty field is absent, as the form sends it.
       if (row[name] === null) delete saved[name];
       else saved[name] = row[name];
+      if (!rebase) nextTyped = dropTyped(nextTyped, name, saved[name], latest.current);
     }
     latest.current = saved;
     setValues(saved);
     if (rebase) {
-      // What `reset` goes back to, and no number as typed any more.
+      // What `reset` goes back to, and no text as typed any more.
       base.current = saved;
-      setTyped({});
+      writeTyped({});
+    } else if (nextTyped !== latestTyped.current) {
+      writeTyped(nextTyped);
     }
   }
   // The row as it is now, once a conflict asks for it and it is read again.
@@ -474,10 +513,14 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
   });
   const body = route.body;
 
-  /** What the rules and the file limits refuse in `next`. */
+  /** What the rules, the file limits and the inputs that did not parse refuse in `next`. */
   const check = (next: Record<string, unknown>) => {
     if (body === null) return {};
-    return { ...validate(body.shape, next), ...fileErrors(body.files, next) };
+    const broken: Record<string, FieldError> = { ...validate(body.shape, next), ...fileErrors(body.files, next) };
+    for (const [path, entry] of Object.entries(latestTyped.current)) {
+      if (entry.invalid) broken[path] = invalidError(kindOf(body.shape, path));
+    }
+    return broken;
   };
 
   /** Of `broken`, what the fields checked as they change show. */
@@ -487,7 +530,7 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     return Object.fromEntries(Object.entries(broken).filter(([name]) => concerns(paths, name, next)));
   };
 
-  const setValue = (path: string, value: unknown) => {
+  const writeValue = (path: string, value: unknown) => {
     const next = setAt(latest.current, path, value);
     latest.current = next;
     setValues(next);
@@ -497,9 +540,47 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     if (kept.length < Object.keys(latestRefused.current).length) refuse(Object.fromEntries(kept));
   };
 
-  const field = (path: string): FieldProps => {
+  const setValue = (path: string, value: unknown) => {
+    const nextTyped = dropTyped(latestTyped.current, path, value, latest.current);
+    if (nextTyped !== latestTyped.current) writeTyped(nextTyped);
+    writeValue(path, value);
+  };
+
+  const field = (path: string, format?: FieldFormat<unknown>): FieldProps => {
     const kind = kindOf(body?.shape ?? null, path);
     const value = getAt(values, path);
+    const active = (format ?? (kind === "number" ? NUMBER_FORMAT : undefined)) as FieldFormat<unknown> | undefined;
+    if (active !== undefined) {
+      const entry = typed[path];
+      const shownValue =
+        entry !== undefined && Object.is(entry.value, value)
+          ? entry.text
+          : value === undefined || value === null
+            ? ""
+            : active.format(value);
+      const onChange = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+        const text = event.target.value;
+        if (text === "") {
+          if (path in latestTyped.current) {
+            const { [path]: _, ...rest } = latestTyped.current;
+            writeTyped(rest);
+          }
+          return writeValue(path, undefined);
+        }
+        if (text.trim() === "") {
+          writeTyped({ ...latestTyped.current, [path]: { text, value: undefined } });
+          return writeValue(path, undefined);
+        }
+        const parsed = active.parse(text);
+        if (parsed === undefined || parsed === null || (typeof parsed === "number" && !Number.isFinite(parsed))) {
+          writeTyped({ ...latestTyped.current, [path]: { text, value: undefined, invalid: true } });
+          return writeValue(path, undefined);
+        }
+        writeTyped({ ...latestTyped.current, [path]: { text, value: parsed } });
+        return writeValue(path, parsed);
+      };
+      return { name: path, value: shownValue, onChange };
+    }
     const onChange = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
       const target = event.target as HTMLInputElement;
       switch (kind) {
@@ -509,13 +590,6 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
           return setValue(path, target.files?.[0] ?? undefined);
         case "files":
           return setValue(path, Array.from(target.files ?? []));
-        case "number": {
-          const text = target.value;
-          setTyped({ ...typed, [path]: text });
-          const number = Number(text);
-          // Not a number yet: the API says what it is.
-          return setValue(path, text.trim() === "" ? undefined : Number.isNaN(number) ? text : number);
-        }
         default:
           // An empty field is absent, as the API reads it.
           return setValue(path, target.value === "" ? undefined : target.value);
@@ -527,8 +601,6 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
       case "file":
       case "files":
         return { name: path, onChange };
-      case "number":
-        return { name: path, value: typedAs(typed[path], value) ?? (value === undefined || value === null ? "" : String(value)), onChange };
       default:
         return { name: path, value: value === undefined || value === null ? "" : String(value), onChange };
     }
@@ -580,7 +652,7 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     setConflicted(false);
     latest.current = base.current;
     setValues(base.current);
-    setTyped({});
+    writeTyped({});
     watched.current = [];
     setChecked({});
     refuse({});
@@ -646,14 +718,70 @@ function isFileValue(value: object): boolean {
   return typeof File !== "undefined" && value instanceof File;
 }
 
+/** What a person typed in a formatted or number input, and the value it parsed to. */
+interface Typed {
+  text: string;
+  value: unknown;
+  invalid?: true;
+}
+
+/** How a plain number field formats and parses its value. */
+const NUMBER_FORMAT: FieldFormat<number> = {
+  format: String,
+  parse: (text) => {
+    const value = Number(text);
+    return Number.isFinite(value) ? value : undefined;
+  },
+};
+
+/** The error of a formatted or number input whose text did not parse. */
+function invalidError(kind: FieldKind): FieldError {
+  return fieldError(
+    "VAL0005",
+    "type",
+    { expected: kind === "number" ? "number" : "value", found: "text" },
+    kind === "number" ? "must be a number, not text" : "must be a valid value, not text",
+  );
+}
+
 /**
- * What was typed in a number field while it still is the value: after an item of a list is
- * removed, the next one takes its path, and its text is no longer what the field holds.
+ * Drops typed text and parse errors covered by `path`; when an item of a list is removed
+ * (`setValue("lines.0", undefined)`), shifts the following items' paths down by one.
  */
-function typedAs(text: string | undefined, value: unknown): string | undefined {
-  if (text === undefined) return undefined;
-  const number = Number(text);
-  return text.trim() === "" ? (value === undefined ? text : undefined) : Number.isNaN(number) ? (value === text ? text : undefined) : value === number ? text : undefined;
+function dropTyped(
+  entries: Record<string, Typed>,
+  path: string,
+  value: unknown,
+  before: Record<string, unknown>,
+): Record<string, Typed> {
+  if (Object.keys(entries).length === 0) return entries;
+  const segments = path.split(".");
+  const last = segments.at(-1) ?? "";
+  const parent = segments.slice(0, -1).join(".");
+  const list = value === undefined && segments.length >= 2 && INDEX.test(last) ? getAt(before, parent) : undefined;
+  const removed = Array.isArray(list) && Number(last) < list.length ? Number(last) : undefined;
+  const prefix = `${parent}.`;
+  let changed = false;
+  const out: Record<string, Typed> = {};
+  for (const [key, entry] of Object.entries(entries)) {
+    if (covers([path], key)) {
+      changed = true;
+      continue;
+    }
+    if (removed !== undefined && key.startsWith(prefix)) {
+      const rest = key.slice(prefix.length);
+      const dot = rest.indexOf(".");
+      const head = dot === -1 ? rest : rest.slice(0, dot);
+      if (INDEX.test(head) && Number(head) > removed) {
+        const shifted = `${prefix}${Number(head) - 1}${dot === -1 ? "" : rest.slice(dot)}`;
+        out[shifted] = entry;
+        changed = true;
+        continue;
+      }
+    }
+    out[key] = entry;
+  }
+  return changed ? out : entries;
 }
 
 /** What the field at `path` of the input `shape` holds, through the inputs it holds. */
