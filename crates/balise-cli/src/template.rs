@@ -992,6 +992,23 @@ mod tests {
         };
         assert!(settings(Some("react"), false).contains("\"Edit(frontend/src/balise/**)\","));
         assert!(!settings(None, false).contains("frontend"));
+        // Claude Code matches file rules under `Edit()`, never `Write()`: a `Write()` deny rule
+        // matches nothing, so every protected file is denied through its `Edit()` rule only.
+        for front in [Some("react"), None] {
+            let text = settings(front, false);
+            assert!(
+                !text.contains("\"Write("),
+                "a Write() rule never matches: {text}"
+            );
+            for protected in [
+                ".balise/policy.toml",
+                ".balise/approvals.toml",
+                "perf-baseline.toml",
+            ] {
+                let rule = format!("\"Edit({protected})\"");
+                assert!(text.contains(&rule), "the settings lack {rule}");
+            }
+        }
         let all = settings(Some("react"), true);
         for command in crate::COMMANDS
             .iter()
