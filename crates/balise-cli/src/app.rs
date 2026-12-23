@@ -79,8 +79,8 @@ pub fn ask_in_container(
         compose.database_up(context.machine)?;
     }
     let running = compose.running(context.machine)?;
-    let note = docker::note(running);
-    if context.interactive {
+    let note = docker::note(running, context.machine);
+    if let (true, Some(note)) = (context.interactive, note) {
         let _ = writeln!(context.output, "{note}");
     }
     let name = project::package_name(root).unwrap_or_default();
@@ -95,7 +95,7 @@ pub fn ask_in_container(
             &[("command", command)],
         ));
     }
-    Ok(answer(root, output, Some(note)))
+    Ok(answer(root, output, note))
 }
 
 /// How the app's process is linked to this one's.
@@ -133,8 +133,8 @@ pub fn run_command(
             compose.database_up(context.machine)?;
         }
         let running = compose.running(context.machine)?;
-        if context.interactive && !context.machine.installed("cargo") {
-            let _ = writeln!(context.output, "{}", docker::note(running));
+        if let (true, Some(note)) = (context.interactive, docker::note(running, context.machine)) {
+            let _ = writeln!(context.output, "{note}");
         }
         let name = project::package_name(root).unwrap_or_default();
         // Built apart from the run, whose input is the command's.
