@@ -93,6 +93,9 @@ fn a_page_is_rendered_signed_in_or_not() {
         r#"<div style="display:none"><label>Ghost field<input name="ghost" /></label></div>"#,
         r#"<form><label><span>Prix (€)<span aria-hidden="true">lu sur l'annonce</span></span><input name="prix" /></label></form>"#,
         r#"<button type="button" aria-label="Dismiss banner" onclick="document.getElementById('banner-state').textContent='Banner dismissed'"><span aria-hidden="true">×</span></button><span id="banner-state"></span>"#,
+        // Two controls of one name (#72).
+        r#"<h2>Cadastre</h2><button type="button" onclick="document.getElementById('shown').textContent='Cadastre shown'">Show data</button>"#,
+        r#"<h2>Zoning</h2><button type="button" onclick="document.getElementById('shown').textContent='Zoning shown'">Show data</button><p id="shown"></p>"#,
     );
     std::fs::write(
         &index,
@@ -227,6 +230,9 @@ fn a_page_is_rendered_signed_in_or_not() {
                     "Dismiss banner",
                 ],
             ),
+            // Two buttons of one name: refused with their numbers, then picked by one.
+            balise(&root, &["page", "/", "--click", "Show data"]),
+            balise(&root, &["page", "/", "--click", "Show data#2"]),
         ]
     });
     let _ = balise(&root, &["dev", "stop", "--volumes"]);
@@ -249,6 +255,8 @@ fn a_page_is_rendered_signed_in_or_not() {
         (none, none_code),
         (mars, mars_code),
         (accessible, accessible_code),
+        (twice, twice_code),
+        (second, second_code),
     ] = rendered.unwrap();
 
     assert_eq!(code, 0, "{signed_in}");
@@ -387,4 +395,13 @@ fn a_page_is_rendered_signed_in_or_not() {
     );
     assert!(accessible.contains("\n  Prix (€): \"1\"\n"), "{accessible}");
     assert!(accessible.contains("  Banner dismissed\n"), "{accessible}");
+
+    assert_eq!(twice_code, 1, "{twice}");
+    assert!(twice.contains("DEV0032"), "{twice}");
+    assert!(
+        twice.contains("`show data#2` (button, under \"Zoning\")"),
+        "{twice}"
+    );
+    assert_eq!(second_code, 0, "{second}");
+    assert!(second.contains("  Zoning shown"), "{second}");
 }

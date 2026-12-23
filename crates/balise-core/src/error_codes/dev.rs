@@ -408,7 +408,8 @@ route that is slow on this machine, and not wrong, gets a longer `call.timeout`.
 compared without case and without extra spaces, and the whole of it: a field by its accessible
 name (`aria-labelledby`, `aria-label`, or `<label>` without hidden content), else its `name`,
 else its placeholder; a button, a link or another control by its accessible name; the name of a
-checkbox or a radio is its label's.
+checkbox or a radio is its label's. `name#2` is the second of several with that name, counted
+from 1 in document order: past the last one, nothing matches, and the matches there are listed.
 
 Nothing matched. The page may not show it yet (an earlier action leads to it: put that one
 first), a text may be written differently (`Add line` is not `Add`), or the page is another
@@ -424,9 +425,11 @@ than the one meant: the action stopped the run, with the page as it was and what
 An action must find one field or one control. Several match: two lines of a list share a
 label (`Product`), or a button and a link share a text.
 
-A field is told apart by its `name`, which a form's hooks give each field, a list's by its
-index: `--fill "lines.1.product=pear"`. A control has no name: give the text the page shows
-for one, or change the page so that two controls do not say the same thing. The action
+Each match is listed as it is written to pick it, `name#2`, with its tag, a field's `name`
+and the heading it is under: `--click "Delete#2"`, `--fill "Quantity#2=3"`. The number counts
+from 1 in document order, so an item added before moves it. A field can also be named by a
+`name` that only it has, which a form's hooks give each field, a list's by its index:
+`--fill "lines.1.product=pear"`. A text that holds `#2` itself is found whole first. The action
 stopped the run, with the page as it was.
 "#,
     }

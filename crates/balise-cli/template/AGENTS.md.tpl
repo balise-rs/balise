@@ -458,7 +458,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   To type and press as a person does, add `--fill "Quantity=2"` and `--click "Create"`,
   as many as needed, run in order once the page has settled: the report is of the page
   they lead to, with the calls they made and the errors the page shows under its fields
-  (a label or a text must match whole, a list's lines by `name`: `lines.1.product`). One
+  (a label or a text must match whole, a list's lines by `name`: `lines.1.product`; of
+  several with one name, `"Delete#2"` is the second, and DEV0032 lists them). One
   budget, `page.timeout`, covers the whole run. The window is 1280×800, light, in the
   machine's time zone; the first line says what the page measured. Check the layouts people
   use: `--phone` (390×844, safe area 47 top and 34 bottom), `--theme dark`, `--width`,
@@ -615,7 +616,8 @@ Investigate through Balise, never inside its dependencies:
   a page of the front end rendered in a headless browser, signed in as a user of the dev
   database or as a visitor: its text, links, fields, console errors, calls to the API, each
   failed one with its `request_id`, and channels. `--fill` and `--click` act on it in order
-  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`); `--phone`,
+  (the `actions` array of its tool: `["fill Quantity=2", "click Create"]`; `Delete#2` is the
+  second control or field of that name); `--phone`,
   `--width`, `--height`, `--theme`, `--timezone` and `--safe-area` set the window, the
   colour scheme, the time zone and the safe area, `--inspect` and `--style` read the box
   and computed style of elements, `--screenshot` writes a PNG{{/if}}{{#if mail_front}}, and a mail's
