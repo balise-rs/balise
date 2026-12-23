@@ -1096,7 +1096,7 @@ impl FieldRules {
                     return Err(twice());
                 }
             }
-            "length" => {
+            name @ ("length" | "password_length") if name == "length" || derive == "Model" => {
                 let (mut min, mut max) = (None, None);
                 meta.parse_nested_meta(|bound| {
                     if bound.path.is_ident("min") {
@@ -1107,7 +1107,7 @@ impl FieldRules {
                         return Err(invalid(
                             bound.path.span(),
                             derive,
-                            "`length` takes `min = …` and `max = …`",
+                            &format!("`{ident}` takes `min = …` and `max = …`"),
                         ));
                     }
                     Ok(())
@@ -1116,7 +1116,7 @@ impl FieldRules {
                     return Err(invalid(
                         ident.span(),
                         derive,
-                        "`length` needs `min = …`, `max = …` or both",
+                        &format!("`{ident}` needs `min = …`, `max = …` or both"),
                     ));
                 }
                 if rules.length.replace((ident.clone(), min, max)).is_some() {
