@@ -227,7 +227,8 @@ also builds every extra service that has a `build:` section (named from its `ima
   `let rates: T = http.get(url).query("base", "EUR").bearer(&key).json().await?`, `T` an
   `Input` (its types are read, its rules and fields it does not declare are not); `Map<T>` is an
   object of any keys, `{"USD": 1.08}`; `JsonValue` is any JSON, read with `value["a"][0].as_str()`
-  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). Read keys from settings (`#[derive(Settings)]`), never write them in the code.
+  (`.json::<JsonValue>()` takes any root, `Vec<T>` a root list of `Input`s). An empty body fails
+  (`UPS0004`): if a service answers one, or `null`, when it has nothing, read `Option<T>`. Read keys from settings (`#[derive(Settings)]`), never write them in the code.
   A service that fails is a `502`, or a `504` when too slow, with a `UPS` code (`balise explain
   UPS0002`); `http.timeout` (10 s) bounds a call. A service with its own certificate is trusted per
   call with `.pinned("sha256:<64 hex>")` (SPKI SHA-256, `https://` only; wrong key is `502`

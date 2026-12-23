@@ -51,10 +51,10 @@ A route is itself limited by `limits.timeout`: a call cannot outlast it.
     UPS0004 {
         title: "Service answer not understood",
         message: "`{host}` answered something the route cannot read: {cause}",
-        fix: "Compare the `Input` of the route with what the service documents: a field of another type, a missing one, an answer whose root is a list where `T` is an object (read it as `Vec<T>`), or an answer that is not JSON (an error page of a proxy). Unknown fields and rules are ignored. With `.events()`, the service must answer `text/event-stream`, in UTF-8: check the URL; for `event.json()`, check the data of that event.",
+        fix: "Compare the `Input` of the route with what the service documents: a field of another type, a missing one, an answer whose root is a list where `T` is an object (read it as `Vec<T>`), or an answer that is not JSON (an error page of a proxy). If the service may answer an empty body or `null`, for what it does not have, read it as `Option<T>`: `None` then. Unknown fields and rules are ignored. With `.events()`, the service must answer `text/event-stream`, in UTF-8: check the URL; for `event.json()`, check the data of that event.",
         explanation: r#"
 `.json::<T>()` reads the answer as `T`: an `Input`, a `Vec` of them when the root of the
-answer is a list, or a `JsonValue`. For an `Input`, it reads the types, not the rules, and a
+answer is a list, a `JsonValue`, or an `Option` of one of them. For an `Input`, it reads the types, not the rules, and a
 field that `T` does not declare is ignored. The answer is not valid JSON, is not an object
 where `T` expects one (or not a list where `T` is a `Vec`), or has a field of another type or
 without a value. The route answers `502`: the service does not answer what it promised.
@@ -63,6 +63,11 @@ The cause lists each field that did not fit; for a `Vec`, it starts with the pos
 item, `item 3: `price` must be a number`. A field that is sometimes absent is an `Option<T>`.
 A `JsonValue` accepts any root, and fails only for text that is not JSON: use it when the
 shape of the answer is not known, and read it with `value["a"]["b"].as_str()`.
+
+An empty body (no byte, or only whitespace), with a `200` or a `204`, fails too, for a
+`JsonValue` and a `Vec` as well. A service that answers so when it has nothing is read as an
+`Option`: `let risks: Option<Risks> = http.get(url).json().await?` is `None` for an empty
+body or a `null`, and `Some` otherwise. A status that is not a success stays an error.
 
 For an event stream, the same code says that `.events()` got a `200` that is not
 `text/event-stream`, that the stream holds bytes that are not UTF-8, or that
