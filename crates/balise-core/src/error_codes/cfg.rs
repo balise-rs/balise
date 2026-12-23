@@ -254,6 +254,61 @@ belong may be a password, and these messages end up in the output of a deploy.
 The command exits with `2`, and nothing was done. `--help` shows what it takes.
 "#,
     }
+    CFG0020 {
+        title: "A command asks a question with no terminal",
+        message: "`{call}` has no terminal to ask at",
+        fix: "Run the command at a terminal, `balise run …` from a shell or `docker exec -it`, or give the command a flag that answers for a script, such as `--yes`, and ask only without it.",
+        explanation: r#"
+`console.ask` and `console.confirm` ask whoever runs the command, on stderr, and read the
+answer from stdin. When stdin or stderr is not a terminal, in a script, a deploy, a cron job
+or a call of an agent, no one would see the question, so it is not asked: the command fails
+and what it had not committed is rolled back.
+
+    #[derive(CommandArgs)]
+    struct Purge { yes: bool }
+
+    /// Deletes the orders older than a year.
+    #[balise::command]
+    async fn purge(args: Purge, db: Db, console: Console) -> Result<()> {
+        if !args.yes && !console.confirm("Delete the old orders?").await? {
+            return Ok(());
+        }
+        …
+    }
+
+`docker exec` gives a terminal with `-it` only.
+"#,
+    }
+    CFG0021 {
+        title: "A command asks a question while it holds a write",
+        message: "`{call}` is called while the command's transaction holds a write",
+        fix: "Ask before the command's first write or lock, or commit first with `db.commit().await?`.",
+        explanation: r#"
+A command's writes are in one transaction, which its first write or lock opens. While it is
+open, others that write the same rows wait, and on SQLite every write of the running app
+waits. A question lasts as long as someone takes to answer it, so it is refused then, rather
+than left to stall the app. Balise never commits without being asked to.
+
+    let count = Order::all_owners("purge").count(db).await?;    // a read: nothing is held
+    if !console.confirm(format!("Delete {count} orders?")).await? {
+        return Ok(());
+    }
+    …                                                           // then write
+
+To ask between two batches, `db.commit().await?` first: what was written stays written,
+whatever is answered.
+"#,
+    }
+    CFG0022 {
+        title: "A question of a command got no answer",
+        message: "`{call}` got no answer: the input ended",
+        fix: "Answer the question, or give the command a flag that answers for a script, such as `--yes`.",
+        explanation: r#"
+The input of the command ended, with Ctrl-D or a closed stdin, before the question of
+`console.ask` or `console.confirm` was answered. The command fails, and what it had not
+committed is rolled back.
+"#,
+    }
     CFG0023 {
         title: "A command cannot write its output",
         message: "The output of the command cannot be written: {cause}",

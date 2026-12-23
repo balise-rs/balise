@@ -184,6 +184,16 @@ pub fn startup_tasks() -> &'static [StartupTask] {
     &STARTUP_TASKS
 }
 
+/// Whether the transaction of the task running holds a write or a lock.
+pub async fn holds_writes() -> bool {
+    for holds in SCOPES.iter().filter_map(|scope| scope.holds_writes) {
+        if holds().await {
+            return true;
+        }
+    }
+    false
+}
+
 /// What an optional module prepares before a command of the app runs, without the work of a
 /// startup: the ORM connects to the database, and applies no migration.
 #[doc(hidden)]
@@ -216,6 +226,9 @@ pub struct Scope {
     pub task: fn(TaskFuture) -> TaskFuture,
     /// Around a channel's source, which lasts: no transaction, only what a test gives it.
     pub source: fn(TaskFuture) -> TaskFuture,
+    /// Whether the transaction of the task running holds a write or a lock: a command asks
+    /// no one anything while others wait for it.
+    pub holds_writes: Option<fn() -> Pin<Box<dyn Future<Output = bool> + Send>>>,
 }
 
 /// What a scope needs to answer with an error of its own: a commit that failed.

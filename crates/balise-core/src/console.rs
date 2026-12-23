@@ -1,17 +1,22 @@
-//! What a command of the app talks to, `console: Console`: its result on stdout.
+//! What a command of the app talks to, `console: Console`: its result on stdout, and its
+//! questions to whoever runs it.
 
 use std::fmt::Display;
 use std::future::Future;
 use std::io::Write;
+use std::panic::Location;
 use std::sync::{Arc, Mutex};
 
 use crate::error::Error;
+use crate::error_codes::{CFG0020, CFG0021, CFG0022};
 use crate::task::FromTask;
 use crate::terminal::Terminal;
 
-/// The output of a command of the app, `console: Console`: `console.line(…)` writes a line of
-/// its result on stdout. Logs and errors go to stderr, so that `./app export > prices.csv`
-/// holds the result only. A line that cannot be written fails the command.
+/// The output and the questions of a command of the app, `console: Console`:
+/// `console.line(…)` writes a line of its result on stdout, `console.ask(…)` and
+/// `console.confirm(…)` ask whoever runs it. Questions, logs and errors go to stderr, so that
+/// `./app export > prices.csv` holds the result only. A line that cannot be written fails the
+/// command.
 ///
 /// ```ignore
 /// /// Writes the prices as CSV.
@@ -29,7 +34,6 @@ pub struct Console(Arc<Streams>);
 
 struct Streams {
     /// Where its questions go, and are answered.
-    #[allow(dead_code)]
     terminal: tokio::sync::Mutex<Box<dyn Terminal>>,
     stdout: Mutex<Box<dyn Write + Send>>,
     /// Why a line could not be written, the first time one could not.
@@ -57,6 +61,77 @@ impl Console {
         if let Err(error) = writeln!(stdout, "{line}").and_then(|()| stdout.flush()) {
             let mut failed = self.0.failed.lock().unwrap_or_else(|e| e.into_inner());
             failed.get_or_insert_with(|| error.to_string());
+        }
+    }
+
+    /// Asks `question` on stderr and returns the line typed, without its end, empty when
+    /// only Enter was. It is never asked again.
+    ///
+    /// Ask before writing: once the command has written or locked a row, asking is `CFG0021`,
+    /// since the others who write would wait for someone typing; `db.commit()` ends that.
+    /// Without a terminal it is `CFG0020`, and `CFG0022` when the input ends. What is typed
+    /// shows: never ask for a password.
+    ///
+    /// ```ignore
+    /// let name = console.ask("Name of the new shop:").await?;
+    /// ```
+    #[doc(alias("prompt", "input", "read_line", "stdin"))]
+    #[track_caller]
+    pub fn ask(
+        &self,
+        question: impl Display,
+    ) -> impl Future<Output = Result<String, Error>> + Send {
+        let at = Location::caller();
+        let prompt = format!("{question} ");
+        async move { self.read(prompt, "console.ask", at).await }
+    }
+
+    /// Asks `question` followed by ` [y/N] `: `true` for `y` or `yes`, `false` for `n`, `no`
+    /// or Enter alone, and asks again for anything else. Refused as [`ask`](Console::ask) is.
+    /// For a script, give the command a flag that skips the question.
+    ///
+    /// ```ignore
+    /// if !args.yes && !console.confirm(format!("Delete {count} old orders?")).await? {
+    ///     return Ok(());
+    /// }
+    /// ```
+    #[doc(alias("prompt", "yes_no", "are_you_sure"))]
+    #[track_caller]
+    pub fn confirm(
+        &self,
+        question: impl Display,
+    ) -> impl Future<Output = Result<bool, Error>> + Send {
+        let at = Location::caller();
+        let prompt = format!("{question} [y/N] ");
+        async move {
+            loop {
+                let answer = self.read(prompt.clone(), "console.confirm", at).await?;
+                match answer.trim().to_ascii_lowercase().as_str() {
+                    "y" | "yes" => return Ok(true),
+                    "" | "n" | "no" => return Ok(false),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    async fn read(
+        &self,
+        prompt: String,
+        call: &str,
+        at: &'static Location<'static>,
+    ) -> Result<String, Error> {
+        let refused = |code| Error::coded(500, code, &[("call", call)]).at(at.file(), at.line());
+        if crate::registry::holds_writes().await {
+            return Err(refused(CFG0021));
+        }
+        let mut terminal = self.0.terminal.lock().await;
+        if !terminal.interactive() {
+            return Err(refused(CFG0020));
+        }
+        match terminal.ask(prompt).await {
+            Ok(Some(answer)) => Ok(answer),
+            Ok(None) | Err(_) => Err(refused(CFG0022)),
         }
     }
 
