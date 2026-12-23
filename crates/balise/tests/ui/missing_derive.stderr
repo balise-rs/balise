@@ -1,0 +1,178 @@
+error[E0277]: CMP0066: `Plain` does not derive `Input`
+  --> tests/ui/missing_derive.rs:24:20
+   |
+24 |     let _: Plain = read(other).await?;
+   |                    ^^^^^^^^^^^ not an `Input`
+   |
+help: the trait `balise::Input` is not implemented for `Plain`
+  --> tests/ui/missing_derive.rs:3:1
+   |
+ 3 | struct Plain {
+   | ^^^^^^^^^^^^
+   = note: fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.
+   = note: more: balise explain CMP0066
+note: required by a bound in `read`
+  --> tests/ui/missing_derive.rs:19:18
+   |
+19 | async fn read<T: Input>(http: Http) -> Result<T> {
+   |                  ^^^^^ required by this bound in `read`
+
+error[E0277]: CMP0064: `Vec<Plain>` cannot be read from the answer of a service
+  --> tests/ui/missing_derive.rs:26:67
+   |
+26 |     let _: Vec<Plain> = http.get("https://api.example.com/plain").json().await?;
+   |                                                                   ^^^^ Balise cannot read this type from JSON
+   |
+   = help: the trait `balise_core::input::Upstream` is not implemented for `Vec<Plain>`
+   = note: fix: Read the answer as a struct that derives `Input`, as a `Vec` of them when it is a list, or as a `JsonValue` when its shape is not known, in an `Option` when the body may be empty or `null`.
+   = note: more: balise explain CMP0064
+help: the trait `balise_core::input::Upstream` is conditionally implemented for `Vec<T>`
+  --> $WORKSPACE/crates/balise-core/src/input.rs
+   |
+   | impl<T: Input> Upstream for Vec<T> {
+   | ^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `Plain: balise::Input`
+note: required by a bound in `HttpRequest::json`
+  --> $WORKSPACE/crates/balise-http/src/http.rs
+   |
+   | impl HttpRequest {
+...
+   |     pub fn json<T: Upstream>(mut self) -> impl Future<Output = Result<T, Error>> {
+   |                    ^^^^^^^^ required by this bound in `HttpRequest::json`
+
+error[E0277]: CMP0066: `Plain` does not derive `Input`
+ --> tests/ui/missing_derive.rs:8:22
+  |
+8 | async fn body(input: Body<Plain>) -> NoContent {
+  |                      ^^^^^^^^^^^ not an `Input`
+  |
+help: the trait `balise::Input` is not implemented for `Plain`
+ --> tests/ui/missing_derive.rs:3:1
+  |
+3 | struct Plain {
+  | ^^^^^^^^^^^^
+  = note: fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.
+  = note: more: balise explain CMP0066
+help: the trait `balise::__private::FromRequest` is conditionally implemented for `balise::Body<T>`
+ --> $WORKSPACE/crates/balise-core/src/extract.rs
+  |
+  | impl<T: Input + Send> FromRequest for Body<T> {
+  | ^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |         |
+  |         unsatisfied requirement introduced here: `Plain: balise::Input`
+  = note: required for `balise::Body<Plain>` to implement `balise::__private::FromRequest`
+note: required by a bound in `balise::__private::extract`
+ --> $WORKSPACE/crates/balise-core/src/handler.rs
+  |
+  | pub async fn extract<T: FromRequest>(request: &mut Request) -> Result<T, Response> {
+  |                         ^^^^^^^^^^^ required by this bound in `extract`
+
+error[E0277]: CMP0066: `Plain` does not derive `Input`
+ --> tests/ui/missing_derive.rs:8:22
+  |
+8 | async fn body(input: Body<Plain>) -> NoContent {
+  |                      ^^^^ not an `Input`
+  |
+help: the trait `balise::Input` is not implemented for `Plain`
+ --> tests/ui/missing_derive.rs:3:1
+  |
+3 | struct Plain {
+  | ^^^^^^^^^^^^
+  = note: fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.
+  = note: more: balise explain CMP0066
+help: the trait `balise::__private::FromRequest` is conditionally implemented for `balise::Body<T>`
+ --> $WORKSPACE/crates/balise-core/src/extract.rs
+  |
+  | impl<T: Input + Send> FromRequest for Body<T> {
+  | ^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |         |
+  |         unsatisfied requirement introduced here: `Plain: balise::Input`
+  = note: required for `balise::Body<Plain>` to implement `balise::__private::FromRequest`
+note: required by a bound in `balise::__private::extract`
+ --> $WORKSPACE/crates/balise-core/src/handler.rs
+  |
+  | pub async fn extract<T: FromRequest>(request: &mut Request) -> Result<T, Response> {
+  |                         ^^^^^^^^^^^ required by this bound in `extract`
+
+error[E0277]: CMP0066: `Plain` does not derive `Input`
+ --> tests/ui/missing_derive.rs:8:27
+  |
+8 | async fn body(input: Body<Plain>) -> NoContent {
+  |                           ^^^^^ not an `Input`
+  |
+help: the trait `balise::Input` is not implemented for `Plain`
+ --> tests/ui/missing_derive.rs:3:1
+  |
+3 | struct Plain {
+  | ^^^^^^^^^^^^
+  = note: fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.
+  = note: more: balise explain CMP0066
+
+error[E0277]: CMP0066: `Plain` does not derive `Input`
+  --> tests/ui/missing_derive.rs:14:29
+   |
+14 | async fn query(input: Query<Plain>) -> NoContent {
+   |                             ^^^^^ not an `Input`
+   |
+help: the trait `balise::Input` is not implemented for `Plain`
+  --> tests/ui/missing_derive.rs:3:1
+   |
+ 3 | struct Plain {
+   | ^^^^^^^^^^^^
+   = note: fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.
+   = note: more: balise explain CMP0066
+
+error[E0277]: CMP0066: `Plain` does not derive `Input`
+  --> tests/ui/missing_derive.rs:14:23
+   |
+14 | async fn query(input: Query<Plain>) -> NoContent {
+   |                       ^^^^^^^^^^^^ not an `Input`
+   |
+help: the trait `balise::Input` is not implemented for `Plain`
+  --> tests/ui/missing_derive.rs:3:1
+   |
+ 3 | struct Plain {
+   | ^^^^^^^^^^^^
+   = note: fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.
+   = note: more: balise explain CMP0066
+help: the trait `balise::__private::FromRequest` is conditionally implemented for `balise::Query<T>`
+  --> $WORKSPACE/crates/balise-core/src/extract.rs
+   |
+   | impl<T: Input + Send> FromRequest for Query<T> {
+   | ^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `Plain: balise::Input`
+   = note: required for `balise::Query<Plain>` to implement `balise::__private::FromRequest`
+note: required by a bound in `balise::__private::extract`
+  --> $WORKSPACE/crates/balise-core/src/handler.rs
+   |
+   | pub async fn extract<T: FromRequest>(request: &mut Request) -> Result<T, Response> {
+   |                         ^^^^^^^^^^^ required by this bound in `extract`
+
+error[E0277]: CMP0066: `Plain` does not derive `Input`
+  --> tests/ui/missing_derive.rs:14:23
+   |
+14 | async fn query(input: Query<Plain>) -> NoContent {
+   |                       ^^^^^ not an `Input`
+   |
+help: the trait `balise::Input` is not implemented for `Plain`
+  --> tests/ui/missing_derive.rs:3:1
+   |
+ 3 | struct Plain {
+   | ^^^^^^^^^^^^
+   = note: fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.
+   = note: more: balise explain CMP0066
+help: the trait `balise::__private::FromRequest` is conditionally implemented for `balise::Query<T>`
+  --> $WORKSPACE/crates/balise-core/src/extract.rs
+   |
+   | impl<T: Input + Send> FromRequest for Query<T> {
+   | ^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |         |
+   |         unsatisfied requirement introduced here: `Plain: balise::Input`
+   = note: required for `balise::Query<Plain>` to implement `balise::__private::FromRequest`
+note: required by a bound in `balise::__private::extract`
+  --> $WORKSPACE/crates/balise-core/src/handler.rs
+   |
+   | pub async fn extract<T: FromRequest>(request: &mut Request) -> Result<T, Response> {
+   |                         ^^^^^^^^^^^ required by this bound in `extract`

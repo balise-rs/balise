@@ -174,6 +174,19 @@ fn every_option_of_the_derives_has_an_entry() {
 }
 
 #[test]
+fn a_derive_and_its_trait_are_one_entry_without_balises_own_methods() {
+    let named: Vec<&str> = entries()
+        .iter()
+        .filter(|e| e.name == "Input" || e.name.starts_with("Input::"))
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(named.iter().filter(|name| **name == "Input").count(), 1);
+    for own in ["Input::from_fields", "Input::links", "Input::FILES"] {
+        assert!(!named.contains(&own), "{own} is Balise's own");
+    }
+}
+
+#[test]
 fn the_api_index_and_llms_txt_follow_the_source() {
     let index = render(entries());
     let llms = balise_cli::llms_txt(&index);
@@ -253,6 +266,11 @@ fn add(
             Item::Use(item) if is_pub(&item.vis) => {
                 for (name, target) in uses(&item.tree, Vec::new()) {
                     let found = resolve(&target, &name);
+                    // The trait a derive implements, exported under its name (`Input`), has no
+                    // entry of its own: the derive's doc says what it is for.
+                    if found.kind == "trait" && derives(&target, facade, &name) {
+                        continue;
+                    }
                     // The options have their own entries: the derive says which, once.
                     let options = options(&found.doc);
                     entries.push(Entry {
@@ -391,6 +409,18 @@ fn add(
             _ => {}
         }
     }
+}
+
+/// Whether the facade also exports, from another path than `target`, the derive `name`.
+fn derives(target: &[String], facade: &syn::File, name: &str) -> bool {
+    facade.items.iter().any(|item| match item {
+        Item::Use(item) if is_pub(&item.vis) => {
+            uses(&item.tree, Vec::new()).iter().any(|(used, other)| {
+                used == name && other != target && resolve(other, name).kind == "derive"
+            })
+        }
+        _ => false,
+    })
 }
 
 /// The methods a derive or an attribute writes on the user's type, which no `impl` of the

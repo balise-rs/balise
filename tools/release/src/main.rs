@@ -5,7 +5,8 @@
 //! that version; a `CHANGELOG.md` section for it; a successful `cargo publish --dry-run`.
 //! After a confirmation, tags the current commit, pushes the branch and the tag to the
 //! remote, and to `origin` too when it is another remote (the repository's own forge), then
-//! publishes the crates, and offers to run the agent evaluation of the version published.
+//! publishes the crates, and recommends the agent evaluation of the version published, which
+//! it never starts.
 
 use std::cmp::Ordering;
 use std::io::Write;
@@ -164,32 +165,18 @@ fn release(text: &str, remote: &str) -> Result<(), String> {
         ))
     })?;
     println!("\nBalise {text} is published.");
-
-    // The agent evaluation of the version published: it uses Claude Code for an hour or two,
-    // so it is offered, never run without asking, and its failure does not undo the release.
-    print!("\nRun the agent evaluation of {text} now (`just eval --version {text}`)? [y/N]: ");
-    let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    let _ = std::io::stdin().read_line(&mut answer);
-    if matches!(answer.trim(), "y" | "yes") {
-        let evaluated = run(
-            "cargo",
-            &[
-                "run",
-                "--quiet",
-                "--release",
-                "-p",
-                "agent-eval",
-                "--",
-                "--version",
-                text,
-            ],
-        );
-        if let Err(message) = evaluated {
-            eprintln!("the evaluation failed, the release stays: {message}");
-        }
-    }
+    println!("\n{}", evaluation_hint(text));
     Ok(())
+}
+
+/// The recommended next step after a release: the agent evaluation of the published version.
+/// It takes Claude Code an hour or two, so it is recommended, never started by the release.
+fn evaluation_hint(text: &str) -> String {
+    format!(
+        "Recommended next: the agent evaluation of {text}, to see how agents do with it:\n  \
+         just eval --version {text}\n\
+         It runs each task on a new project from crates.io, and takes an hour or two of Claude Code."
+    )
 }
 
 /// The remotes a release is pushed to: the one asked for, then `origin`, the repository's
@@ -364,6 +351,13 @@ mod tests {
         assert_eq!(pushed_to("public", true), ["public", "origin"]);
         assert_eq!(pushed_to("public", false), ["public"]);
         assert_eq!(pushed_to("origin", true), ["origin"]);
+    }
+
+    #[test]
+    fn the_release_recommends_the_evaluation_of_its_version() {
+        let hint = evaluation_hint("0.1.0-beta.1");
+        assert!(hint.contains("just eval --version 0.1.0-beta.1"), "{hint}");
+        assert!(hint.contains("an hour or two of Claude Code"), "{hint}");
     }
 
     #[test]

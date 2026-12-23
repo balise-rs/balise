@@ -1067,14 +1067,15 @@ reports a bound that does not fit it.
     CMP0064 {
         title: "Answer type not readable",
         message: "`{type}` cannot be read from the answer of a service",
-        fix: "Read the answer as a struct that derives `Input`, as a `Vec` of them when the answer is a list, or as a `JsonValue` when its shape is not known: `let rows: Vec<Building> = http.get(url).json().await?`.",
+        fix: "Read the answer as a struct that derives `Input`, as a `Vec` of them when the answer is a list, or as a `JsonValue` when its shape is not known, in an `Option` when the body may be empty or `null`: `let rows: Vec<Building> = http.get(url).json().await?`.",
         explanation: r#"
 `.json::<T>()` reads the JSON a service answered, so Balise must know how to build `T` from
 it. It reads a struct that derives `Input` (an object: its types are checked, not its rules,
 and fields it does not declare are ignored), a `Vec` of such structs (an answer whose root is
-a list), and a `JsonValue` (any JSON, of any root). A `String`, a number, an `Option`, a
-`Map` or a `Vec` of anything else is not one of them: wrap what you want in a struct with a
-field, or read a `JsonValue` and take the value out of it, `answer["total"].as_f64()`.
+a list), a `JsonValue` (any JSON, of any root), and an `Option` of one of these (`None` for
+an empty body or a `null`). A `String`, a number, a `Map` or a `Vec` of anything else is not
+one of them: wrap what you want in a struct with a field, or read a `JsonValue` and take the
+value out of it, `answer["total"].as_f64()`.
 
 A failure at run time, an answer that does not fit the type, is `UPS0004`.
 "#,
@@ -1101,6 +1102,26 @@ that leads to the owner, so that an upsert never touches another owner's row: a 
 A key that holds only for some rows, `#[unique(property, when(is_cover = true))]`, is not a
 key to upsert on either: no argument says which rows it holds for. Insert, or read the row
 by its condition and update it.
+"#,
+    }
+    CMP0066 {
+        title: "A type that does not derive `Input`",
+        message: "`{type}` does not derive `Input`",
+        fix: "Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.",
+        explanation: r#"
+Balise builds a value from JSON or a query string only for a struct that derives `Input`:
+what `Body<T>` and `Query<T>` read, and what a helper of yours bounded by `T: Input` takes.
+
+    #[derive(Input)]
+    struct Rates { base: String }
+
+    async fn read<T: Input>(http: Http, url: &str) -> Result<T> {
+        http.get(url).json::<T>().await
+    }
+
+A `String`, a number, a `Vec` or a `JsonValue` is not an `Input`: put it in a field of a
+struct that is one. A helper that must also read lists or any JSON calls
+`.json::<T>()` with the type itself, at each call.
 "#,
     }
 }

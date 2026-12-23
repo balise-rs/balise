@@ -2,6 +2,60 @@
 
 What changed in each version of Balise, newest first, written for the people who build with it and for their agents. A section says what is new, what to change in a project, the new error codes and what is known not to work yet. Read the section of the version you move to; `balise explain <CODE>` explains any error code, and `balise explain api` prints the API of your project's version.
 
+## 0.1.0-beta.4
+
+### What's new
+
+**Jobs**
+- `#[balise::job(unique)]` keeps one pending run per payload (#143): while an equal payload is queued, waiting for a retry or running, `enqueue`, `enqueue_in` and `enqueue_at` add nothing and return the id of the pending job. A request made while the job runs is dropped too, so that run may have read older data. With `schedule`, a tick is skipped while the previous run is pending or running. Retrying a job given up while an equal one is pending is refused (`JOB0012`).
+- `#[balise::job(concurrency = 1, rate = "10/m")]` limits how many runs of a job execute at once (1 to 100) and how often they start (`"5/s"`, `"100/h"`, `"10/30s"`, over a rolling window), across all the instances of the app (#142). A run held by a limit stays queued: it uses no attempt and does not block other jobs. In tests, `send()` respects the rate and leaves the excess pending; `app.jobs().run()` runs it without waiting.
+- `balise dev` says each step of each job (queued, started, done, held by a limit, cancelled) and the next run of each schedule (#145). `balise logs --job <name|id>` follows one, and `balise jobs` shows a job that waits for its next attempt as `retrying`. Production builds and tests say none of these lines.
+
+**Calls to other services**
+- `Http` reads a stream of server-sent events (#164): `let mut events = http.get(url).events().await?`, then `events.next().await?` gives one `HttpEvent` at a time, with `name()`, `id()`, `data()` and `json::<T>()`. A stream has no total time nor size, but a longest silence (`http.idle_timeout`, 60 s) and a largest event (`http.max_event`, 1 MB). A cut, a silence and an event too large each have their code (`UPS0013` to `UPS0015`). Balise never reconnects: the app does, with `.last_event_id(id)`. In tests, `app.fake_http(url).events()` fakes a stream with `FakeEvent`, ended by `.end()`, `.cut()` or `.silent()`.
+- `.pinned("sha256:<64 hex>")` trusts an `https://` service by the fingerprint of its public key instead of the public authorities, for one that makes its own certificate (#163). Another key is `UPS0011`, and nothing of the request is sent; an invalid fingerprint or an `http://` URL is `UPS0012`. In tests, `.key("sha256:…")` gives a fake its key.
+- `.json::<Option<T>>()` reads an empty body or a `null` as `None`, for a service that answers nothing when it has nothing (#78). A `T`, a `Vec<T>` and a `JsonValue` still fail on an empty body (`UPS0004`), and the fix now names `Option<T>`.
+
+**Realtime**
+- A channel can declare the work that feeds it (#165): `Ok(Channel::fed_by(async move |channels: Channels| { … }))` instead of `Channel::open()`. Balise starts this source with the first subscriber, shares it between all of them, and stops it `realtime.source_linger` (10 s) after the last one leaves. What it publishes is sent at once. It must depend on the channel's path only, never on who subscribes. Balise does not restart a source: one that fails closes its subscriptions with its error, one that returns closes them with `RT0007`. Each instance of the app runs its own. In tests: `app.sources()`, `live.close()` and `live.error()`.
+
+**Inputs**
+- The `Input` trait is exported beside its derive, so that an app can write a helper for any input, `async fn get<T: Input>(http: Http, url: &str) -> Result<T>` (#79). No API of Balise asks for a generic. A type without the derive, in such a helper, a `Body<T>` or a `Query<T>`, is now `CMP0066`, with the fix.
+
+**Testing**
+- `.during_call(url, async || { … })` on a test request holds its first call to `url` while the closure runs (#81): it tests a write that lands while the request waits for a service, with no sleep and no thread. A request that never makes the call fails the test (`UPS0016`).
+- The docs of a test request's `body` and of `fields()` name the forms to use (#136): `CreateOrder::fake()`, changed with `.set(…)`, for a valid body, `json!({ … })` for one to refuse, `field("quantity")` for the error of a field.
+
+**CLI, template and docs**
+- `balise add module <name>` turns on `mail`, `http`, `jobs` or `auth` (#151), the inverse of `balise remove module`: the feature in `Cargo.toml`, the settings (`--from` for `mail`), the allowed commands, the tables in the draft migration and the blocks of `AGENTS.md`. When it refuses, nothing is written (`CLI0033` to `CLI0036`). It writes no code of the app.
+- In a new project with users, the pages for signed-in users sit under one guarded layout route in `App.tsx`, with its own line `{/* balise:generate guarded routes */}` (#157). `balise generate resource` writes there the pages that need a user, instead of wrapping each in `<RequireUser>`.
+- Time that Balise itself spends on the event loop is reported as `PERF0012`, which names the call, no longer as `PERF0002`, whose fix did not apply (#149). It never blocks `balise audit --hook`.
+- `balise explain api` has three more sections: `realtime` (channels), `calls` (`Http`) and `fakes` (fake services in tests).
+- The table of settings in `docs/environments.md` lists every setting (#41): 17 were missing, among them those of `realtime`, `session`, `auth` and `mail`.
+
+**Repository tooling only, nothing for projects**
+- `just publish` pushes the branch and the tag to `origin` as well as to the public remote, and recommends the agent evaluation of the version it published instead of offering to run it (#46).
+- Two tests no longer depend on the load of the machine or on the order of the log (#159, #162). The variable that gives the tests their PostgreSQL is now `TEST_BALISE_POSTGRES`, no longer `BALISE_TEST_POSTGRES`.
+
+### To change in a project
+
+- **With the `jobs` module, a migration is needed**: a new table, `balise_job_rates`, and a new column, `balise_jobs.unique_key`, with their indexes. `balise dev` adds them to the draft migration, and so does `balise migrate`. Apply it before the worker of the new version starts, which matters with `database.migrations = "separate"`.
+- **Before the next `balise generate resource` whose pages need a user**, add the guarded route to `App.tsx`, and import `Outlet` from `react-router` and `RequireUser` from `./pages/auth/RequireUser`. Without its line, the command refuses (`CLI0019`) and writes nothing. Existing pages keep working as they are.
+
+  ```tsx
+  <Route element={<RequireUser><Outlet /></RequireUser>}>
+    {/* balise:generate guarded routes */}
+  </Route>
+  ```
+
+- A script that reads the JSON of `balise jobs` finds the state `retrying` for a job that failed and waits for its next attempt.
+
+Nothing was removed from the public API.
+
+### New error codes
+
+14 codes are new, none was removed or renamed: `UPS` 6 (`UPS0011`–`UPS0016`), `CLI` 4 (`CLI0033`–`CLI0036`), `CMP` 1 (`CMP0066`), `JOB` 1 (`JOB0012`), `PERF` 1 (`PERF0012`), `RT` 1 (`RT0007`).
+
 ## 0.1.0-beta.3
 
 ### What's new

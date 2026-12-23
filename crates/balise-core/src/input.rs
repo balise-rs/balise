@@ -13,12 +13,21 @@ use crate::file::{File, FileSpec};
 use crate::json::{self, Number, Value};
 
 /// A struct that derives `Input`: built from a JSON body, a query string, or a multipart
-/// body when it has `File` fields, with its rules.
+/// body when it has `File` fields, with its rules. Only the derive implements it; an app
+/// names it to bound a helper of its own, `fn get<T: Input>(…)`.
+#[diagnostic::on_unimplemented(
+    message = "CMP0066: `{Self}` does not derive `Input`",
+    label = "not an `Input`",
+    note = "fix: Add `#[derive(Input)]` to the struct; a value that is not a struct of yours, such as a `String` or a list, goes in a field of one.",
+    note = "more: balise explain CMP0066"
+)]
 pub trait Input: Sized {
     /// Its `File` fields: a body with files is read as multipart, and the route's limits
     /// follow them.
+    #[doc(hidden)]
     const FILES: &'static [FileSpec] = &[];
 
+    #[doc(hidden)]
     fn from_fields(fields: Fields) -> Result<Self, FieldErrors>;
 
     /// Where this input and the inputs it holds are linked to a model (`#[input(model = …)]`),
@@ -101,12 +110,12 @@ pub fn join_path(prefix: &str, name: &str) -> String {
 }
 
 /// What `.json::<T>()` can read from the answer of an upstream service: an `Input`, a
-/// `JsonValue` of any root, or a list of `Input`s.
+/// `JsonValue` of any root, a list of `Input`s, or an `Option` of one of them.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "CMP0064: `{Self}` cannot be read from the answer of a service",
     label = "Balise cannot read this type from JSON",
-    note = "fix: Read the answer as a struct that derives `Input`, as a `Vec` of them when it is a list, or as a `JsonValue` when its shape is not known.",
+    note = "fix: Read the answer as a struct that derives `Input`, as a `Vec` of them when it is a list, or as a `JsonValue` when its shape is not known, in an `Option` when the body may be empty or `null`.",
     note = "more: balise explain CMP0064"
 )]
 pub trait Upstream: Sized {
@@ -118,8 +127,7 @@ pub trait Upstream: Sized {
 
 impl<T: Input> Upstream for T {
     fn read_upstream(text: &[u8]) -> Result<T, String> {
-        let value = json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))?;
-        read_stored(value)
+        read_stored(parse_upstream(text)?)
     }
 }
 
@@ -127,7 +135,7 @@ impl<T: Input> Upstream for T {
 /// item (`item 3: `price` …`).
 impl<T: Input> Upstream for Vec<T> {
     fn read_upstream(text: &[u8]) -> Result<Vec<T>, String> {
-        let value = json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))?;
+        let value = parse_upstream(text)?;
         let Value::Array(items) = value else {
             return Err(format!("expected a JSON list, found {}", value.kind()));
         };
@@ -142,8 +150,26 @@ impl<T: Input> Upstream for Vec<T> {
 /// Any JSON, whatever its root: nothing is refused but text that is not JSON.
 impl Upstream for Value {
     fn read_upstream(text: &[u8]) -> Result<Value, String> {
-        json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))
+        parse_upstream(text)
     }
+}
+
+/// `None` for an empty body, only whitespace included, or a JSON `null`: a service that
+/// answers nothing for what it does not have.
+impl<T: Upstream> Upstream for Option<T> {
+    fn read_upstream(text: &[u8]) -> Result<Option<T>, String> {
+        match text.trim_ascii() {
+            b"" | b"null" => Ok(None),
+            _ => T::read_upstream(text).map(Some),
+        }
+    }
+}
+
+fn parse_upstream(text: &[u8]) -> Result<Value, String> {
+    if text.trim_ascii().is_empty() {
+        return Err("the answer is empty".to_string());
+    }
+    json::parse(text).map_err(|cause| format!("not valid JSON: {cause}"))
 }
 
 fn read_stored<T: Input>(value: Value) -> Result<T, String> {

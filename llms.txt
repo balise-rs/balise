@@ -424,6 +424,11 @@ JSON object). The JSON another service answers is read by `http.get(url).json::<
 without the rules; a root list is `json::<Vec<T>>()`, and JSON of any shape is
 `json::<JsonValue>()`.
 
+The trait of the same name, `Input`, bounds a helper of your own, such as one for many
+calls of the same shape, `async fn get<T: Input>(http: Http, url: &str) -> Result<T>`,
+which returns `http.get(url).json::<T>().await`. A type without the derive is
+`CMP0066`.
+
 Options it reads, each with its own entry (`balise search <option>`): `#[input(min)]`, `#[input(max)]`, `#[input(length)]`, `#[input(email)]`, `#[input(url)]`, `#[input(refuse)]`, `#[input(one_of)]`, `#[input(at_least_one)]`, `#[input(default)]`, `#[input(fake)]`, `#[input(secret)]`, `#[input(rename)]`, `#[input(max_size)]`, `#[input(types)]`, `#[input(max_count)]`, `#[input(model)]`, `#[input(allow_unknown_fields)]`.
 
 Methods it writes:
@@ -1140,6 +1145,7 @@ async fn rates(http: Http) -> Result<Json<Rates>> {
 The answer is read as an `Input`: its types, not its rules, and the fields it does not
 declare are ignored. An answer whose root is a list is a `Vec<Rates>`, and one whose shape
 the app does not know, or that varies, is a `JsonValue`: `answer["data"][0].as_str()`.
+A body that may be empty or `null` is an `Option` of one of these: `Option<Rates>`.
 A service that fails is an error with a code, `502` (`UPS0001`,
 `UPS0002`, `UPS0004`, `UPS0005`, `UPS0006`, `UPS0009`, `UPS0011`, `UPS0013`, `UPS0015`),
 `504` (`UPS0003`, `UPS0014`) or `500` (`UPS0007`, `UPS0012`), so `?` answers it; in production the body is the generic one
@@ -1209,8 +1215,8 @@ What it carries, its `data:` lines joined by `\n`.
 
 `pub fn json<T: Upstream>(&self) -> Result<T, Error>` · method of `HttpEvent`
 
-The data read as JSON into `T`, an `Input`, a `Vec` of them or a `JsonValue`, as
-`HttpResponse::json` reads an answer: `502` `UPS0004` if `T` cannot read it.
+The data read as JSON into `T`, an `Input`, a `Vec` of them, a `JsonValue` or an
+`Option` of one of them, as `HttpResponse::json` reads an answer: `502` `UPS0004` if `T` cannot read it.
 
 ### HttpEvents
 
@@ -1396,8 +1402,8 @@ too much is an error.
 
 Makes the call and reads the answer as `T`, an `Input`, a `Vec` of them, or a
 `JsonValue`: `let rates: Rates = …`. Its types are checked, not its rules, and a field
-`T` does not declare is ignored. An answer that is not a success is an error, see
-`HttpResponse::json`.
+`T` does not declare is ignored. An `Option` of one of them is `None` for an empty body
+or a `null`. An answer that is not a success is an error, see `HttpResponse::json`.
 
 ### HttpRequest::text
 
@@ -1445,6 +1451,9 @@ The answer as `T`, an `Input`, a `Vec` of them (an answer whose root is a list),
 `JsonValue` (any root): its types are checked, not its rules, and a field `T` does not
 declare is ignored. A status that is not a success is `UPS0005` for `401` and `403`,
 `UPS0009` for a `3xx`, else `UPS0002`; an answer `T` cannot read is `UPS0004`.
+
+An empty body, a `204` included, is read only as an `Option`: `Option<Rates>` is `None`
+for an empty body (no byte, or only whitespace) or a `null`, and `Some` otherwise.
 
 ### HttpResponse::text
 
@@ -3353,7 +3362,8 @@ Its code: `VAL0001`, `DB0042`, or one of the app's.
 `pub fn fields(&self) -> Vec<(&str, &str)>` · method of `test::TestError`
 
 Each field in error with its code, in alphabetical order:
-`[("quantity", "VAL0006")]`.
+`[("quantity", "VAL0006")]`. One field: `res.error().field("quantity")`. To look up
+a pair: `fields().iter().any(|(field, code)| *field == "quantity" && *code == "VAL0006")`.
 
 ### test::TestError::field
 
@@ -3445,8 +3455,9 @@ Sends `Authorization: Bearer <token>`, as a server cron does.
 
 `pub fn body(mut self, body: impl SendJson) -> Self` · method of `test::TestRequest`
 
-The JSON body: an `Input`, `CreateOrder::fake()`, or `json!({ … })` for one the app
-must refuse.
+The JSON body: `CreateOrder::fake()` for a valid one, changed with
+`.set(|order| order.quantity = 2)`; `json!({ … })` for one the app must refuse. A
+`serde_json::Value` is not taken: write it with `json!`.
 
 ### test::TestRequest::field
 
@@ -4110,6 +4121,7 @@ session.lifetime = "30d"
 - `CMP0063` A bound that does not fit its field's type
 - `CMP0064` Answer type not readable
 - `CMP0065` An upsert key no unique key of the model has
+- `CMP0066` A type that does not derive `Input`
 - `DB0001` No database engine
 - `DB0002` The ORM is not enabled
 - `DB0003` Cannot reach the database

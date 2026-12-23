@@ -3291,6 +3291,14 @@ fn the_whole_api_is_explained_with_signatures() {
             out.len()
         );
     }
+    // The docs of a test request say which bodies it takes, and how to look up a field.
+    let (test, code) = balise(Path::new("."), &["explain", "api", "test"], false);
+    assert_eq!(code, 0, "{test}");
+    assert!(test.contains("`CreateOrder::fake()`"), "{test}");
+    assert!(test.contains("`json!({ … })`"), "{test}");
+    assert!(test.contains("`serde_json::Value` is not taken"), "{test}");
+    assert!(test.contains("field(\"quantity\")"), "{test}");
+    assert!(test.contains("fields().iter().any("), "{test}");
     let (out, code) = balise(Path::new("."), &["explain", "api", "nope"], false);
     assert_eq!(code, 2, "{out}");
     let (query, code) = balise(Path::new("."), &["explain", "api", "query"], false);

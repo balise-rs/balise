@@ -2,7 +2,7 @@
 //! response, with their own services; blocking work runs off the event loop.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use balise::__private::routes;
 use balise::prelude::*;
@@ -143,36 +143,29 @@ async fn state_is_shared_and_tasks_run_after_the_response() {
 
     request(address, "POST", "/visits/later").await;
     request(address, "POST", "/visits/failing").await;
-    // The tasks finish after their responses.
-    let mut count = String::new();
-    for _ in 0..100 {
-        count = request(address, "GET", "/visits").await;
-        if count.ends_with(r#"{"count":12}"#) {
-            break;
+    // The tasks finish after their responses, each on its own schedule: wait for the count
+    // and for every line asserted below.
+    let expected = [
+        "Counted later\n          at crates/balise/tests/state.rs",
+        "in state::visit_later, request req_",
+        "ERROR EXT0001  invalid digit found in string",
+        "in state::failing, request req_",
+        "spawned_at: crates/balise/tests/state.rs:",
+    ];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (count, logged) = loop {
+        let count = request(address, "GET", "/visits").await;
+        let logged = lines.lock().unwrap().join("\n");
+        let done =
+            count.ends_with(r#"{"count":12}"#) && expected.iter().all(|line| logged.contains(line));
+        if done || Instant::now() >= deadline {
+            break (count, logged);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    };
     assert!(count.ends_with(r#"{"count":12}"#), "{count}");
 
-    let logged = lines.lock().unwrap().join("\n");
-    assert!(
-        logged.contains("Counted later\n          at crates/balise/tests/state.rs"),
-        "{logged}"
-    );
-    assert!(
-        logged.contains("in state::visit_later, request req_"),
-        "{logged}"
-    );
-    assert!(
-        logged.contains("ERROR EXT0001  invalid digit found in string"),
-        "{logged}"
-    );
-    assert!(
-        logged.contains("in state::failing, request req_"),
-        "{logged}"
-    );
-    assert!(
-        logged.contains("spawned_at: crates/balise/tests/state.rs:"),
-        "{logged}"
-    );
+    for line in expected {
+        assert!(logged.contains(line), "no `{line}` in:\n{logged}");
+    }
 }

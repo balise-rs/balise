@@ -119,6 +119,11 @@ pub fn delete(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// without the rules; a root list is `json::<Vec<T>>()`, and JSON of any shape is
 /// `json::<JsonValue>()`.
 ///
+/// The trait of the same name, `Input`, bounds a helper of your own, such as one for many
+/// calls of the same shape, `async fn get<T: Input>(http: Http, url: &str) -> Result<T>`,
+/// which returns `http.get(url).json::<T>().await`. A type without the derive is
+/// `CMP0066`.
+///
 /// Options it reads:
 ///
 /// - `#[input(min = …)]`: the lower bound of a number. Below it is `422`, `VAL0006` in
