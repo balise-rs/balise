@@ -1959,7 +1959,7 @@ cascade | set_null)]` says what happens to this row when its parent is deleted:
 `#[relation(by = field)]`. A model is never returned by a handler: its view derives
 `Output`, with `#[output(from = Order)]`.
 
-Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`, `#[model(table)]`, `#[model(prefix)]`, `#[model(owned_by)]`, `#[model(owned_through)]`, `#[model(public)]`, `#[model(expected_rows)]`, `#[relation(by)]`, `#[unique(columns)]`, `#[index(columns)]`.
+Options it reads, each with its own entry (`balise search <option>`): `#[field(column)]`, `#[field(min)]`, `#[field(max)]`, `#[field(length)]`, `#[field(password_length)]`, `#[field(email)]`, `#[field(url)]`, `#[field(refuse)]`, `#[field(unique)]`, `#[field(default)]`, `#[field(fake)]`, `#[field(on_delete)]`, `#[field(check)]`, `#[field(constraint)]`, `#[field(sql_type)]`, `#[model(table)]`, `#[model(prefix)]`, `#[model(owned_by)]`, `#[model(owned_through)]`, `#[model(public)]`, `#[model(expected_rows)]`, `#[relation(by)]`, `#[unique(columns)]`, `#[index(columns)]`.
 
 Methods it writes:
 
@@ -1998,6 +1998,12 @@ the upper bound of a number, a `CHECK` of the column: a write above it is `422`,
 `#[field(length(min = …, max = …))]` · option of `#[derive(Model)]`
 
 the characters of a text; either bound alone. A `CHECK` of the column (the size of a `varchar` on PostgreSQL for `max`), `422`, `DB0030`; the linked input and the client check it too.
+
+### #[field(password_length(min = …, max = …))]
+
+`#[field(password_length(min = …, max = …))]` · option of `#[derive(Model)]`
+
+on `password_hash` of the user model, the characters of the password; either bound alone. No column holds the password, so no `CHECK`: an input linked with `#[input(model = User)]` inherits it on its field `password`, and the commands `./app user create` and `./app user password` require it (`AUTH0013`).
 
 ### #[field(email)]
 
@@ -4056,6 +4062,12 @@ session.lifetime = "30d"
 - `AUTH0005` A link that no longer works
 - `AUTH0006` No public URL for the links of mails
 - `AUTH0007` Production session requires HTTPS
+- `AUTH0008` A field that cannot be typed
+- `AUTH0009` A value is missing and cannot be asked
+- `AUTH0010` No account to change
+- `AUTH0011` A value given to a command of accounts is refused
+- `AUTH0012` No single user model for the commands of accounts
+- `AUTH0013` No password rule for the commands of accounts
 - `CFG0001` Unknown setting
 - `CFG0002` Invalid setting value
 - `CFG0003` Unknown environment
@@ -4074,6 +4086,7 @@ session.lifetime = "30d"
 - `CFG0016` Secret not set
 - `CFG0017` Not a setting of the app
 - `CFG0018` Settings read outside the app
+- `CFG0019` Wrong arguments for a command of the app's binary
 - `CLI0001` Unknown command
 - `CLI0002` Unknown option
 - `CLI0003` Missing argument

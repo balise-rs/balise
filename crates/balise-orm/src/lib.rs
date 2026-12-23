@@ -173,7 +173,10 @@ balise_core::__register_binary_command!(
     MIGRATE_COMMAND,
     balise_core::registry::BinaryCommand {
         name: "migrate",
-        run: |config, files| Box::pin(migrate(config, files)),
+        about: "Applies the migrations embedded in this binary, then exits: the step of a deploy that migrates apart.",
+        args: Vec::new,
+        for_people: false,
+        run: |config, files, _| Box::pin(migrate(config, files)),
     }
 );
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -357,6 +360,41 @@ pub async fn open_database(
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     {
         let (_, address, db) = connect(config, files, engine).await?;
+        db::set(connections(
+            address,
+            db,
+            settings::pool_size(config),
+            settings::pool_wait(config),
+        ));
+        Ok(())
+    }
+    #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+    {
+        let _ = files;
+        Err(balise_core::event::Event::coded(
+            balise_core::event::Level::Error,
+            balise_core::error_codes::DB0015,
+            &[("engine", engine.name())],
+        ))
+    }
+}
+
+/// For a command of the app's binary that writes to the database of the app: connects to it
+/// as the app does, and makes it the database of `Db`, without applying a migration.
+/// Outside a dev build, `DB0043` while one is pending.
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub async fn open_applied(
+    config: &balise_core::config::Config,
+    files: &balise_core::config::Files,
+) -> Result<(), balise_core::event::Event> {
+    let engine = Engine::of(config)?;
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    {
+        let (migrations, address, db) = connect(config, files, engine).await?;
+        if !cfg!(feature = "dev") {
+            apply::check_applied(&db, &migrations).await?;
+        }
         db::set(connections(
             address,
             db,

@@ -574,6 +574,52 @@ async fn cron_only(headers: Headers, cron: Cron) -> Result<()> {
 - A test sends it with `app.post("/cron/run").bearer("token")`, or any other header with `.header("x-api-key", "k")`.
 - In dev, `balise call POST /api/cron/run --bearer <token>` calls the route of the running app, and `--header 'X-Api-Key: k'` sends any other header.
 
+## Accounts from the command line
+
+With the `auth` module, the app's binary creates an account and changes a password, in every build, with the app's own configuration and database, while it runs: the way in when sign-up is closed, or when a password is lost and no mail can reset it. Whoever can run the binary is trusted.
+
+```
+./app user create [<email|username>] [--<field> <value>]… [--password-stdin]
+./app user password [<email|username>] [--password-stdin]
+docker exec -it <container> /app/<name> user password ann
+```
+
+- **`user create`** asks for the email or username, the password twice without showing it, then each field of the user model that is required and has no default. Each answer is checked against the field's rules (`min`, `max`, `length`, `email`, `url`, `refuse`), and a refused one is asked again; a `check = "…"` or another unique key is the database's error. A field with a default, or an `Option`, is not asked. A required field added to the model is asked for with no other change. Text, numbers, booleans, `Date`, `Time`, `DateTime` and enums can be typed; a `StoredFile`, a reference, `Json`, a place, an area, a list or an id cannot, and the command refuses the model before asking anything (`AUTH0008`). By email, the account is confirmed: it signs in at once.
+- **`user password`** changes the password of the account of this email or username, confirms its email, drops the links of mails already sent, lifts the wait of `auth.lockout`, and ends every session. The app running sees the sessions gone within `session.cache` (10 s), and closes their subscriptions within `realtime.recheck` (60 s) more: the command says so, with the settings' values.
+- **The password's length is declared on the model**, on `password_hash`, and inherited by the inputs that take a password, `#[input(model = User)]` on each, so that it is written once. Both commands require it (`AUTH0013`); the app serves without it.
+
+```rust
+#[auth::user]
+#[derive(Model)]
+#[model(public)]
+pub struct User {
+    pub id: UserId,
+    #[field(unique, length(min = 3, max = 32))]
+    pub username: String,
+    #[field(password_length(min = 8, max = 128))]
+    pub password_hash: String,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+
+#[derive(Input)]
+#[input(model = User)]
+pub struct SignUp {
+    pub username: String,
+    #[input(secret)]
+    pub password: String,
+}
+```
+
+- **Without a terminal**, in a script or `docker exec` without `-it`, nothing is asked: the email or username is the argument, each asked field an option, and the password the first line of stdin, with `--password-stdin`. A value missing is an error (`AUTH0009`), never a wait. A password is never an argument.
+
+```
+printf '%s\n' "$PASSWORD" | ./app user create ann --display-name Ann --password-stdin
+```
+
+- Questions, errors and logs go to stderr; stdout holds the line that says what was done, or the help asked with `--help`. The exit code is `0`, `1` for an error, `2` for arguments the command does not take (`CFG0019`).
+- A command applies no migration: with one pending, it stops (`DB0043`). In dev, on a project on SQLite, run it with this machine's cargo: `cargo run --features dev -- user create`.
+
 ## Settings
 
 A value that changes between deployments or environments (the address of a service, a token, a switch such as "sign-up is open") is a setting of the app, never a constant in the code and never `std::env::var`. A struct that derives `Settings` declares a section of `balise.toml`:

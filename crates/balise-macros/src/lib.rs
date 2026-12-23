@@ -452,6 +452,12 @@ pub fn derive_enum(item: TokenStream) -> TokenStream {
 ///   `CHECK` of the column (the size of a `varchar` on PostgreSQL for `max`), `422`,
 ///   `DB0030`; the linked input and the client check it too.
 ///   Search words: text length, string length.
+/// - `#[field(password_length(min = …, max = …))]`: on `password_hash` of the user model, the
+///   characters of the password; either bound alone. No column holds the password, so no
+///   `CHECK`: an input linked with `#[input(model = User)]` inherits it on its field
+///   `password`, and the commands `./app user create` and `./app user password` require it
+///   (`AUTH0013`).
+///   Search words: password rule, password length, minimum password.
 /// - `#[field(email)]`: the field is a text in the form of an email address. Checked by the app
 ///   only, never by the database: through a linked input, `422`, `VAL0006`; the client checks
 ///   it too.

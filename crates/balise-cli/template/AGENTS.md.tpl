@@ -415,6 +415,19 @@ also builds every extra service that has a `build:` section (named from its `ima
   `auth::normalize` writes them. In production, sessions use a `Secure` cookie
   (`__Host-balise_session`) and require HTTPS: an `http://` `app.url` outside bare loopback
   is refused (`AUTH0007`).
+- Accounts from the machine that runs the app, with its configuration and database, even
+  when sign-up is closed: `./app user create` asks for the email or username, the password and
+  each required field of `User` (an option each, `--display-name`; `--help` lists them), and
+  `./app user password` changes a password, ends the sessions and lifts the wait after failed
+  sign-ins. On a deployed app, `docker exec -it <container> /app/<name> user password ann`; in
+  a script, everything given and the password on stdin, never an argument:
+  `printf '%s\n' "$PASSWORD" | ./app user create ann --password-stdin`. In dev, with SQLite
+  and this machine's cargo, `cargo run --features dev -- user create`. The password's length
+  is declared once, on the model: `#[field(password_length(min = 8, max = 128))]` on
+  `password_hash`, which inputs with `#[input(model = User)]` inherit on their `password`;
+  without it both commands stop (`AUTH0013`). A required field that cannot be typed (a file, a
+  relation, `Json`, a list) stops `user create` (`AUTH0008`): make it an `Option` or give it a
+  default.
 - Rows of each user: `#[model(owned_by = User)]` with `user: BelongsTo<User>`, as
   `src/orders/` does. Read them with `Order::owned_by(&user)`, then `.get(db, id)` or
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an

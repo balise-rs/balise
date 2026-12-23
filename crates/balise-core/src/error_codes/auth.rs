@@ -116,4 +116,85 @@ cookie on `http://localhost`; subdomains such as `*.localhost` are refused. In d
 tests the cookie is `balise_session` without `Secure`.
 "#,
     }
+    AUTH0008 {
+        title: "A field that cannot be typed",
+        message: "`user create` cannot ask for `{model}.{field}`: a `{kind}` cannot be typed in a terminal",
+        fix: "Make it `Option<…>` or give it a `default`, and let the user fill it in the app.",
+        explanation: r#"
+`./app user create` asks for each field of the user model that is required and has no default.
+Text, numbers, booleans, dates, times and enums can be typed; a file, a reference to another
+row, `Json`, a place, an area, a list or an id cannot. The command refuses such a model before
+it asks anything, and creates nothing.
+
+An `Option<…>` field is left empty, and a field with `#[field(default = …)]` takes its
+default: the user fills either in the app.
+"#,
+    }
+    AUTH0009 {
+        title: "A value is missing and cannot be asked",
+        message: "Missing {values}: {reason}",
+        fix: "Give the email or username and each `--<field>` option, and `--password-stdin` with the password on stdin; or run in a terminal (`docker exec -it`).",
+        explanation: r#"
+`./app user create` and `./app user password` ask for what is not given when stdin and stderr
+are a terminal. Without one, in a script or in `docker exec` without `-it`, everything is
+given at once, and a missing value is this error, never a wait:
+
+    printf '%s\n' "$PASSWORD" | ./app user password ann@example.com --password-stdin
+
+The password is read from stdin only with `--password-stdin`, and is never an argument.
+The same error is given when the input ends, Ctrl-D, at a question.
+"#,
+    }
+    AUTH0010 {
+        title: "No account to change",
+        message: "No account has the {identifier} `{value}`",
+        fix: "Check the spelling, or create it with `./app user create`.",
+        explanation: r#"
+`./app user password` finds the account as sign-in does: its email or username without the
+spaces around it, in lowercase. No account of the database the app is configured with has this
+one. Check also that the command runs with the app's own configuration (`BALISE_ENV`,
+`DATABASE_URL`).
+"#,
+    }
+    AUTH0011 {
+        title: "A value given to a command of accounts is refused",
+        message: "`{field}` {problem}",
+        fix: "Give a value that satisfies the rule.",
+        explanation: r#"
+A value given to `./app user create` or `./app user password`, as an argument or on stdin,
+breaks a rule of the user model, or is an identifier an account already has. Nothing was
+written. At a terminal, a value typed at a question and refused is asked again instead.
+
+The message never holds a password, nor its length.
+"#,
+    }
+    AUTH0012 {
+        title: "No single user model for the commands of accounts",
+        message: "The commands of accounts need one user model: the app declares {count}",
+        fix: "Declare exactly one `#[auth::user]`.",
+        explanation: r#"
+`./app user create` and `./app user password` work on the model that signs in, the one with
+`#[auth::user]`. Without one there is no account to create; with several, the command cannot
+know which is meant.
+"#,
+    }
+    AUTH0013 {
+        title: "No password rule for the commands of accounts",
+        message: "`{command}` needs the length of passwords, which `{model}` does not declare",
+        fix: "Add it to `{model}`, on `password_hash`: `#[field(password_length(min = 8, max = 128))] pub password_hash: String,`.",
+        explanation: r#"
+The rule of a password is declared on the input of the app's sign-up route, which the app's
+binary does not know. `./app user create` and `./app user password` set no password the app
+would refuse: they require the rule on the user model, on the hash of the password:
+
+    #[field(password_length(min = 8, max = 128))]
+    pub password_hash: String,
+
+Then the inputs that take a password inherit it, so it is written once: give them
+`#[input(model = User)]` and drop their own `length`. An input looser than the model is
+`RUN0011`. The sign-in input stays unlinked: it takes whatever password was chosen.
+
+The app serves without it; only these commands stop, before asking anything.
+"#,
+    }
 }

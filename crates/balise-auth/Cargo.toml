@@ -23,6 +23,6 @@ balise-settings.workspace = true
 balise-orm.workspace = true
 balise-realtime.workspace = true
 getrandom.workspace = true
+linkme.workspace = true
 sha2.workspace = true
 uuid.workspace = true
-

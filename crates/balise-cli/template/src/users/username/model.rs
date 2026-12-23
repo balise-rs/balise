@@ -15,6 +15,7 @@ pub struct User {
     pub username: String,
     /// From `balise::auth::hash_password`, never the password. A model is never sent: it
     /// never leaves the server.
+    #[field(password_length(min = 8, max = 128))]
     pub password_hash: String,
     pub created_at: DateTime,
     pub updated_at: DateTime,
