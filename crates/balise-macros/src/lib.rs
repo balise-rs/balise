@@ -9,6 +9,8 @@ use proc_macro2::Span;
 
 mod app_error;
 mod auth;
+mod command;
+mod command_args;
 mod enums;
 mod guard;
 mod input;
@@ -346,6 +348,59 @@ pub fn derive_output(item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Settings, attributes(settings, setting))]
 pub fn derive_settings(item: TokenStream) -> TokenStream {
     derive(item, settings::expand)
+}
+
+/// `#[balise::command]`: a command of the app's binary, run by hand or by a script:
+/// `./app import-prices prices.csv` in production, `balise run import-prices prices.csv` in
+/// dev. Its name is the function's, in kebab-case, and its doc comment is its description,
+/// required. Its first parameter is its arguments, a struct that derives `CommandArgs` (a unit
+/// struct when it takes none); then services, as a task's, and `Console` for its output and
+/// its questions.
+///
+/// ```ignore
+/// #[derive(CommandArgs)]
+/// struct ImportPrices {
+///     /// The CSV file to read.
+///     file: String,
+///     /// Check the file, write nothing.
+///     dry_run: bool,
+/// }
+///
+/// /// Imports the prices of a CSV file.
+/// #[balise::command]
+/// async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()> { … }
+/// ```
+///
+/// Its writes commit together when it returns `Ok`, and `db.commit()` commits between
+/// batches; an error or a panic rolls them back, and the command exits with `1`. A name Balise
+/// takes is `CMP0070`.
+#[doc(alias("management_command", "artisan", "rake", "cli", "script"))]
+#[proc_macro_attribute]
+pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
+    command::expand(attr.into(), item.into())
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// `#[derive(CommandArgs)]`: the arguments of a command, `#[balise::command]`. The doc comment
+/// of a field is its help.
+///
+/// | field | written |
+/// |---|---|
+/// | `file: T` | `<file>`, by itself, in the order declared |
+/// | `limit: Option<T>` | `--limit 10` or `--limit=10` |
+/// | `dry_run: bool` | `--dry-run` |
+/// | `tag: Vec<T>` | `--tag a --tag b`, possibly none |
+///
+/// `T` is text, an integer, a float, a date, a time, an enum that derives `Enum` or an
+/// `Id<Model>`. After `--`, every word is a value.
+#[doc(alias("argument", "option", "flag", "clap"))]
+#[proc_macro_derive(CommandArgs)]
+pub fn command_args(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    command_args::expand(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 /// `#[derive(Enum)]`: an enum without data, read and written as text: each variant is its

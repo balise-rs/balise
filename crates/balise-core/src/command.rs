@@ -211,6 +211,7 @@ command_value!(
     String, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f64, Date, DateTime, Time
 );
 
+#[diagnostic::do_not_recommend]
 impl<T: Enum + InputValue> CommandValue for T {
     fn value_name() -> String {
         T::VALUES.join("|")
