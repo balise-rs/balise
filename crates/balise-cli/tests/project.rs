@@ -64,6 +64,7 @@ fn balise(cwd: &Path, args: &[&str], interactive: bool) -> (String, u8) {
         output: &mut asked,
         color: false,
         machine: &Rust,
+        passthrough: false,
     };
     run(&args, &mut context)
 }
@@ -80,6 +81,7 @@ fn hook(cwd: &Path) -> (String, u8) {
         output: &mut said,
         color: false,
         machine: &Rust,
+        passthrough: false,
     };
     let (_, code) = run(&args, &mut context);
     (String::from_utf8(said).unwrap(), code)
@@ -4199,4 +4201,117 @@ fn the_cli_links_every_crate_that_registers_settings() {
     for module in ["auth", "mail", "http"] {
         assert!(facade.contains(&format!("dep:balise-{module}")), "{module}");
     }
+}
+
+/// A command of the app declared in `src/orders/`: what it prints is its arguments, and
+/// with `--fail` it fails.
+fn with_a_command(root: &Path) {
+    let path = root.join("src/orders/mod.rs");
+    let code = std::fs::read_to_string(&path).unwrap();
+    let command = r#"
+#[derive(CommandArgs)]
+pub struct Echo {
+    /// What to say.
+    word: String,
+    /// Say it on stderr too, then fail.
+    fail: bool,
+    /// Said after the word.
+    also: Vec<String>,
+}
+
+/// Says a word back.
+#[balise::command]
+async fn echo(args: Echo, db: Db, console: balise::Console) -> Result<()> {
+    let orders = Order::query().count(db).await?;
+    console.line(format!("{} {:?}, {orders} orders", args.word, args.also));
+    match args.fail {
+        true => Err(OrderError::Cancelled.into()),
+        false => Ok(()),
+    }
+}
+"#;
+    std::fs::write(path, code + command).unwrap();
+}
+
+/// `balise run`: what follows the name is the command's, as are its output and its exit
+/// code, at the command line and as a tool; `introspect` shows it.
+#[test]
+fn a_command_of_the_app_is_run_and_shown() {
+    let root = new_project("run", &["--db", "sqlite"]);
+    with_a_command(&root);
+    // A command applies no migration: the dataset gives the dev database its tables.
+    let (out, code) = balise(&root, &["seed", "dev"], false);
+    assert_eq!(code, 0, "{out}");
+
+    let (out, code) = balise(&root, &["run"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("Commands of the app") && out.contains("echo"),
+        "{out}"
+    );
+
+    let given = ["run", "echo", "--also=--json", "--", "--help"];
+    let (out, code) = balise(&root, &given, false);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out, "exit_code: 0\nstdout:\n--help [\"--json\"], 20 orders");
+
+    // `--json` before the name is `balise`'s.
+    let (out, code) = balise(&root, &["run", "--json", "echo", "hi", "--fail"], false);
+    assert_eq!(code, 1, "{out}");
+    let value = json_of(&out);
+    assert_eq!(
+        field(&value, "exit_code"),
+        Some(&Value::Number(json::Number::Integer(1))),
+        "{out}"
+    );
+    assert_eq!(
+        field(&value, "stdout"),
+        Some(&Value::Text("hi [], 20 orders\n".into())),
+        "{out}"
+    );
+    assert!(out.contains("ORD0001"), "{out}");
+
+    let result = mcp_call(&root, "run", r#"{"name":"echo","arguments":["hi"]}"#);
+    assert_eq!(
+        mcp_text(&result),
+        "exit_code: 0\nstdout:\nhi [], 20 orders",
+        "{result:?}"
+    );
+
+    // At the command line, the command writes to the terminal itself, from the project's
+    // root even when asked from a folder of it.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_balise-cli"))
+        .args(["run", "echo", "--json", "--fail"])
+        .current_dir(root.join("src"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    assert!(stderr.contains("CFG0019"), "{stderr}");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_balise-cli"))
+        .args(["run", "echo", "hi"])
+        .current_dir(root.join("src"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "hi [], 20 orders\n"
+    );
+
+    let (out, code) = balise(&root, &["introspect"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("command ./app echo <word> [--fail] [--also <text>]…  Says a word back.  src/orders/mod.rs:"),
+        "{out}"
+    );
+    let (out, _) = balise(&root, &["introspect", "--resource", "orders"], false);
+    assert!(out.contains("\nCommands\n  ./app echo <word>"), "{out}");
+    assert!(out.contains("\n    Says a word back.\n"), "{out}");
+    let result = mcp_call(&root, "introspect", "{}");
+    assert!(
+        mcp_text(&result).contains("./app echo <word>"),
+        "{result:?}"
+    );
 }

@@ -20,7 +20,7 @@ pub(crate) fn send(mail: Outgoing) {
         crate::testing::capture(mail);
         return;
     }
-    tokio::spawn(async move {
+    balise_core::after::detach(async move {
         let mut wait = Duration::from_secs(1);
         for attempt in 1..=ATTEMPTS {
             let failure = match deliver(&mail).await {

@@ -27,6 +27,7 @@ fn balise(cwd: &Path, args: &[&str]) {
         output: &mut asked,
         color: false,
         machine: &System,
+        passthrough: false,
     };
     let (out, code) = run(&args, &mut context);
     assert_eq!(code, 0, "{out}");

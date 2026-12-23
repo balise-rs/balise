@@ -697,19 +697,17 @@ mod io {
             // request or task succeeds.
             let file = self.clone();
             crate::after::on_success(move || {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        if let Err(error) = file.remove_now().await {
-                            let path = file.path.clone();
-                            let args = [
-                                ("path", path.as_str()),
-                                ("cause", error.message()),
-                                ("next", "without the `orm` module it is not tried again"),
-                            ];
-                            Event::coded(Level::Warn, FILE0011, &args).emit();
-                        }
-                    });
-                }
+                crate::after::detach(async move {
+                    if let Err(error) = file.remove_now().await {
+                        let path = file.path.clone();
+                        let args = [
+                            ("path", path.as_str()),
+                            ("cause", error.message()),
+                            ("next", "without the `orm` module it is not tried again"),
+                        ];
+                        Event::coded(Level::Warn, FILE0011, &args).emit();
+                    }
+                });
             });
             Ok(())
         }

@@ -20,8 +20,11 @@ fn main() -> ExitCode {
         color: style::wanted(std::io::stdout().is_terminal())
             && style::wanted(std::io::stderr().is_terminal()),
         machine: &System,
+        passthrough: true,
     };
-    let json = args.iter().any(|arg| arg == "--json");
+    let json = balise_cli::args::own(&args)
+        .iter()
+        .any(|arg| arg == "--json");
     let Outcome {
         text: out,
         exit,

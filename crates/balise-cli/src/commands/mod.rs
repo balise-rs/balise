@@ -25,6 +25,7 @@ pub mod remove;
 pub mod remove_module;
 pub mod rename;
 pub mod routes;
+pub mod run;
 pub mod schema;
 pub mod search;
 pub mod seed;

@@ -60,6 +60,7 @@ pub fn test_server(config: &Config, files: &Files) -> Result<Arc<Server>, Event>
     CHECKED
         .get_or_init(|| {
             balise_core::error_codes::check_app_codes()?;
+            registry::check_commands()?;
             registry::check_linked_inputs()?;
             balise_core::settings::check()?;
             for check in registry::startup_checks() {

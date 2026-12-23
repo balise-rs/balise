@@ -184,6 +184,27 @@ pub fn startup_tasks() -> &'static [StartupTask] {
     &STARTUP_TASKS
 }
 
+/// Whether the transaction of the task running holds a write or a lock.
+pub async fn holds_writes() -> bool {
+    for holds in SCOPES.iter().filter_map(|scope| scope.holds_writes) {
+        if holds().await {
+            return true;
+        }
+    }
+    false
+}
+
+/// What an optional module prepares before a command of the app runs, without the work of a
+/// startup: the ORM connects to the database, and applies no migration.
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static COMMAND_TASKS: [StartupTask];
+
+/// The preparations of the optional modules built in.
+pub fn command_tasks() -> &'static [StartupTask] {
+    &COMMAND_TASKS
+}
+
 /// The requirements of an optional module for `config`, empty when it has all of them.
 #[doc(hidden)]
 pub type ConfigCheck = fn(&Config) -> Vec<Requirement>;
@@ -198,6 +219,9 @@ pub fn config_checks() -> &'static [ConfigCheck] {
     &CONFIG_CHECKS
 }
 
+/// Answers whether the transaction of the task running holds a write or a lock.
+pub type HoldsWrites = fn() -> Pin<Box<dyn Future<Output = bool> + Send>>;
+
 /// What an optional module does around each handler and each task: the ORM gives them a
 /// transaction, opened at their first write and committed when they succeed.
 pub struct Scope {
@@ -205,6 +229,9 @@ pub struct Scope {
     pub task: fn(TaskFuture) -> TaskFuture,
     /// Around a channel's source, which lasts: no transaction, only what a test gives it.
     pub source: fn(TaskFuture) -> TaskFuture,
+    /// Whether the transaction of the task running holds a write or a lock: a command asks
+    /// no one anything while others wait for it.
+    pub holds_writes: Option<HoldsWrites>,
 }
 
 /// What a scope needs to answer with an error of its own: a commit that failed.
@@ -401,6 +428,62 @@ pub static BINARY_COMMANDS: [BinaryCommand];
 /// The binary's commands of the optional modules built in.
 pub fn binary_commands() -> &'static [BinaryCommand] {
     &BINARY_COMMANDS
+}
+
+/// A command of the app, `#[balise::command] async fn import_prices(args: ImportPrices, …)`:
+/// run by its binary, `./app import-prices`.
+pub struct Command {
+    /// The function's name in kebab-case.
+    pub name: &'static str,
+    /// Its doc comment.
+    pub about: &'static str,
+    pub args: fn() -> Vec<crate::command::Arg>,
+    /// Reads its arguments and gives the future that runs it, or why they cannot be read.
+    pub run: fn(&crate::command::Args) -> Result<TaskFuture, String>,
+    pub file: &'static str,
+    pub line: u32,
+}
+
+#[doc(hidden)]
+#[linkme::distributed_slice]
+pub static COMMANDS: [Command];
+
+/// The commands of the app, by name.
+pub fn commands() -> Vec<&'static Command> {
+    let mut all: Vec<&'static Command> = COMMANDS.iter().collect();
+    all.sort_by_key(|command| (command.name, command.file, command.line));
+    all
+}
+
+/// Two commands of the app with one name: `RUN0014`.
+#[allow(clippy::result_large_err)] // at startup only: the size costs nothing
+pub fn check_commands() -> Result<(), Event> {
+    check_names(&commands())
+}
+
+#[allow(clippy::result_large_err)]
+fn check_names(sorted: &[&Command]) -> Result<(), Event> {
+    let Some(pair) = sorted.windows(2).find(|pair| pair[0].name == pair[1].name) else {
+        return Ok(());
+    };
+    let at = |command: &Command| format!("{}:{}", command.file, command.line);
+    let mut event = Event::coded(
+        crate::event::Level::Error,
+        crate::error_codes::RUN0014,
+        &[("name", pair[0].name), ("first", &at(pair[0]))],
+    );
+    event.location = Some(at(pair[1]));
+    Err(event)
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __register_command {
+    ($name:ident, $command:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::COMMANDS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::Command = $command;
+    };
 }
 
 /// What `balise page --as` opens in a dev build: a session of the user whose identifier this
@@ -656,6 +739,16 @@ macro_rules! __register_startup_task {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __register_command_task {
+    ($name:ident, $task:expr) => {
+        #[$crate::registry::__linkme::distributed_slice($crate::registry::COMMAND_TASKS)]
+        #[linkme(crate = $crate::registry::__linkme)]
+        static $name: $crate::registry::StartupTask = $task;
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __register_scope {
     ($name:ident, $scope:expr) => {
         #[$crate::registry::__linkme::distributed_slice($crate::registry::SCOPES)]
@@ -764,6 +857,27 @@ mod tests {
             file: "src/orders/api.rs",
             line: 7,
         }
+    }
+
+    #[test]
+    fn two_commands_of_one_name_are_refused() {
+        let command = |name, line| Command {
+            name,
+            about: "Does.",
+            args: Vec::new,
+            run: |_| Err(String::new()),
+            file: "src/a.rs",
+            line,
+        };
+        let (import, export, again) = (
+            command("import", 1),
+            command("export", 5),
+            command("import", 9),
+        );
+        assert!(check_names(&[&export, &import]).is_ok());
+        let event = check_names(&[&export, &import, &again]).unwrap_err();
+        assert_eq!(event.code, Some(crate::error_codes::RUN0014));
+        assert_eq!(event.location.as_deref(), Some("src/a.rs:9"));
     }
 
     #[test]

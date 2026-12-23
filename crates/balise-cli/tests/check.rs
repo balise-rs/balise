@@ -58,6 +58,7 @@ fn balise(cwd: &Path, args: &[&str], machine: &Fake) -> (String, u8) {
         output: &mut asked,
         color: false,
         machine,
+        passthrough: false,
     };
     run(&args, &mut context)
 }
@@ -689,6 +690,7 @@ fn hook(root: &Path, input: &str) -> (u8, String) {
         output: &mut said,
         color: false,
         machine: &RUST,
+        passthrough: false,
     };
     let (out, code) = run(&args, &mut context);
     assert_eq!(out, "");

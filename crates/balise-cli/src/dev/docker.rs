@@ -364,16 +364,40 @@ impl Compose {
             .map(|(_, command)| command)
     }
 
+    /// [`command`](Self::command) with a terminal in the container, for a command someone
+    /// talks to.
+    pub fn command_at_terminal(
+        &self,
+        running: bool,
+        script: &str,
+        args: &[&str],
+    ) -> Result<Command, Failure> {
+        self.command_how(running, script, args, true)
+            .map(|(_, command)| command)
+    }
+
     fn command_in(
         &self,
         running: bool,
         script: &str,
         args: &[&str],
     ) -> Result<(&'static str, Command), Failure> {
+        self.command_how(running, script, args, false)
+    }
+
+    fn command_how(
+        &self,
+        running: bool,
+        script: &str,
+        args: &[&str],
+        terminal: bool,
+    ) -> Result<(&'static str, Command), Failure> {
         project::builds_in_a_container(&self.root)?;
-        let (name, how): (&str, &[&str]) = match running {
-            true => ("exec", &["exec", "-T", SERVICE]),
-            false => ("run", &["run", "--rm", "--no-deps", "-T", SERVICE]),
+        let (name, how): (&str, &[&str]) = match (running, terminal) {
+            (true, false) => ("exec", &["exec", "-T", SERVICE]),
+            (true, true) => ("exec", &["exec", SERVICE]),
+            (false, false) => ("run", &["run", "--rm", "--no-deps", "-T", SERVICE]),
+            (false, true) => ("run", &["run", "--rm", "--no-deps", SERVICE]),
         };
         // A temporary container starts from an image up to date; building it and creating the
         // container quietly keeps their progress out of the answer, and their errors still show.

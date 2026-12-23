@@ -152,6 +152,7 @@ fn new_project(repository: &Path, out: &Path) -> Result<(), String> {
         output: &mut output,
         color: false,
         machine: &CargoOnly,
+        passthrough: false,
     };
     let (said, code) = balise_cli::run(&args, &mut context);
     let moved = match code {

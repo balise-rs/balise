@@ -356,6 +356,9 @@ carries the request it belongs to. `println!`, `eprintln!` and `dbg!` write arou
 lines have no level, no request, and break the JSON.
 
     balise::log::info!("Order paid", order_id = order.id);
+
+In a command of the app, `#[balise::command]`, its output is not a log: write it with
+`console.line(…)`, from a `console: Console` parameter.
 "#,
     }
     CMP0026 {
@@ -1139,6 +1142,68 @@ reference is needed.
     let order = Order::owned_by(owner).get(db, id).await?;
 
 A handler's `CurrentUser` is another type, passed as `Order::owned_by(&user)`.
+"#,
+    }
+    CMP0068 {
+        title: "A command Balise cannot run",
+        message: "This command cannot be declared: {reason}",
+        fix: "Write it as `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`, with a doc comment: its arguments first, a struct that derives `CommandArgs`, then the services it needs.",
+        explanation: r#"
+`#[balise::command]` goes on an `async fn` with no generics that returns `Result<()>`, with a
+doc comment, which is the description `./app --help` shows. Its first parameter is its
+arguments, a struct that derives `CommandArgs` (a unit struct when it takes none). The
+parameters after it are services, as a task's: `State<T>`, `Db`, `Mailer`, `Http`, `Jobs`,
+settings, and `Console` for its output. There is no `CurrentUser`: no one signs in to run a
+command.
+
+    /// Imports the prices of a CSV file.
+    #[balise::command]
+    async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()> { … }
+
+    #[derive(CommandArgs)]
+    struct Recompute;
+
+    /// Recomputes the totals of the orders.
+    #[balise::command]
+    async fn recompute_totals(_: Recompute, db: Db) -> Result<()> { … }
+"#,
+    }
+    CMP0069 {
+        title: "Arguments a command cannot read",
+        message: "These arguments cannot be read from the command line: {reason}",
+        fix: "Derive `CommandArgs` on a struct with named fields, or on a unit struct: `T`, `Option<T>` and `Vec<T>` of text, integers, floats, dates, times, enums and ids, and `bool` for a flag.",
+        explanation: r#"
+The arguments of a command are words typed after its name, so each field of its struct must
+be a value Balise can read from one: text, an integer, a float, a date, a time or a date and
+time, an enum that derives `Enum`, or an `Id<Model>`. A field is written one way, which its
+type says:
+
+    #[derive(CommandArgs)]
+    struct ImportPrices {
+        file: String,           // <file>, required, by itself
+        limit: Option<u32>,     // --limit 10
+        tag: Vec<String>,       // --tag a --tag b
+        dry_run: bool,          // --dry-run
+    }
+
+A `bool` is given or not, so `Option<bool>` is refused. A field named `help` would hide
+`--help`. A value that is not one of these, such as a file or a struct, is read by the
+command: take the path of the file, or the id of the row.
+"#,
+    }
+    CMP0070 {
+        title: "A command named as one of Balise's",
+        message: "`{name}` is a command of Balise",
+        fix: "Rename the function: the app cannot declare `./app {name}`.",
+        explanation: r#"
+The app's binary already has commands of its own, which a command of the app cannot take the
+name of: `config`, `report`, `migrate`, `jobs`, `user`, `routes`, `describe`, `why`,
+`seed`, `schema`, `check-draft` and `rehearse-draft`. They are reserved in every build, whatever the
+modules and the profile, so that an app that compiles in dev compiles in production.
+
+    /// Seeds the catalog.
+    #[balise::command]
+    async fn seed(…)            // `./app seed` is Balise's: `seed_catalog`
 "#,
     }
 }

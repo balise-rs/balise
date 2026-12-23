@@ -1,0 +1,94 @@
+error: CMP0068: This command cannot be declared: it is not an `async fn`: write `async fn import_prices(args: ImportPrices, db: Db) -> Result<()>`
+         fix: Write it as `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`, with a doc comment: its arguments first, a struct that derives `CommandArgs`, then the services it needs.
+         more: balise explain CMP0068
+ --> tests/ui/command_invalid.rs:8:1
+  |
+8 | fn sync(_: Nothing) -> Result<()> {
+  | ^^
+
+error: CMP0068: This command cannot be declared: it has no doc comment: say what it does, `/// Imports the prices of a CSV file.`
+         fix: Write it as `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`, with a doc comment: its arguments first, a struct that derives `CommandArgs`, then the services it needs.
+         more: balise explain CMP0068
+  --> tests/ui/command_invalid.rs:13:10
+   |
+13 | async fn without_a_doc(_: Nothing) -> Result<()> {
+   |          ^^^^^^^^^^^^^
+
+error: CMP0068: This command cannot be declared: it does not take its arguments: its first parameter is a struct that derives `CommandArgs` (a unit struct when there is none), `args: ImportPrices`
+         fix: Write it as `#[balise::command] async fn import_prices(args: ImportPrices, db: Db, console: Console) -> Result<()>`, with a doc comment: its arguments first, a struct that derives `CommandArgs`, then the services it needs.
+         more: balise explain CMP0068
+  --> tests/ui/command_invalid.rs:19:10
+   |
+19 | async fn without_arguments() -> Result<()> {
+   |          ^^^^^^^^^^^^^^^^^
+
+error[E0277]: CMP0068: `String` is not a service a command can take
+  --> tests/ui/command_invalid.rs:25:39
+   |
+25 | async fn no_service(_: Nothing, name: String) -> Result<()> {
+   |                                       ^^^^^^ not a service of a command
+   |
+   = help: the trait `balise_core::console::FromCommand` is not implemented for `String`
+   = note: fix: A command takes its arguments, then services: `State<T>`, `Console`, settings, and `Db`, `Mailer`, `Jobs` or `Http` with their modules, never `CurrentUser`.
+   = note: more: balise explain CMP0068
+help: the trait `balise_core::console::FromCommand` is implemented for `Console`
+  --> $WORKSPACE/crates/balise-core/src/console.rs
+   |
+   | impl FromCommand for Console {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `balise::__private::from_command`
+  --> $WORKSPACE/crates/balise-core/src/console.rs
+   |
+   | pub fn from_command<T: FromCommand>() -> impl Future<Output = Result<T, Error>> + Send {
+   |                        ^^^^^^^^^^^ required by this bound in `from_command`
+
+error[E0277]: CMP0068: `String` is not a service a command can take
+  --> tests/ui/command_invalid.rs:24:1
+   |
+24 | #[balise::command]
+   | ^^^^^^^^^^^^^^^^^^ not a service of a command
+   |
+   = help: the trait `balise_core::console::FromCommand` is not implemented for `String`
+   = note: fix: A command takes its arguments, then services: `State<T>`, `Console`, settings, and `Db`, `Mailer`, `Jobs` or `Http` with their modules, never `CurrentUser`.
+   = note: more: balise explain CMP0068
+help: the trait `balise_core::console::FromCommand` is implemented for `Console`
+  --> $WORKSPACE/crates/balise-core/src/console.rs
+   |
+   | impl FromCommand for Console {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `balise::__private::from_command`
+  --> $WORKSPACE/crates/balise-core/src/console.rs
+   |
+   | pub fn from_command<T: FromCommand>() -> impl Future<Output = Result<T, Error>> + Send {
+   |                        ^^^^^^^^^^^ required by this bound in `from_command`
+   = note: this error originates in the attribute macro `balise::command` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: CMP0069: `String` is not the arguments of a command
+  --> tests/ui/command_invalid.rs:31:36
+   |
+31 | async fn no_arguments_struct(name: String) -> Result<()> {
+   |                                    ^^^^^^ not the arguments of a command
+   |
+   = help: the trait `balise::__private::CommandArgs` is not implemented for `String`
+   = note: fix: Derive `CommandArgs` on a struct of its arguments, a unit struct when there is none.
+   = note: more: balise explain CMP0069
+help: the trait `balise::__private::CommandArgs` is implemented for `Nothing`
+  --> tests/ui/command_invalid.rs:3:10
+   |
+ 3 | #[derive(CommandArgs)]
+   |          ^^^^^^^^^^^
+   = note: this error originates in the derive macro `CommandArgs` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: unused variable: `name`
+  --> tests/ui/command_invalid.rs:25:33
+   |
+25 | async fn no_service(_: Nothing, name: String) -> Result<()> {
+   |                                 ^^^^ help: if this is intentional, prefix it with an underscore: `_name`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `name`
+  --> tests/ui/command_invalid.rs:31:30
+   |
+31 | async fn no_arguments_struct(name: String) -> Result<()> {
+   |                              ^^^^ help: if this is intentional, prefix it with an underscore: `_name`

@@ -167,7 +167,15 @@ fn describe((command, args): (&Command, &[Arg])) -> Value {
     let mut properties = Vec::new();
     let mut required = Vec::new();
     for arg in args.iter().filter(|arg| !arg.name.is_empty()) {
-        properties.push((arg.name.to_string(), schema("string", arg.help, arg.values)));
+        let described = match arg.list {
+            false => schema("string", arg.help, arg.values),
+            true => object(vec![
+                ("type", string("array")),
+                ("description", string(arg.help)),
+                ("items", schema("string", "one word", &[])),
+            ]),
+        };
+        properties.push((arg.name.to_string(), described));
         if arg.required {
             required.push(string(arg.name));
         }
@@ -261,6 +269,7 @@ fn call(
             output: &mut progress,
             color: false,
             machine,
+            passthrough: false,
         };
         crate::dispatch(&argv, &mut context)
     });
@@ -280,6 +289,24 @@ fn command_line(
     let find = |name: &str| given.iter().find(|(key, _)| key == name).map(|(_, v)| v);
     // In order, up to the first one missing: the command says which one it needs.
     for arg in args {
+        if arg.list {
+            match find(arg.name) {
+                None => {}
+                Some(Value::Array(words)) => argv.extend(words.iter().map(as_argument)),
+                Some(_) => {
+                    return Err(Failure::usage(
+                        CLI0004,
+                        &[
+                            ("value", "…"),
+                            ("option", arg.name),
+                            ("expected", "an array"),
+                        ],
+                        &[],
+                    ));
+                }
+            }
+            break;
+        }
         let value = match arg.values {
             [fixed] if arg.name.is_empty() => Some(fixed.to_string()),
             _ => find(arg.name).map(as_argument),
@@ -564,6 +591,7 @@ mod tests {
                 "remove",
                 "seed",
                 "test",
+                "run",
                 "audit",
                 "fix",
                 "build",

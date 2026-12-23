@@ -38,9 +38,7 @@ async fn unit<T: Send + 'static>(
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
         Ok(())
     });
-    let task = balise_core::registry::task_scoped(task);
-    let task = balise_realtime::deferred(task, Result::is_ok);
-    balise_core::after::scoped(task, Result::is_ok)
+    balise_engine::as_task(task)
         .await
         .map_err(|error: Error| error.event())?;
     let value = done.lock().unwrap_or_else(|e| e.into_inner()).take();
