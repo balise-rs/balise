@@ -70,7 +70,7 @@ The hooks of a framework are generated with the client, in `frontend/src/balise/
 | `useQuery(orders.get, { params: { id } })` | read, with loading, error and cache |
 | `useInfiniteQuery(orders.list, { query })` | read a `Page<T>` page after page: `data.items`, `fetchNextPage`, `hasNextPage` |
 | `useMutation(orders.update, { onSuccess })` | change, `mutate({ params, body })`; the reads of the resource are read again |
-| `useForm(orders.update, { params: { id }, values })` | form state, validation, submission: `field`, `submit`, `errors`, `error`, `isPending` |
+| `useForm(orders.update, { params: { id }, values })` | form state, validation, submission: `field`, `submit`, `validate`, `errors`, `error`, `isPending` |
 | `useChannel(orders.shopOrders, { params: { shopId } })` | realtime subscription: `last`, `status`; its events make the reads of its resource stale |
 
 ```tsx
@@ -116,6 +116,12 @@ const form = useForm(orders.create, { values: { quantity: 1 }, onSuccess: (order
 - `field(path)` gives `name`, `value` (`checked` for a checkbox) and `onChange`, to spread on an input, a `select` or a `textarea`; nested fields are paths, `field("address.zipCode")`, typed. The value is read as its field holds it: a number, a boolean, a file, files; an empty input is absent, so that a required field is `VAL0004`, as in the API. On a `PATCH`, a field declared `Patch<Option<T>>` that had a value in `values` and is emptied is sent as `null`, which clears it (absent would leave it unchanged); one that was already empty stays absent, and so does a field that cannot be cleared. It holds through nested inputs and lists of inputs. A list of objects is reached through its index: `` field(`lines.${index}.product`) ``, `errors["lines.0.quantity"]`, `` setValue(`lines.${index}`, item) ``, typed like any other path (five levels in at most). A path of a list stays a list: an item is added with `setValue("lines.2", item)` or `setValue("lines", [...])`, removed with `setValue("lines.0", undefined)` or `setValue("lines", lines.filter(…))`, and what the API refused in a list is dropped when the list or an item is written. Write the path as a template literal: one made with `+` is a `string`, which `balise check` refuses as `TS2345`. A list of text, numbers or files is one field, set with `setValue("tags", …)`.
 - The `<form>` takes `noValidate`: without it the browser checks `type="url"`, `type="email"`, `required`, `min`… before `onSubmit`, and refuses the submit with no call and no message: `balise page --click` then reports `API calls: none` and no console error.
 - `submit` checks every value, with the rules and the file limits; nothing is said before. Once tried, a field is checked again as it changes, and an error of the API leaves its field once the field changes.
+- A form in steps checks one step with `validate(paths)`, typed like `field`'s, which sends nothing: `false` if one of those fields breaks a rule or a file limit, or is still refused by the API. Their errors are in `errors`, and are checked again as they change; the other fields say nothing until `submit`, or `reset()` silences them all. A path covers what it holds (`address`, `lines`, a line added later included), and a field inside a required `address` or list still empty is refused under that name, `errors.address`:
+
+  ```tsx
+  <button type="button" onClick={() => form.validate(["displayName", "address"]) && setStep(2)}>Next</button>
+  ```
+
 - `errors.quantity` is `{ code, rule, params, message }`, as `error.fields.quantity` of the other hooks (`rule` and `params` say which rule failed and with which bounds: [messages in another language](#messages-in-another-language)); `error` is an error of the API that belongs to no field. Path parameters are `params`, as in every hook; first values `values`, read once; `reset()` goes back to them.
 - After a save by a `PATCH` or `PUT` route, the form holds the row the route returned, the fields its body shares, and `reset()` goes back to those: the next save sends the row as it is now, its `updated_at` with it ([data.md](data.md#two-people-editing-one-row)). A `POST` keeps the form as it was.
 - Once sent, the reads of the resource are stale, as after `useMutation`.

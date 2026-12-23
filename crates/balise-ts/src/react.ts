@@ -363,6 +363,12 @@ export interface FormResult<R extends AnyRoute, Q extends AnyRoute = never> {
   field: (path: FieldPath<BodyOf<R>>) => FieldProps;
   /** Checks the values with the API's rules, then sends them: the form's `onSubmit`. */
   submit: (event?: FormEvent) => void;
+  /**
+   * Checks the fields at `paths` and what they hold, and sends nothing: "Next" in a form in
+   * steps. `false` if one of them breaks a rule or is refused by the API; their errors show,
+   * and are checked again as they change. The other fields stay silent until `submit`.
+   */
+  validate: (paths: readonly FieldPath<BodyOf<R>>[]) => boolean;
   /** What each field breaks, by path: the rules before sending, then the API. */
   errors: { [P in FieldPath<BodyOf<R>>]?: FieldError } & { [path: string]: FieldError | undefined };
   /** An error of the API that belongs to no field. */
@@ -389,7 +395,8 @@ type WithBody<R> = R & (NonNullable<ArgsOf<R>> extends { body: unknown } ? unkno
 /**
  * A form that sends a route's body, `useForm(orders.create, { onSuccess })`: each field with
  * `form.field("quantity")`, its errors in `form.errors.quantity`. It checks the values with
- * the API's rules before sending, and places the API's refusals under their fields; once
+ * the API's rules before sending, and places the API's refusals under their fields; in a
+ * form in steps, `form.validate(["name"])` checks the fields of one step. Once
  * sent, the reads of its resource are stale, as after `useMutation`. `values` is read once;
  * after a save by a `PATCH` or `PUT` route, the form holds the row the route returned, its
  * fields the body shares: its `updated_at`, which the next save sends back, with them.
@@ -410,9 +417,17 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
   const latest = useRef(values);
   // What is typed in a number field, as typed: `1.` is no number yet.
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const [submitted, setSubmitted] = useState(false);
+  // The fields checked as they change: those given to `validate`, all of them once submitted.
+  // A ref, as `latest`: `setValue` may follow `validate` or `submit` before the next render.
+  const watched = useRef<true | readonly string[]>([]);
   const [checked, setChecked] = useState<Record<string, FieldError>>({});
   const [refused, setRefused] = useState<Record<string, FieldError>>({});
+  // The refusals as last set, for `validate` right after `setValue`.
+  const latestRefused = useRef(refused);
+  const refuse = (next: Record<string, FieldError>) => {
+    latestRefused.current = next;
+    setRefused(next);
+  };
   const [conflicted, setConflicted] = useState(false);
   const client = useQueryClient();
   /** Takes from `data`, a row, the fields of the body that `take` says; `rebase` makes them what `reset` goes back to. */
@@ -453,7 +468,7 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
         setConflicted(true);
         void client.invalidateQueries({ queryKey: [route.resource] });
       }
-      setRefused(error.fields);
+      refuse(error.fields);
       options?.onError?.(error as ErrorOf<R>);
     },
   });
@@ -465,14 +480,21 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     return { ...validate(body.shape, next), ...fileErrors(body.files, next) };
   };
 
+  /** Of `broken`, what the fields checked as they change show. */
+  const shown = (broken: Record<string, FieldError>, next: Record<string, unknown>) => {
+    const paths = watched.current;
+    if (paths === true) return broken;
+    return Object.fromEntries(Object.entries(broken).filter(([name]) => concerns(paths, name, next)));
+  };
+
   const setValue = (path: string, value: unknown) => {
     const next = setAt(latest.current, path, value);
     latest.current = next;
     setValues(next);
-    if (submitted) setChecked(check(next));
+    setChecked(shown(check(next), next));
     // What the API refused in the value, and in what it holds: a list, its items.
-    const stale = Object.keys(refused).filter((name) => name === path || name.startsWith(`${path}.`));
-    if (stale.length > 0) setRefused(Object.fromEntries(Object.entries(refused).filter(([name]) => !stale.includes(name))));
+    const kept = Object.entries(latestRefused.current).filter(([name]) => !covers([path], name));
+    if (kept.length < Object.keys(latestRefused.current).length) refuse(Object.fromEntries(kept));
   };
 
   const field = (path: string): FieldProps => {
@@ -512,14 +534,22 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     }
   };
 
+  const validateFields = (paths: readonly string[]): boolean => {
+    if (watched.current !== true) watched.current = [...watched.current, ...paths];
+    const current = latest.current;
+    const broken = check(current);
+    setChecked(shown(broken, current));
+    return !Object.keys({ ...broken, ...latestRefused.current }).some((name) => concerns(paths, name, current));
+  };
+
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    setSubmitted(true);
+    watched.current = true;
     const current = latest.current;
     const broken = check(current);
     setChecked(broken);
     if (Object.keys(broken).length > 0) return;
-    setRefused({});
+    refuse({});
     setConflicted(false);
     const sent = withClears(current, base.current, body?.shape ?? undefined);
     const args = options?.params === undefined ? { body: sent } : { params: options.params, body: sent };
@@ -540,9 +570,9 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
 
   const takeCurrent = () => {
     adopt(currentRow, () => true, true);
-    setSubmitted(false);
+    watched.current = [];
     setChecked({});
-    setRefused({});
+    refuse({});
     endConflict();
   };
 
@@ -551,9 +581,9 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     latest.current = base.current;
     setValues(base.current);
     setTyped({});
-    setSubmitted(false);
+    watched.current = [];
     setChecked({});
-    setRefused({});
+    refuse({});
     mutation.reset();
   };
 
@@ -563,6 +593,7 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
   return {
     field: field as FormResult<R>["field"],
     submit,
+    validate: validateFields as FormResult<R>["validate"],
     errors: { ...refused, ...checked } as FormResult<R>["errors"],
     error: (error !== null && Object.keys(error.fields).length === 0 && !inConflict ? error : null) as ErrorOf<R> | null,
     isPending: mutation.isPending,
@@ -573,6 +604,21 @@ export function useForm<R extends AnyRoute, Q extends AnyRoute = never>(
     setValue: setValue as FormResult<R>["setValue"],
     reset,
   };
+}
+
+/** Whether `name` is one of `paths`, or is held by one: `lines` covers `lines.0.sku`. */
+function covers(paths: readonly string[], name: string): boolean {
+  return paths.some((path) => name === path || name.startsWith(`${path}.`));
+}
+
+/**
+ * Whether the error of `name` is one of the fields at `paths`: covered by them, or of an
+ * absent input or list that holds one, a required `address` with nothing typed in it.
+ */
+function concerns(paths: readonly string[], name: string, values: Record<string, unknown>): boolean {
+  if (covers(paths, name)) return true;
+  const value = getAt(values, name);
+  return (value === undefined || value === null) && paths.some((path) => path.startsWith(`${name}.`));
 }
 
 /**

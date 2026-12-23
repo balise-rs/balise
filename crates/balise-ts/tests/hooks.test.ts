@@ -775,3 +775,89 @@ test("what the API refused in a list goes when the list is written, and a remove
   act(() => result.current.setValue("lines", [{ sku: "c", quantity: 7 }]));
   assert.equal(result.current.field("lines.0.quantity").value, "7");
 });
+
+test("validate shows the errors of the fields given alone, sends nothing, and checks them as they change", () => {
+  const sent = serve(() => [204]);
+  const { result } = renderHook(() => useForm(orders.create), { wrapper });
+  let ok: boolean | undefined;
+  act(() => void (ok = result.current.validate(["quantity", "contact"])));
+  // `quantity` may be left out; `unitPriceCents`, required, is of no step yet.
+  assert.equal(ok, false);
+  assert.deepEqual(Object.keys(result.current.errors), ["contact"]);
+  act(() => result.current.field("quantity").onChange(typed("0")));
+  assert.equal(result.current.errors.quantity?.message, "must be at least 1");
+  act(() => result.current.field("quantity").onChange(typed("2")));
+  act(() => result.current.field("contact").onChange(typed("a@b.fr")));
+  assert.deepEqual(result.current.errors, {});
+  act(() => void (ok = result.current.validate(["quantity", "contact"])));
+  assert.equal(ok, true);
+  assert.equal(sent.length, 0);
+});
+
+test("a path given to validate covers what it holds, a line added afterwards included", () => {
+  serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  act(() => result.current.setValue("address", {}));
+  act(() => result.current.setValue("lines", [{ sku: "a", quantity: 1 }]));
+  act(() => void result.current.validate(["address", "lines"]));
+  assert.deepEqual(Object.keys(result.current.errors), ["address.street"]);
+  act(() => result.current.setValue("lines.1", { sku: "b" }));
+  assert.deepEqual(Object.keys(result.current.errors), ["address.street", "lines.1.quantity"]);
+});
+
+test("validate of one line leaves the lines whose index starts as its own", () => {
+  serve(() => [204]);
+  const lines = Array.from({ length: 11 }, () => ({ sku: "a" }));
+  const { result } = renderHook(() => useForm(shops.create, { values: { lines: lines as never } }), { wrapper });
+  act(() => void result.current.validate(["lines.1"]));
+  assert.deepEqual(Object.keys(result.current.errors), ["lines.1.quantity"]);
+});
+
+test("a form in steps keeps the errors of its steps, submit shows them all, and reset silences them", () => {
+  const sent = serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  act(() => void result.current.validate(["displayName"]));
+  act(() => void result.current.validate(["size"]));
+  assert.deepEqual(Object.keys(result.current.errors), ["displayName", "size"]);
+  act(() => result.current.submit());
+  assert.deepEqual(Object.keys(result.current.errors), ["displayName", "size", "address", "lines"]);
+  act(() => result.current.reset());
+  assert.deepEqual(result.current.errors, {});
+  act(() => result.current.field("displayName").onChange(typed("C")));
+  assert.deepEqual(result.current.errors, {});
+  assert.equal(sent.length, 0);
+});
+
+test("validate refuses a field inside a required input that is absent", () => {
+  serve(() => [204]);
+  const { result } = renderHook(() => useForm(shops.create), { wrapper });
+  let ok: boolean | undefined;
+  act(() => void (ok = result.current.validate(["address.zipCode"])));
+  assert.equal(ok, false);
+  assert.equal(result.current.errors.address?.code, "VAL0004");
+  // The input is there now: its other fields are of no step.
+  act(() => result.current.field("address.zipCode").onChange(typed("75001")));
+  assert.deepEqual(result.current.errors, {});
+});
+
+test("validate refuses a field the API refused, until it changes", async () => {
+  serve(() => [
+    422,
+    { error: { code: "VAL0001", message: "Invalid fields: contact", fields: { contact: { code: "DB0027", message: "is already taken" } } } },
+  ]);
+  const { result } = renderHook(() => useForm(orders.create, { values: { unitPriceCents: 450, contact: "a@b.fr" } }), { wrapper });
+  act(() => result.current.submit());
+  await waitFor(() => assert.equal(result.current.errors.contact?.message, "is already taken"));
+  let ok: boolean | undefined;
+  act(() => void (ok = result.current.validate(["contact"])));
+  assert.equal(ok, false);
+  act(() => void (ok = result.current.validate(["quantity"])));
+  assert.equal(ok, true);
+  // In one handler, before the next render.
+  act(() => {
+    result.current.setValue("contact", "c@d.fr");
+    ok = result.current.validate(["contact"]);
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(result.current.errors, {});
+});
