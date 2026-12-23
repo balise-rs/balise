@@ -1,20 +1,21 @@
 //! What the application's binary does when it starts: serve, or run `config check`.
 
+use balise_core::command::{self, Arg, Args, Parsed};
 use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment, Kind, Requirement, settings};
-use balise_core::error_codes::CFG0008;
+use balise_core::error_codes::{CFG0008, CFG0019};
 use balise_core::event::{Event, Level};
 use balise_core::json::Value;
 use balise_core::limits::RouteLimits;
 use balise_core::log::{self, Format, Logger, Sink};
-use balise_core::registry;
+use balise_core::registry::{self, BinaryCommand};
 
 /// Starts the application. `build` is the environment the binary was built for.
 ///
 /// Without arguments, it loads the configuration and serves. `config check [--env NAME]`
 /// checks the configuration with the strictest rules and exits. `report` writes what an
 /// agent needs of production. The optional modules add their commands, in every build:
-/// `migrate`. A dev build also answers
+/// `migrate`, `user create` and `user password`. A dev build also answers
 /// `routes`, `why <METHOD> <path>`, `describe`, `seed <name>` and the commands of its
 /// optional modules (`schema`), for the CLI.
 pub fn start(files: Files, build: Environment) -> ! {
@@ -29,8 +30,12 @@ pub fn start(files: Files, build: Environment) -> ! {
         [] => serve(files, build, &variables),
         ["config", "check", rest @ ..] => std::process::exit(check(files, build, &variables, rest)),
         ["report"] => std::process::exit(report(files, build, &variables)),
-        [name] if registry::binary_commands().iter().any(|c| c.name == *name) => {
-            std::process::exit(binary_command(files, build, &variables, name))
+        [first, ..]
+            if registry::binary_commands()
+                .iter()
+                .any(|c| group(c) == *first) =>
+        {
+            std::process::exit(module_binary_command(files, build, &variables, &args))
         }
         #[cfg(feature = "dev")]
         ["routes"] => std::process::exit(crate::introspect::routes(files, build, &variables)),
@@ -54,8 +59,10 @@ pub fn start(files: Files, build: Environment) -> ! {
                 &args[1..],
             ))
         }
-        _ => {
-            let event = Event::coded(Level::Error, CFG0008, &[("command", &args.join(" "))]);
+        words => {
+            // The first word only: what follows may be a password typed in the wrong place.
+            let name = words[0].split('=').next().unwrap_or_default();
+            let event = Event::coded(Level::Error, CFG0008, &[("command", name)]);
             println!("{}", event.render_text(color()));
             std::process::exit(2)
         }
@@ -89,27 +96,93 @@ fn serve(files: Files, build: Environment, variables: &[(String, String)]) -> ! 
     crate::run(config, limits, files)
 }
 
-/// A command of an optional module, `migrate`: the configuration loaded as to serve, the
-/// events logged as the app logs them. Returns the exit code.
+/// The first word of a command: `migrate`, `user`.
+fn group(command: &BinaryCommand) -> &'static str {
+    command.name.split(' ').next().unwrap_or(command.name)
+}
+
+/// The command of an optional module `words` names, `migrate` or `user create`, and its
+/// arguments read. Returns the exit code.
+fn module_binary_command(
+    files: Files,
+    build: Environment,
+    variables: &[(String, String)],
+    words: &[String],
+) -> i32 {
+    let commands = || registry::binary_commands().iter();
+    let found = commands().find_map(|command| {
+        let mut rest = words;
+        for part in command.name.split(' ') {
+            rest = rest.split_first().filter(|(word, _)| *word == part)?.1;
+        }
+        Some((command, rest))
+    });
+    let Some((command, given)) = found else {
+        // The first word of a group, alone or with a word that is not one of its commands.
+        let first = words[0].as_str();
+        let mut group: Vec<&BinaryCommand> = commands().filter(|c| group(c) == first).collect();
+        group.sort_by_key(|c| c.name);
+        if words.get(1).is_some_and(|word| word == "--help") {
+            let lines: Vec<String> = group
+                .iter()
+                .map(|c| format!("  ./app {}  {}", c.name, c.about))
+                .collect();
+            println!("{}", lines.join("\n"));
+            return 0;
+        }
+        let names: Vec<String> = group
+            .iter()
+            .map(|c| format!("`{}`", c.name.trim_start_matches(first).trim_start()))
+            .collect();
+        let problem = format!("it is followed by {}", names.join(" or "));
+        println!("{}", command::refused(first, &problem).render_text(color()));
+        return 2;
+    };
+    let args = (command.args)();
+    match command::parse(command.name, &args, given) {
+        Ok(Parsed::Run(args)) => binary_command(files, build, variables, command, args),
+        Ok(Parsed::Help) => {
+            println!("{}", command::usage(command.name, command.about, &args));
+            0
+        }
+        Err(event) => {
+            println!("{}", event.render_text(color()));
+            2
+        }
+    }
+}
+
+/// Runs a command of an optional module: the configuration loaded as to serve, the events
+/// logged as the app logs them. Returns the exit code: `2` for arguments it refuses
+/// (`CFG0019`), `1` for any other error.
 #[allow(clippy::result_large_err)] // once per run: the size costs nothing
 fn binary_command(
     files: Files,
     build: Environment,
     variables: &[(String, String)],
-    name: &str,
+    command: &BinaryCommand,
+    args: Args,
 ) -> i32 {
-    let Some(command) = registry::binary_commands().iter().find(|c| c.name == name) else {
-        return 2;
+    let stop = |events: &[Event], environment| -> ! {
+        if !command.for_people {
+            fail(events, environment);
+        }
+        // For a person, the errors are written as text, not as the app's logs.
+        for event in events {
+            println!("{}", event.render_text(color()));
+        }
+        std::process::exit(1)
     };
     let environment = match load::environment(build, variables) {
         Ok(environment) => environment,
-        Err(event) => fail(&[*event], build),
+        Err(event) => stop(&[*event], build),
     };
     let config = match load::load(&files, environment, build, variables, Mode::Start) {
         Ok(loaded) => loaded.config,
-        Err(errors) => fail(&errors, environment),
+        Err(errors) => stop(&errors, environment),
     };
     log::install(Logger::stdout(config.log_format, config.log_level));
+    registry::configure(&config);
     let ran = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -119,14 +192,21 @@ fn binary_command(
                 for check in registry::startup_checks() {
                     check()?;
                 }
-                (command.run)(&config, &files).await
+                (command.run)(&config, &files, args).await
             })
         });
     match ran {
         Ok(()) => 0,
         Err(event) => {
-            event.emit();
-            1
+            let status = match event.code == Some(CFG0019) {
+                true => 2,
+                false => 1,
+            };
+            match command.for_people {
+                true => println!("{}", event.render_text(color())),
+                false => event.emit(),
+            }
+            status
         }
     }
 }
@@ -144,12 +224,23 @@ fn fail(events: &[Event], environment: Environment) -> ! {
 /// `config check [--env NAME]`: every problem is an error, whatever the environment. Returns
 /// the exit code.
 fn check(files: Files, build: Environment, variables: &[(String, String)], args: &[&str]) -> i32 {
-    let environment = match args {
-        [] => load::environment(build, variables),
-        ["--env", name] => load::environment(build, &[("BALISE_ENV".into(), name.to_string())]),
-        _ => {
-            let command = format!("config check {}", args.join(" "));
-            let event = Event::coded(Level::Error, CFG0008, &[("command", &command)]);
+    let declared = [Arg::option(
+        "env",
+        "dev|test|prod",
+        "the environment checked, instead of the binary's",
+    )];
+    let given: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let environment = match command::parse("config check", &declared, &given) {
+        Ok(Parsed::Run(args)) => match args.value("env") {
+            Some(name) => load::environment(build, &[("BALISE_ENV".into(), name.to_string())]),
+            None => load::environment(build, variables),
+        },
+        Ok(Parsed::Help) => {
+            let about = "Checks the configuration with the strictest rules, then exits.";
+            println!("{}", command::usage("config check", about, &declared));
+            return 0;
+        }
+        Err(event) => {
             println!("{}", event.render_text(color()));
             return 2;
         }

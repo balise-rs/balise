@@ -371,12 +371,28 @@ pub fn app_commands() -> &'static [AppCommand] {
 }
 
 /// A command of the app's binary added by an optional module, in every build: `migrate`, for
-/// a step of the deploy. It runs in the runtime, logs as the app does, and its error stops it
-/// with the exit code `1`.
+/// a step of the deploy, `user create`. It runs in the runtime, and its error stops it with
+/// the exit code `1`.
 pub struct BinaryCommand {
+    /// One word, `migrate`, or two, `user create`: the first is then shared by the commands
+    /// of a group.
     pub name: &'static str,
-    pub run: StartupTask,
+    /// What it does, for its `--help`.
+    pub about: &'static str,
+    /// What it takes: a function, since it may follow the app's models.
+    pub args: fn() -> Vec<crate::command::Arg>,
+    /// Its errors are for a person or a script that reads them: written as text, never to the
+    /// logs, since they may repeat what was typed.
+    pub for_people: bool,
+    pub run: BinaryRun,
 }
+
+/// What a [`BinaryCommand`] runs, given its arguments.
+pub type BinaryRun = for<'a> fn(
+    &'a Config,
+    &'a Files,
+    crate::command::Args,
+) -> Pin<Box<dyn Future<Output = Result<(), Event>> + Send + 'a>>;
 
 #[doc(hidden)]
 #[linkme::distributed_slice]

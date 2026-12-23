@@ -4074,6 +4074,7 @@ session.lifetime = "30d"
 - `CFG0016` Secret not set
 - `CFG0017` Not a setting of the app
 - `CFG0018` Settings read outside the app
+- `CFG0019` Wrong arguments for a command of the app's binary
 - `CLI0001` Unknown command
 - `CLI0002` Unknown option
 - `CLI0003` Missing argument

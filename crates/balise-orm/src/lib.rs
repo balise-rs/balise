@@ -173,7 +173,10 @@ balise_core::__register_binary_command!(
     MIGRATE_COMMAND,
     balise_core::registry::BinaryCommand {
         name: "migrate",
-        run: |config, files| Box::pin(migrate(config, files)),
+        about: "Applies the migrations embedded in this binary, then exits: the step of a deploy that migrates apart.",
+        args: Vec::new,
+        for_people: false,
+        run: |config, files, _| Box::pin(migrate(config, files)),
     }
 );
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

@@ -82,7 +82,7 @@ Balise cannot know which one is meant to win.
     CFG0008 {
         title: "Unknown command of the app's binary",
         message: "Unknown command `{command}`",
-        fix: "Run the app without arguments to serve, with `config check [--env dev|test|prod]` to check its configuration, with `report` for what an agent needs of production, and, with the `orm` module, with `migrate` to apply its migrations.",
+        fix: "Run the app without arguments to serve, with `config check [--env dev|test|prod]` to check its configuration, with `report` for what an agent needs of production, with `migrate` to apply its migrations (`orm` module), and with `user create` or `user password` for an account (`auth` module).",
         explanation: r#"
 The app's binary serves without arguments. Its command is `config check`, which reads the
 configuration of an environment with the strictest rules and exits: `0` when it is valid,
@@ -91,7 +91,10 @@ stdout, what an agent needs of production: the versions, the configuration witho
 secrets, and with the `orm` module the findings of every instance and the database's real
 sizes. With the `orm` module,
 `migrate` applies the migrations the binary embeds and exits, for a step of the deploy that
-migrates apart (`database.migrations = "separate"`).
+migrates apart (`database.migrations = "separate"`). With the `auth` module, `user create`
+creates an account and `user password` changes the password of one, from the machine that runs
+the app; `--help` says what each takes. The message names the command only: what followed it
+may be a password.
 
 A dev build also answers `routes` and `why <METHOD> <path>`, for `balise routes` and
 `balise why`.
@@ -236,6 +239,19 @@ read once when the app is built, so a test cannot change them: write them in `[e
 A struct with `#[derive(Settings)]` is a parameter of a handler, a guard, a task or a startup
 function. Its values come from the configuration the app loaded; in a test, `TestApp` loads
 the test's. Code run without the app has none.
+"#,
+    }
+    CFG0019 {
+        title: "Wrong arguments for a command of the app's binary",
+        message: "`{command}`: {problem}",
+        fix: "`./app {command} --help` lists what it takes. A password is never an argument.",
+        explanation: r#"
+A command of the app's binary was given an argument it does not take: an unknown option, an
+option without its value, a word too many, or `user` without `create` or `password`. The
+message names the command or the option, never a value: what was typed where it does not
+belong may be a password, and these messages end up in the output of a deploy.
+
+The command exits with `2`, and nothing was done. `--help` shows what it takes.
 "#,
     }
 }

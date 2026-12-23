@@ -3,6 +3,7 @@
 #[cfg(feature = "runtime")]
 pub mod after;
 pub mod body;
+pub mod command;
 pub mod config;
 #[cfg(feature = "runtime")]
 pub mod cookies;
