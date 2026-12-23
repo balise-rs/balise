@@ -341,6 +341,42 @@ async fn a_draft_is_rehearsed_on_rows_before_it_is_frozen() {
     }
 }
 
+/// A backfill that no column change asks for, in the part for SQL written by hand, after a
+/// `CHECK` that the generated part changes to accept its rows.
+#[tokio::test(flavor = "current_thread")]
+async fn a_backfill_in_the_sql_part_is_checked_and_rehearsed() {
+    for (engine, url) in engines() {
+        let config = config(engine, url.as_deref());
+        let mut files = files(engine);
+        let first = &files.migrations[0];
+        let frozen = || Migration {
+            name: first.name,
+            sql: first.sql,
+            schema: first.schema,
+        };
+        // The name of a shop copied to a second row: an `INSERT … SELECT` on the rows.
+        let backfill = |column: &str| {
+            required_city(
+                engine,
+                "UPDATE shops SET city = name;",
+                Some(&format!(
+                    "CREATE TABLE cities (name text NOT NULL);\nINSERT INTO cities (name) SELECT {column} FROM shops;"
+                )),
+            )
+        };
+        files.migrations = Box::leak(Box::new([frozen(), backfill("nam")]));
+        let error = check_draft(&config, &files).await.unwrap_err();
+        assert_eq!(error.code.map(|c| c.code()), Some("DB0014"), "{engine:?}");
+        files.migrations = Box::leak(Box::new([frozen(), backfill("city")]));
+        check_draft(&config, &files).await.unwrap();
+        let rehearsal = rehearse(&config, &files).await.unwrap();
+        assert!(
+            rehearsal.ran && rehearsal.stopped.is_none(),
+            "{engine:?}: {rehearsal:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn rehearsal_reports_fewer_rows_only_for_tables_the_draft_touches() {
     use balise_orm::snapshot::{Snapshot, SnapshotColumn, SnapshotTable};

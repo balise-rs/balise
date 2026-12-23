@@ -84,7 +84,7 @@ src/
 {{#if auth}}  users/          the `User` model: who signs in
   auth/           sign-up, sign-in and sign-out routes, the app's to adapt
 {{/if}}{{#if orm}}  seeds/          the datasets of the dev database: `dev.rs` is loaded in a new one
-migrations/       written by Balise from the models: never by hand, except data steps
+migrations/       written by Balise from the models: never by hand, except data steps and `-- sql: written by hand`
 build.rs          builds the app again when a migration changes
 {{/if}}{{#if front}}frontend/
   src/balise/     the client of the API, generated: never edited by hand
@@ -370,6 +370,10 @@ also builds every extra service that has a `build:` section (named from its `ima
   moves under its `-- before drop:` line, before the drops: an `INSERT … SELECT` into the
   table that replaces it. `balise check` runs what you write
   against a database of the migrations, and points at the line that fails.
+- SQL that no such line asks for, such as a backfill that gives each existing row the row of
+  a new enum variant: `balise migrate --sql`, then write it under `-- sql: written by hand`,
+  at the end of the draft. It runs after the generated changes, and is kept and frozen with
+  them. Written anywhere else, it is refused (`DB0058`) rather than erased.
 - Once the change works: `balise migrate freeze`, which makes the draft a migration, never
   edited afterwards. It first runs the draft on rows: a data step that leaves some out is
   refused (`DB0047`). A breaking change (`DB0008`) is the user's decision: tell them.

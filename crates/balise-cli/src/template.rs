@@ -274,11 +274,12 @@ fn draft(choices: &Choices) -> Vec<(String, Vec<u8>)> {
         &steps,
         &Default::default(),
     );
+    let schema = crate::migrations::draft_schema(&models, None, &up);
     vec![
         ("migrations/draft/up.sql".to_string(), up.into_bytes()),
         (
             "migrations/draft/schema.json".to_string(),
-            models.to_json().into_bytes(),
+            schema.into_bytes(),
         ),
     ]
 }
