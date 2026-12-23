@@ -54,6 +54,10 @@ Two separate worlds:
 - The core never assumes an optional module is present; modules plug into it through extension points.
 → Details: [engine.md](engine.md)
  
+## Commands of the app
+
+The binary serves without arguments; with them it runs one command and exits. A command is a function declared with `#[balise::command]`, registered like a route. The engine reads its arguments before loading anything, then runs it as a task: the same services, the same transaction, committed when it succeeds. It is a process of its own beside the server, sharing the database and storage, not the server's memory. `balise run` builds the app and runs one in dev. → [application.md](application.md#commands)
+
 ## The life of a request
  
 1. At startup, the process builds the routing table, the connection pool, and the shared state once and for all. The application is never recreated per request.
