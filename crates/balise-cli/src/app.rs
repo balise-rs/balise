@@ -133,7 +133,7 @@ pub fn run_command(
             compose.database_up(context.machine)?;
         }
         let running = compose.running(context.machine)?;
-        if context.interactive {
+        if context.interactive && !context.machine.installed("cargo") {
             let _ = writeln!(context.output, "{}", docker::note(running));
         }
         let name = project::package_name(root).unwrap_or_default();
@@ -150,7 +150,10 @@ pub fn run_command(
             Link::Passed { terminal: true } => {
                 compose.command_at_terminal(running, &script, args)?
             }
-            _ => compose.command(running, &script, args)?,
+            // Without a terminal, `exec` leaves the command running in the container when
+            // this process is interrupted, and it would commit: a container of its own is
+            // passed the signal.
+            _ => compose.command(false, &script, args)?,
         }
     };
     let ran = match stdio {
