@@ -50,14 +50,27 @@ Sources, from highest to lowest priority:
 | `storage.dir` | `storage` | `BALISE_STORAGE_DIR` |
 | `pagination.per_page` | `20` | `BALISE_PAGINATION_PER_PAGE` |
 | `pagination.max_per_page` | `100` | `BALISE_PAGINATION_MAX_PER_PAGE` |
+| `realtime.buffer` | `256`: the events that may wait for one connection | `BALISE_REALTIME_BUFFER` |
+| `realtime.recheck` | `60s` | `BALISE_REALTIME_RECHECK` |
+| `realtime.heartbeat` | `25s` | `BALISE_REALTIME_HEARTBEAT` |
+| `realtime.max_channels` | `50`: the channels of one connection | `BALISE_REALTIME_MAX_CHANNELS` |
+| `realtime.source_linger` | `10s`, or `0s` to stop a source at once | `BALISE_REALTIME_SOURCE_LINGER` |
+| `security.trusted_origins` | none | `BALISE_SECURITY_TRUSTED_ORIGINS` |
 | `log.format` | `text` in dev, `json` in test and prod | `BALISE_LOG_FORMAT` |
 | `log.level` | `info` | `BALISE_LOG_LEVEL` |
 | `build.output` (read by `balise build`) | `image`, or `binary` | `BALISE_BUILD_OUTPUT` |
 | `page.timeout` (read by `balise page`) | `15s` | `BALISE_PAGE_TIMEOUT` |
 | `call.timeout` (read by `balise call`) | `15s` | `BALISE_CALL_TIMEOUT` |
 | `call.settle` (read by `balise call` and `balise mails`) | `2s`, or `0s` to not wait | `BALISE_CALL_SETTLE` |
+| `session.lifetime` (`auth` module) | `30d` | `BALISE_SESSION_LIFETIME` |
+| `session.idle` (`auth` module) | `7d` | `BALISE_SESSION_IDLE` |
 | `session.cache` (`auth` module) | `10s`, or `0` | `BALISE_SESSION_CACHE` |
 | `app.url` (`auth` module) | `http://localhost:<port>` in dev and test; none in prod (required for email sign-in, `AUTH0006`; in prod, `https://` is required outside bare loopback because the session cookie is `Secure`, `AUTH0007`) | `BALISE_APP_URL` |
+| `auth.sign_up` (`auth` module) | `link`, or `password` | `BALISE_AUTH_SIGN_UP` |
+| `auth.confirm_ttl` (`auth` module) | `1d` | `BALISE_AUTH_CONFIRM_TTL` |
+| `auth.reset_ttl` (`auth` module) | `1h` | `BALISE_AUTH_RESET_TTL` |
+| `auth.lockout` (`auth` module) | `15min`: the first wait of an identifier with too many failed sign-ins | `BALISE_AUTH_LOCKOUT` |
+| `auth.max_failures` (`auth` module) | `10` | `BALISE_AUTH_MAX_FAILURES` |
 | `database.engine` (`orm` module) | none (`DB0001`) | `BALISE_DATABASE_ENGINE` |
 | `database.url` (`orm` module, secret) | SQLite: `database.sqlite3` in `storage.dir`; PostgreSQL: none (`DB0016`) | `BALISE_DATABASE_URL`, `DATABASE_URL` |
 | `database.pool_size` (`orm` module) | `10` | `BALISE_DATABASE_POOL_SIZE` |
@@ -75,6 +88,10 @@ Sources, from highest to lowest priority:
 | `http.max_redirects` (`http` module) | `0` | `BALISE_HTTP_MAX_REDIRECTS` |
 | `http.idle_timeout` (`http` module) | `60s` | `BALISE_HTTP_IDLE_TIMEOUT` |
 | `http.max_event` (`http` module) | `1MB` | `BALISE_HTTP_MAX_EVENT` |
+| `mail.from` (`mail` module) | none: mails captured in dev and test come from `app@localhost`; required in prod (`MAIL0004`) | `BALISE_MAIL_FROM` |
+| `mail.smtp_url` (`mail` module, secret) | none; required in prod (`MAIL0004`) | `BALISE_MAIL_SMTP_URL`, `SMTP_URL` |
+| `mail.poll` (`mail` module, with `orm`) | `5s` | `BALISE_MAIL_POLL` |
+| `mail.max_attempts` (`mail` module, with `orm`) | `10`, 1 to 100 | `BALISE_MAIL_MAX_ATTEMPTS` |
 
 With several instances, every one runs a worker of the `jobs` module, and a job is run by one: the settings above are per instance, while per-job `concurrency` and `rate` options on `#[balise::job(…)]` hold across all instances. A deploy that replaces instances one by one loses no job: a job running when its instance stops is waited for up to `shutdown.timeout`, then taken again by another instance once its lease ends (the job's time limit, or the longest time limit when claimed together, plus a minute), so a deploy is also when jobs run twice in part: keep their effects on outside services safe to repeat. A job with a `schedule` runs once per period across the instances, whatever their number; the instances need no leader and no setting for it. Migrations come first: the tables `balise_jobs`, `balise_job_schedules` and `balise_job_rates` must exist before the new version's worker starts (`balise migrate` with `database.migrations = "separate"`).
 
