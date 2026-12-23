@@ -36,11 +36,15 @@ src/
 
 ### In a Cargo workspace
 
-A project may be a member of a workspace, to share a crate of types with other programs: add its folder to `members`, move `Cargo.lock` and the `[profile]` sections to the workspace's root, and declare `balise` in the member's own `Cargo.toml`, with its features. The commands that run with this machine's cargo (`check`, `dev --native`, `migrate`, `routes`, `why`, `generate`, `add`…) work as in a project alone: they build where cargo says, and give files relative to the project (`src/orders/mod.rs`). What the app prints itself (the production logs, the terminal of `balise dev`, the body of an error answered in dev) keeps the path cargo gives, from the workspace's root. What does not work:
+A project may be a member of a workspace, to share a crate of types with other programs: add its folder to `members`, move `Cargo.lock` and the `[profile]` sections to the workspace's root, and declare `balise` in the member's own `Cargo.toml`, with its features. The commands that run with this machine's cargo (`check`, `dev --native`, `migrate`, `routes`, `why`, `generate`, `add`…) work as in a project alone: they build where cargo says, and give files relative to the project (`src/orders/mod.rs`). What the app prints itself (the production logs, the terminal of `balise dev`, the body of an error answered in dev) keeps the path cargo gives, from the workspace's root.
+
+The crates the project depends on by a path are followed, directly or not: `balise dev` rebuilds after a change in one, and `balise audit` counts them among the sources it ran. That is their `Cargo.toml`, `build.rs` and sources, and the workspace's `Cargo.toml`; not the paths of `[patch]`, nor the files outside `src/` that `include_str!` reads. They hold no routes and no models.
+
+On PostgreSQL, a member the dev container cannot build (below) runs `test`, `audit`, `seed`, `jobs` and `run` with this machine's cargo when `DATABASE_URL` is set. It must name a server of yours (`compose.yaml` publishes none): the tests create and drop databases of their own there, so its user must be allowed to, and `seed` empties the database it names, which must be on this machine (`DEV0047`). Without `DATABASE_URL`, they ask for it (`DEV0046`).
+
+What does not work:
 
 - `balise dev` and `balise build` with Docker, which see the project's folder only, when the project inherits from the workspace (`workspace = true`) or depends on a crate outside its folder (`DEV0046`). Use `balise dev --native`.
-- On PostgreSQL, `test`, `audit`, `seed` and `jobs` run in the dev container: the same limit applies.
-- A shared crate is not watched: after a change there, restart `balise dev`, and run `balise audit` again. It holds no routes and no models.
 - `balise new` inside a workspace.
 
 ## Starting the app

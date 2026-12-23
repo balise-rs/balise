@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use balise_core::config::load::{self, Files, Mode};
 use balise_core::config::{Config, Environment};
@@ -119,21 +120,7 @@ fn cargo_metadata(root: &Path) -> Option<Metadata> {
     if let Some(found) = asked.get(root) {
         return Some(found.clone());
     }
-    let output = Command::new("cargo")
-        .args([
-            "metadata",
-            "--no-deps",
-            "--format-version",
-            "1",
-            "--offline",
-        ])
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let value = balise_core::json::parse(&output.stdout).ok()?;
+    let value = ask_metadata(root, None)?;
     let path = |value: &Value, key| crate::value::text(value, key).map(PathBuf::from);
     let here = std::fs::canonicalize(root).ok()?;
     let package = crate::value::array(&value, "packages")
@@ -147,6 +134,31 @@ fn cargo_metadata(root: &Path) -> Option<Metadata> {
     };
     asked.insert(root.to_path_buf(), found.clone());
     Some(found)
+}
+
+/// What `cargo metadata --no-deps` answers for the project at `root`, or for another
+/// `manifest`: the packages of its workspace and what each depends on. No resolution, so no
+/// network, no `Cargo.lock` written, and nothing to download.
+fn ask_metadata(root: &Path, manifest: Option<&Path>) -> Option<Value> {
+    let mut command = Command::new("cargo");
+    command.args([
+        "metadata",
+        "--no-deps",
+        "--format-version",
+        "1",
+        "--offline",
+    ]);
+    if let Some(manifest) = manifest {
+        command.arg("--manifest-path").arg(manifest);
+    }
+    let output = command
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    balise_core::json::parse(&output.stdout).ok()
 }
 
 /// Whether the project is surely not a member of a workspace above it, without asking cargo.
@@ -286,6 +298,15 @@ pub fn compiler_path(root: &Path, file: &str) -> String {
     }
 }
 
+/// `file` as the project at `root` names it: `src/main.rs`, or `../shared/src/lib.rs` for a
+/// file of a shared crate, which is canonical.
+pub(crate) fn shown(root: &Path, file: &Path) -> PathBuf {
+    match file.strip_prefix(root) {
+        Ok(local) => local.to_path_buf(),
+        Err(_) => PathBuf::from(relative(&canonical(root), file)),
+    }
+}
+
 /// `file` from `folder`, both absolute.
 fn relative(folder: &Path, file: &Path) -> String {
     let shared = folder
@@ -309,34 +330,14 @@ fn relative(folder: &Path, file: &Path) -> String {
 fn outside_folder(root: &Path) -> Option<String> {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
     let inherits = !has_workspace_table(&manifest);
-    let mut section = String::new();
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('#') {
-            continue;
+    for line in manifest_lines(&manifest) {
+        if inherits && line.compact.contains("workspace=true") {
+            return Some(format!(
+                "`{}` in `[{}]` comes from a workspace",
+                line.text, line.section
+            ));
         }
-        if line.starts_with('[') {
-            section = line.trim_matches(['[', ']']).to_string();
-            continue;
-        }
-        let compact: String = line.split_whitespace().collect();
-        if inherits && (compact.contains("workspace=true")) {
-            return Some(format!("`{line}` in `[{section}]` comes from a workspace"));
-        }
-        let (dependency, key) = match section.rsplit_once("dependencies.") {
-            Some((_, name)) => (name, compact.as_str()),
-            None if section.ends_with("dependencies") => {
-                let name = compact.split(['=', '.']).next().unwrap_or_default();
-                let start = compact.find("{path=").map(|at| at + 1);
-                let start = start.or_else(|| compact.find(",path=").map(|at| at + 1));
-                let start = start.or_else(|| compact.find(".path=").map(|at| at + 1));
-                (name, start.map_or("", |at| &compact[at..]))
-            }
-            None => continue,
-        };
-        let path = key
-            .strip_prefix("path=")
-            .and_then(|value| value.split(['"', '\'']).nth(1));
-        if let Some(path) = path
+        if let Some((dependency, path)) = line.path_dependency()
             && dependency != "balise"
             && leaves(Path::new(path))
         {
@@ -346,6 +347,345 @@ fn outside_folder(root: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// A line of a manifest, under its section.
+struct ManifestLine<'a> {
+    section: String,
+    text: &'a str,
+    /// Without its spaces.
+    compact: String,
+}
+
+/// The lines of a manifest that are neither comments nor section headers.
+fn manifest_lines(manifest: &str) -> impl Iterator<Item = ManifestLine<'_>> {
+    let mut section = String::new();
+    manifest.lines().map(str::trim).filter_map(move |text| {
+        if text.starts_with('#') {
+            return None;
+        }
+        if text.starts_with('[') {
+            section = text.trim_matches(['[', ']']).to_string();
+            return None;
+        }
+        Some(ManifestLine {
+            section: section.clone(),
+            text,
+            compact: text.split_whitespace().collect(),
+        })
+    })
+}
+
+impl ManifestLine<'_> {
+    /// The dependency this line gives a path to, and that path, as written.
+    fn path_dependency(&self) -> Option<(&str, &str)> {
+        let compact = self.compact.as_str();
+        let (dependency, key) = match self.section.rsplit_once("dependencies.") {
+            Some((_, name)) => (name, compact),
+            None if self.section.ends_with("dependencies") => {
+                let name = compact.split(['=', '.']).next().unwrap_or_default();
+                let start = compact.find("{path=").map(|at| at + 1);
+                let start = start.or_else(|| compact.find(",path=").map(|at| at + 1));
+                let start = start.or_else(|| compact.find(".path=").map(|at| at + 1));
+                (name, start.map_or("", |at| &compact[at..]))
+            }
+            None => return None,
+        };
+        let path = key.strip_prefix("path=")?.split(['"', '\'']).nth(1)?;
+        Some((dependency, path))
+    }
+}
+
+/// A crate of this machine the project depends on by a path, directly or not: what the app
+/// is built from besides its own folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedCrate {
+    /// Canonical when it exists.
+    pub folder: PathBuf,
+    /// The folder of its library, when it is not under `src/`.
+    pub lib: Option<PathBuf>,
+    /// Only the project's tests are built from it.
+    pub dev_only: bool,
+}
+
+/// The shared crates of a project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shared {
+    pub crates: Vec<SharedCrate>,
+    /// The `Cargo.toml` of the workspace the project is a member of.
+    pub workspace: Option<PathBuf>,
+    /// Cargo could read every manifest; otherwise some crates may be missing from the list.
+    pub complete: bool,
+}
+
+/// A manifest as it was when read: when it changed, and its size.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(file: &Path) -> Stamp {
+    let meta = std::fs::metadata(file).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The crates the project at `root` depends on by a path. A dependency named `balise` is not
+/// one: a checkout of Balise builds the CLI too. Cargo is asked only for a project that is a
+/// member of a workspace or has such a dependency, and again once one of the manifests read
+/// changed.
+pub fn shared_crates(root: &Path) -> Shared {
+    type Answers = BTreeMap<PathBuf, (Vec<(PathBuf, Stamp)>, Shared)>;
+    static ASKED: Mutex<Answers> = Mutex::new(BTreeMap::new());
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    if alone(root)
+        && manifest_lines(&manifest)
+            .filter_map(|line| Some(line.path_dependency()?.0 == "balise"))
+            .all(|balise| balise)
+    {
+        return Shared {
+            complete: true,
+            ..Shared::default()
+        };
+    }
+    let mut asked = ASKED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((stamps, found)) = asked.get(root)
+        && stamps.iter().all(|(file, then)| stamp(file) == *then)
+    {
+        return found.clone();
+    }
+    let started = SystemTime::now() - Duration::from_millis(100);
+    let found = walk(root, &manifest);
+    let stamps: Vec<(PathBuf, Stamp)> = found
+        .crates
+        .iter()
+        .map(|shared| shared.folder.join("Cargo.toml"))
+        .chain(found.workspace.clone())
+        .chain([root.join("Cargo.toml")])
+        .map(|file| {
+            let now = stamp(&file);
+            (file, now)
+        })
+        .collect();
+    // A manifest written while cargo was reading may not be the one it read.
+    let settled = stamps
+        .iter()
+        .all(|(_, stamp)| stamp.is_some_and(|(modified, _)| modified < started));
+    match found.complete && settled {
+        true => asked.insert(root.to_path_buf(), (stamps, found.clone())),
+        false => asked.remove(root),
+    };
+    found
+}
+
+/// What one package of cargo's answers says.
+#[derive(Default)]
+struct Package {
+    /// Its dependencies by a path: the folder, and whether it is a dev-dependency.
+    paths: Vec<(PathBuf, bool)>,
+    lib: Option<PathBuf>,
+}
+
+/// The packages of an answer of `cargo metadata`, by canonical folder.
+fn packages(answer: &Value, into: &mut BTreeMap<PathBuf, Package>) {
+    use crate::value::{array, text};
+    for package in array(answer, "packages") {
+        let Some(folder) = text(package, "manifest_path").and_then(|m| Path::new(m).parent())
+        else {
+            continue;
+        };
+        let folder = canonical(folder);
+        let paths = array(package, "dependencies")
+            .iter()
+            .filter(|dependency| text(dependency, "name") != Some("balise"))
+            .filter_map(|dependency| {
+                let path = canonical(Path::new(text(dependency, "path")?));
+                Some((path, text(dependency, "kind") == Some("dev")))
+            })
+            .collect();
+        let lib = array(package, "targets")
+            .iter()
+            .filter(|target| {
+                !array(target, "kind").iter().any(|kind| {
+                    matches!(
+                        kind,
+                        Value::Text(kind)
+                            if ["bin", "test", "bench", "example", "custom-build"]
+                                .contains(&kind.as_str())
+                    )
+                })
+            })
+            .filter_map(|target| Path::new(text(target, "src_path")?).parent())
+            .map(canonical)
+            .find(|lib| !lib.starts_with(folder.join("src")));
+        into.insert(folder, Package { paths, lib });
+    }
+}
+
+/// Follows the dependencies by a path from the project: all of its own, then the normal and
+/// build ones of each crate, as cargo builds them.
+fn walk(root: &Path, manifest: &str) -> Shared {
+    let here = canonical(root);
+    let mut known = BTreeMap::new();
+    let first = ask_metadata(root, None);
+    if let Some(answer) = &first {
+        packages(answer, &mut known);
+    }
+    let workspace = match alone(root) {
+        true => None,
+        false => first
+            .as_ref()
+            .and_then(|answer| crate::value::text(answer, "workspace_root"))
+            .map(|folder| Path::new(folder).join("Cargo.toml"))
+            .or_else(|| {
+                here.ancestors()
+                    .skip(1)
+                    .map(|folder| folder.join("Cargo.toml"))
+                    .find(|file| {
+                        std::fs::read_to_string(file).is_ok_and(|text| has_workspace_table(&text))
+                    })
+            }),
+    };
+    let mut found = Shared {
+        crates: Vec::new(),
+        workspace,
+        complete: true,
+    };
+    let Some(root_paths) = known.get(&here).map(|package| package.paths.clone()) else {
+        // Cargo cannot read the project: what its manifests name is still watched, so that
+        // the crate that is missing is seen when it appears.
+        found.complete = false;
+        let above = found
+            .workspace
+            .as_ref()
+            .and_then(|file| Some((file.parent()?, std::fs::read_to_string(file).ok()?)));
+        for (folder, text) in [(here.as_path(), manifest.to_string())]
+            .into_iter()
+            .chain(above)
+        {
+            for line in manifest_lines(&text) {
+                let Some((name, path)) = line.path_dependency() else {
+                    continue;
+                };
+                let path = canonical(&folder.join(path));
+                if name != "balise" && path != here {
+                    add(
+                        &mut found.crates,
+                        &here,
+                        SharedCrate {
+                            folder: path,
+                            lib: None,
+                            dev_only: line.section.contains("dev-dependencies"),
+                        },
+                    );
+                }
+            }
+        }
+        return found;
+    };
+    let mut visited = std::collections::BTreeSet::from([here.clone()]);
+    for dev_only in [false, true] {
+        let mut queue: std::collections::VecDeque<PathBuf> = root_paths
+            .iter()
+            .filter(|(_, dev)| *dev == dev_only)
+            .map(|(path, _)| path.clone())
+            .collect();
+        while let Some(folder) = queue.pop_front() {
+            if !visited.insert(folder.clone()) {
+                continue;
+            }
+            // Not a member of the project's workspace: asked for itself.
+            if !known.contains_key(&folder)
+                && let Some(answer) = ask_metadata(root, Some(&folder.join("Cargo.toml")))
+            {
+                packages(&answer, &mut known);
+            }
+            let lib = match known.get(&folder) {
+                Some(package) => {
+                    let below = package.paths.iter().filter(|(_, dev)| !dev);
+                    queue.extend(below.map(|(path, _)| path.clone()));
+                    package.lib.clone()
+                }
+                None => {
+                    found.complete = false;
+                    None
+                }
+            };
+            add(
+                &mut found.crates,
+                &here,
+                SharedCrate {
+                    folder,
+                    lib,
+                    dev_only,
+                },
+            );
+        }
+    }
+    found
+}
+
+/// Adds a shared crate, unless the project's `src/` already holds it.
+fn add(crates: &mut Vec<SharedCrate>, root: &Path, shared: SharedCrate) {
+    if !shared.folder.starts_with(root.join("src")) {
+        crates.push(shared);
+    }
+}
+
+/// `path` canonical, or without its `.` and `..` when nothing is there yet.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let mut plain = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    plain.pop();
+                }
+                part => plain.push(part),
+            }
+        }
+        plain
+    })
+}
+
+/// The files the project is built from outside its own folders: of each shared crate its
+/// manifest, build script and sources, and the workspace's manifest. With `dev`, those of the
+/// crates only the tests use too. Some may not exist.
+pub fn shared_files(shared: &Shared, dev: bool) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = shared.workspace.clone().into_iter().collect();
+    for krate in shared.crates.iter().filter(|krate| dev || !krate.dev_only) {
+        files.push(krate.folder.join("Cargo.toml"));
+        files.push(krate.folder.join("build.rs"));
+        files_under(&krate.folder.join("src"), true, &mut files);
+        if let Some(lib) = &krate.lib {
+            files_under(lib, true, &mut files);
+        }
+    }
+    files
+}
+
+/// Adds the files under `dir` to `files`; with `skip`, not those of `target/` folders and of
+/// hidden ones.
+pub fn files_under(dir: &Path, skip: bool, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // The type the directory gives, without reading each file's metadata a second time;
+        // a link is read through, as its target.
+        let directory = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+            Ok(kind) => kind.is_dir(),
+            Err(_) => false,
+        };
+        if !directory {
+            files.push(entry.path());
+            continue;
+        }
+        let name = entry.file_name();
+        if !(skip && (name == "target" || name.to_string_lossy().starts_with('.'))) {
+            files_under(&entry.path(), skip, files);
+        }
+    }
 }
 
 /// Whether a relative `path` goes out of the folder it starts from.
@@ -564,5 +904,55 @@ timeout = "20s"
         });
         assert_eq!(loaded.port, 4200);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// A workspace whose `app` shares crates, for the tests of what follows them: `app` uses
+/// `shared`, which uses `deeper`; its tests use `testing`; `away` is outside the workspace,
+/// and `balise` stands for a checkout of Balise. `shared` uses `app` in its own tests.
+#[cfg(test)]
+pub(crate) mod workspace_fixture {
+    use std::path::{Path, PathBuf};
+
+    pub fn write(root: &Path, file: &str, content: &str) {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    pub fn package(name: &str, rest: &str) -> String {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{rest}")
+    }
+
+    /// The folder that holds the workspace `ws/` and `away/`.
+    pub fn create(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("balise-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        write(
+            &folder,
+            "ws/Cargo.toml",
+            "[workspace]\nmembers = [\"app\"]\nresolver = \"3\"\n",
+        );
+        let app = "[dependencies]\nbalise = { path = \"../balise\" }\nshared = { path = \"../shared\" }\naway = { path = \"../../away\" }\n[dev-dependencies]\ntesting = { path = \"../testing\" }\n";
+        for (at, name, dependencies) in [
+            ("ws/app", "app", app),
+            (
+                "ws/shared",
+                "shared",
+                "[dependencies]\ndeeper = { path = \"../deeper\" }\n[dev-dependencies]\napp = { path = \"../app\" }\n",
+            ),
+            ("ws/deeper", "deeper", ""),
+            ("ws/testing", "testing", ""),
+            ("ws/balise", "balise", ""),
+            ("away", "away", "[workspace]\n"),
+        ] {
+            write(
+                &folder,
+                &format!("{at}/Cargo.toml"),
+                &package(name, dependencies),
+            );
+            write(&folder, &format!("{at}/src/lib.rs"), "");
+        }
+        folder
     }
 }

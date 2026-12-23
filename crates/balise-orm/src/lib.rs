@@ -105,6 +105,9 @@ pub mod migration;
 pub mod snapshot;
 #[doc(hidden)]
 pub mod sql;
+// For `balise seed`, which empties the database: whether it is on this machine.
+#[doc(hidden)]
+pub use tls::database_on_this_machine;
 
 pub use db::{Db, Params, RawUnscoped, Row, row_column};
 #[cfg(feature = "fake")]

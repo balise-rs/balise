@@ -4474,6 +4474,7 @@ session.lifetime = "30d"
 - `DEV0044` The dev database is still recovering
 - `DEV0045` The front-end tests could not run
 - `DEV0046` The dev container cannot build a project that needs its workspace
+- `DEV0047` `seed` only empties a database of this machine
 - `EXT0001` Unclassified error
 - `FILE0001` File too large
 - `FILE0002` Wrong file type
