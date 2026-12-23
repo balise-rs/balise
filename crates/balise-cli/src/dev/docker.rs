@@ -859,16 +859,20 @@ fn write_env(root: &Path, variables: &[(&str, String)]) {
     }
 }
 
-/// What a command run without Rust on the machine says about it.
-pub fn note(running: bool) -> &'static str {
-    match running {
+/// What a command run in the dev container says about it when this machine has no Rust.
+/// `None` when it has: there is nothing to install.
+pub fn note(running: bool, machine: &dyn Machine) -> Option<&'static str> {
+    if machine.installed("cargo") {
+        return None;
+    }
+    Some(match running {
         true => {
             "No Rust on this machine: ran in the running dev container, which is slower. Installing Rust (https://rustup.rs) makes it faster."
         }
         false => {
             "No Rust on this machine: ran in a temporary dev container, which is slower. Installing Rust (https://rustup.rs), or keeping `balise dev` running, makes it faster."
         }
-    }
+    })
 }
 
 /// The last line of standard output as JSON.
@@ -1456,6 +1460,58 @@ mod tests {
         ) -> Result<String, String> {
             Err("failed".into())
         }
+    }
+
+    /// A machine with Docker, and Rust only when `cargo` says so.
+    struct Tools {
+        cargo: bool,
+    }
+
+    impl Machine for Tools {
+        fn installed(&self, program: &str) -> bool {
+            match program {
+                "cargo" => self.cargo,
+                _ => true,
+            }
+        }
+        fn docker_running(&self) -> bool {
+            true
+        }
+        fn os(&self) -> String {
+            "Linux".into()
+        }
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn output(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: &Path,
+            _: &[(String, String)],
+        ) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn note_is_said_only_without_rust() {
+        let without = Tools { cargo: false };
+        let with = Tools { cargo: true };
+        assert_eq!(
+            note(true, &without),
+            Some(
+                "No Rust on this machine: ran in the running dev container, which is slower. Installing Rust (https://rustup.rs) makes it faster."
+            )
+        );
+        assert_eq!(
+            note(false, &without),
+            Some(
+                "No Rust on this machine: ran in a temporary dev container, which is slower. Installing Rust (https://rustup.rs), or keeping `balise dev` running, makes it faster."
+            )
+        );
+        assert_eq!(note(true, &with), None);
+        assert_eq!(note(false, &with), None);
     }
 
     #[test]
