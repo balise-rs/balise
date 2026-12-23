@@ -68,10 +68,8 @@ dependencies = [
  "balise-realtime",
  "balise-settings",
  "getrandom 0.4.3",
- "libc",
  "linkme",
  "sha2",
- "tokio",
  "uuid",
 ]
 
@@ -94,6 +92,7 @@ name = "balise-core"
 version = "0.1.0-beta.4"
 dependencies = [
  "jiff",
+ "libc",
  "linkme",
  "serde_json",
  "tokio",

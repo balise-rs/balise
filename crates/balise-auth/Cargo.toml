@@ -25,10 +25,4 @@ balise-realtime.workspace = true
 getrandom.workspace = true
 linkme.workspace = true
 sha2.workspace = true
-# The commands of accounts: a password read while Ctrl-C is heard.
-tokio = { workspace = true, features = ["rt", "signal"] }
 uuid.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-# The echo of the terminal, off while a password is typed.
-libc.workspace = true

@@ -13,7 +13,7 @@ publish = true
 [features]
 # Reading uploads and storing files. The engine enables it; the macros, which only need the
 # error codes and declarations, do not, so that Tokio is not compiled for them too.
-runtime = ["dep:tokio"]
+runtime = ["dep:tokio", "dep:libc"]
 # The dev journal's writer (`journal`), for `balise logs` and `balise trace`. Never in a
 # production build.
 dev = []
@@ -26,6 +26,10 @@ linkme.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, optional = true }
 toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The echo of the terminal, off while a command reads a password.
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

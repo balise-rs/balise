@@ -4,10 +4,9 @@
 
 mod common;
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
-use balise::__private::auth::{Answer, Delays, Terminal, USER_MODELS, UserModel};
+use balise::__private::auth::{Delays, USER_MODELS, UserModel};
 use balise::__private::orm::{Engine, test_database};
 use balise::__private::routes;
 use balise::auth::Purpose;
@@ -17,6 +16,7 @@ use balise_core::config::{Config, Environment};
 use balise_core::event::Event;
 use balise_core::handler::Response;
 use balise_core::router::Router;
+use balise_core::terminal::Script;
 use balise_engine::{Call, CallBody, Server};
 
 mod by_email {
@@ -137,68 +137,6 @@ async fn sign_in(db: Db, sessions: Sessions, body: Body<SignIn>) -> Result<NoCon
 async fn me(db: Db, user: by_email::CurrentUser) -> Result<Me> {
     let user = User::get(db, user.id).await?;
     Ok(Me { email: user.email })
-}
-
-/// A terminal, or a script's pipe, whose answers are written in advance.
-#[derive(Default)]
-struct Script {
-    interactive: bool,
-    answers: VecDeque<String>,
-    piped: Option<String>,
-    /// The questions, the remarks and the result, in order.
-    said: Vec<String>,
-}
-
-impl Script {
-    fn typing(answers: &[&str]) -> Script {
-        Script {
-            interactive: true,
-            answers: answers.iter().map(|a| a.to_string()).collect(),
-            ..Script::default()
-        }
-    }
-
-    fn piping(password: &str) -> Script {
-        Script {
-            piped: Some(password.to_string()),
-            ..Script::default()
-        }
-    }
-
-    fn transcript(&self) -> String {
-        self.said.join("\n")
-    }
-
-    fn answer(&mut self, prompt: String) -> Answer<'_> {
-        self.said.push(prompt);
-        let answer = self.answers.pop_front();
-        Box::pin(async move { Ok(answer) })
-    }
-}
-
-impl Terminal for Script {
-    fn interactive(&self) -> bool {
-        self.interactive
-    }
-    fn stdin_is_terminal(&self) -> bool {
-        self.interactive
-    }
-    fn ask(&mut self, prompt: String) -> Answer<'_> {
-        self.answer(prompt)
-    }
-    fn ask_hidden(&mut self, prompt: String) -> Answer<'_> {
-        self.answer(prompt)
-    }
-    fn stdin_line(&mut self) -> Answer<'_> {
-        let line = self.piped.take();
-        Box::pin(async move { Ok(line) })
-    }
-    fn say(&mut self, line: &str) {
-        self.said.push(line.to_string());
-    }
-    fn done(&mut self, line: &str) {
-        self.said.push(line.to_string());
-    }
 }
 
 fn model(table: &str) -> &'static UserModel {

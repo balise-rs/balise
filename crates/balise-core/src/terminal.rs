@@ -1,18 +1,18 @@
-//! The person or the script a command of accounts talks to: questions on stderr, answers
-//! read from stdin, a password without being shown.
+//! The person or the script a command of the app's binary talks to: questions on stderr,
+//! answers read from stdin, a password without being shown.
 
 use std::future::Future;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::pin::Pin;
 
 #[cfg(not(unix))]
-use balise_core::error_codes::AUTH0009;
-use balise_core::event::{Event, Level};
+use crate::error_codes::AUTH0009;
+use crate::event::{Event, Level};
 
 /// What a read of the terminal gives: `None` once the input has ended.
 pub type Answer<'a> = Pin<Box<dyn Future<Output = Result<Option<String>, Event>> + Send + 'a>>;
 
-/// What a command of accounts talks to: [`Tty`], or a script in a test.
+/// What a command talks to: [`Tty`], or a `Script` in a test.
 pub trait Terminal: Send {
     /// Whether someone is there to read the questions and answer them.
     fn interactive(&self) -> bool;
@@ -141,7 +141,7 @@ impl Terminal for Tty {
 mod hidden {
     use std::sync::Mutex;
 
-    use balise_core::event::Event;
+    use crate::event::Event;
     use tokio::signal::unix::{SignalKind, signal};
 
     /// The settings of the terminal before its echo was turned off, while it is off.
@@ -201,5 +201,73 @@ mod hidden {
         fn drop(&mut self) {
             restore();
         }
+    }
+}
+
+/// A terminal, or the pipe of a script, whose answers are written in advance: for tests.
+#[cfg(feature = "fake")]
+#[derive(Default)]
+pub struct Script {
+    /// Someone types at a terminal; else stdin is a pipe.
+    interactive: bool,
+    answers: std::collections::VecDeque<String>,
+    piped: Option<String>,
+    /// The questions, the remarks and the result, in order.
+    pub said: Vec<String>,
+}
+
+#[cfg(feature = "fake")]
+impl Script {
+    /// A terminal where `answers` are typed, one per question; then the input ends.
+    pub fn typing(answers: &[&str]) -> Script {
+        Script {
+            interactive: true,
+            answers: answers.iter().map(|a| a.to_string()).collect(),
+            ..Script::default()
+        }
+    }
+
+    /// Without a terminal, `line` on stdin.
+    pub fn piping(line: &str) -> Script {
+        Script {
+            piped: Some(line.to_string()),
+            ..Script::default()
+        }
+    }
+
+    pub fn transcript(&self) -> String {
+        self.said.join("\n")
+    }
+
+    fn answer(&mut self, prompt: String) -> Answer<'_> {
+        self.said.push(prompt);
+        let answer = self.answers.pop_front();
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+#[cfg(feature = "fake")]
+impl Terminal for Script {
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+    fn stdin_is_terminal(&self) -> bool {
+        self.interactive
+    }
+    fn ask(&mut self, prompt: String) -> Answer<'_> {
+        self.answer(prompt)
+    }
+    fn ask_hidden(&mut self, prompt: String) -> Answer<'_> {
+        self.answer(prompt)
+    }
+    fn stdin_line(&mut self) -> Answer<'_> {
+        let line = self.piped.take();
+        Box::pin(async move { Ok(line) })
+    }
+    fn say(&mut self, line: &str) {
+        self.said.push(line.to_string());
+    }
+    fn done(&mut self, line: &str) {
+        self.said.push(line.to_string());
     }
 }

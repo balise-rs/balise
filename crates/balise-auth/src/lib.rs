@@ -22,7 +22,6 @@ mod session;
 mod session_cache;
 mod settings;
 mod table;
-mod terminal;
 mod tokens;
 mod user;
 
@@ -41,8 +40,6 @@ pub use session::dev_sign_in;
 #[doc(hidden)]
 pub use session::{SessionUser, test_session};
 pub use settings::password_at_sign_up;
-#[doc(hidden)]
-pub use terminal::{Answer, Terminal, Tty};
 pub use tokens::Purpose;
 #[doc(hidden)]
 pub use tokens::{invalid_link, link, link_requirements, redeem};

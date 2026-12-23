@@ -9,9 +9,9 @@ use balise_core::config::{Config, Files};
 use balise_core::error_codes::AUTH0012;
 use balise_core::event::{Event, Level};
 use balise_core::registry::{BinaryCommand, BinaryRun};
+use balise_core::terminal::{Terminal, Tty};
 
 use crate::accounts::{self, Delays};
-use crate::terminal::{Terminal, Tty};
 use crate::user::AuthUser;
 
 /// A command run for one user model.
