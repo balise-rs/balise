@@ -214,6 +214,7 @@ fn databases(test: &str) -> Vec<(Engine, String)> {
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn server() -> Arc<Server> {
+    common::use_temp_storage("accounts");
     let config = Config::defaults(Environment::Test);
     balise_core::registry::configure(&config);
     let router = Router::build(routes(), &config.api_base()).unwrap();
