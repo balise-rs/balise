@@ -120,6 +120,13 @@ fn store_dir(line: &str) -> Option<String> {
 
 const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "js", "jsx", "mjs", "vue", "svelte"];
 
+/// Whether `path` is a file of tests: `credit.test.ts`, `Form.spec.tsx`.
+pub fn is_test(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with(".test") || stem.ends_with(".spec"))
+}
+
 /// The files of the front end's source, sorted, without the generated client.
 pub fn sources(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -612,7 +619,7 @@ pub fn pages(root: &Path) -> Vec<Page> {
     let routed: Vec<(String, String)> = files.iter().flat_map(|(_, code)| routed(code)).collect();
     files
         .iter()
-        .filter(|(file, _)| file.starts_with(&format!("{PAGES}/")))
+        .filter(|(file, _)| file.starts_with(&format!("{PAGES}/")) && !is_test(Path::new(file)))
         .map(|(file, code)| {
             let exported = exported(code);
             let mut urls: Vec<String> = routed

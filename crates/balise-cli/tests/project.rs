@@ -1798,6 +1798,7 @@ fn a_generated_resource_works_and_leaves_with_its_removal() {
         "{out}"
     );
     formatted(&root);
+    // No front-end test: the front end is not run, without its packages too.
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
@@ -2603,6 +2604,7 @@ fn a_resource_of_an_app_with_users_says_whose_rows_it_holds() {
         "{out}"
     );
     formatted(&root);
+    // No front-end test: the front end is not run, without its packages too.
     let (out, code) = balise(&root, &["test"], false);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(" pass") && out.starts_with("✓ "), "{out}");
@@ -3043,6 +3045,71 @@ fn a_react_front_end_builds() {
 
     pnpm(&frontend, &["run", "build"]);
     assert!(frontend.join("dist/index.html").exists());
+}
+
+/// The front-end tests of a new project run with `balise test` and `balise audit`, after
+/// cargo's, and stay out of the production build. On SQLite, so that both sides run here.
+#[test]
+fn a_react_front_end_is_tested() {
+    if !front_end_suite() {
+        eprintln!(
+            "the front end is not tested: set TEST_BALISE_FRONTEND, or run `just test-frontend`"
+        );
+        return;
+    }
+    let root = new_project("react-tests", &["--front", "react", "--db", "sqlite"]);
+    let frontend = root.join("frontend");
+    pnpm(&frontend, &["install", "--frozen-lockfile"]);
+    let root = &root;
+    let lib = root.join("frontend/src/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("credit.ts"),
+        "export const monthly = (total: number) => total / 12;\n",
+    )
+    .unwrap();
+    let test = lib.join("credit.test.ts");
+    let with = |expected: u32| {
+        std::fs::write(
+            &test,
+            format!(
+                "import {{ expect, test }} from \"vitest\";\nimport {{ monthly }} from \"@/lib/credit\";\n\ntest(\"credit rounds\", () => expect(monthly(120)).toBe({expected}));\n"
+            ),
+        )
+        .unwrap();
+    };
+    with(10);
+    let (out, code) = balise(root, &["test", "--only", "front"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.ends_with("✓ 1 front-end test passes"), "{out}");
+    let (out, code) = balise(root, &["test", "credit", "--json"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\"passed\":true"), "{out}");
+    let (out, code) = balise(root, &["check"], false);
+    assert_eq!(code, 0, "{out}");
+
+    with(11);
+    let (out, code) = balise(root, &["test"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("✗ 1 of 1 front-end tests fail:")
+            && out.contains("frontend/src/lib/credit.test.ts > credit rounds")
+            && out.contains("at frontend/src/lib/credit.test.ts:4:"),
+        "{out}"
+    );
+    let (out, code) = balise(root, &["audit"], false);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("1 of 1 front-end tests fail"), "{out}");
+    with(10);
+    let (out, code) = balise(root, &["audit"], false);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 front-end test passes"), "{out}");
+    // What is only tested does not reach the production build.
+    pnpm(&frontend, &["run", "build"]);
+    for entry in std::fs::read_dir(frontend.join("dist/assets")).unwrap() {
+        let built = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&built).contains("credit rounds"));
+    }
 }
 
 fn pnpm(dir: &Path, args: &[&str]) {

@@ -45,7 +45,7 @@ under the same names: use the tools when you have them.
    `balise dev stop` stops them all. `balise test` and `balise dev` leave their containers running; before deleting a project folder or a worktree, run `balise dev stop --volumes`, which removes its containers, network and volumes.{{#if front}} What a person does on a page (type, press a button{{/if}}{{#if mail_front}}, follow
    a mail's link{{/if}}{{#if front}}) is tested with `balise page --fill … --click …`, not only through the API.{{/if}}
 4. Once a feature works, test it, then run `balise test` instead of `cargo test`: it starts
-   the test database first.
+   the test database first{{#if front}}, and runs the front-end tests after{{/if}}.
 5. Then run `balise audit`: it runs the tests with the instrumentation of dev and reports
    what their requests did, the most frequent first, each with its line and its fix: a
    budget gone past, a query in a loop, a full scan; the routes no test calls, with those whose input has other rules since the last audit, said once (write the test that calls them); the errors
@@ -556,6 +556,11 @@ also builds every extra service that has a `build:` section (named from its `ima
 - `balise seed dev` empties the dev database and loads the `dev` dataset again:
   `#[balise::seed] async fn dev(db: Db) -> Result<()>` in `src/seeds/dev.rs`, written with
   the factories. Keep it up to date when you add a model, so that each screen shows data.
+{{/if}}{{#if front}}- The front end's logic (`frontend/src/lib/price.ts`) is tested beside it, in
+  `price.test.ts`, with `import { expect, test } from "vitest"`; `@/` imports work.
+  `balise test` runs both sides, `balise test price` filters both (a front-end test by its
+  file's path), and `--only front` or `--only back` runs one. No DOM library is installed:
+  `balise page` checks what a page does.
 {{/if}}
 ## Rules
 

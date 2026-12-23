@@ -34,7 +34,7 @@ Errors of the CLI itself have codes in the `CLI` area, with their fix and explan
 | `balise new <name>` | create a project ([below](#balise-new)) |
 | `balise dev` | start the dev environment, with reload; `--detach` runs it in the background and returns once the app answers, or says why it does not; `balise dev status` waits for a rebuild the same way, `balise dev stop` stops it; `balise dev stop --volumes` starts over from scratch |
 | `balise check` | compile and enrich errors, run TypeScript on the front end, refuse calls to the API by hand; `--ci` checks everything, the release configuration included |
-| `balise test` | start the test database, then run `cargo test` with its arguments: each `#[balise::test]` gets a database of its own; answers with how many ran and each test that failed, with its panic |
+| `balise test` | start the test database, then run `cargo test` with its arguments: each `#[balise::test]` gets a database of its own; answers with how many ran and each test that failed, with its panic; then the [front-end tests](web.md#front-end-tests) (`--only front` or `back` runs one side) |
 | `balise seed <name>` | empty the dev database and load a dataset of `src/seeds/` |
 | `balise remove resource <name>` | remove a resource: its folder, its `mod` line, its marked blocks and its tables |
 | `balise add module <name>` | turn on `mail`, `http`, `jobs` or `auth` (`--from` for `mail`): its feature, its settings, its allowed commands, its tables and its blocks of `AGENTS.md` |
@@ -300,6 +300,7 @@ Each finding is a `PERF` event with its location and expected fix ([errors-and-l
 The report, in the terminal, as JSON (`--json`) and through the `audit` MCP tool:
 
 - the tests that fail, with the first line of their failure; one that fails on a budget is said by its finding;
+- the [front-end tests](web.md#front-end-tests) that fail, or why they could not run (`front end not tested`);
 - findings ranked by impact, each with its code, route, location, measured value, budget and fix: errors first (a budget gone past, `PERF0010`), then warnings (`PERF0001`, `PERF0003`, `PERF0004`, `PERF0006`), then information (`PERF0005`), each by the number of requests that showed it, then the time its queries took. During an audit, every occurrence of a finding is counted, not only the first of the process. A finding raised by a task is filed under `a task`, not under the route that started it, so one task started by two routes is one finding;
 - each route the tests call: its requests, its most queries, its largest response, its median time, as information. Latency is never a failure;
 - the runtime errors and `PERF` warnings seen in dev since the last audit, grouped by code and location with a count, so that the end-of-task hook shows them without the agent looking for them;
@@ -307,7 +308,7 @@ The report, in the terminal, as JSON (`--json`) and through the `audit` MCP tool
 - the routes no test calls, and among them each whose input has other rules than at the last audit (`! rules of `UpdateOrder` changed (`quantity`, `note`); no test calls `orders::update``), said once: the rules of each input are kept in `.balise/dev/audit/rules.json` by the audit that read them, never by the end-of-task hook, and a first audit, a fresh clone or a new input says nothing;
 - what changed since the last audit, kept in `.balise/dev/audit/last.json`: the findings fixed, the new ones, and each route whose queries changed, or whose time changed twice over (`orders::list: 21 → 2 queries, 38 ms → 6 ms`), so that the agent sees whether its fix helped.
 
-The audit fails, exit code `1`, on a test that fails or a budget gone past; warnings do not fail it, the hook blocks on them.
+The audit fails, exit code `1`, on a test that fails, of either side, or a budget gone past; warnings do not fail it, the hook blocks on them.
 
 **At scale**, `balise audit --scale` runs the tests a second time on a template whose tables are filled to their declared size, or to `--rows` (10,000 by default) for a table that declares none ([data.md](data.md#data-at-scale)). A test's requests are compared in order with the first run: a request that runs more queries on the filled tables runs one per row somewhere, an N+1 the few rows of a test hide (`PERF0011`). Findings that appear only on the filled tables are marked "at scale"; each route says its queries and time at scale. Tests fail there, since they count on the rows they create: the report counts them, and does not fail on them.
 

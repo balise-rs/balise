@@ -28,6 +28,7 @@ React first: it is the framework agents know best, so the one where they make th
 `balise new shop --front react` creates a project that works end to end (`--no-front` for an API alone; in a terminal, `balise new` asks):
  
 - Vite, React, TypeScript, react-router and TanStack Query, at exact versions, with their lockfile;
+- vitest, a `devDependency`, and the `test` script ([front-end tests](#front-end-tests));
 - the generated client and its hooks, already wired;
 - an example resource with a list page, a detail page and a form, calling the real API;
 - with the `auth` module (enabled unless `--no-auth`): working sign-in, sign-up and sign-out pages, email confirmation and password reset when users sign in by email, and pages for signed-in users only (`<RequireUser>`).
@@ -211,6 +212,16 @@ An agent sees neither the browser nor its console. What the front end gets wrong
   - The sign-in is the one of `balise page`: the CLI leaves a token file in `.balise/dev/pages/` and asks `/__balise/page/enter`, which the dev build answers with or without a front end; for a call it answers with the session's cookie in JSON, which the CLI sends back in a request over a socket of this machine. The request carries no `Origin` and no `Sec-Fetch-Site`, so the cross-site check (`SEC0001`) lets it through as it does `curl`, and there is no token to send. A stream of events is not followed (its head is shown), a body that is not text is not shown, and a body is cut at 8000 characters.
 - **The project map has the pages.** `balise introspect` lists each file of `frontend/src/pages/`, under its resource (its folder, or the routes it calls), with its URL when a router gives it one (`<Route path element>` or `{ path, element }`), and the routes of the client it calls, each with its hook. It reads the source, and answers while the Rust does not compile.
 - `balise generate resource orders` creates the back end and its pages, already wired, when the project has a front end.
+## Front-end tests
+
+A test file sits beside what it tests, `frontend/src/lib/price.test.ts`, and imports from `vitest`. Vitest reuses `vite.config.ts`, so the `@/` alias and `.tsx` work as in the app. The template has no DOM library and no example test: what a page does is checked with `balise page`; a project that renders components in its tests adds what it needs. The production image holds the binary alone, and `vite build` leaves test files out of `dist/`.
+
+- **What runs.** `pnpm run test`, when `frontend/package.json` has a `test` script. A `vitest` script with no test file in `frontend/` (`node_modules`, `dist` and hidden folders aside) is skipped: nothing starts, and the project answers as one without front-end tests; `--only front` still runs it. Another runner's files are not known, so it always runs. `balise test` runs cargo's tests then this, both always, and fails when either does. A filter alone (`balise test price`) goes to both: vitest matches it against the files' paths. Other arguments are cargo's, and the front end is not run (a line says so). `--only front` or `--only back` runs one side, with the arguments given to its runner; `--only front` starts no database.
+- **Where.** As `tsc` ([below](#the-front-end-in-the-agent-loop)): in the dev container when it runs; else with the pnpm of the machine when the packages are installed there; else in a temporary container, which builds the dev image when needed and installs them. Nothing is installed on the machine. When the tests cannot run, `DEV0045` says why; a refusal of pnpm's policies keeps its `DEP` code.
+- **What is read.** A script that is one `vitest` command also writes a JSON report, which names each test that fails, and each file that does not load, with the first line of its failure. Another runner (`node --test`) works: only its exit status is read, with the last lines it wrote, and it is not given a filter.
+- **In the audit.** `balise audit` runs them once, whatever `--scale`, and the [end-of-task hook](agent-experience.md#hooks) blocks on a failure. When they cannot run, the report says `front end not tested`, and the hook says it once.
+- **An existing project** without a `test` script is left as it is: `balise test` runs cargo, and says once how to add the script when `frontend/` holds test files.
+
 ## Dependency security
  
 npm packages can run code when they are installed, and compromised releases spread fast (the Shai-Hulud worm stole tokens and credentials through install scripts). A user who vibe codes cannot judge each package. Balise sets safe defaults for them.
