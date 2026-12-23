@@ -1,5 +1,5 @@
-//! `./app user password`, in the production binary: what it takes, and what it opens before
-//! it runs for the app's user model, which `#[auth::user]` registers.
+//! `./app user create` and `./app user password`, in the production binary: what they take, and
+//! what they open before they run for the app's user model, which `#[auth::user]` registers.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -26,6 +26,7 @@ pub struct UserModel {
     pub table: &'static str,
     /// `email` or `username`.
     pub identifier: &'static str,
+    pub create: UserCommand,
     pub password: UserCommand,
 }
 
@@ -34,6 +35,7 @@ impl UserModel {
         UserModel {
             table: U::TABLE,
             identifier: U::IDENTIFIER,
+            create: |args, _, terminal| Box::pin(accounts::create_user::<U>(args, terminal)),
             password: |args, delays, terminal| {
                 Box::pin(accounts::change_password::<U>(args, delays, terminal))
             },
@@ -94,6 +96,15 @@ fn password_args() -> Vec<Arg> {
     vec![identifier_arg(), stdin_arg()]
 }
 
+fn create_args() -> Vec<Arg> {
+    let mut args = vec![identifier_arg()];
+    if let Ok(model) = user_model() {
+        args.extend(accounts::field_options(model.table, model.identifier));
+    }
+    args.push(stdin_arg());
+    args
+}
+
 /// The database as the app has it, without applying a migration: a command run while a
 /// deploy is under way changes nothing of the schema.
 async fn open(config: &Config, files: &Files) -> Result<Delays, Event> {
@@ -104,14 +115,35 @@ async fn open(config: &Config, files: &Files) -> Result<Delays, Event> {
     })
 }
 
-const PASSWORD: BinaryRun = |config, files, args| {
-    Box::pin(async move {
-        let model = user_model()?;
-        let delays = open(config, files).await?;
-        let mut terminal = Tty::new()?;
-        (model.password)(args, delays, &mut terminal).await
-    })
-};
+/// Runs `command` for the app's user model, on its database, at its terminal.
+async fn run(
+    command: fn(&UserModel) -> UserCommand,
+    config: &Config,
+    files: &Files,
+    args: Args,
+) -> Result<(), Event> {
+    let model = user_model()?;
+    let delays = open(config, files).await?;
+    let mut terminal = Tty::new()?;
+    command(model)(args, delays, &mut terminal).await
+}
+
+const CREATE: BinaryRun =
+    |config, files, args| Box::pin(run(|model| model.create, config, files, args));
+
+const PASSWORD: BinaryRun =
+    |config, files, args| Box::pin(run(|model| model.password, config, files, args));
+
+balise_core::__register_binary_command!(
+    CREATE_COMMAND,
+    BinaryCommand {
+        name: "user create",
+        about: "Creates an account, confirmed, even when sign-up is closed.",
+        args: create_args,
+        for_people: true,
+        run: CREATE,
+    }
+);
 
 balise_core::__register_binary_command!(
     PASSWORD_COMMAND,

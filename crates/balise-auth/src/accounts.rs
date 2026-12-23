@@ -1,5 +1,5 @@
-//! What `./app user password` does, apart from the terminal it talks to and the database it
-//! opens.
+//! What `./app user create` and `./app user password` do, apart from the terminal they talk to
+//! and the database they open.
 //!
 //! Questions are asked outside any transaction: each read and the write run as a task of
 //! their own, so that the app, running meanwhile, never waits for someone typing.
@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use balise_core::command::{self, Args};
 use balise_core::error::Error;
-use balise_core::error_codes::{AUTH0009, AUTH0010, AUTH0011, AUTH0013};
+use balise_core::error_codes::{AUTH0008, AUTH0009, AUTH0010, AUTH0011, AUTH0013};
 use balise_core::event::{Event, Level};
 use balise_core::extract::FromParam;
-use balise_core::input::Rule;
+use balise_core::input::{InputValue, Rule};
+use balise_core::shape::{Shape, Shaped, Stored};
 use balise_core::task::{FromTask, TaskFuture};
-use balise_orm::{Db, Id};
+use balise_core::time::{Date, DateTime, Time};
+use balise_orm::{Db, FieldInfo, Id, NewRow, Write};
 
 use crate::session::{Sessions, hash};
 use crate::settings::settings;
@@ -269,6 +271,293 @@ async fn change<U: AuthUser>(
     .await?;
     let sessions = <Sessions as FromTask>::from_task().await?;
     sessions.revoke_all(&id).await
+}
+
+/// Where a field of a new account comes from.
+enum Source {
+    Id,
+    Now,
+    Identifier,
+    Password,
+    Default(fn() -> Stored),
+    Empty,
+    /// Required, without a default: asked.
+    Asked,
+}
+
+fn source(field: &FieldInfo, identifier: &str) -> Source {
+    match field.name {
+        "id" => Source::Id,
+        "created_at" | "updated_at" => Source::Now,
+        "password_hash" => Source::Password,
+        name if name == identifier => Source::Identifier,
+        // Whoever has the machine vouches for the address.
+        "confirmed_at" if identifier == "email" => Source::Now,
+        _ => match (field.default, &field.shape) {
+            (Some(default), _) => Source::Default(default),
+            (None, Shape::Optional(_)) => Source::Empty,
+            (None, _) => Source::Asked,
+        },
+    }
+}
+
+fn typable(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::Text
+            | Shape::Bool
+            | Shape::Integer { .. }
+            | Shape::Float
+            | Shape::DateTime
+            | Shape::Date
+            | Shape::Time
+            | Shape::OneOf(_)
+    )
+}
+
+/// The fields of the model whose table is `table`.
+fn fields_of(table: &str) -> Vec<FieldInfo> {
+    let model = balise_orm::models().iter().find(|m| m.table == table);
+    model.map_or_else(Vec::new, |m| (m.fields)())
+}
+
+/// `display_name` is `--display-name`.
+fn option_name(field: &str) -> String {
+    field.replace('_', "-")
+}
+
+/// The options of `user create`: each field asked that can be typed.
+pub(crate) fn field_options(table: &str, identifier: &str) -> Vec<command::Arg> {
+    fields_of(table)
+        .iter()
+        .filter(|field| matches!(source(field, identifier), Source::Asked))
+        .filter(|field| typable(&field.shape))
+        .map(|field| {
+            let value = match &field.shape {
+                Shape::OneOf(values) => values.join("|"),
+                _ => "value".to_string(),
+            };
+            let help = format!("`{}`, asked for when not given", field.name);
+            command::Arg::option(option_name(field.name), value, help)
+        })
+        .collect()
+}
+
+/// `text` as a value of `T`, which its rules accept, as the database stores it.
+fn value<T: InputValue + Shaped>(text: &str, rules: &[Rule]) -> Result<Stored, String> {
+    let value = T::from_text(text).ok_or_else(|| format!("must be {}", T::expected()))?;
+    match rules.iter().find_map(|rule| rule.check(&value).err()) {
+        Some(broken) => Err(broken.message),
+        None => Ok(value.store()),
+    }
+}
+
+/// What a typed `text` stores in `field`, or why it is refused.
+fn read(field: &FieldInfo, text: &str) -> Result<Stored, String> {
+    let rules = field.rules;
+    match &field.shape {
+        Shape::Text => value::<String>(text, rules),
+        Shape::Bool => value::<bool>(text, rules),
+        Shape::Integer { bits, signed } => match (bits, signed) {
+            (8, true) => value::<i8>(text, rules),
+            (16, true) => value::<i16>(text, rules),
+            (32, true) => value::<i32>(text, rules),
+            (_, true) => value::<i64>(text, rules),
+            (8, false) => value::<u8>(text, rules),
+            (16, false) => value::<u16>(text, rules),
+            (_, false) => value::<u32>(text, rules),
+        },
+        Shape::Float => value::<f64>(text, rules),
+        Shape::DateTime => value::<DateTime>(text, rules),
+        Shape::Date => value::<Date>(text, rules),
+        Shape::Time => value::<Time>(text, rules),
+        Shape::OneOf(values) => match values.contains(&text) {
+            true => Ok(Stored::Text(text.to_string())),
+            false => Err(format!("must be one of {}", values.join(", "))),
+        },
+        other => Err(format!("is a `{}`, which cannot be typed", other.rust())),
+    }
+}
+
+/// A row ready to insert, built from what was typed.
+struct Ready<M>(M);
+
+impl<M: balise_orm::Model + Send> NewRow for Ready<M> {
+    type Model = M;
+    fn into_model(self) -> M {
+        self.0
+    }
+}
+
+/// Whether an account has this identifier.
+async fn taken<U: AuthUser>(identifier: String) -> Result<bool, Event> {
+    unit(async move {
+        let db = <Db as FromTask>::from_task().await?;
+        Ok(U::find(db, identifier).await?.is_some())
+    })
+    .await
+}
+
+/// Why `identifier` cannot be that of a new account: its rules, or an account that has it.
+async fn identifier_problem<U: AuthUser>(
+    identifier: &str,
+    field: &FieldInfo,
+) -> Result<Option<(String, String)>, Event> {
+    let problem = match identifier.is_empty() {
+        true => Some("is required".to_string()),
+        false => read(field, identifier).err(),
+    };
+    if let Some(problem) = problem {
+        let remark = format!("{} {problem}", field.name);
+        return Ok(Some((problem, remark)));
+    }
+    Ok(taken::<U>(identifier.to_string()).await?.then(|| {
+        (
+            format!("`{identifier}` already has an account"),
+            format!("{identifier} already has an account"),
+        )
+    }))
+}
+
+fn refused_value(field: &str, problem: &str) -> Event {
+    coded(AUTH0011, &[("field", field), ("problem", problem)])
+}
+
+/// `./app user create`: the identifier, the password, then each required field of the user
+/// model, asked for unless given; the account confirmed.
+pub async fn create_user<U: AuthUser>(
+    args: Args,
+    terminal: &mut dyn Terminal,
+) -> Result<(), Event> {
+    const COMMAND: &str = "user create";
+    let rules = password_rule::<U>(COMMAND)?;
+    let stdin = read_from_stdin(COMMAND, &args, terminal)?;
+    let fields = fields_of(U::TABLE);
+    let asked: Vec<&FieldInfo> = fields
+        .iter()
+        .filter(|field| matches!(source(field, U::IDENTIFIER), Source::Asked))
+        .collect();
+    // Before anything is asked: no answer is given in vain.
+    if let Some(field) = asked.iter().find(|field| !typable(&field.shape)) {
+        let kind = match &field.shape {
+            Shape::Reference { .. } => "BelongsTo<…>".to_string(),
+            Shape::Id { .. } => "Id<…>".to_string(),
+            shape => shape.rust(),
+        };
+        return Err(coded(
+            AUTH0008,
+            &[
+                ("model", U::RUST_NAME),
+                ("field", field.name),
+                ("kind", &kind),
+            ],
+        ));
+    }
+    let option = |field: &FieldInfo| args.value(&option_name(field.name));
+    let given = args.value(U::IDENTIFIER).map(normalize);
+    if !terminal.interactive() {
+        let mut absent = Vec::new();
+        if given.is_none() {
+            absent.push(format!("the {}", U::IDENTIFIER));
+        }
+        absent.extend(
+            asked
+                .iter()
+                .filter(|field| option(field).is_none())
+                .map(|field| format!("`--{}`", option_name(field.name))),
+        );
+        if !stdin {
+            absent.push("the password (`--password-stdin`)".to_string());
+        }
+        if !absent.is_empty() {
+            return Err(missing(&absent, NO_TERMINAL));
+        }
+    }
+    let identifier_field = fields
+        .iter()
+        .find(|field| field.name == U::IDENTIFIER)
+        .expect("a user model has its identifier");
+    // What was given is checked first, what is missing asked after.
+    if let Some(given) = &given
+        && let Some((problem, _)) = identifier_problem::<U>(given, identifier_field).await?
+    {
+        return Err(refused_value(U::IDENTIFIER, &problem));
+    }
+    let mut values = Vec::new();
+    for field in &asked {
+        if let Some(text) = option(field) {
+            let value = read(field, text).map_err(|problem| refused_value(field.name, &problem))?;
+            values.push((field.name, value));
+        }
+    }
+    let identifier = match given {
+        Some(given) => given,
+        None => loop {
+            let prompt = format!("{}: ", label(U::IDENTIFIER));
+            let answer = terminal.ask(prompt).await?;
+            let answer =
+                answer.ok_or_else(|| missing(&[format!("the {}", U::IDENTIFIER)], ENDED))?;
+            let identifier = normalize(&answer);
+            match identifier_problem::<U>(&identifier, identifier_field).await? {
+                Some((_, remark)) => terminal.say(&format!("✗ {remark}")),
+                None => break identifier,
+            }
+        },
+    };
+    let password = read_password(terminal, stdin, rules, "Password").await?;
+    for field in &asked {
+        if option(field).is_some() {
+            continue;
+        }
+        let prompt = match &field.shape {
+            Shape::OneOf(choices) => format!("{} ({}): ", field.name, choices.join(", ")),
+            Shape::Bool => format!("{} (true, false): ", field.name),
+            _ => format!("{}: ", field.name),
+        };
+        let value = loop {
+            let answer = terminal.ask(prompt.clone()).await?;
+            let answer = answer.ok_or_else(|| missing(&[format!("`{}`", field.name)], ENDED))?;
+            match read(field, &answer) {
+                Ok(value) => break value,
+                Err(problem) => terminal.say(&format!("✗ {} {problem}", field.name)),
+            }
+        };
+        values.push((field.name, value));
+    }
+    let password_hash = crate::hash_password(&password)
+        .await
+        .map_err(|error| error.event())?;
+    let now = DateTime::now();
+    let row: Vec<Stored> = fields
+        .iter()
+        .map(|field| match source(field, U::IDENTIFIER) {
+            Source::Id => Id::<U>::new().store(),
+            Source::Now => now.store(),
+            Source::Identifier => Stored::Text(identifier.clone()),
+            Source::Password => Stored::Text(password_hash.clone()),
+            Source::Default(default) => default(),
+            Source::Empty => Stored::Null,
+            Source::Asked => values
+                .iter()
+                .find(|(name, _)| *name == field.name)
+                .map(|(_, value)| value.clone())
+                .expect("each field asked has its value"),
+        })
+        .collect();
+    let user = U::from_row(row).map_err(|cause| {
+        Event::new(Level::Error, "The account cannot be built").with_cause(cause)
+    })?;
+    unit(async move {
+        let db = <Db as FromTask>::from_task().await?;
+        <U as Write>::create(db, Ready(user)).await.map(|_| ())
+    })
+    .await?;
+    let mut message = format!("✓ Account created for {identifier}.");
+    if U::IDENTIFIER == "email" {
+        message.push_str(" Its email is confirmed: it can sign in now.");
+    }
+    terminal.done(&message);
+    Ok(())
 }
 
 #[cfg(test)]

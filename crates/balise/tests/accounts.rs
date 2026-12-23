@@ -37,6 +37,60 @@ mod by_email {
     }
 }
 
+/// Signs in by username, with a required field of each type that can be typed, and fields
+/// that are not asked.
+mod typed {
+    use balise::prelude::*;
+
+    #[derive(Enum, Debug, PartialEq)]
+    pub enum Role {
+        Admin,
+        Member,
+    }
+
+    #[auth::user]
+    #[derive(Model)]
+    #[model(public)]
+    pub struct Member {
+        pub id: MemberId,
+        #[field(unique, length(min = 3, max = 32))]
+        pub username: String,
+        #[field(password_length(min = 8))]
+        pub password_hash: String,
+        #[field(unique, length(min = 2))]
+        pub display_name: String,
+        pub role: Role,
+        pub newsletter: bool,
+        #[field(min = 18)]
+        pub age: u8,
+        pub score: f64,
+        pub born: Date,
+        pub wakes: Time,
+        pub joined: DateTime,
+        pub nickname: Option<String>,
+        #[field(default = 3)]
+        pub credits: i64,
+        pub created_at: DateTime,
+    }
+}
+
+mod untypable {
+    use balise::prelude::*;
+
+    #[auth::user]
+    #[derive(Model)]
+    #[model(public)]
+    pub struct Portrait {
+        pub id: PortraitId,
+        #[field(unique)]
+        pub username: String,
+        #[field(password_length(min = 8))]
+        pub password_hash: String,
+        pub motto: String,
+        pub avatar: StoredFile,
+    }
+}
+
 mod without_rule {
     use balise::prelude::*;
 
@@ -168,6 +222,32 @@ async fn password(table: &str, given: &[&str], script: &mut Script) -> Result<()
     let model = model(table);
     let args = arguments(model.identifier, given);
     (model.password)(args, Delays::default(), script).await
+}
+
+/// `./app user create …`, with the options its model declares.
+async fn create(table: &str, given: &[&str], script: &mut Script) -> Result<(), Event> {
+    let model = model(table);
+    let mut declared = vec![
+        Arg::positional(model.identifier, ""),
+        Arg::flag("password-stdin", ""),
+    ];
+    for option in [
+        "display-name",
+        "role",
+        "newsletter",
+        "age",
+        "score",
+        "born",
+        "wakes",
+        "joined",
+    ] {
+        declared.push(Arg::option(option, "value", ""));
+    }
+    let given: Vec<String> = given.iter().map(|a| a.to_string()).collect();
+    let Ok(Parsed::Run(args)) = command::parse("user create", &declared, &given) else {
+        panic!("{given:?}");
+    };
+    (model.create)(args, Delays::default(), script).await
 }
 
 fn code(result: Result<(), Event>) -> &'static str {
@@ -408,4 +488,168 @@ fn an_input_linked_to_the_user_model_inherits_the_rule_of_the_password() {
     assert_eq!(error.code(), "VAL0001");
     let body = format!("{:?}", error.event());
     assert!(body.contains("password"), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_is_created_and_signs_in_by_email() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("create") {
+        let db = test_database(engine, &url).await.unwrap();
+        let app = server();
+        new_user(db, "bob@example.com", "correct horse", true).await;
+
+        let mut script = Script::typing(&[
+            "not an address",
+            "Bob@example.com",
+            " Ann@Example.com",
+            "correct horse",
+            "correct horse",
+        ]);
+        create("users", &[], &mut script).await.unwrap();
+        let prompt = "Password (8 to 128 characters): ";
+        assert_eq!(
+            script.said,
+            [
+                "Email: ",
+                "✗ email must be an email address",
+                "Email: ",
+                "✗ bob@example.com already has an account",
+                "Email: ",
+                prompt,
+                "Password again: ",
+                "✓ Account created for ann@example.com. Its email is confirmed: it can sign in now.",
+            ],
+            "{engine:?}"
+        );
+        let signed_in = sign_in_as(&app, "ann@example.com", "correct horse").await;
+        assert_eq!(signed_in.status, 204, "{engine:?}");
+
+        let given = ["ann@example.com", "--password-stdin"];
+        let taken = create("users", &given, &mut Script::piping("battery staple"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            taken.message,
+            "`email` `ann@example.com` already has an account"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_required_field_is_asked_and_checked() {
+    use typed::{Member, Role};
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("fields") {
+        let db = test_database(engine, &url).await.unwrap();
+        server();
+        let mut script = Script::typing(&[
+            "an",
+            "ann",
+            "correct horse",
+            "correct horse",
+            "A",
+            "Ann B",
+            "owner",
+            "admin",
+            "yes",
+            "true",
+            "17",
+            "300",
+            "42",
+            "1.5",
+            "1990-02-30",
+            "1990-02-03",
+            "07:30:00",
+            "2026-01-02T03:04:05Z",
+        ]);
+        create("members", &[], &mut script).await.unwrap();
+        let said = script.transcript();
+        for expected in [
+            "✗ username must have from 3 to 32 characters",
+            "✗ display_name must have at least 2 characters",
+            "role (admin, member): ",
+            "✗ role must be one of admin, member",
+            "✗ newsletter must be ",
+            "✗ age must be at least 18",
+            "✗ age must be ",
+            "✗ born must be ",
+            "✓ Account created for ann.",
+        ] {
+            assert!(said.contains(expected), "{engine:?} {expected}: {said}");
+        }
+        // What has a default, or may be empty, is not asked.
+        assert!(
+            !said.contains("nickname") && !said.contains("credits"),
+            "{said}"
+        );
+        assert!(!said.contains("correct horse"), "{said}");
+        let all = Member::query().limit(5).all(db).await.unwrap();
+        let ann = &all[0];
+        assert_eq!((ann.display_name.as_str(), ann.age), ("Ann B", 42));
+        assert!(ann.role == Role::Admin && ann.newsletter && ann.score == 1.5);
+        assert_eq!((ann.credits, ann.nickname.clone()), (3, None));
+        assert_eq!(ann.born.to_string(), "1990-02-03");
+
+        // Without a terminal, each as an option, and all that is missing said at once.
+        let missing = create("members", &["ben"], &mut Script::default())
+            .await
+            .unwrap_err();
+        assert!(
+            missing
+                .message
+                .starts_with("Missing `--display-name`, `--role`"),
+            "{}",
+            missing.message
+        );
+        let options = |name: &'static str, age: &'static str| {
+            [
+                "ben",
+                "--display-name",
+                name,
+                "--role=member",
+                "--newsletter=false",
+                age,
+                "--score=2",
+                "--born=2000-01-01",
+                "--wakes=06:00:00",
+                "--joined=2026-01-02T03:04:05Z",
+                "--password-stdin",
+            ]
+        };
+        let refused = create(
+            "members",
+            &options("Ben", "--age=12"),
+            &mut Script::piping("battery staple"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.message, "`age` must be at least 18");
+        // Another unique key already taken is the database's error.
+        let given = options("Ann B", "--age=20");
+        let taken = create("members", &given, &mut Script::piping("battery staple")).await;
+        assert_eq!(code(taken), "DB0027", "{engine:?}");
+        let given = options("Ben", "--age=20");
+        create("members", &given, &mut Script::piping("battery staple"))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_that_cannot_be_typed_is_refused() {
+    let _one = ONE.lock().await;
+    let (engine, url) = databases("untypable").remove(0);
+    test_database(engine, &url).await.unwrap();
+    server();
+    let mut script = Script::typing(&["ann"]);
+    let refused = create("portraits", &[], &mut script).await.unwrap_err();
+    assert_eq!(
+        refused.message,
+        "`user create` cannot ask for `Portrait.avatar`: a `StoredFile` cannot be typed in a terminal"
+    );
+    assert!(script.said.is_empty(), "nothing asked: {:?}", script.said);
+
+    let mut script = Script::typing(&["ann"]);
+    assert_eq!(code(create("bares", &[], &mut script).await), "AUTH0013");
+    assert!(script.said.is_empty(), "{:?}", script.said);
 }
