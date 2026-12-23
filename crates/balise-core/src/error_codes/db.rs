@@ -694,13 +694,15 @@ such a table it goes through `db.raw_unscoped("reason")`, where the reason says 
     DB0042 {
         title: "Row not found",
         message: "No {model} {which}",
-        fix: "Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`.",
+        fix: "Check the id the client sent. When a missing row is a normal case, read it with `.first(db)` on a query, which returns an `Option`: by id, `Shop::query().filter(|s| s.id.eq(id)).first(db)`.",
         explanation: r#"
 `Shop::get(db, id)`, and `.one(db)` on a query, read a row that must exist: none is a
 `404`, answered with this code. When a missing row is expected, `.first(db)` returns an
-`Option` instead:
+`Option` instead, by id too, and every other error stays an error. `let Ok(..)` or `.ok()`
+on `get` would drop them all:
 
     let shop = Shop::get(db, id).await?;                                 // 404 if missing
+    let kept = Shop::query().filter(|s| s.id.eq(id)).first(db).await?;   // Option
     let last = Shop::query().order_by(|s| s.created_at.desc()).first(db).await?;  // Option
 
 On a model owned by its users, a row of another user is missing too: its existence is not

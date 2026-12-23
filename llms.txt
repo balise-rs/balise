@@ -2831,6 +2831,11 @@ Raw SQL that returns no rows, as `Db::execute` runs it.
 
 The row with this id: a `404` (`DB0042`) when there is none.
 
+When the row may be gone and that is a normal case, read it with a query, which gives
+an `Option` and leaves every other error an error:
+`Shop::query().filter(|s| s.id.eq(id)).first(db)`. `let Ok(shop) = … else` or `.ok()`
+on `get` also drops those errors: a lock outside a transaction, a database down.
+
 ### query::Read::get_many
 
 `fn get_many(db: Db, ids: impl IntoIterator<Item = Id<Self>>) -> GetMany<Self> where Self: Public` · method of `query::Read`
@@ -2885,6 +2890,11 @@ Reads a row: `names` are the columns of the statement, `values` this row's.
 `pub fn get(self, db: Db, id: Id<M>) -> Get<M>` · method of `query::Rows`
 
 The row with this id among them: a `404` (`DB0042`) when there is none.
+
+When the row may be gone and that is a normal case, read it with a query, which gives
+an `Option` and leaves every other error an error:
+`Order::owned_by(owner).query().filter(|o| o.id.eq(id)).first(db)`, `None` for another
+owner's row too. `let Ok(order) = … else` or `.ok()` on `get` also drops those errors.
 
 ### query::Rows::get_many
 
@@ -3902,6 +3912,7 @@ None of these exists in Balise; write what follows instead.
 - `reqwest`, `ureq`, `surf`, `isahc`: Call another service with `Http`, a handler parameter, `http: Http`: `http.get(url).bearer(&key).json::<T>().await?`, where `T` derives `Input`; a service that fails is a `502` with a `UPS` code. `.bytes()` reads a file (`.max_size(n)` for a large one) and `StoredFile::from_bytes(folder, &bytes, types)` keeps it, in a task too. In a test, `app.fake_http(url)` says what it answers, `.query(name, value)` for one parameter's answer, `.once()` for the next call only, `.bytes(content_type, &bytes)` for a file; a task a request spawns is done when `send()` returns.
 - `sqlx`, `#[derive(FromRow)]` (SQLx), `diesel`, `table!`, `#[derive(Queryable)]`, `#[derive(Insertable)]` (Diesel), `sea_orm`, `#[derive(DeriveEntityModel)]` (SeaORM): A table is a struct that derives `Model`, with the `orm` module: `#[derive(Model)] pub struct Order { pub id: OrderId, … }`. Balise writes its SQL for the project's engine: `balise schema` shows it.
 - `query!`, `query_as!`, `fetch_all()`, `fetch_one()`, `fetch_optional()` (SQLx), `find()` (Rails, Diesel and SeaORM), `find_by()` (Rails), `filter_by()` (SQLAlchemy), `objects()` (Django), `load()` (Diesel): Read rows through the model: `Shop::get(db, id)` (missing: `404`), or `Shop::query().filter(|s| s.name.eq(name))` then `.page(db, page)`, `.one(db)`, `.first(db)` (an `Option`), `.limit(n).all(db)`; on a model owned by its users, start with `Order::owned_by(owner)`. Raw SQL with `db.sql::<T>(sql, params)` and `#[derive(Row)]`.
+- `optional()` (Diesel): A row that may be gone is read with `Shop::query().filter(|s| s.id.eq(id)).first(db)`, an `Option`; other errors stay errors.
 - `save()` (Rails, Django and SeaORM), `save_changes()`, `insert_into` (Diesel), `create!`, `destroy()` (Rails): Write rows through the model: `Order::create(db, NewOrder { … })` inserts one; a row read with `.for_update()` is written with `order.update(db, |o| o.quantity = 2)` or `order.delete(db)`; bulk writes go through a query: `.filter(…).update(db, |o| o.stock.decrement(1))`. A request's writes commit together when its handler returns `Ok`.
 - `migrate!` (SQLx), `embed_migrations!` (Diesel), `refinery`: Migrations are written by Balise from the models, never by hand: `balise dev` writes the draft migration after each build and applies it; `balise migrate` outside it, `balise migrate freeze` once the change works.
 - `uuid`, `Uuid` (the uuid crate): A model's id is the type `#[derive(Model)]` declares with it, `OrderId` for `Order`: a UUIDv7 written `order_01jb…`. A field to another model's row is `BelongsTo<Shop>`.

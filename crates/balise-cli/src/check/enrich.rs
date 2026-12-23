@@ -748,7 +748,7 @@ mod tests {
     #[test]
     fn a_name_balise_has_is_never_a_trap_when_it_is_not_imported() {
         let not_found = |name: &str| {
-            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0021, &[], &[]);
+            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0065, &[], &[]);
             diagnostic.code = "E0412".into();
             diagnostic.message = format!("cannot find type `{name}` in this scope");
             trap(&diagnostic, name).map(|(written, _)| written)
@@ -760,7 +760,7 @@ mod tests {
     #[test]
     fn only_a_reference_to_the_expected_owner_is_a_borrowed_owner() {
         let code = |bound: &str| {
-            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0021, &[], &[]);
+            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0065, &[], &[]);
             diagnostic.code = "E0277".into();
             diagnostic.message = format!("the trait bound `{bound}` is not satisfied");
             borrowed_owner(&mut diagnostic);
@@ -810,6 +810,32 @@ mod tests {
             Some(("store".into(), "the draft migration".into()))
         );
         assert_eq!(rename_of(&renames, "Order", "colour"), None);
+    }
+
+    /// `get(db, id).optional()`, awaited or not, as Diesel writes it.
+    #[test]
+    fn optional_on_a_read_says_to_use_first() {
+        for found in [
+            "struct `balise::orm::Get<Shop>`",
+            "enum `Result<Shop, balise::Error>`",
+        ] {
+            let text = format!("no method named `optional` found for {found} in the current scope");
+            let message = Value::Object(vec![("children".into(), Value::Array(Vec::new()))]);
+            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0065, &[], &[]);
+            diagnostic.code = "E0599".into();
+            diagnostic.message = text;
+            rustc(Path::new("."), &message, &mut diagnostic);
+            assert_eq!(diagnostic.code, "CMP0021", "{found}");
+            assert_eq!(
+                diagnostic.fix.as_deref(),
+                Some(trap_fix("optional")),
+                "{found}"
+            );
+        }
+    }
+
+    fn trap_fix(name: &str) -> &'static str {
+        traps::find(name, Kind::Method).expect("a trap").instead
     }
 
     #[test]
