@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent-eval"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
 ]
@@ -40,7 +40,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "balise"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise",
  "balise-auth",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "balise-auth"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "argon2",
  "balise-core",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "balise-cli"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "balise-orm",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "balise-core"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "jiff",
  "linkme",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "balise-engine"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "balise-realtime",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "balise-http"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "balise-settings",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "balise-jobs"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "balise-engine",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "balise-macros"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "proc-macro2",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "balise-mail"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "balise-orm",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "balise-orm"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "balise-orm",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "balise-realtime"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "tokio",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "balise-settings"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
  "lettre",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "balise-ts"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
 ]
@@ -300,7 +300,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "compile-bench"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-cli",
  "balise-core",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "freshness"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "balise-core",
 ]
@@ -995,7 +995,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "popular"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 
 [[package]]
 name = "portable-atomic"
@@ -1099,11 +1099,11 @@ dependencies = [
 
 [[package]]
 name = "release"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 
 [[package]]
 name = "release-age"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 
 [[package]]
 name = "ring"
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-bench"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "bytes",
  "http-body-util",
