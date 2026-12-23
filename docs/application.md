@@ -42,6 +42,7 @@ A project may be a member of a workspace, to share a crate of types with other p
 - On PostgreSQL, `test`, `audit`, `seed` and `jobs` run in the dev container: the same limit applies.
 - A shared crate is not watched: after a change there, restart `balise dev`, and run `balise audit` again. It holds no routes and no models.
 - `balise new` inside a workspace.
+
 ## Starting the app
  
 ```rust

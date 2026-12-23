@@ -154,10 +154,26 @@ fn alone(root: &Path) -> bool {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
     let above = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     has_workspace_table(&manifest)
-        || !above
-            .ancestors()
-            .skip(1)
-            .any(|folder| folder.join("Cargo.toml").is_file())
+        || (!names_its_workspace(&manifest)
+            && !above
+                .ancestors()
+                .skip(1)
+                .any(|folder| folder.join("Cargo.toml").is_file()))
+}
+
+/// Whether `[package]` says where its workspace is, `workspace = "../ws"`: how a member outside
+/// the workspace's folder is declared.
+fn names_its_workspace(manifest: &str) -> bool {
+    let mut in_package = false;
+    manifest.lines().map(str::trim).any(|line| {
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+        }
+        in_package
+            && line
+                .strip_prefix("workspace")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+    })
 }
 
 fn has_workspace_table(manifest: &str) -> bool {
@@ -403,27 +419,47 @@ timeout = "20s"
 
     #[test]
     fn a_workspace_gives_its_folders_and_the_prefix_of_its_members() {
-        let folder = std::env::temp_dir().join(format!("balise-project-ws-{}", std::process::id()));
+        let parent = std::env::temp_dir().join(format!("balise-project-ws-{}", std::process::id()));
+        let folder = parent.join("ws");
+        let elsewhere = parent.join("elsewhere");
         let member = folder.join("crates/shop");
         let alone = folder.join("alone");
-        for dir in [&member, &alone] {
+        for dir in [&member, &alone, &elsewhere] {
             std::fs::create_dir_all(dir.join("src")).unwrap();
             std::fs::write(dir.join("src/lib.rs"), "").unwrap();
         }
         let package = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
         std::fs::write(
             folder.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/shop\"]\nexclude = [\"alone\"]\nresolver = \"3\"\n",
+            "[workspace]\nmembers = [\"crates/shop\", \"../elsewhere\"]\nexclude = [\"alone\"]\nresolver = \"3\"\n",
         )
         .unwrap();
         std::fs::write(member.join("Cargo.toml"), package).unwrap();
         std::fs::write(alone.join("Cargo.toml"), package).unwrap();
+        // A member outside the workspace's folder names it.
+        std::fs::write(
+            elsewhere.join("Cargo.toml"),
+            format!(
+                "{}workspace = \"../ws\"\n",
+                package.replace("\"shop\"", "\"away\"")
+            ),
+        )
+        .unwrap();
 
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(prefix(&member), format!("crates{sep}shop{sep}"));
         assert!(workspace_root(&member).join("crates").is_dir());
         assert_eq!(prefix(&alone), "");
         assert_eq!(workspace_root(&alone), alone);
+        // Its files are given by their absolute path.
+        let outside = prefix(&elsewhere);
+        assert!(Path::new(&outside).is_absolute(), "{outside}");
+        assert!(outside.ends_with(&format!("elsewhere{sep}")), "{outside}");
+        assert!(workspace_root(&elsewhere).ends_with("ws"));
+        assert_eq!(
+            compiler_path(&elsewhere, &format!("{outside}src{sep}lib.rs")),
+            format!("src{sep}lib.rs")
+        );
         // `CARGO_TARGET_DIR`, which the tests may run with, wins over what cargo says.
         match std::env::var_os("CARGO_TARGET_DIR") {
             Some(dir) => assert_eq!(target_dir(&member), member.join(dir)),
@@ -440,7 +476,7 @@ timeout = "20s"
             compiler_path(&member, "crates/shared/src/lib.rs"),
             format!("..{sep}shared{sep}src{sep}lib.rs")
         );
-        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]
