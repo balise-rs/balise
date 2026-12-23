@@ -1,0 +1,32 @@
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+  --> tests/ui/output_given_missing.rs:16:13
+   |
+16 |     let _ = View::from(Source { id: String::new() });
+   |             ^^^^^^^^^^------------------------------ argument #2 of type `Option<String>` is missing
+   |
+note: associated function defined here
+  --> tests/ui/output_given_missing.rs:3:10
+   |
+ 3 | #[derive(Output)]
+   |          ^^^^^^
+...
+ 8 |     next_visit: Option<String>,
+   |     --------------------------
+   = note: this error originates in the derive macro `Output` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: provide the argument
+   |
+16 |     let _ = View::from(Source { id: String::new() }, /* Option<String> */);
+   |                                                    ++++++++++++++++++++++
+
+error[E0277]: the trait bound `View: From<Source>` is not satisfied
+  --> tests/ui/output_given_missing.rs:17:48
+   |
+17 |     let _: View = Source { id: String::new() }.into();
+   |                                                ^^^^ unsatisfied trait bound
+   |
+help: the trait `From<Source>` is not implemented for `View`
+  --> tests/ui/output_given_missing.rs:5:1
+   |
+ 5 | struct View {
+   | ^^^^^^^^^^^
+   = note: required for `Source` to implement `Into<View>`

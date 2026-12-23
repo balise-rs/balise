@@ -262,6 +262,9 @@ pub fn names_in(text: &str) -> (usize, Vec<String>) {
         "CreateOrder",
         "OrderView",
         "LineView",
+        // The view with `given` fields, and the function `#[derive(Output)]` writes for it.
+        "OrderRow",
+        "OrderRow::from",
     ];
     let mut checked = 0;
     let mut unknown = Vec::new();
