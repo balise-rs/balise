@@ -283,7 +283,8 @@ The page number from 1, for numbered pagination.
 
 `pub struct Created<T>` · in the prelude
 
-`201 Created`, with the created resource: `Ok(Created(order.into()))`.
+`201 Created`, with the created resource: `Ok(Created(order.into()))`, or with the list of
+them when the request creates several: `Ok(Created(photos))`, a `Vec` of views.
 
 ### NoContent
 

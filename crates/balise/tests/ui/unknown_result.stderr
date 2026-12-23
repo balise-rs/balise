@@ -26,3 +26,49 @@ note: required by a bound in `balise::__private::respond`
   |
   | pub fn respond<T: IntoResponse>(value: T, request: &Request) -> Response {
   |                   ^^^^^^^^^^^^ required by this bound in `respond`
+
+error[E0277]: CMP0007: `balise::Created<String>` cannot be returned from a handler
+ --> tests/ui/unknown_result.rs:9:22
+  |
+9 | async fn create() -> Created<String> {
+  |                      ^^^^^^^^^^^^^^^ not a response type
+  |
+  = help: the trait `balise::__private::IntoResponse` is not implemented for `balise::Created<String>`
+  = note: fix: Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`, `Redirect` or a `StoredFile`, or a `Result` of one of these.
+  = note: more: balise explain CMP0007
+help: the following other types implement trait `balise::__private::IntoResponse`
+ --> $WORKSPACE/crates/balise-core/src/response.rs
+  |
+  | impl<T: Output> IntoResponse for Created<T> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `balise::Created<T>`
+...
+  | impl<T: Output> IntoResponse for Created<Vec<T>> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `balise::Created<Vec<T>>`
+note: required by a bound in `balise::__private::respond`
+ --> $WORKSPACE/crates/balise-core/src/handler.rs
+  |
+  | pub fn respond<T: IntoResponse>(value: T, request: &Request) -> Response {
+  |                   ^^^^^^^^^^^^ required by this bound in `respond`
+
+error[E0277]: CMP0007: `balise::Created<Vec<String>>` cannot be returned from a handler
+  --> tests/ui/unknown_result.rs:14:28
+   |
+14 | async fn create_batch() -> Created<Vec<String>> {
+   |                            ^^^^^^^^^^^^^^^^^^^^ not a response type
+   |
+   = help: the trait `balise::__private::IntoResponse` is not implemented for `balise::Created<Vec<String>>`
+   = note: fix: Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`, `Redirect` or a `StoredFile`, or a `Result` of one of these.
+   = note: more: balise explain CMP0007
+help: the following other types implement trait `balise::__private::IntoResponse`
+  --> $WORKSPACE/crates/balise-core/src/response.rs
+   |
+   | impl<T: Output> IntoResponse for Created<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `balise::Created<T>`
+...
+   | impl<T: Output> IntoResponse for Created<Vec<T>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `balise::Created<Vec<T>>`
+note: required by a bound in `balise::__private::respond`
+  --> $WORKSPACE/crates/balise-core/src/handler.rs
+   |
+   | pub fn respond<T: IntoResponse>(value: T, request: &Request) -> Response {
+   |                   ^^^^^^^^^^^^ required by this bound in `respond`

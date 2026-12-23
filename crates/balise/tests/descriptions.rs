@@ -3,7 +3,7 @@
 //! parameters, responses and errors.
 
 use balise::__private::describe::{self, Absent, Place, Type, Types};
-use balise::__private::{Route, routes};
+use balise::__private::{Answers, Route, routes};
 use balise::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
@@ -62,6 +62,12 @@ async fn create(shop_id: Path<u32>, input: Body<CreateItem>) -> Result<Created<I
     }))
 }
 
+#[post("/shops/{shop_id}/items/batch")]
+async fn create_batch(shop_id: Path<u32>) -> Result<Created<Vec<ItemView>>> {
+    let _ = shop_id;
+    Ok(Created(Vec::new()))
+}
+
 #[post("/uploads")]
 async fn upload(input: Body<Upload>) -> NoContent {
     let _ = input.picture;
@@ -111,6 +117,20 @@ fn a_route_is_described_with_its_parameters_responses_and_errors() {
     assert_eq!(upload.answers[0].status, 204);
     assert!(upload.answers[0].ty.is_none());
     assert!(upload.errors.iter().any(|e| e.code.code() == "FILE0002"));
+}
+
+#[test]
+fn a_created_list_is_described_as_a_201_list() {
+    let mut types = Types::default();
+    let route = route("create_batch");
+    let described = describe::route(route, &mut types).unwrap();
+    assert_eq!(described.answers.len(), 1);
+    assert_eq!(described.answers[0].status, 201);
+    assert_eq!(
+        described.answers[0].ty.as_ref().unwrap().rust(),
+        "Vec<ItemView>"
+    );
+    assert_eq!((route.answers)(), Answers::List);
 }
 
 #[test]

@@ -71,7 +71,7 @@ A plain type such as `u32` or `CreateOrder` is wrapped: `Path<u32>`, `Body<Creat
         fix: "Return a struct that derives `Output`, a `Vec` of them, `Created<T>`, `NoContent`, `Redirect` or a `StoredFile`, or a `Result` of one of these.",
         explanation: r#"
 A handler's return type decides the response: an `Output` or a `Vec` of them is a `200`
-with JSON, `Created<T>` a `201`, `NoContent` a `204`, `Redirect` a `303`, a `StoredFile` a
+with JSON, `Created<T>` or `Created<Vec<T>>` a `201`, `NoContent` a `204`, `Redirect` a `303`, a `StoredFile` a
 `200` with the file and the type it was stored as. A handler that can
 fail returns `Result<T>`, and its errors become the single error body. A model is never
 returned: convert it to its view with `.into()`.

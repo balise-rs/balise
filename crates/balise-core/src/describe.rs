@@ -918,6 +918,13 @@ impl<T: Output + DescribeOutput> DescribeResponse for Created<T> {
     }
 }
 
+impl<T: Output + DescribeOutput> DescribeResponse for Created<Vec<T>> {
+    fn describe(route: &mut RouteBuilder) {
+        let ty = Type::List(Box::new(T::describe(route.types())));
+        route.answers(201, Some(ty));
+    }
+}
+
 impl DescribeResponse for NoContent {
     fn describe(route: &mut RouteBuilder) {
         route.answers(204, None);
