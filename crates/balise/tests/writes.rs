@@ -179,6 +179,40 @@ fn an_owner_is_a_reference_to_its_user() {
     assert_eq!(reference.id(), id);
 }
 
+/// A helper shared by routes and datasets: the owner is `Copy`, so it serves every row.
+async fn add_orders(db: Db, owner: Owner<User>, product: ProductId) -> Result<()> {
+    for quantity in [1, 2] {
+        let order = NewOrder {
+            user: owner,
+            product: product.into(),
+            quantity,
+        };
+        Order::create(db, order).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_is_reused_for_several_rows() {
+    let _one = ONE.lock().await;
+    for (engine, url) in databases("owner-reused") {
+        let db = test_database(engine, &url).await.unwrap();
+        let user = User::create(db, NewUser { name: "Ann".into() })
+            .await
+            .unwrap();
+        let tea = Product::create(db, new_product("Tea", 3)).await.unwrap();
+
+        let ann = owner(user.id);
+        add_orders(db, ann, tea.id).await.unwrap();
+
+        let hers = Order::owned_by(ann).query().count(db).await.unwrap();
+        assert_eq!(hers, 2, "{engine:?}");
+        let other = owner(UserId::new());
+        let none = Order::owned_by(other).query().count(db).await.unwrap();
+        assert_eq!(none, 0, "{engine:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_are_created_updated_and_deleted() {
     let _one = ONE.lock().await;

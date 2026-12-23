@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use balise_core::error_codes::{
-    CMP0021, CMP0022, CMP0023, CMP0024, CMP0025, CMP0026, CMP0037, CMP0041, CMP0065,
+    CMP0021, CMP0022, CMP0023, CMP0024, CMP0025, CMP0026, CMP0037, CMP0041, CMP0065, CMP0067,
 };
 use balise_core::json::Value;
 use syn::ext::IdentExt;
@@ -30,6 +30,9 @@ pub fn rustc(root: &Path, message: &Value, diagnostic: &mut Diagnostic) {
     }
     if matches!(diagnostic.code.as_str(), "E0026" | "E0560" | "E0609") && renamed(root, diagnostic)
     {
+        return;
+    }
+    if diagnostic.code == "E0277" && borrowed_owner(diagnostic) {
         return;
     }
     if diagnostic.code == "E0560" && new_row(diagnostic) {
@@ -100,6 +103,35 @@ fn trap(diagnostic: &Diagnostic, name: &str) -> Option<(String, &'static Trap)> 
         }
         _ => None,
     }
+}
+
+/// E0277 on `owned_by(&owner)`: the reference is to the very `Owner` expected, so removing it
+/// is the fix. Whether the diagnostic was rewritten.
+fn borrowed_owner(diagnostic: &mut Diagnostic) -> bool {
+    // "the trait bound `&balise::Owner<User>: std::convert::Into<balise::Owner<User>>` is not
+    // satisfied", `Into` alone where the name is not ambiguous.
+    let Some((given, expected)) = quoted(&diagnostic.message)
+        .and_then(|bound| bound.split_once(": "))
+        .and_then(|(given, bound)| {
+            let (path, expected) = bound.strip_suffix('>')?.split_once('<')?;
+            (last_segment(path) == "Into").then_some((given, expected))
+        })
+    else {
+        return false;
+    };
+    let mut owned = given;
+    while let Some(inner) = owned.strip_prefix('&') {
+        owned = inner.strip_prefix("mut ").unwrap_or(inner);
+    }
+    let is_owner = expected
+        .split_once('<')
+        .is_some_and(|(path, _)| last_segment(path) == "Owner");
+    if owned == given || owned != expected || !is_owner {
+        return false;
+    }
+    diagnostic.recode(CMP0067, &[], &[]);
+    diagnostic.label = Some("a reference to an `Owner`".to_string());
+    true
 }
 
 /// E0560 on the struct of a new row, `NewOrder`: the field has a default, or Balise fills
@@ -723,6 +755,34 @@ mod tests {
         };
         assert_eq!(not_found("Json"), None);
         assert_eq!(not_found("Router").as_deref(), Some("Router"));
+    }
+
+    #[test]
+    fn only_a_reference_to_the_expected_owner_is_a_borrowed_owner() {
+        let code = |bound: &str| {
+            let mut diagnostic = Diagnostic::coded(Severity::Error, CMP0021, &[], &[]);
+            diagnostic.code = "E0277".into();
+            diagnostic.message = format!("the trait bound `{bound}` is not satisfied");
+            borrowed_owner(&mut diagnostic);
+            diagnostic.code
+        };
+        for bound in [
+            "&balise::Owner<User>: Into<balise::Owner<User>>",
+            "&&balise::Owner<User>: Into<balise::Owner<User>>",
+            "&mut balise::Owner<User>: Into<balise::Owner<User>>",
+            "&balise::Owner<users::model::User>: std::convert::Into<balise::Owner<users::model::User>>",
+        ] {
+            assert_eq!(code(bound), "CMP0067", "{bound}");
+        }
+        for bound in [
+            "balise::Owner<User>: From<Id<User>>",
+            "balise::Owner<User>: From<String>",
+            "&balise::Owner<Team>: Into<balise::Owner<User>>",
+            "&app::Owner<User>: Into<balise::Owner<User>>",
+            "&String: Into<String>",
+        ] {
+            assert_eq!(code(bound), "E0277", "{bound}");
+        }
     }
 
     #[test]

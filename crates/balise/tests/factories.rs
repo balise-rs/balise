@@ -171,6 +171,9 @@ async fn a_factory_writes_a_valid_row_and_its_parents() {
         let user = User::fake().create(db).await.unwrap();
         let note = Note::fake().owned_by(&user).create(db).await.unwrap();
         assert_eq!(note.user.id(), user.id);
+        let owner = Owner::trusted(user.id, "the user of the test");
+        let again = Note::fake().owned_by(owner).create(db).await.unwrap();
+        assert_eq!(again.user.id(), user.id);
         let other = Note::fake().create(db).await.unwrap();
         assert_ne!(other.user.id(), user.id);
         let comment = Comment::fake().owned_by(&user).create(db).await.unwrap();

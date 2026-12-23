@@ -405,7 +405,8 @@ also builds every extra service that has a `build:` section (named from its `ima
 - Rows of each user: `#[model(owned_by = User)]` with `user: BelongsTo<User>`, as
   `src/orders/` does. Read them with `Order::owned_by(&user)`, then `.get(db, id)` or
   `.query()`: another user's row is a `404`. A new row takes `user: user.owner()`, never an
-  id from an input.
+  id from an input. A helper that creates or reads a user's rows takes `owner: Owner<User>`
+  (`Copy`): `user.owner()` in a route, `Owner::trusted(ann.id, "…")` once in a seed.
 - A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`; the
   next requests of its `app` carry the session; it skips sign-in, so no email
   confirmation. The routes of `src/auth/` have their own tests.

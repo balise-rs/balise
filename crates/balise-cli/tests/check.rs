@@ -569,6 +569,65 @@ async fn print() -> Hello {
 }
 
 #[test]
+fn a_borrowed_owner_is_passed_by_value() {
+    let root = project("borrowed_owner");
+    add(
+        &root,
+        r#"use balise::prelude::*;
+
+use crate::users::model::{User, UserId};
+
+#[derive(Model)]
+#[model(owned_by = User)]
+pub struct Bookmark {
+    pub id: BookmarkId,
+    pub user: BelongsTo<User>,
+}
+
+pub fn borrowed(owner: Owner<User>) {
+    let _ = Bookmark::owned_by(&owner);
+}
+
+pub fn a_parameter(owner: &Owner<User>) {
+    let _ = Bookmark::owned_by(owner);
+}
+
+pub fn a_factory(owner: Owner<User>) {
+    #[cfg(any(test, feature = "dev"))]
+    let _ = Bookmark::fake().owned_by(&owner);
+}
+
+pub fn an_id(id: UserId) {
+    let _ = Bookmark::owned_by(id);
+}
+
+pub fn a_text(text: String) {
+    let _ = Bookmark::owned_by(text);
+}
+"#,
+    );
+    let found = found(&root);
+    for expected in [
+        ("CMP0067", 13),
+        ("CMP0067", 17),
+        ("CMP0067", 22),
+        ("E0277", 26),
+        ("E0277", 30),
+    ] {
+        let expected = (expected.0.to_string(), expected.1);
+        assert!(found.contains(&expected), "{expected:?} in {found:?}");
+    }
+    let (out, _) = balise(&root, &["check"], &RUST);
+    assert!(
+        out.contains(
+            "error CMP0067  `owned_by` takes an `Owner` by value, not a reference to it\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("fix: Pass the owner without the `&`"), "{out}");
+}
+
+#[test]
 fn a_value_kept_across_an_await_is_shown_where_it_is_declared() {
     let root = project("send");
     add(

@@ -1124,4 +1124,19 @@ struct that is one. A helper that must also read lists or any JSON calls
 `.json::<T>()` with the type itself, at each call.
 "#,
     }
+    CMP0067 {
+        title: "A reference to an `Owner`",
+        message: "`owned_by` takes an `Owner` by value, not a reference to it",
+        fix: "Pass the owner without the `&`, `owned_by(owner)`: `Owner` is `Copy`, so the same one serves as many times as needed. From a `&Owner`, write `*owner`.",
+        explanation: r#"
+`Owner`, the owner of rows, is `Copy`: passing it to `owned_by` does not give it away, so no
+reference is needed.
+
+    let owner = Owner::trusted(ann.id, "the user of the dev dataset");
+    let orders = Order::owned_by(owner).query().page(db, page).await?;
+    let order = Order::owned_by(owner).get(db, id).await?;
+
+A handler's `CurrentUser` is another type, passed as `Order::owned_by(&user)`.
+"#,
+    }
 }

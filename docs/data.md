@@ -496,8 +496,22 @@ struct OrderLine { id: OrderLineId, order: BelongsTo<Order>, … }
 - **Everyone reads, the owner writes** (`#[model(public, owned_by = User)]`, with a field `user: BelongsTo<User>`): the rows are read directly, `Post::get(db, id)`, `Post::query()`, and changed through their owner, `Post::owned_by(&user).get(db, id).for_update()`: another user's row is a `404` there, so no route checks the owner by hand. `balise generate resource posts --public --owner` writes it.
 - **The owner field is checked by the compiler.** `owned_by = User` requires a `BelongsTo<User>` field; `owned_through = order` requires an `order: BelongsTo<Order>` field to a model that is itself owned. `owned_by = User` on a model without a `User` field fails with a message that suggests `owned_through`.
 - **Creating** an owned row: the owner field of `NewOrder` has the type `Owner<User>`, built only from an owner: `user: user.owner()`, from the handler's `CurrentUser`. No `Input` can carry it, and `user: input.user_id.into()` does not compile: mass assignment of the owner is impossible.
-- **`owned_by` takes `&user`** (a `CurrentUser`), as many times as needed: `Order::owned_by(&user)` is the documented form. It also accepts an `Owner`, a `Copy` marked id obtained from `Owner::trusted(id, reason)` for an in-house authentication, and until the `auth` module exists. Never an id read from an `Input`.
+- **`owned_by` takes `&user`** (a `CurrentUser`), as many times as needed: `Order::owned_by(&user)` is the documented form. It also accepts an `Owner`, a marked id obtained from `user.owner()`, or from `Owner::trusted(id, reason)` for an in-house authentication. An `Owner` is `Copy`: it is passed by value, `Order::owned_by(owner)`, as many times as needed (`&owner` is `CMP0067`). Never an id read from an `Input`.
 - **The same API in every build.** A test signs in with `app.sign_in_as(&user)`, a user from `User::fake().create(db)`, and calls the routes, which take the owner from `CurrentUser`. Factories and seeds, which exist only in dev and test, take an owner as they like: `Order::fake().owned_by(Owner::trusted(ann.id, "the user of the dev dataset"))`.
+- **Owned rows created outside a handler** go through a helper that takes `owner: Owner<User>`, which a route and a seed both call:
+
+  ```rust
+  async fn add_checklist(db: Db, owner: Owner<User>) -> Result<()> {
+      for title in ["Lease", "Inventory"] {
+          Document::create(db, NewDocument { user: owner, title: title.into() }).await?;
+      }
+      Ok(())
+  }
+
+  add_checklist(db, user.owner()).await?; // in a route
+  let owner = Owner::trusted(ann.id, "the user of the dev dataset"); // in a seed, once
+  add_checklist(db, owner).await?;
+  ```
 - **A row of another owner is logged as such**: the response is the `404` `DB0042` of a missing row, and its detail, in the logs only, says `No Order with id ord_… for user_…: it belongs to another user`, or `there is none`. It costs one query more, on the way of a `404` only.
 - **Factories are exempt**: `Order::fake()` creates a parent owner when none is given, which is how tests simulate other users' data. `Order::fake().owned_by(&user)` picks the owner.
 - **`Order::all_owners(reason)`** is for admin screens and jobs. Like `.unbounded()`, the reason is required, every use is listed in the audit, and adding one is a [sensitive decision](agent-experience.md#sensitive-decisions).
