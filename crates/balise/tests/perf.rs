@@ -695,14 +695,15 @@ async fn a_finding_of_a_task_names_a_task_and_the_route_that_started_it() {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         assert_eq!(orders::SHARED.load(Ordering::SeqCst), 2, "{engine:?}");
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let logged = lines.lock().unwrap().join("\n");
-        assert!(logged.contains("PERF0003"), "{engine:?}\n{logged}");
-        assert!(
-            logged.contains("in a task, request")
-                && logged.contains("started_by: POST /task_twice"),
-            "{engine:?}\n{logged}"
-        );
+        let logged = common::wait_for_log(
+            &lines,
+            &[
+                "PERF0003",
+                "in a task, request",
+                "started_by: POST /task_twice",
+            ],
+        )
+        .await;
         assert!(
             !logged.contains("in orders::task_twice"),
             "{engine:?}\n{logged}"

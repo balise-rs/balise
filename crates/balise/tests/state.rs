@@ -1,6 +1,8 @@
 //! Shared state is created at startup and read by handlers and tasks; tasks run after the
 //! response, with their own services; blocking work runs off the event loop.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -143,29 +145,27 @@ async fn state_is_shared_and_tasks_run_after_the_response() {
 
     request(address, "POST", "/visits/later").await;
     request(address, "POST", "/visits/failing").await;
-    // The tasks finish after their responses, each on its own schedule: wait for the count
-    // and for every line asserted below.
-    let expected = [
-        "Counted later\n          at crates/balise/tests/state.rs",
-        "in state::visit_later, request req_",
-        "ERROR EXT0001  invalid digit found in string",
-        "in state::failing, request req_",
-        "spawned_at: crates/balise/tests/state.rs:",
-    ];
+    // The tasks finish after their responses, each on its own schedule: wait for the count,
+    // then for every line.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let (count, logged) = loop {
+    let count = loop {
         let count = request(address, "GET", "/visits").await;
-        let logged = lines.lock().unwrap().join("\n");
-        let done =
-            count.ends_with(r#"{"count":12}"#) && expected.iter().all(|line| logged.contains(line));
-        if done || Instant::now() >= deadline {
-            break (count, logged);
+        if count.ends_with(r#"{"count":12}"#) || Instant::now() >= deadline {
+            break count;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert!(count.ends_with(r#"{"count":12}"#), "{count}");
 
-    for line in expected {
-        assert!(logged.contains(line), "no `{line}` in:\n{logged}");
-    }
+    common::wait_for_log(
+        &lines,
+        &[
+            "Counted later\n          at crates/balise/tests/state.rs",
+            "in state::visit_later, request req_",
+            "ERROR EXT0001  invalid digit found in string",
+            "in state::failing, request req_",
+            "spawned_at: crates/balise/tests/state.rs:",
+        ],
+    )
+    .await;
 }
